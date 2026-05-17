@@ -83,8 +83,8 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
   const x3Fill = Math.min(100, state.x3 * 100);
 
   const getLiquidY = (fillPct: number, h: number) => h - (fillPct / 100) * h;
-  const liquidColor = isDark ? "rgba(34, 211, 238, 0.6)" : "rgba(6, 182, 212, 0.6)";
-  const insulinColor = isDark ? "rgba(244, 114, 182, 0.6)" : "rgba(217, 70, 239, 0.6)";
+  const liquidColor = isDark ? "rgba(45, 212, 191, 0.6)" : "rgba(20, 184, 166, 0.6)";
+  const insulinColor = isDark ? "rgba(251, 191, 36, 0.6)" : "rgba(245, 158, 11, 0.6)";
 
   // Injection site coords on the anatomical silhouette
   const getInfusionSiteCoords = () => {
@@ -674,7 +674,13 @@ function App() {
   return (
     <div className="app-container">
       <header className="header">
-        <h1>BetaDaemon Command</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+          <img src="/logo.png" alt="BetaDaemon" style={{ height: '52px', width: '52px', filter: 'drop-shadow(0 0 8px rgba(20, 184, 166, 0.3))' }} />
+          <div>
+            <h1 style={{ marginBottom: '-4px' }}>BetaDaemon</h1>
+            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.15em', textTransform: 'uppercase' }}>Command Center</span>
+          </div>
+        </div>
         <button className="theme-toggle" onClick={toggleTheme}>
           {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
         </button>
@@ -777,10 +783,10 @@ function App() {
           ) : (
             <div className="controls-form">
               <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem' }}>
-                <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(34, 211, 238, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-cyan)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
+                <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
                   <Coffee size={16} style={{ marginRight: '8px' }} /> Meal
                 </button>
-                <button className="tab-btn" style={{ background: logType === 'insulin' ? 'rgba(244, 114, 182, 0.15)' : 'transparent', color: logType === 'insulin' ? 'var(--accent-magenta)' : 'var(--text-muted)' }} onClick={() => setLogType('insulin')}>
+                <button className="tab-btn" style={{ background: logType === 'insulin' ? 'rgba(245, 158, 11, 0.15)' : 'transparent', color: logType === 'insulin' ? 'var(--accent-secondary)' : 'var(--text-muted)' }} onClick={() => setLogType('insulin')}>
                   <Syringe size={16} style={{ marginRight: '8px' }} /> Insulin
                 </button>
               </div>
@@ -839,7 +845,7 @@ function App() {
                             </div>
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
                               <button onClick={() => { setEditingMealId(meal.id); setEditMealData({...meal}); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
-                              <button onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#f43f5e', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
+                              <button onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
                             </div>
                           </>
                         )}
@@ -899,8 +905,8 @@ function App() {
                       />
                       
                       {/* Target ranges */}
-                      <ReferenceLine yAxisId="bg" y={120} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
-                      <ReferenceLine yAxisId="bg" y={90} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
+                      <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                      <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
                       
                       {/* Forecast Uncertainty Band */}
                       <Area
@@ -908,7 +914,7 @@ function App() {
                         type="monotone"
                         dataKey={['pred_min', 'pred_max'] as any}
                         stroke="none"
-                        fill="var(--accent-orange)"
+                        fill="var(--accent-secondary)"
                         fillOpacity={0.15}
                         name="Historical Forecast Range"
                         isAnimationActive={false}
@@ -919,7 +925,7 @@ function App() {
                         yAxisId="bg"
                         type="monotone"
                         dataKey="pred_mean"
-                        stroke="var(--accent-orange)"
+                        stroke="var(--accent-secondary)"
                         strokeWidth={2}
                         dot={false}
                         strokeDasharray="4 4"
@@ -951,7 +957,7 @@ function App() {
                       <Scatter
                         yAxisId="events"
                         dataKey="insulin"
-                        fill="var(--accent-magenta)"
+                        fill="var(--accent-secondary)"
                         name="Insulin (U)"
                         shape="circle"
                       />
@@ -1061,15 +1067,15 @@ function App() {
                     <span className="stat-label">Immediate</span>
                     <div className="stat-value">{results.bolus_plan.ImmediateUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
                   </div>
-                  <div className="stat-card highlight-magenta" title="The amount of insulin to deliver later to cover future glucose spikes.">
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="The amount of insulin to deliver later to cover future glucose spikes.">
                     <span className="stat-label">Delayed</span>
                     <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
                   </div>
-                  <div className="stat-card" title="The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating.">
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating.">
                     <span className="stat-label">Wait Time</span>
                     <div className="stat-value">{results.bolus_plan.PreBolusMin} <span style={{ fontSize: '1rem' }}>min</span></div>
                   </div>
-                  <div className="stat-card" title="The number of minutes AFTER you eat when you should deliver the Delayed bolus.">
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="The number of minutes AFTER you eat when you should deliver the Delayed bolus.">
                     <span className="stat-label">Delay At</span>
                     <div className="stat-value">{results.bolus_plan.DelayMin} <span style={{ fontSize: '1rem' }}>min</span></div>
                   </div>
@@ -1077,7 +1083,7 @@ function App() {
               </div>
 
               {results.bg_curve.some(bg => bg < 70) && (
-                <div style={{ background: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#f43f5e', fontWeight: 800 }}>
+                <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#ef4444', fontWeight: 800 }}>
                   <Zap size={20} />
                   <span>CRITICAL ALERT: Predicted glucose nadir below 70 mg/dL. Consider reducing bolus or adding carbs.</span>
                 </div>
@@ -1296,8 +1302,8 @@ function App() {
                             fontSize={11}
                           />
                           <Tooltip content={<CustomTooltip />} />
-                          <ReferenceLine y={120} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
-                          <ReferenceLine y={90} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
+                          <ReferenceLine y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                          <ReferenceLine y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
 
                           {/* Synchronized Timeline Indicator */}
                           {currentState && (
@@ -1309,7 +1315,7 @@ function App() {
                             type="monotone"
                             dataKey={['pred_min', 'pred_max'] as any}
                             stroke="none"
-                            fill="var(--accent-orange)"
+                            fill="var(--accent-secondary)"
                             fillOpacity={0.15}
                             name="Forecast Range"
                             isAnimationActive={false}
@@ -1319,7 +1325,7 @@ function App() {
                           <Line
                             type="monotone"
                             dataKey="pred_mean"
-                            stroke="var(--accent-orange)"
+                            stroke="var(--accent-secondary)"
                             strokeWidth={2}
                             dot={false}
                             strokeDasharray="4 4"
@@ -1370,8 +1376,8 @@ function App() {
       </div>
 
       {notification && (
-        <div className="notification" style={{ borderColor: notification.type === 'error' ? '#f43f5e' : 'var(--accent-cyan)' }}>
-          <Zap size={20} color={notification.type === 'error' ? '#f43f5e' : 'var(--accent-cyan)'} />
+        <div className="notification" style={{ borderColor: notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)' }}>
+          <Zap size={20} color={notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)'} />
           <span>{notification.message}</span>
         </div>
       )}
