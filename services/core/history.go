@@ -40,6 +40,22 @@ func InitDB() {
 	if err != nil {
 		log.Printf("Failed to initialize predictions table: %v", err)
 	}
+
+	// Add migration for "name" column in meals if it doesn't exist
+	_, err = db.Exec(`ALTER TABLE meals ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+}
+
+type Meal struct {
+	ID        int       `json:"id"`
+	Timestamp time.Time `json:"timestamp"`
+	Name      string    `json:"name"`
+	CarbsG    float64   `json:"carbs_g"`
+	FatG      float64   `json:"fat_g"`
+	ProteinG  float64   `json:"protein_g"`
+	SugarG    float64   `json:"sugar_g"`
 }
 
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
@@ -171,12 +187,51 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	return history
 }
 
-func LogMeal(carbs, fat, protein, sugar float64) error {
+func LogMeal(name string, carbs, fat, protein, sugar float64) error {
 	if db == nil {
 		return nil
 	}
-	_, err := db.Exec(`INSERT INTO meals (timestamp, carbs_g, fat_g, protein_g, sugar_g) VALUES (?, ?, ?, ?, ?)`,
-		time.Now().UTC(), carbs, fat, protein, sugar)
+	_, err := db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g) VALUES (?, ?, ?, ?, ?, ?)`,
+		time.Now().UTC(), name, carbs, fat, protein, sugar)
+	return err
+}
+
+func GetMeals() ([]Meal, error) {
+	if db == nil {
+		return nil, nil
+	}
+
+	rows, err := db.Query(`SELECT id, timestamp, name, carbs_g, fat_g, protein_g, sugar_g FROM meals ORDER BY timestamp DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var meals []Meal
+	for rows.Next() {
+		var m Meal
+		if err := rows.Scan(&m.ID, &m.Timestamp, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG); err != nil {
+			return nil, err
+		}
+		meals = append(meals, m)
+	}
+	return meals, nil
+}
+
+func UpdateMeal(id int, timestamp time.Time, name string, carbs, fat, protein, sugar float64) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`UPDATE meals SET timestamp=?, name=?, carbs_g=?, fat_g=?, protein_g=?, sugar_g=? WHERE id=?`,
+		timestamp.UTC(), name, carbs, fat, protein, sugar, id)
+	return err
+}
+
+func DeleteMeal(id int) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`DELETE FROM meals WHERE id=?`, id)
 	return err
 }
 

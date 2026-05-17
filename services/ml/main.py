@@ -18,8 +18,9 @@ if os.path.exists('model.pt'):
     except Exception as e:
         print(f"Warning: Failed to load model.pt: {e}")
 
-# Start background continuous learning loop
-trainer.start_background_loop(model, interval_seconds=3600)
+# Initialize the optimizer
+import torch.optim as optim
+optimizer = optim.Adam(model.parameters(), lr=0.001)
 
 model.eval()
 
@@ -74,6 +75,23 @@ class RequestHandler(BaseHTTPRequestHandler):
                     
                 pred_list = pred[0].tolist()
                 self._send_response({"predicted_residuals": pred_list})
+                
+            except Exception as e:
+                self._send_response({"error": str(e)}, 500)
+        elif self.path == '/train':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            
+            try:
+                req = json.loads(post_data.decode('utf-8'))
+                samples = req.get('samples', [])
+                
+                if not samples:
+                    self._send_response({"detail": "No samples provided."}, 400)
+                    return
+                
+                loss = trainer.train_batch(model, optimizer, samples)
+                self._send_response({"status": "success", "loss": loss})
                 
             except Exception as e:
                 self._send_response({"error": str(e)}, 500)

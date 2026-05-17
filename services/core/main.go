@@ -302,6 +302,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 }
 
 type LogMealRequest struct {
+	Name     string  `json:"name"`
 	CarbsG   float64 `json:"carbs_g"`
 	FatG     float64 `json:"fat_g"`
 	ProteinG float64 `json:"protein_g"`
@@ -319,7 +320,7 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	if err := LogMeal(req.CarbsG, req.FatG, req.ProteinG, req.SugarG); err != nil {
+	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -429,6 +430,47 @@ func main() {
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/leaderboard", handleLeaderboard)
+	
+	mux.HandleFunc("/api/meals", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			meals, err := GetMeals()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(meals)
+		case http.MethodPut:
+			var m Meal
+			if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := UpdateMeal(m.ID, m.Timestamp, m.Name, m.CarbsG, m.FatG, m.ProteinG, m.SugarG); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			lastCacheKey = "" // Invalidate cache
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			var req struct {
+				ID int `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := DeleteMeal(req.ID); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			lastCacheKey = "" // Invalidate cache
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
 	
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

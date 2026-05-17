@@ -37,6 +37,7 @@ func InitDB(filepath string) *sql.DB {
 	CREATE TABLE IF NOT EXISTS meals (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
 		carbs_g REAL NOT NULL,
 		fat_g REAL NOT NULL,
 		protein_g REAL NOT NULL,

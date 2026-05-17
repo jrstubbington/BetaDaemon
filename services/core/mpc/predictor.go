@@ -109,18 +109,24 @@ func FetchResiduals(history []TimeStep, expectedOutputLen int) []float64 {
 		return fallback
 	}
 
-	if len(pResp.PredictedResiduals) != expectedOutputLen {
-		log.Printf("[Dexcom] WARNING: ML service returned %d residuals, but Go MPC expects %d. Discarding ML output.", len(pResp.PredictedResiduals), expectedOutputLen)
-		return fallback
+	residuals := pResp.PredictedResiduals
+	if len(residuals) != expectedOutputLen {
+		log.Printf("[Dexcom] WARNING: ML service returned %d residuals, but Go MPC expects %d. Slicing ML output if needed.", len(residuals), expectedOutputLen)
+		if len(residuals) > expectedOutputLen {
+			return residuals[:expectedOutputLen]
+		}
+		return residuals // return shorter array, let MergePredictions handle padding
 	}
 
-	return pResp.PredictedResiduals
+	return residuals
 }
 
 // MergePredictions adds the physics trajectory and the ML residuals together.
 func MergePredictions(physics []float64, residuals []float64) []float64 {
 	final := make([]float64, len(physics))
 	final[0] = physics[0]
+
+	lastBoundaryDiff := 0.0
 
 	for i := 1; i < len(physics); i++ {
 		// Calculate a smooth transition weight that starts at 0.0 and approaches 1.0
@@ -134,8 +140,15 @@ func MergePredictions(physics []float64, residuals []float64) []float64 {
 			// Instead of additive deltas (which double-counts drops if both physics and ML predict a drop),
 			// we must ensemble (weighted average) the two absolute predictions.
 			final[i] = (physics[i] * (1.0 - w)) + (mlVal * w)
+			
+			// Capture the difference at the end of the ML horizon
+			if i-1 == len(residuals)-1 {
+				lastBoundaryDiff = final[i] - physics[i]
+			}
 		} else {
-			final[i] = physics[i]
+			// Smoothly decay the difference from the ML model back to the physics model trajectory
+			lastBoundaryDiff *= 0.95
+			final[i] = physics[i] + lastBoundaryDiff
 		}
 	}
 

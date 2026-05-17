@@ -22,7 +22,7 @@ interface TrajectoryState {
 interface HistoricalData {
   start_time: string;
   bg_readings: { timestamp: string; value: number }[];
-  meals: { timestamp: string; carbs_g: number; fat_g: number; protein_g: number }[];
+  meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number }[];
   insulin: { timestamp: string; units: number; type: string }[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
@@ -352,7 +352,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard'>('optimize');
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
-    carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
+    name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
     units: 0, type: 'rapid'
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
@@ -367,6 +367,11 @@ function App() {
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
   const [evalHours, setEvalHours] = useState(6);
+
+  // Meals State
+  const [mealsList, setMealsList] = useState<any[]>([]);
+  const [editingMealId, setEditingMealId] = useState<number | null>(null);
+  const [editMealData, setEditMealData] = useState<any>(null);
 
   // Playback State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -495,7 +500,11 @@ function App() {
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setLogFormData({ ...logFormData, [name]: name === 'type' ? value : parseFloat(value) || 0 });
+    if (name === 'type' || name === 'name') {
+      setLogFormData({ ...logFormData, [name]: value });
+    } else {
+      setLogFormData({ ...logFormData, [name]: parseFloat(value) || 0 });
+    }
   };
 
   const handleLogSubmit = async (e: React.FormEvent) => {
@@ -503,7 +512,7 @@ function App() {
     try {
       const endpoint = logType === 'meal' ? '/api/log/meal' : '/api/log/insulin';
       const body = logType === 'meal'
-        ? { carbs_g: logFormData.carbs_g, fat_g: logFormData.fat_g, protein_g: logFormData.protein_g, sugar_g: logFormData.sugar_g }
+        ? { name: logFormData.name, carbs_g: logFormData.carbs_g, fat_g: logFormData.fat_g, protein_g: logFormData.protein_g, sugar_g: logFormData.sugar_g }
         : { units: logFormData.units, type: logFormData.type };
 
       const res = await fetch(`http://localhost:8080${endpoint}`, {
@@ -514,9 +523,12 @@ function App() {
 
       if (res.ok) {
         showNotification(`${logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
-        setLogFormData({ carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, units: 0, type: 'rapid' });
+        setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, units: 0, type: 'rapid' });
         if (results) {
           handleSimulate(new Event('submit') as any);
+        }
+        if (logType === 'meal') {
+          fetchMeals();
         }
       } else {
         showNotification(`Failed to log ${logType}`, 'error');
@@ -526,6 +538,57 @@ function App() {
       showNotification('Command connection lost', 'error');
     }
   };
+
+  const fetchMeals = async () => {
+    try {
+      const res = await fetch('http://localhost:8080/api/meals');
+      if (res.ok) {
+        const data = await res.json();
+        setMealsList(data || []);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const deleteMeal = async (id: number) => {
+    try {
+      const res = await fetch('http://localhost:8080/api/meals', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      });
+      if (res.ok) {
+        showNotification('Meal deleted', 'success');
+        fetchMeals();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const saveMealEdit = async () => {
+    try {
+      const res = await fetch('http://localhost:8080/api/meals', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(editMealData)
+      });
+      if (res.ok) {
+        showNotification('Meal updated', 'success');
+        setEditingMealId(null);
+        fetchMeals();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'log') {
+      fetchMeals();
+    }
+  }, [activeTab]);
 
   const handleSimulate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -725,6 +788,7 @@ function App() {
               <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                 {logType === 'meal' ? (
                   <>
+                    <div className="input-group"><label>Meal Name / Description</label><input type="text" name="name" value={logFormData.name} onChange={handleLogInputChange} placeholder="e.g. Turkey Sandwich" /></div>
                     <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} /></div>
                     <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} /></div>
                     <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} /></div>
@@ -743,6 +807,47 @@ function App() {
                 )}
                 <button type="submit" className="primary">Commit {logType === 'meal' ? 'Meal' : 'Insulin'}</button>
               </form>
+
+              {logType === 'meal' && (
+                <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                  <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '300px', overflowY: 'auto' }}>
+                    {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No meals logged yet.</span>}
+                    {mealsList.map(meal => (
+                      <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                        {editingMealId === meal.id ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            <input type="text" value={editMealData.name} onChange={e => setEditMealData({...editMealData, name: e.target.value})} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
+                            <div style={{ display: 'flex', gap: '0.5rem' }}>
+                              <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({...editMealData, carbs_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
+                              <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({...editMealData, fat_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
+                              <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({...editMealData, protein_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                              <button onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
+                              <button onClick={() => setEditingMealId(null)} style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border-color)', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}>Cancel</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
+                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.9rem' }}>{meal.name || 'Unnamed Meal'}</div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
+                            </div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
+                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.5rem' }}>
+                              <button onClick={() => { setEditingMealId(meal.id); setEditMealData({...meal}); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
+                              <button onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#f43f5e', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </aside>
@@ -918,7 +1023,7 @@ function App() {
                             <ComposedChart data={model.predictions.map((p: number, i: number) => ({ time: i*5, actual: leaderboardActuals[i], predicted: p }))} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
                                <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} />
-                               <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" />
+                               <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} />
                                <Tooltip 
                                   contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }} 
                                   formatter={(value: number) => [`${value.toFixed(1)} mg/dL`]}
