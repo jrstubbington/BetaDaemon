@@ -1,0 +1,47 @@
+package main
+
+import (
+	"database/sql"
+	"log"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+func InitDB(filepath string) *sql.DB {
+	db, err := sql.Open("sqlite3", filepath)
+	if err != nil {
+		log.Fatalf("Failed to open database: %v", err)
+	}
+
+	createTablesSQL := `
+	CREATE TABLE IF NOT EXISTS bg_readings (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		value_mgdl REAL NOT NULL,
+		trend TEXT
+	);
+
+	CREATE TABLE IF NOT EXISTS insulin_doses (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		units REAL NOT NULL,
+		type TEXT NOT NULL
+	);
+
+	CREATE TABLE IF NOT EXISTS meals (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		carbs_g REAL NOT NULL,
+		fat_g REAL NOT NULL,
+		protein_g REAL NOT NULL,
+		sugar_g REAL NOT NULL
+	);
+	`
+
+	_, err = db.Exec(createTablesSQL)
+	if err != nil {
+		log.Fatalf("Failed to create tables: %v", err)
+	}
+
+	return db
+}

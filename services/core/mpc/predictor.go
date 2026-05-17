@@ -1,0 +1,128 @@
+package mpc
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"net/http"
+	"time"
+
+	"betadaemon/core/model"
+	"betadaemon/core/solver"
+)
+
+// BolusPlan represents a multi-level (dual-wave) insulin bolus.
+type BolusPlan struct {
+	ImmediateUnits float64
+	DelayedUnits   float64
+	DelayMin       int
+	PreBolusMin    int
+}
+
+// TimeStep represents a 5-minute interval for ML residual prediction
+type TimeStep struct {
+	Timestamp     string  `json:"timestamp"`
+	BGError       float64 `json:"bg_error"`
+	CarbsG        float64 `json:"carbs_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	ActiveInsulin float64 `json:"active_insulin"`
+	TimeSin       float64 `json:"time_sin"`
+	TimeCos       float64 `json:"time_cos"`
+}
+
+type PredictRequest struct {
+	History []TimeStep `json:"history"`
+}
+
+type PredictResponse struct {
+	PredictedResiduals []float64 `json:"predicted_residuals"`
+}
+
+// PredictTrajectory runs the RK4 solver forward for a given horizon (in minutes).
+// It returns an array of Blood Glucose (mg/dL) predictions at 5-minute intervals,
+// along with the full physiological state at each interval.
+func PredictTrajectory(initialState solver.BodyState, params solver.Parameters, plan BolusPlan, horizonMin int, mealCarbsG float64) ([]float64, []solver.BodyState) {
+	// A horizon of 240 mins divided by 5 min intervals = 48 steps + 1 for t=0.
+	var bgPredictions []float64
+	var statePredictions []solver.BodyState
+	state := initialState
+
+	// Apply the immediate wave of the bolus directly to S1
+	state.S1 += plan.ImmediateUnits * 1000.0
+
+	dt := 1.0
+	for t := 0.0; t <= float64(horizonMin); t += dt {
+		if int(t)%5 == 0 {
+			// Convert Q1 (accessible glucose mass) to concentration (mmol/L) then mg/dL
+			mmolL := state.Q1 / (params.VG * params.Weight)
+			mgDL := mmolL * 18.018
+			bgPredictions = append(bgPredictions, mgDL)
+			statePredictions = append(statePredictions, state)
+		}
+
+		// Inject the meal when the pre-bolus wait time is over
+		if int(t) == plan.PreBolusMin && mealCarbsG > 0 {
+			state.D1 += mealCarbsG * 5.55
+		}
+
+		// Apply the delayed wave of the bolus when we reach the precise minute
+		if int(t) == plan.DelayMin && plan.DelayedUnits > 0 {
+			state.S1 += plan.DelayedUnits * 1000.0
+		}
+
+		// Step physics simulation forward by 1 minute
+		state = solver.Integrate(t, state, params, dt, model.HovorkaEquations)
+	}
+
+	return bgPredictions, statePredictions
+}
+
+// FetchResiduals calls the local Python ML service to get the predicted residuals.
+// If it fails (e.g. timeout, service down), it defaults gracefully to zeros.
+func FetchResiduals(history []TimeStep, expectedOutputLen int) []float64 {
+	fallback := make([]float64, expectedOutputLen)
+
+	if len(history) != 24 {
+		return fallback // Must be exactly 120 minutes of history
+	}
+
+	reqBody := PredictRequest{History: history}
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return fallback
+	}
+
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Post("http://127.0.0.1:8000/predict", "application/json", bytes.NewBuffer(jsonData))
+	if err != nil || resp.StatusCode != 200 {
+		return fallback
+	}
+	defer resp.Body.Close()
+
+	var pResp PredictResponse
+	if err := json.NewDecoder(resp.Body).Decode(&pResp); err != nil {
+		return fallback
+	}
+
+	if len(pResp.PredictedResiduals) != expectedOutputLen {
+		log.Printf("[Dexcom] WARNING: ML service returned %d residuals, but Go MPC expects %d. Discarding ML output.", len(pResp.PredictedResiduals), expectedOutputLen)
+		return fallback
+	}
+
+	return pResp.PredictedResiduals
+}
+
+// MergePredictions adds the physics trajectory and the ML residuals together.
+func MergePredictions(physics []float64, residuals []float64) []float64 {
+	final := make([]float64, len(physics))
+	final[0] = physics[0]
+
+	for i := 0; i < len(residuals) && i+1 < len(physics); i++ {
+		// Since the ML model currently predicts raw BG values, 
+		// we use an ensemble average (Physics + ML) / 2 to dampen errors 
+		// and prevent the "double counting" bug that caused massive over-bolusing.
+		final[i+1] = (physics[i+1] + residuals[i]) / 2.0
+	}
+	return final
+}

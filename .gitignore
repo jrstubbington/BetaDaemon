@@ -1,0 +1,4 @@
+.env
+betadaemon
+**/__pycache__/
+services/core/core
