@@ -61,17 +61,19 @@ type Meal struct {
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
 // If there isn't enough data, it returns a padded/dummy history so the ML model still gets 24 steps.
 func FetchHistoryFromDB() []mpc.TimeStep {
-	history := make([]mpc.TimeStep, 24)
+	return FetchHistoryIntervals(time.Now().UTC().Add(-120*time.Minute), 24)
+}
+
+// FetchHistoryIntervals retrieves history data starting from startBucket for numSteps intervals.
+func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
+	history := make([]mpc.TimeStep, numSteps)
 	if db == nil {
 		return history // Return dummy history if DB is unavailable
 	}
 
-	now := time.Now().UTC()
-	startBucket := now.Add(-120 * time.Minute)
-
 	var lastValidBG float64 = 100.0 // Default fallback
 
-	for i := 0; i < 24; i++ {
+	for i := 0; i < numSteps; i++ {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
 		bucketEnd := bucketTime.Add(5 * time.Minute)
 

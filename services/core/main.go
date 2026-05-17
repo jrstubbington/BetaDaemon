@@ -481,6 +481,9 @@ func main() {
 
 	port := ":8080"
 	fmt.Println("BetaDaemon Go API Server starting on port", port)
+	
+	StartAutonomousTrainer()
+	
 	if err := http.ListenAndServe(port, handler); err != nil {
 		log.Fatal(err)
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
-	"math"
 	"net/http"
 	"time"
 
@@ -126,29 +125,18 @@ func MergePredictions(physics []float64, residuals []float64) []float64 {
 	final := make([]float64, len(physics))
 	final[0] = physics[0]
 
-	lastBoundaryDiff := 0.0
+	lastResidual := 0.0
 
 	for i := 1; i < len(physics); i++ {
-		// Calculate a smooth transition weight that starts at 0.0 and approaches 1.0
-		// with a time constant of 30 minutes.
-		timeMin := float64(i) * 5.0
-		w := 1.0 - math.Exp(-timeMin/30.0)
-
 		if i-1 < len(residuals) && len(residuals) > 0 {
-			mlVal := residuals[i-1]
-			// The ML model (trainer.py) is currently trained to predict absolute BG values, not residuals.
-			// Instead of additive deltas (which double-counts drops if both physics and ML predict a drop),
-			// we must ensemble (weighted average) the two absolute predictions.
-			final[i] = (physics[i] * (1.0 - w)) + (mlVal * w)
-			
-			// Capture the difference at the end of the ML horizon
-			if i-1 == len(residuals)-1 {
-				lastBoundaryDiff = final[i] - physics[i]
-			}
+			// The ML model predicts additive residuals on top of the physics model.
+			lastResidual = residuals[i-1]
+			final[i] = physics[i] + lastResidual
 		} else {
-			// Smoothly decay the difference from the ML model back to the physics model trajectory
-			lastBoundaryDiff *= 0.95
-			final[i] = physics[i] + lastBoundaryDiff
+			// Smoothly decay the last residual back to the physics baseline (0 residual)
+			// Decay by 5% every 5 minutes (time constant of roughly ~100 minutes)
+			lastResidual *= 0.95
+			final[i] = physics[i] + lastResidual
 		}
 	}
 
