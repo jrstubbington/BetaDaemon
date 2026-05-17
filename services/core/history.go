@@ -107,6 +107,70 @@ func FetchHistoryFromDB() []mpc.TimeStep {
 	return history
 }
 
+// FetchExtendedHistoryFromDB retrieves history for a specific number of hours.
+func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
+	numSteps := hours * 12 // 12 intervals of 5 minutes per hour
+	history := make([]mpc.TimeStep, numSteps)
+	if db == nil {
+		return history // Return dummy history if DB is unavailable
+	}
+
+	now := time.Now().UTC()
+	startBucket := now.Add(-time.Duration(hours) * time.Hour)
+
+	var lastValidBG float64 = 100.0 // Default fallback
+
+	for i := 0; i < numSteps; i++ {
+		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
+		bucketEnd := bucketTime.Add(5 * time.Minute)
+
+		var avgBg sql.NullFloat64
+		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
+
+		var sumCarbs, sumFat, sumProtein sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein)
+
+		var sumInsulin sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumInsulin)
+
+		bg := lastValidBG
+		if avgBg.Valid && avgBg.Float64 > 0 {
+			bg = avgBg.Float64
+			lastValidBG = bg
+		}
+
+		hour := float64(bucketTime.Hour()) + float64(bucketTime.Minute())/60.0
+		timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
+		timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
+
+		history[i] = mpc.TimeStep{
+			Timestamp:     bucketTime.Format(time.RFC3339),
+			BGError:       bg,
+			CarbsG:        0.0,
+			FatG:          0.0,
+			ProteinG:      0.0,
+			ActiveInsulin: 0.0,
+			TimeSin:       timeSin,
+			TimeCos:       timeCos,
+		}
+
+		if sumCarbs.Valid {
+			history[i].CarbsG = sumCarbs.Float64
+		}
+		if sumFat.Valid {
+			history[i].FatG = sumFat.Float64
+		}
+		if sumProtein.Valid {
+			history[i].ProteinG = sumProtein.Float64
+		}
+		if sumInsulin.Valid {
+			history[i].ActiveInsulin = sumInsulin.Float64
+		}
+	}
+
+	return history
+}
+
 func LogMeal(carbs, fat, protein, sugar float64) error {
 	if db == nil {
 		return nil

@@ -349,7 +349,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history'>('optimize');
+  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard'>('optimize');
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
     carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
@@ -360,6 +360,13 @@ function App() {
   // History State
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+
+  // Leaderboard State
+  const [leaderboardData, setLeaderboardData] = useState<any[] | null>(null);
+  const [leaderboardActuals, setLeaderboardActuals] = useState<number[]>([]);
+  const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
+  const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
+  const [evalHours, setEvalHours] = useState(6);
 
   // Playback State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -427,6 +434,8 @@ function App() {
   useEffect(() => {
     if (activeTab === 'history') {
       loadHistoricalRecords();
+    } else if (activeTab === 'leaderboard') {
+      loadLeaderboard();
     }
   }, [activeTab]);
 
@@ -582,6 +591,23 @@ function App() {
   const togglePlayback = () => setIsPlaying(!isPlaying);
   const currentState = results?.states?.[currentTimeIndex];
 
+  const loadLeaderboard = async () => {
+    setIsLeaderboardLoading(true);
+    try {
+      const response = await fetch(`http://localhost:8080/api/leaderboard?hours=${evalHours}`);
+      if (!response.ok) throw new Error('Failed to load leaderboard data');
+      const data = await response.json();
+      const sorted = (data.scores || []).sort((a: any, b: any) => a.mae - b.mae);
+      setLeaderboardActuals(data.actualBGs || []);
+      setLeaderboardData(sorted);
+      if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
+    } catch (err: any) {
+      showNotification(err.message, 'error');
+    } finally {
+      setIsLeaderboardLoading(false);
+    }
+  };
+
   return (
     <div className="app-container">
       <header className="header">
@@ -603,6 +629,9 @@ function App() {
             <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
               <Clock size={16} style={{ marginRight: '8px' }} /> History
             </button>
+            <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
+              <TrendingUp size={16} style={{ marginRight: '8px' }} /> Leaderboard
+            </button>
           </div>
 
           {activeTab === 'history' ? (
@@ -610,6 +639,25 @@ function App() {
               <p style={{ color: 'var(--text-muted)' }}>Viewing the last 24 hours of autonomous activity, including all logged meals and insulin injections.</p>
               <button className="primary" onClick={loadHistoricalRecords} disabled={isHistoryLoading}>
                 {isHistoryLoading ? 'Loading...' : 'Refresh History'}
+              </button>
+            </div>
+          ) : activeTab === 'leaderboard' ? (
+            <div className="controls-form">
+              <p style={{ color: 'var(--text-muted)' }}>The Model Leaderboard dynamically evaluates all physiological models against your actual continuous glucose monitor data.</p>
+              
+              <div className="input-group" style={{ marginTop: '1.5rem', marginBottom: '1.5rem' }}>
+                <label>Evaluation Window</label>
+                <select value={evalHours} onChange={(e) => setEvalHours(Number(e.target.value))}>
+                  <option value={3}>3 Hours (Short-term)</option>
+                  <option value={6}>6 Hours (Standard)</option>
+                  <option value={12}>12 Hours (Overnight/Extended)</option>
+                  <option value={24}>24 Hours (Full Day)</option>
+                </select>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)' }}>It replays the past {evalHours} hours of meals and insulin to see which model's open-loop predictions were the most accurate.</p>
+              <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading} style={{ marginTop: '1rem' }}>
+                {isLeaderboardLoading ? 'Evaluating...' : 'Refresh Rankings'}
               </button>
             </div>
           ) : activeTab === 'optimize' ? (
@@ -804,6 +852,91 @@ function App() {
                       />
                     </ComposedChart>
                   </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'leaderboard' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Model Leaderboard</h2>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                    Comparing prediction accuracy over the last {evalHours} hours
+                  </span>
+                </div>
+                <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading}>
+                  {isLeaderboardLoading ? 'Evaluating...' : 'Refresh Rankings'}
+                </button>
+              </div>
+              
+              {isLeaderboardLoading ? (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                  <div className="loader-spinner"></div>
+                  <p>Running simulations...</p>
+                </div>
+              ) : leaderboardData && leaderboardData.length > 0 ? (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                  {leaderboardData.map((model, idx) => (
+                    <div 
+                      key={model.name} 
+                      onClick={() => setSelectedLeaderboardModel(selectedLeaderboardModel === model.name ? null : model.name)}
+                      style={{
+                        padding: '1.5rem',
+                        borderRadius: '16px',
+                        background: idx === 0 ? 'rgba(6, 182, 212, 0.1)' : 'rgba(255,255,255,0.02)',
+                        border: idx === 0 ? '1px solid var(--accent-cyan)' : (selectedLeaderboardModel === model.name ? '1px solid rgba(255,255,255,0.2)' : '1px solid var(--border-color)'),
+                        cursor: 'pointer',
+                        transition: 'all 0.2s ease-in-out'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                          <div style={{ 
+                            width: '40px', height: '40px', borderRadius: '50%', 
+                            background: idx === 0 ? 'var(--accent-cyan)' : 'var(--bg-darker)',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            color: idx === 0 ? '#000' : 'var(--text-muted)',
+                            fontWeight: 'bold', fontSize: '1.2rem'
+                          }}>
+                            {idx + 1}
+                          </div>
+                          <div>
+                            <h3 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>{model.name}</h3>
+                            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{idx === 0 ? 'Current Best Predictor' : 'Alternative Model'}</span>
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
+                            ±{model.mae.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (MAE)</span>
+                          </div>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>RMSE: ±{model.rmse.toFixed(1)} mg/dL</span>
+                        </div>
+                      </div>
+
+                      {selectedLeaderboardModel === model.name && model.predictions && (
+                        <div style={{ marginTop: '1.5rem', height: '200px', width: '100%' }}>
+                          <ResponsiveContainer width="100%" height="100%">
+                            <ComposedChart data={model.predictions.map((p: number, i: number) => ({ time: i*5, actual: leaderboardActuals[i], predicted: p }))} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                               <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} />
+                               <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" />
+                               <Tooltip 
+                                  contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }} 
+                                  formatter={(value: number) => [`${value.toFixed(1)} mg/dL`]}
+                                  labelFormatter={(label) => `T+${label} min`}
+                               />
+                               <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeDasharray="5 5" strokeWidth={2} dot={false} name="Actual BG" />
+                               <Line type="monotone" dataKey="predicted" stroke={idx === 0 ? "var(--accent-cyan)" : "var(--text-main)"} strokeWidth={2} dot={false} name="Predicted BG" />
+                            </ComposedChart>
+                          </ResponsiveContainer>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                  <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                  <p>No leaderboard data available. Click Refresh Rankings to evaluate models.</p>
                 </div>
               )}
             </div>
