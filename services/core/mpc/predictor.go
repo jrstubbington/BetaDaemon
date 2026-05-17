@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"betadaemon/core/model"
 	"betadaemon/core/solver"
 )
 
@@ -43,37 +42,41 @@ type PredictResponse struct {
 // PredictTrajectory runs the RK4 solver forward for a given horizon (in minutes).
 // It returns an array of Blood Glucose (mg/dL) predictions at 5-minute intervals,
 // along with the full physiological state at each interval.
-func PredictTrajectory(initialState solver.BodyState, params solver.Parameters, plan BolusPlan, horizonMin int, mealCarbsG float64) ([]float64, []solver.BodyState) {
+func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG float64) ([]float64, [][]float64) {
 	// A horizon of 240 mins divided by 5 min intervals = 48 steps + 1 for t=0.
 	var bgPredictions []float64
-	var statePredictions []solver.BodyState
-	state := initialState
-
-	// Apply the immediate wave of the bolus directly to S1
-	state.S1 += plan.ImmediateUnits * 1000.0
+	var statePredictions [][]float64
+	
+	// Apply the immediate wave of the bolus
+	if plan.ImmediateUnits > 0 {
+		physModel.AddInsulin(plan.ImmediateUnits)
+	}
 
 	dt := 1.0
 	for t := 0.0; t <= float64(horizonMin); t += dt {
 		if int(t)%5 == 0 {
-			// Convert Q1 (accessible glucose mass) to concentration (mmol/L) then mg/dL
-			mmolL := state.Q1 / (params.VG * params.Weight)
-			mgDL := mmolL * 18.018
-			bgPredictions = append(bgPredictions, mgDL)
-			statePredictions = append(statePredictions, state)
+			bgPredictions = append(bgPredictions, physModel.GetBG())
+			
+			// Copy the state vector for historical recording
+			currentState := physModel.GetStateVector()
+			stateCopy := make([]float64, len(currentState))
+			copy(stateCopy, currentState)
+			statePredictions = append(statePredictions, stateCopy)
 		}
 
 		// Inject the meal when the pre-bolus wait time is over
 		if int(t) == plan.PreBolusMin && mealCarbsG > 0 {
-			state.D1 += mealCarbsG * 5.55
+			physModel.AddMeal(mealCarbsG)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute
 		if int(t) == plan.DelayMin && plan.DelayedUnits > 0 {
-			state.S1 += plan.DelayedUnits * 1000.0
+			physModel.AddInsulin(plan.DelayedUnits)
 		}
 
 		// Step physics simulation forward by 1 minute
-		state = solver.Integrate(t, state, params, dt, model.HovorkaEquations)
+		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+		physModel.SetStateVector(newState)
 	}
 
 	return bgPredictions, statePredictions

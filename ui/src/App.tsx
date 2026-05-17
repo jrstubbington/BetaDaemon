@@ -341,7 +341,8 @@ function App() {
     sugar_g: 0.0,
     fat_g: 0.0,
     protein_g: 0.0,
-    infusion_site: 'Abdomen'
+    infusion_site: 'Abdomen',
+    model_type: 'hovorka'
   });
 
   const [results, setResults] = useState<ResultsData | null>(null);
@@ -474,7 +475,7 @@ function App() {
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setFormData({ ...formData, [name]: name === 'infusion_site' ? value : parseFloat(value) || 0 });
+    setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type') ? value : parseFloat(value) || 0 });
   };
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -633,6 +634,13 @@ function App() {
                   <option value="Abdomen">Abdomen</option>
                   <option value="Arm">Arm</option>
                   <option value="Leg">Leg / Buttocks</option>
+                </select>
+              </div>
+              <div className="input-group">
+                <label>Model Selection</label>
+                <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
+                  <option value="hovorka">Hovorka (2004)</option>
+                  <option value="uva_padova">UVA/Padova (2014)</option>
                 </select>
               </div>
               <button type="submit" className="primary" disabled={isLoading}>

@@ -25,6 +25,7 @@ type OptimizeRequest struct {
 	FatG          float64 `json:"fat_g"`
 	ProteinG      float64 `json:"protein_g"`
 	InfusionSite  string  `json:"infusion_site"`
+	ModelType     string  `json:"model_type"`
 }
 
 type TrajectoryState struct {
@@ -50,34 +51,62 @@ type OptimizeResponse struct {
 	States    []TrajectoryState `json:"states"`
 }
 
-func mapStateToTrajectoryState(timeMin int, state solver.BodyState, params solver.Parameters) TrajectoryState {
-	// A standard pump's IOB only reflects BOLUS insulin, not the background basal.
-	// Since our solver accurately tracks total physiological insulin (including basal),
-	// we must subtract the steady-state basal mass to report a familiar number to the user.
-	basalRateUI := params.Ke * 10.0 * params.VI * params.Weight // Assuming fasting I = 10.0 mU/L
-	basalS2 := basalRateUI * params.TMaxI
-	basalS1 := basalS2
-	basalIOB := (basalS1 + basalS2) / 1000.0
+func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
+	state := m.GetStateVector()
 	
-	reportedIOB := ((state.S1 + state.S2) / 1000.0) - basalIOB
-	if reportedIOB < 0 {
-		reportedIOB = 0
-	}
+	switch typedModel := m.(*model.HovorkaModel); {
+	case typedModel != nil:
+		params := typedModel.Params
+		// Baseline basal states (approx)
+		basalInsulin := 10.0
+		rateUI := params.Ke * basalInsulin * params.VI * params.Weight
+		basalS2 := rateUI * params.TMaxI
+		basalS1 := basalS2
+		basalIOB := (basalS1 + basalS2) / 1000.0
+		
+		reportedIOB := ((state[2] + state[3]) / 1000.0) - basalIOB
+		if reportedIOB < 0 { reportedIOB = 0 }
 
-	return TrajectoryState{
-		TimeMin:       timeMin,
-		IOB:           reportedIOB,
-		COB:           (state.D1 + state.D2) / 5.55,
-		GutStomach:    state.D1 / 5.55,
-		GutIntestine:  state.D2 / 5.55,
-		Subq1:         state.S1 / 1000.0,
-		Subq2:         state.S2 / 1000.0,
-		PlasmaInsulin: state.I,
-		X1:            state.X1,
-		X2:            state.X2,
-		X3:            state.X3,
-		Q1:            state.Q1 / 5.55,
-		Q2:            state.Q2 / 5.55,
+		return TrajectoryState{
+			TimeMin:       timeMin,
+			IOB:           reportedIOB,
+			COB:           (state[8] + state[9]) / 5.55,
+			GutStomach:    state[8] / 5.55,
+			GutIntestine:  state[9] / 5.55,
+			Subq1:         state[2] / 1000.0,
+			Subq2:         state[3] / 1000.0,
+			PlasmaInsulin: state[4],
+			X1:            state[5],
+			X2:            state[6],
+			X3:            state[7],
+			Q1:            state[0] / 5.55,
+			Q2:            state[1] / 5.55,
+		}
+	default:
+		// Assume UvaPadova
+		uva := m.(*model.UvaPadovaModel)
+		basalIsc1 := uva.Params.Ipb * 0.1
+		basalIsc2 := uva.Params.Ipb * 0.1
+		basalIOB := (basalIsc1 + basalIsc2) / 6000.0
+		
+		reportedIOB := ((state[7] + state[8]) / 6000.0) - basalIOB
+		if reportedIOB < 0 { reportedIOB = 0 }
+
+		return TrajectoryState{
+			TimeMin:       timeMin,
+			IOB:           reportedIOB,
+			COB:           (state[4] + state[5] + state[6]) / 1000.0,
+			GutStomach:    state[4] / 1000.0,
+			GutIntestine:  state[6] / 1000.0,
+			Subq1:         state[7] / 6000.0,
+			Subq2:         state[8] / 6000.0,
+			PlasmaInsulin: state[2],
+			X1:            state[9],
+			X2:            0,
+			X3:            0,
+			Q1:            state[0] / 18.0182, // roughly scale Gp to mmol for display
+			Q2:            state[1] / 18.0182,
+		}
 	}
 }
 
@@ -95,45 +124,7 @@ func enableCORS(next http.Handler) http.Handler {
 }
 
 func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
-	// 1. Initialize Patient
-	params := model.InitializePatient(req.Weight)
-
-	// Nutritional labels list Sugar as a subset of Total Carbohydrates.
-	// If the user only inputs Sugar, we assume Total Carbs = Sugar.
-	totalCarbs := req.CarbsG
-	if req.SugarG > totalCarbs {
-		totalCarbs = req.SugarG
-	}
-
-	// Simple heuristic for Pizza Effect (Fat & Protein delay gastric emptying)
-	// Sugar speeds it up. Minimum absorption time is ~15 mins.
-	baseTMaxG := 40.0
-	delay := (req.FatG * 1.5) + (req.ProteinG * 0.5)
-	
-	// Sugar ratio determines the speedup
-	sugarRatio := 0.0
-	if totalCarbs > 0 {
-		sugarRatio = req.SugarG / totalCarbs
-	}
-	speedup := sugarRatio * 25.0 // Max speedup is 25 mins if 100% sugar
-	
-	params.TMaxG = baseTMaxG + delay - speedup
-	if params.TMaxG < 15.0 {
-		params.TMaxG = 15.0
-	}
-
-	// 2. Infusion Site Kinetics
-	switch req.InfusionSite {
-	case "Arm":
-		params.TMaxI = 70.0
-	case "Leg":
-		params.TMaxI = 85.0
-	default:
-		// Abdomen is the baseline default
-		params.TMaxI = 55.0
-	}
-
-	// 2. Fetch History and latest BG
+	// 1. Fetch History and latest BG
 	history := FetchHistoryFromDB()
 	
 	latestBG := 100.0
@@ -141,80 +132,108 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		latestBG = history[len(history)-1].BGError
 	}
 
-	// 3. Initial state RECONSTRUCTION
-	// Instead of just starting at fasting, we replay the last 2 hours of history
-	// to account for "Insulin on Board" (IOB) and "Carbs on Board" (COB).
 	startingBG := 100.0
 	if len(history) > 0 {
 		startingBG = history[0].BGError
 	}
-	startingBGMmol := startingBG / 18.0182
-	fastingInsulin := 10.0 // baseline
-	state := model.GetFastingState(&params, startingBGMmol, fastingInsulin)
+
+	// 2. Initialize Model
+	var physModel solver.Model
+	if req.ModelType == "uva_padova" {
+		physModel = model.NewUvaPadovaModel(req.Weight, startingBG, 10.0)
+	} else {
+		physModel = model.NewHovorkaModel(req.Weight, startingBG/18.0182, 10.0)
+		hModel := physModel.(*model.HovorkaModel)
+		// Modify TMaxI based on infusion site
+		switch req.InfusionSite {
+		case "Arm":
+			hModel.Params.TMaxI = 70.0
+		case "Leg":
+			hModel.Params.TMaxI = 85.0
+		default:
+			hModel.Params.TMaxI = 55.0
+		}
+		// Adjust TMaxG based on macronutrients
+		totalCarbs := req.CarbsG
+		if req.SugarG > totalCarbs { totalCarbs = req.SugarG }
+		delay := (req.FatG * 1.5) + (req.ProteinG * 0.5)
+		sugarRatio := 0.0
+		if totalCarbs > 0 { sugarRatio = req.SugarG / totalCarbs }
+		speedup := sugarRatio * 25.0
+		hModel.Params.TMaxG = 40.0 + delay - speedup
+		if hModel.Params.TMaxG < 15.0 { hModel.Params.TMaxG = 15.0 }
+	}
+
+	totalCarbs := req.CarbsG
+	if req.SugarG > totalCarbs {
+		totalCarbs = req.SugarG
+	}
 
 	var trajectoryStates []TrajectoryState
 
 	// Replay history to "charge" the compartments with insulin and carbs on board
 	for i, step := range history {
 		if step.CarbsG > 0 {
-			state.D1 += step.CarbsG * 5.55
+			physModel.AddMeal(step.CarbsG)
 		}
 		if step.ActiveInsulin > 0 {
-			state.S1 += step.ActiveInsulin * 1000.0
+			physModel.AddInsulin(step.ActiveInsulin)
 		}
 		
 		timeMin := (i - len(history)) * 5
-		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, state, params))
+		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, physModel))
 
 		// Integrate forward by 5 minutes
 		dt := 1.0
 		for t := 0.0; t < 5.0; t += dt {
-			state = solver.Integrate(t, state, params, dt, model.HovorkaEquations)
+			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+			physModel.SetStateVector(newState)
 		}
 	}
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
-	currentBGMmol := latestBG / 18.0182
-	simulatedBGMmol := state.Q1 / (params.VG * params.Weight)
-	if simulatedBGMmol > 0 {
-		state.Q1 = currentBGMmol * (params.VG * params.Weight)
-		
-		// Record old EGP flux to preserve continuity
-		oldEGP := params.EGP0 * params.Weight * math.Max(0.0, 1.0 - state.X3)
-
-		// We keep X1, X2, X3 exactly as simulated from history (pure physics).
-		// No artificial scaling is applied.
-		
-		// Set Q2 to its quasi-steady state to prevent massive K12*Q2 influx spikes
-		state.Q2 = (state.X1 * state.Q1) / (params.K12 + state.X2)
-
-		// Adjust EGP0 so that the new EGP exactly matches the old EGP at T=0,
-		// preventing artificial "shoot up" spikes in the prediction.
-		newX3Term := math.Max(0.001, 1.0 - state.X3)
-		params.EGP0 = oldEGP / (params.Weight * newX3Term)
-	} else {
-		state.Q1 = currentBGMmol * (params.VG * params.Weight)
-		state.Q2 = (state.X1 * state.Q1) / (params.K12 + state.X2)
+	if hModel, ok := physModel.(*model.HovorkaModel); ok {
+		currentBGMmol := latestBG / 18.0182
+		state := hModel.GetStateVector()
+		simulatedBGMmol := state[0] / (hModel.Params.VG * hModel.Params.Weight)
+		if simulatedBGMmol > 0 {
+			state[0] = currentBGMmol * (hModel.Params.VG * hModel.Params.Weight)
+			oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0 - state[7])
+			state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
+			newX3Term := math.Max(0.001, 1.0 - state[7])
+			hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * newX3Term)
+		} else {
+			state[0] = currentBGMmol * (hModel.Params.VG * hModel.Params.Weight)
+			state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
+		}
+		hModel.SetStateVector(state)
+	} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
+		state := uvaModel.GetStateVector()
+		state[0] = latestBG * uvaModel.Params.VG
+		uvaModel.SetStateVector(state)
 	}
 	
 	// Add t=0 state
-	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, state, params))
+	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 
 	// 4. Run MPC Optimizer
 	horizonMin := 360 // 6 hours
 	maxBolus := 15.0
 
-	bestPlan, trajectory := mpc.OptimizeBolus(state, params, history, horizonMin, maxBolus, totalCarbs)
+	bestPlan, trajectory := mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs)
 	
 	// Now re-run physics with bestPlan to get the state trajectory
-	_, futureStates := mpc.PredictTrajectory(state, params, bestPlan, horizonMin, totalCarbs)
+	physModelCopy := physModel.Clone()
+	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs)
 
 	for i, s := range futureStates {
 		if i == 0 {
 			continue // skip t=0 as we already added it
 		}
 		timeMin := i * 5
-		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, s, params))
+		tempClone := physModel.Clone()
+		tempClone.SetStateVector(s)
+		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, tempClone))
 	}
 
 	// Save the predicted trajectory for historical comparison

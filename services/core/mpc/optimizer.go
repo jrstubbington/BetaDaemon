@@ -9,8 +9,7 @@ import (
 // OptimizeBolus runs a 3D grid search to find the optimal split bolus plan
 // that minimizes the clinical cost function over the prediction horizon.
 func OptimizeBolus(
-	initialState solver.BodyState,
-	params solver.Parameters,
+	physModel solver.Model,
 	history []TimeStep,
 	horizonMin int,
 	maxBolus float64,
@@ -55,7 +54,7 @@ func OptimizeBolus(
 				// If it's a 100% immediate bolus, the delay time is irrelevant.
 				if rIdx == 10 {
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: preBolus}
-					cost, traj := evaluatePlan(plan, initialState, params, horizonMin, residuals, mealCarbsG)
+					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG)
 					if cost < minCost {
 						minCost = cost
 						bestPlan = plan
@@ -78,7 +77,7 @@ func OptimizeBolus(
 						continue
 					}
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: preBolus}
-					cost, traj := evaluatePlan(plan, initialState, params, horizonMin, residuals, mealCarbsG)
+					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG)
 					if cost < minCost {
 						minCost = cost
 						bestPlan = plan
@@ -96,9 +95,10 @@ func OptimizeBolus(
 	return bestPlan, bestTrajectory
 }
 
-func evaluatePlan(plan BolusPlan, state solver.BodyState, params solver.Parameters, horizonMin int, residuals []float64, mealCarbsG float64) (float64, []float64) {
+func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residuals []float64, mealCarbsG float64) (float64, []float64) {
 	// Generate the deterministic physics trajectory for this specific plan
-	physicsTrajectory, _ := PredictTrajectory(state, params, plan, horizonMin, mealCarbsG)
+	modelCopy := physModel.Clone()
+	physicsTrajectory, _ := PredictTrajectory(modelCopy, plan, horizonMin, mealCarbsG)
 
 	// Merge with the learned ML residuals
 	predictedTrajectory := MergePredictions(physicsTrajectory, residuals)

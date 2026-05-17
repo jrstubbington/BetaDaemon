@@ -1,0 +1,226 @@
+package model
+
+import (
+	"betadaemon/core/solver"
+)
+
+// UvaPadovaParameters holds standard adult parameters for the Dalla Man 2014 UVA/Padova model.
+type UvaPadovaParameters struct {
+	BW    float64 // Body weight (kg)
+	VG    float64 // Distribution volume of glucose (dL/kg)
+	K1    float64 // Rate parameter (1/min)
+	K2    float64 // Rate parameter (1/min)
+	VI    float64 // Distribution volume of insulin (L/kg)
+	M1    float64 // Rate parameter (1/min)
+	M2    float64 // Rate parameter (1/min)
+	M4    float64 // Rate parameter (1/min)
+	M5    float64 // Rate parameter (min*kg/pmol)
+	M6    float64 // Fraction of hepatic extraction
+	HEeq  float64 // Hepatic extraction at basal
+	Kmax  float64 // Max emptying rate (1/min)
+	Kmin  float64 // Min emptying rate (1/min)
+	Kabs  float64 // Rate of intestinal absorption (1/min)
+	Kgri  float64 // Rate of grinding (1/min)
+	F     float64 // Fraction of intestinal absorption
+	Kp1   float64 // Extrapolated EGP at zero insulin (mg/kg/min)
+	Kp2   float64 // Liver glucose effectiveness (1/min)
+	Kp3   float64 // Amplitude of insulin action on liver (mg/kg/min per pmol/L)
+	Kp4   float64 // Amplitude of portal insulin action on liver (mg/kg/min per pmol/L)
+	Ki    float64 // Delay for insulin action on liver (1/min)
+	Fcns  float64 // CNS glucose uptake (mg/kg/min)
+	Vm0   float64 // Michaelis-Menten Vmax (mg/kg/min)
+	Vmx   float64 // Michaelis-Menten Vmax per insulin action (mg/kg/min per pmol/L)
+	Km0   float64 // Michaelis-Menten Km (mg/dL)
+	P2U   float64 // Insulin action on glucose utilization (1/min)
+	Kd    float64 // Subcutaneous insulin absorption rate (1/min)
+	Ka1   float64 // Subcutaneous insulin absorption rate 1 (1/min)
+	Ka2   float64 // Subcutaneous insulin absorption rate 2 (1/min)
+	
+	// Basal steady state targets
+	Gpb   float64 // Basal plasma glucose (mg/dL)
+	Ipb   float64 // Basal plasma insulin (pmol/L)
+}
+
+type UvaPadovaModel struct {
+	Params       UvaPadovaParameters
+	State        []float64
+	MealInput    func(t float64) float64
+	InsulinInput func(t float64) float64
+}
+
+// NewUvaPadovaModel creates a standard adult UVA/Padova model
+func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pmolL float64) *UvaPadovaModel {
+	params := UvaPadovaParameters{
+		BW:   weight,
+		VG:   1.88,
+		K1:   0.065,
+		K2:   0.079,
+		VI:   0.05,
+		M1:   0.190,
+		M2:   0.284,
+		M4:   0.214,
+		M5:   0.0304,
+		M6:   0.6471,
+		HEeq: 0.6,
+		Kmax: 0.0558,
+		Kmin: 0.0080,
+		Kabs: 0.057,
+		Kgri: 0.0558,
+		F:    0.9,
+		Kp1:  2.7,
+		Kp2:  0.0021,
+		Kp3:  0.009,
+		Kp4:  0.0618,
+		Ki:   0.0079,
+		Fcns: 1.0,
+		Vm0:  2.5,
+		Vmx:  0.047,
+		Km0:  225.59,
+		P2U:  0.0331,
+		Kd:   0.0164,
+		Ka1:  0.0018,
+		Ka2:  0.0182,
+		Gpb:  fastingBG_mgdL,
+		Ipb:  fastingInsulin_pmolL,
+	}
+
+	model := &UvaPadovaModel{
+		Params: params,
+		State:  make([]float64, 13),
+	}
+	model.InitializeFastingState()
+	return model
+}
+
+func (m *UvaPadovaModel) Clone() solver.Model {
+	newState := make([]float64, len(m.State))
+	copy(newState, m.State)
+	return &UvaPadovaModel{
+		Params:       m.Params,
+		State:        newState,
+		MealInput:    m.MealInput,
+		InsulinInput: m.InsulinInput,
+	}
+}
+
+func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
+func (m *UvaPadovaModel) SetStateVector(s []float64) {
+	if len(s) == 13 {
+		m.State = s
+	}
+}
+func (m *UvaPadovaModel) GetBG() float64 {
+	// Gp in mg/kg. Divide by VG to get mg/dL.
+	return m.State[0] / m.Params.VG
+}
+
+func (m *UvaPadovaModel) AddMeal(carbs_g float64) {
+	// Add directly to Qsto1 compartment (mg)
+	m.State[4] += carbs_g * 1000.0
+}
+
+func (m *UvaPadovaModel) AddInsulin(units float64) {
+	// Add directly to Isc1 compartment (pmol)
+	// 1 U = 6000 pmol
+	m.State[7] += units * 6000.0
+}
+
+func (m *UvaPadovaModel) InitializeFastingState() {
+	// Simplified steady state
+	Gp := m.Params.Gpb * m.Params.VG
+	Gt := Gp // Approx
+	Ip := m.Params.Ipb * m.Params.VI
+	Il := Ip // Approx
+	
+	Isc1 := m.Params.Ipb * 0.1
+	Isc2 := m.Params.Ipb * 0.1
+	
+	m.State = []float64{
+		Gp,   // 0: Gp
+		Gt,   // 1: Gt
+		Ip,   // 2: Ip
+		Il,   // 3: Il
+		0.0,  // 4: Qsto1
+		0.0,  // 5: Qsto2
+		0.0,  // 6: Qgut
+		Isc1, // 7: Isc1
+		Isc2, // 8: Isc2
+		0.0,  // 9: X
+		0.0,  // 10: I1
+		0.0,  // 11: Id
+		0.0,  // 12: I_delay
+	}
+}
+
+func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
+	Gp := state[0]
+	Gt := state[1]
+	Ip := state[2]
+	Il := state[3]
+	Qsto1 := state[4]
+	Qsto2 := state[5]
+	Qgut := state[6]
+	Isc1 := state[7]
+	Isc2 := state[8]
+	X := state[9]
+	I1 := state[10]
+	Id := state[11]
+	// state[12] unused for now, just padding
+
+	var CHO, InsulinRate float64
+	if m.MealInput != nil {
+		CHO = m.MealInput(t) * 1000.0 // grams to mg
+	}
+	if m.InsulinInput != nil {
+		InsulinRate = m.InsulinInput(t) * 6000.0 // U/min to pmol/min approx
+	}
+	
+	// Add basal
+	InsulinRate += m.Params.Ipb * m.Params.VI * m.Params.Kd * 10.0 // approx basal to maintain Ipb
+
+	// 1. Gut absorption
+	dQsto1dt := -m.Params.Kmax*Qsto1 + CHO
+	dQsto2dt := m.Params.Kmax*Qsto1 - m.Params.Kgri*Qsto2
+	dQgutdt := m.Params.Kgri*Qsto2 - m.Params.Kabs*Qgut
+	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
+
+	// 2. Subcutaneous Insulin
+	dIsc1dt := InsulinRate - m.Params.Kd*Isc1
+	dIsc2dt := m.Params.Kd*Isc1 - m.Params.Ka1*Isc2
+	RaI := m.Params.Ka1 * Isc2 / m.Params.BW
+
+	// 3. Insulin Kinetics
+	HE := m.Params.M5 * Il
+	if HE > 0.9 { HE = 0.9 }
+	m3 := m.Params.M6
+	dIpdt := -(m.Params.M2 + m.Params.M4)*Ip + m.Params.M1*Il + RaI
+	dIldt := m.Params.M2*Ip - (m.Params.M1 + m3)*Il
+
+	I := Ip / m.Params.VI
+
+	// 4. Insulin Action
+	dXdt := -m.Params.P2U*X + m.Params.P2U*(I - m.Params.Ipb)
+	dI1dt := -m.Params.Ki*(I1 - I)
+	dIddt := -m.Params.Ki*(Id - I1)
+
+	// 5. Glucose Kinetics
+	G := Gp / m.Params.VG
+	EGP := m.Params.Kp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	if EGP < 0 { EGP = 0 }
+	
+	Uii := m.Params.Fcns
+	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	E := 0.0
+	if G > 160.0 { E = 0.003 * (G - 160.0) * m.Params.VG } // Renal
+
+	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt
+	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
+
+	return []float64{
+		dGpdt, dGtdt, dIpdt, dIldt,
+		dQsto1dt, dQsto2dt, dQgutdt,
+		dIsc1dt, dIsc2dt, dXdt,
+		dI1dt, dIddt, 0.0,
+	}
+}

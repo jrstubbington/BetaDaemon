@@ -8,28 +8,28 @@ import (
 
 func TestHovorkaSteadyState(t *testing.T) {
 	weight := 75.0
-	params := InitializePatient(weight)
-	
-	// Apply constant basal insulin to maintain fasting state
 	fastingBG := 5.0
 	fastingInsulin := 10.0
 	
-	params.InsulinInput = func(time float64) float64 {
+	model := NewHovorkaModel(weight, fastingBG, fastingInsulin)
+	
+	model.InsulinInput = func(time float64) float64 {
 		return 0.0 // Basal is automatically handled inside HovorkaEquations
 	}
-	params.MealInput = func(time float64) float64 {
+	model.MealInput = func(time float64) float64 {
 		return 0.0 // No meals
 	}
 
-	state := GetFastingState(&params, fastingBG, fastingInsulin)
+	state := model.GetStateVector()
 
 	// Run for 120 minutes
 	dt := 1.0
 	for time := 0.0; time <= 120.0; time += dt {
-		state = solver.Integrate(time, state, params, dt, HovorkaEquations)
+		state = solver.Integrate(time, state, dt, model.Equations)
 	}
 
-	finalBG := state.Q1 / (params.VG * params.Weight)
+	model.SetStateVector(state)
+	finalBG := state[0] / (model.Params.VG * model.Params.Weight)
 	
 	if math.Abs(finalBG - fastingBG) > 0.5 {
 		t.Errorf("Expected steady state BG around %.2f, but got %.2f", fastingBG, finalBG)
