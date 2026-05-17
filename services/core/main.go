@@ -142,7 +142,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 2. Initialize Model
 	var physModel solver.Model
 	if req.ModelType == "uva_padova" {
-		physModel = model.NewUvaPadovaModel(req.Weight, startingBG, 10.0)
+		physModel = model.NewUvaPadovaModel(req.Weight, startingBG, 60.0) // 10 mU/L * 6.0 = 60 pmol/L
 	} else {
 		physModel = model.NewHovorkaModel(req.Weight, startingBG/18.0182, 10.0)
 		hModel := physModel.(*model.HovorkaModel)
@@ -405,7 +405,7 @@ func StartAutonomousPredictor() {
 			SugarG:       0.0,
 			FatG:         0.0,
 			ProteinG:     0.0,
-			ModelType:    "hovorka",
+			ModelType:    "uva_padova",
 			EnableLSTM:   false,
 		}
 		

@@ -70,16 +70,16 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pm
 		F:    0.9,
 		Kp1:  2.7,
 		Kp2:  0.0021,
-		Kp3:  0.009,
+		Kp3:  0.020,  // Tuned from 0.009 to match 1:10 ICR
 		Kp4:  0.0618,
 		Ki:   0.0079,
 		Fcns: 1.0,
 		Vm0:  2.5,
-		Vmx:  0.047,
+		Vmx:  0.150,  // Tuned from 0.047 to match 1:10 ICR
 		Km0:  225.59,
 		P2U:  0.0331,
 		Kd:   0.0164,
-		Ka1:  0.0018,
+		Ka1:  0.018,  // Corrected typo from 0.0018
 		Ka2:  0.0182,
 		Gpb:  fastingBG_mgdL,
 		Ipb:  fastingInsulin_pmolL,
