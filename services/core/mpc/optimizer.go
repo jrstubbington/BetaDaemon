@@ -45,11 +45,9 @@ func OptimizeBolus(
 		for rIdx := 0; rIdx <= 10; rIdx++ {
 			ratio := float64(rIdx) / 10.0
 
-			// Clinical safety constraint: If no carbs are logged (mealCarbsG == 0), 
-			// a correction bolus must never be split or delayed. It must be delivered 100% immediately.
-			if mealCarbsG <= 0.0 && rIdx < 10 {
-				continue
-			}
+			// We now allow split/delayed correction boluses even if mealCarbsG == 0.
+			// This is critical when the LSTM predicts a large future rise (e.g., dawn phenomenon) 
+			// but an immediate bolus would cause near-term hypoglycemia.
 
 			immediate := totalBolus * ratio
 			delayed := totalBolus - immediate

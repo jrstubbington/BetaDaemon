@@ -41,6 +41,7 @@ type HovorkaModel struct {
 	State        []float64
 	MealInput    func(t float64) float64
 	InsulinInput func(t float64) float64
+	BasalRateUHr float64
 }
 
 // NewHovorkaModel creates a new instance of the Hovorka model.
@@ -65,8 +66,9 @@ func NewHovorkaModel(weight float64, fastingBG_mmolL float64, fastingInsulin_mUL
 	}
 
 	model := &HovorkaModel{
-		Params: params,
-		State:  make([]float64, 10),
+		Params:       params,
+		State:        make([]float64, 10),
+		BasalRateUHr: -1.0,
 	}
 
 	model.InitializeFastingState(fastingBG_mmolL, fastingInsulin_mUL)
@@ -82,6 +84,7 @@ func (m *HovorkaModel) Clone() solver.Model {
 		State:        newState,
 		MealInput:    m.MealInput,
 		InsulinInput: m.InsulinInput,
+		BasalRateUHr: m.BasalRateUHr,
 	}
 }
 
@@ -113,6 +116,10 @@ func (m *HovorkaModel) AddInsulin(units float64) {
 	m.State[2] += units * 1000.0
 }
 
+func (m *HovorkaModel) SetBasalRate(rateUHr float64) {
+	m.BasalRateUHr = rateUHr
+}
+
 func (m *HovorkaModel) Equations(t float64, state []float64) []float64 {
 	Q1 := state[0]
 	Q2 := state[1]
@@ -137,9 +144,13 @@ func (m *HovorkaModel) Equations(t float64, state []float64) []float64 {
 	if m.InsulinInput != nil {
 		uI = m.InsulinInput(t)
 	}
-
-	// Basal insulin
-	uI += m.Params.Ke * 10.0 * m.Params.VI * m.Params.Weight
+	
+	if m.BasalRateUHr >= 0 {
+		uI += (m.BasalRateUHr / 60.0) * 1000.0 // U/hr -> U/min -> mU/min
+	} else {
+		// Default basal insulin to maintain fasting state
+		uI += m.Params.Ke * 10.0 * m.Params.VI * m.Params.Weight
+	}
 
 	rateUG := (D2 / tMaxG) * m.Params.BioG
 	dD1dt := uG - (D1 / tMaxG)

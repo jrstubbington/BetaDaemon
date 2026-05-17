@@ -46,6 +46,7 @@ func main() {
 
 	// Start background worker
 	StartDexcomPolling()
+	StartGlookoPolling()
 
 	http.HandleFunc("/api/ingest/bg", handleIngestBG)
 	http.HandleFunc("/api/ingest/insulin", handleIngestInsulin)

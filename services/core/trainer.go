@@ -59,6 +59,8 @@ func StartAutonomousTrainer() {
 					for _, step := range contextHistory {
 						if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
 						if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+						physModel.SetBasalRate(step.BasalRateUHr)
+						
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {
 							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
@@ -91,6 +93,7 @@ func StartAutonomousTrainer() {
 					for _, step := range targetHistory {
 						if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
 						if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+						physModel.SetBasalRate(step.BasalRateUHr)
 
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {

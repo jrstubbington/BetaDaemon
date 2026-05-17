@@ -26,6 +26,7 @@ type TimeStep struct {
 	FatG          float64 `json:"fat_g"`
 	ProteinG      float64 `json:"protein_g"`
 	ActiveInsulin float64 `json:"active_insulin"`
+	BasalRateUHr  float64 `json:"basal_rate_u_hr"`
 	TimeSin       float64 `json:"time_sin"`
 	TimeCos       float64 `json:"time_cos"`
 }

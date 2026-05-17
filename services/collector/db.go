@@ -34,6 +34,12 @@ func InitDB(filepath string) *sql.DB {
 		type TEXT NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS basal_rates (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		rate_u_hr REAL NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS meals (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,

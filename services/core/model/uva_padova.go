@@ -47,6 +47,7 @@ type UvaPadovaModel struct {
 	State        []float64
 	MealInput    func(t float64) float64
 	InsulinInput func(t float64) float64
+	BasalRateUHr float64
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -86,8 +87,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pm
 	}
 
 	model := &UvaPadovaModel{
-		Params: params,
-		State:  make([]float64, 13),
+		Params:       params,
+		State:        make([]float64, 13),
+		BasalRateUHr: -1.0,
 	}
 	model.InitializeFastingState()
 	return model
@@ -124,6 +126,10 @@ func (m *UvaPadovaModel) AddInsulin(units float64) {
 	// Add directly to Isc1 compartment (pmol)
 	// 1 U = 6000 pmol
 	m.State[7] += units * 6000.0
+}
+
+func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
+	m.BasalRateUHr = rateUHr
 }
 
 func (m *UvaPadovaModel) InitializeFastingState() {
@@ -192,10 +198,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 	
 	// Add basal
-	Ip_ss := m.Params.Ipb * m.Params.VI
-	Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-	RaI_ss := (m.Params.M2 + m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
-	InsulinRate += RaI_ss * m.Params.BW // Base insulin infusion to maintain steady state
+	if m.BasalRateUHr >= 0 {
+		// Use dynamic basal rate requested by Omnipod/user
+		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
+	} else {
+		// Base insulin infusion to maintain steady state
+		Ip_ss := m.Params.Ipb * m.Params.VI
+		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+		RaI_ss := (m.Params.M2 + m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
+		InsulinRate += RaI_ss * m.Params.BW 
+	}
 
 	// 1. Gut absorption
 	dQsto1dt := -m.Params.Kmax*Qsto1 + CHO

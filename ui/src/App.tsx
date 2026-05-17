@@ -1057,19 +1057,19 @@ function App() {
 
               <div className="top-row" style={{ marginBottom: 0 }}>
                 <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
-                  <div className="stat-card highlight">
+                  <div className="stat-card highlight" title="The amount of insulin to deliver immediately right now.">
                     <span className="stat-label">Immediate</span>
                     <div className="stat-value">{results.bolus_plan.ImmediateUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
                   </div>
-                  <div className="stat-card highlight-magenta">
+                  <div className="stat-card highlight-magenta" title="The amount of insulin to deliver later to cover future glucose spikes.">
                     <span className="stat-label">Delayed</span>
                     <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
                   </div>
-                  <div className="stat-card">
+                  <div className="stat-card" title="The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating.">
                     <span className="stat-label">Wait Time</span>
                     <div className="stat-value">{results.bolus_plan.PreBolusMin} <span style={{ fontSize: '1rem' }}>min</span></div>
                   </div>
-                  <div className="stat-card">
+                  <div className="stat-card" title="The number of minutes AFTER you eat when you should deliver the Delayed bolus.">
                     <span className="stat-label">Delay At</span>
                     <div className="stat-value">{results.bolus_plan.DelayMin} <span style={{ fontSize: '1rem' }}>min</span></div>
                   </div>

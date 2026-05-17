@@ -3,9 +3,11 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"betadaemon/core/mpc"
@@ -13,10 +15,14 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-var db *sql.DB
+var (
+	db     *sql.DB
+	dbMu   sync.Mutex
+	dbPath string
+)
 
 func InitDB() {
-	dbPath := filepath.Join("../../data", "betadaemon.db")
+	dbPath = filepath.Join("../../data", "betadaemon.db")
 	var err error
 	db, err = sql.Open("sqlite3", dbPath)
 	if err != nil {
@@ -25,14 +31,22 @@ func InitDB() {
 		return
 	}
 	
+	configureDB(db)
+
+	// Start periodic health check
+	go dbHealthLoop()
+}
+
+// configureDB applies standard PRAGMA settings to a fresh connection.
+func configureDB(conn *sql.DB) {
 	// Enable Write-Ahead Logging (WAL) mode for multi-process safety and concurrency
-	_, err = db.Exec("PRAGMA journal_mode=WAL;")
+	_, err := conn.Exec("PRAGMA journal_mode=WAL;")
 	if err != nil {
 		log.Printf("Failed to enable WAL mode: %v", err)
 	}
 	
 	// Ensure the predictions table exists
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS predictions (
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS predictions (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, 
 		created_at DATETIME NOT NULL, 
 		curve_json TEXT NOT NULL
@@ -42,10 +56,73 @@ func InitDB() {
 	}
 
 	// Add migration for "name" column in meals if it doesn't exist
-	_, err = db.Exec(`ALTER TABLE meals ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
+	_, err = conn.Exec(`ALTER TABLE meals ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+}
+
+// reconnectDB closes the existing handle and opens a fresh one.
+// Caller must hold dbMu.
+func reconnectDB() error {
+	if db != nil {
+		db.Close()
+	}
+	var err error
+	db, err = sql.Open("sqlite3", dbPath)
+	if err != nil {
+		db = nil
+		return fmt.Errorf("reconnect failed: %w", err)
+	}
+	configureDB(db)
+	log.Printf("[DB] Reconnected successfully")
+	return nil
+}
+
+// dbHealthCheck verifies the DB connection can read and write to the critical tables.
+// Returns nil if healthy, an error describing what's broken otherwise.
+func dbHealthCheck() error {
+	if db == nil {
+		return fmt.Errorf("db handle is nil")
+	}
+
+	// Verify we can read from the critical tables
+	for _, table := range []string{"insulin_doses", "meals", "bg_readings"} {
+		var count int
+		err := db.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM %s", table)).Scan(&count)
+		if err != nil {
+			return fmt.Errorf("read check failed on %s: %w", table, err)
+		}
+	}
+
+	return nil
+}
+
+// dbHealthLoop runs a periodic health check and auto-reconnects if needed.
+func dbHealthLoop() {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	
+	for range ticker.C {
+		if err := dbHealthCheck(); err != nil {
+			log.Printf("[DB] Health check FAILED: %v — attempting reconnect...", err)
+			dbMu.Lock()
+			if reconnErr := reconnectDB(); reconnErr != nil {
+				log.Printf("[DB] Reconnect FAILED: %v", reconnErr)
+			}
+			dbMu.Unlock()
+		}
+	}
+}
+
+// getDB returns the current DB handle, reconnecting if necessary.
+func getDB() *sql.DB {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db == nil && dbPath != "" {
+		reconnectDB()
+	}
+	return db
 }
 
 type Meal struct {
@@ -86,6 +163,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumInsulin)
 
+		var activeBasalRate sql.NullFloat64
+		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
+
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
 			bg = avgBg.Float64
@@ -104,6 +184,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 			FatG:          0.0,
 			ProteinG:      0.0,
 			ActiveInsulin: 0.0,
+			BasalRateUHr:  -1.0, // Default to using physics model's steady state
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
 		}
@@ -119,6 +200,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
+		}
+		if activeBasalRate.Valid {
+			history[i].BasalRateUHr = activeBasalRate.Float64
 		}
 	}
 
@@ -151,6 +235,9 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumInsulin)
 
+		var activeBasalRate sql.NullFloat64
+		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
+
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
 			bg = avgBg.Float64
@@ -168,6 +255,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 			FatG:          0.0,
 			ProteinG:      0.0,
 			ActiveInsulin: 0.0,
+			BasalRateUHr:  -1.0,
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
 		}
@@ -184,18 +272,58 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
 		}
+		if activeBasalRate.Valid {
+			history[i].BasalRateUHr = activeBasalRate.Float64
+		}
 	}
 
 	return history
 }
 
 func LogMeal(name string, carbs, fat, protein, sugar float64) error {
-	if db == nil {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	ts := time.Now().UTC()
+	for attempt := 0; attempt < 2; attempt++ {
+		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g) VALUES (?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar)
+		if err != nil {
+			log.Printf("[LogMeal] FAILED to insert %s (%.0fg carbs): %v", name, carbs, err)
+			if attempt == 0 {
+				log.Printf("[LogMeal] Attempting DB reconnect and retry...")
+				dbMu.Lock()
+				reconnectDB()
+				conn = db
+				dbMu.Unlock()
+				continue
+			}
+			return err
+		}
+
+		// Verify the write actually persisted
+		insertedID, _ := result.LastInsertId()
+		var verifyID int
+		verifyErr := conn.QueryRow(`SELECT id FROM meals WHERE id = ?`, insertedID).Scan(&verifyID)
+		if verifyErr != nil {
+			log.Printf("[LogMeal] CRITICAL: Write appeared to succeed (id=%d) but verification read failed: %v", insertedID, verifyErr)
+			if attempt == 0 {
+				log.Printf("[LogMeal] Attempting DB reconnect and retry...")
+				dbMu.Lock()
+				reconnectDB()
+				conn = db
+				dbMu.Unlock()
+				continue
+			}
+			return fmt.Errorf("meal write verification failed: %w", verifyErr)
+		}
+
+		log.Printf("[LogMeal] Recorded %s (%.0fg carbs, %.0fg fat, %.0fg protein) [verified id=%d]", name, carbs, fat, protein, verifyID)
 		return nil
 	}
-	_, err := db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g) VALUES (?, ?, ?, ?, ?, ?)`,
-		time.Now().UTC(), name, carbs, fat, protein, sugar)
-	return err
+	return fmt.Errorf("meal write failed after retry")
 }
 
 func GetMeals() ([]Meal, error) {
@@ -238,12 +366,49 @@ func DeleteMeal(id int) error {
 }
 
 func LogInsulin(units float64, insulinType string) error {
-	if db == nil {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	ts := time.Now().UTC()
+	for attempt := 0; attempt < 2; attempt++ {
+		result, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+			ts, units, insulinType)
+		if err != nil {
+			log.Printf("[LogInsulin] FAILED to insert %.2fU %s: %v", units, insulinType, err)
+			if attempt == 0 {
+				log.Printf("[LogInsulin] Attempting DB reconnect and retry...")
+				dbMu.Lock()
+				reconnectDB()
+				conn = db
+				dbMu.Unlock()
+				continue
+			}
+			return err
+		}
+
+		// Verify the write actually persisted
+		insertedID, _ := result.LastInsertId()
+		var verifyID int
+		verifyErr := conn.QueryRow(`SELECT id FROM insulin_doses WHERE id = ?`, insertedID).Scan(&verifyID)
+		if verifyErr != nil {
+			log.Printf("[LogInsulin] CRITICAL: Write appeared to succeed (id=%d) but verification read failed: %v", insertedID, verifyErr)
+			if attempt == 0 {
+				log.Printf("[LogInsulin] Attempting DB reconnect and retry...")
+				dbMu.Lock()
+				reconnectDB()
+				conn = db
+				dbMu.Unlock()
+				continue
+			}
+			return fmt.Errorf("insulin write verification failed: %w", verifyErr)
+		}
+
+		log.Printf("[LogInsulin] Recorded %.2fU %s [verified id=%d]", units, insulinType, verifyID)
 		return nil
 	}
-	_, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
-		time.Now().UTC(), units, insulinType)
-	return err
+	return fmt.Errorf("insulin write failed after retry")
 }
 
 func SavePrediction(curve []float64) error {
@@ -449,6 +614,19 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			band[i].Count = 0
 		}
 		
+		// Gather all disruptive events (meals and manual/rapid boluses) that should invalidate open-loop predictions
+		var disruptiveEvents []time.Time
+		for _, m := range data.Meals {
+			t, _ := time.Parse(time.RFC3339, m.Timestamp)
+			disruptiveEvents = append(disruptiveEvents, t)
+		}
+		for _, ins := range data.Insulin {
+			if ins.Type != "micro_bolus" && ins.Type != "basal" {
+				t, _ := time.Parse(time.RFC3339, ins.Timestamp)
+				disruptiveEvents = append(disruptiveEvents, t)
+			}
+		}
+
 		for predRows.Next() {
 			var createdAt time.Time
 			var curveJson string
@@ -467,6 +645,20 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 			for i, val := range rawCurve {
 				targetIdx := i + offsetIntervals
+				targetTime := createdAt.Add(time.Duration(i*5) * time.Minute)
+
+				// Terminate this prediction line if a disruptive event occurred between its creation and this target time
+				invalidated := false
+				for _, evtTime := range disruptiveEvents {
+					if evtTime.After(createdAt) && !evtTime.After(targetTime) {
+						invalidated = true
+						break
+					}
+				}
+				if invalidated {
+					break // Stop processing this prediction curve entirely
+				}
+
 				if targetIdx >= 0 && targetIdx < len(band) {
 					if val < 0 {
 						val = 0 // Clamp negative BG
