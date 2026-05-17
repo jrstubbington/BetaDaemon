@@ -25,6 +25,12 @@ func InitDB() {
 		return
 	}
 	
+	// Enable Write-Ahead Logging (WAL) mode for multi-process safety and concurrency
+	_, err = db.Exec("PRAGMA journal_mode=WAL;")
+	if err != nil {
+		log.Printf("Failed to enable WAL mode: %v", err)
+	}
+	
 	// Ensure the predictions table exists
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS predictions (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -134,28 +140,242 @@ func SavePrediction(curve []float64) error {
 	return err
 }
 
-func GetPastPrediction() ([]float64, error) {
+type ForecastBucket struct {
+	Min   float64 `json:"min"`
+	Max   float64 `json:"max"`
+	Mean  float64 `json:"mean"`
+	Count int     `json:"-"`
+}
+
+func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 	if db == nil {
 		return nil, nil
 	}
 	
-	// Get the prediction made closest to 120 minutes ago (between 115 and 125 mins ago)
-	targetTime := time.Now().UTC().Add(-120 * time.Minute)
+	now := time.Now().UTC()
+	timelineStart := now.Add(-120 * time.Minute)
 	
-	var curveJson string
-	err := db.QueryRow(`
-		SELECT curve_json FROM predictions 
-		ORDER BY ABS(strftime('%s', created_at) - strftime('%s', ?)) ASC 
-		LIMIT 1`, targetTime).Scan(&curveJson)
+	// Fetch all predictions made in the last 6 hours
+	rows, err := db.Query(`
+		SELECT created_at, curve_json FROM predictions 
+		WHERE created_at >= ?
+		ORDER BY created_at ASC`, now.Add(-6 * time.Hour))
 		
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
 		return nil, err
 	}
+	defer rows.Close()
+
+	// Our timeline covers 2 hours of history + 6 hours of future = 8 hours (96 steps)
+	band := make([]ForecastBucket, 96)
+	for i := range band {
+		band[i].Min = math.MaxFloat64
+		band[i].Max = -math.MaxFloat64
+		band[i].Mean = 0
+		band[i].Count = 0
+	}
 	
-	var curve []float64
-	err = json.Unmarshal([]byte(curveJson), &curve)
-	return curve, err
+	for rows.Next() {
+		var createdAt time.Time
+		var curveJson string
+		if err := rows.Scan(&createdAt, &curveJson); err != nil {
+			continue
+		}
+		
+		var rawCurve []float64
+		if err := json.Unmarshal([]byte(curveJson), &rawCurve); err != nil {
+			continue
+		}
+
+		// Calculate index offset for this prediction relative to our timeline start (-120m)
+		diffMinutes := createdAt.Sub(timelineStart).Minutes()
+		offsetIntervals := int(math.Round(diffMinutes / 5.0))
+
+		for i, val := range rawCurve {
+			targetIdx := i + offsetIntervals
+			if targetIdx >= 0 && targetIdx < len(band) {
+				if val < 0 {
+					val = 0 // Clamp negative BG
+				}
+				
+				bucket := &band[targetIdx]
+				if val < bucket.Min {
+					bucket.Min = val
+				}
+				if val > bucket.Max {
+					bucket.Max = val
+				}
+				bucket.Mean += val
+				bucket.Count++
+			}
+		}
+	}
+	
+	// Finalize means and null out empty buckets
+	for i := range band {
+		if band[i].Count > 0 {
+			band[i].Mean /= float64(band[i].Count)
+		} else {
+			band[i].Min = -1.0
+			band[i].Max = -1.0
+			band[i].Mean = -1.0
+		}
+	}
+
+	return band, nil
+}
+
+type BGReading struct {
+	Timestamp string  `json:"timestamp"`
+	Value     float64 `json:"value"`
+}
+
+type MealEvent struct {
+	Timestamp string  `json:"timestamp"`
+	CarbsG    float64 `json:"carbs_g"`
+	FatG      float64 `json:"fat_g"`
+	ProteinG  float64 `json:"protein_g"`
+}
+
+type InsulinEvent struct {
+	Timestamp string  `json:"timestamp"`
+	Units     float64 `json:"units"`
+	Type      string  `json:"type"`
+}
+
+type HistoricalData struct {
+	StartTime    string           `json:"start_time"`
+	BGReadings   []BGReading      `json:"bg_readings"`
+	Meals        []MealEvent      `json:"meals"`
+	Insulin      []InsulinEvent   `json:"insulin"`
+	ForecastBand []ForecastBucket `json:"forecast_band"`
+}
+
+func GetHistoricalData(hours int) (*HistoricalData, error) {
+	if db == nil {
+		return &HistoricalData{}, nil
+	}
+
+	startTime := time.Now().UTC().Add(time.Duration(-hours) * time.Hour)
+
+	data := &HistoricalData{
+		StartTime:  startTime.Format(time.RFC3339),
+		BGReadings: []BGReading{},
+		Meals:      []MealEvent{},
+		Insulin:    []InsulinEvent{},
+	}
+
+	// Fetch BG Readings
+	bgRows, err := db.Query(`SELECT timestamp, value_mgdl FROM bg_readings WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	if err != nil {
+		return nil, err
+	}
+	defer bgRows.Close()
+	for bgRows.Next() {
+		var ts time.Time
+		var val float64
+		if err := bgRows.Scan(&ts, &val); err == nil {
+			data.BGReadings = append(data.BGReadings, BGReading{Timestamp: ts.Format(time.RFC3339), Value: val})
+		}
+	}
+
+	// Fetch Meals
+	mealRows, err := db.Query(`SELECT timestamp, carbs_g, fat_g, protein_g FROM meals WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	if err != nil {
+		return nil, err
+	}
+	defer mealRows.Close()
+	for mealRows.Next() {
+		var ts time.Time
+		var carbs, fat, protein float64
+		if err := mealRows.Scan(&ts, &carbs, &fat, &protein); err == nil {
+			data.Meals = append(data.Meals, MealEvent{Timestamp: ts.Format(time.RFC3339), CarbsG: carbs, FatG: fat, ProteinG: protein})
+		}
+	}
+
+	// Fetch Insulin
+	insRows, err := db.Query(`SELECT timestamp, units, type FROM insulin_doses WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	if err != nil {
+		return nil, err
+	}
+	defer insRows.Close()
+	for insRows.Next() {
+		var ts time.Time
+		var units float64
+		var insType string
+		if err := insRows.Scan(&ts, &units, &insType); err == nil {
+			data.Insulin = append(data.Insulin, InsulinEvent{Timestamp: ts.Format(time.RFC3339), Units: units, Type: insType})
+		}
+	}
+
+	// Calculate 24-hour historical prediction band
+	// Fetch all predictions that could overlap with the 24 hour window
+	predRows, err := db.Query(`
+		SELECT created_at, curve_json FROM predictions 
+		WHERE created_at >= ? AND created_at <= ?
+		ORDER BY created_at ASC`, startTime.Add(-6 * time.Hour), time.Now().UTC())
+		
+	if err == nil {
+		defer predRows.Close()
+
+		// Our timeline covers `hours` (e.g. 24) * 60 / 5 steps
+		numSteps := (hours * 60) / 5
+		band := make([]ForecastBucket, numSteps)
+		for i := range band {
+			band[i].Min = math.MaxFloat64
+			band[i].Max = -math.MaxFloat64
+			band[i].Mean = 0
+			band[i].Count = 0
+		}
+		
+		for predRows.Next() {
+			var createdAt time.Time
+			var curveJson string
+			if err := predRows.Scan(&createdAt, &curveJson); err != nil {
+				continue
+			}
+			
+			var rawCurve []float64
+			if err := json.Unmarshal([]byte(curveJson), &rawCurve); err != nil {
+				continue
+			}
+
+			// Calculate index offset relative to startTime
+			diffMinutes := createdAt.Sub(startTime).Minutes()
+			offsetIntervals := int(math.Round(diffMinutes / 5.0))
+
+			for i, val := range rawCurve {
+				targetIdx := i + offsetIntervals
+				if targetIdx >= 0 && targetIdx < len(band) {
+					if val < 0 {
+						val = 0 // Clamp negative BG
+					}
+					
+					bucket := &band[targetIdx]
+					if val < bucket.Min {
+						bucket.Min = val
+					}
+					if val > bucket.Max {
+						bucket.Max = val
+					}
+					bucket.Mean += val
+					bucket.Count++
+				}
+			}
+		}
+		
+		for i := range band {
+			if band[i].Count > 0 {
+				band[i].Mean /= float64(band[i].Count)
+			} else {
+				band[i].Min = -1.0
+				band[i].Max = -1.0
+				band[i].Mean = -1.0
+			}
+		}
+		
+		data.ForecastBand = band
+	}
+
+	return data, nil
 }

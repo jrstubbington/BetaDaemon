@@ -13,10 +13,9 @@ func TestHovorkaSteadyState(t *testing.T) {
 	// Apply constant basal insulin to maintain fasting state
 	fastingBG := 5.0
 	fastingInsulin := 10.0
-	basalRate := params.Ke * fastingInsulin * params.VI * params.Weight
 	
 	params.InsulinInput = func(time float64) float64 {
-		return basalRate
+		return 0.0 // Basal is automatically handled inside HovorkaEquations
 	}
 	params.MealInput = func(time float64) float64 {
 		return 0.0 // No meals

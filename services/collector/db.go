@@ -13,6 +13,12 @@ func InitDB(filepath string) *sql.DB {
 		log.Fatalf("Failed to open database: %v", err)
 	}
 
+	// Enable Write-Ahead Logging (WAL) mode for multi-process safety and concurrency
+	_, err = db.Exec("PRAGMA journal_mode=WAL;")
+	if err != nil {
+		log.Printf("Failed to enable WAL mode: %v", err)
+	}
+
 	createTablesSQL := `
 	CREATE TABLE IF NOT EXISTS bg_readings (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,

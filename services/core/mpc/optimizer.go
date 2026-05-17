@@ -32,18 +32,28 @@ func OptimizeBolus(
 	// Pre-bolus wait times (in minutes) before eating
 	preBoluses := []int{0, 5, 10, 15, 20, 25, 30, 35, 40, 45}
 
-	// Search Total Bolus from 0.0 to maxBolus in 0.1U increments
-	for totalBolus := 0.0; totalBolus <= maxBolus; totalBolus += 0.1 {
+	// Search Total Bolus from 0.0 to maxBolus in 0.1U increments using integer loop to avoid floating-point drift
+	maxBolusSteps := int(maxBolus * 10.0)
+	for bIdx := 0; bIdx <= maxBolusSteps; bIdx++ {
+		totalBolus := float64(bIdx) / 10.0
 		
 		// Search Split Ratios (Immediate vs Delayed)
 		// ratio=1.0 is 100% immediate. ratio=0.5 is 50/50 split.
-		for ratio := 0.0; ratio <= 1.0; ratio += 0.1 {
+		for rIdx := 0; rIdx <= 10; rIdx++ {
+			ratio := float64(rIdx) / 10.0
+
+			// Clinical safety constraint: If no carbs are logged (mealCarbsG == 0), 
+			// a correction bolus must never be split or delayed. It must be delivered 100% immediately.
+			if mealCarbsG <= 0.0 && rIdx < 10 {
+				continue
+			}
+
 			immediate := totalBolus * ratio
 			delayed := totalBolus - immediate
 
 			for _, preBolus := range preBoluses {
 				// If it's a 100% immediate bolus, the delay time is irrelevant.
-				if ratio == 1.0 {
+				if rIdx == 10 {
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: preBolus}
 					cost, traj := evaluatePlan(plan, initialState, params, horizonMin, residuals, mealCarbsG)
 					if cost < minCost {
@@ -61,6 +71,12 @@ func OptimizeBolus(
 					if delay <= preBolus {
 						continue
 					}
+					// Safety Horizon Constraint: Any scheduled delayed bolus must have at least 180 minutes (3 hours)
+					// of prediction horizon remaining. This ensures the optimizer evaluates the full peak and tail
+					// of the delayed dose within the horizon, preventing "horizon-gaming" exploits.
+					if delay > horizonMin-180 {
+						continue
+					}
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: preBolus}
 					cost, traj := evaluatePlan(plan, initialState, params, horizonMin, residuals, mealCarbsG)
 					if cost < minCost {
@@ -71,6 +87,10 @@ func OptimizeBolus(
 				}
 			}
 		}
+	}
+
+	if bestTrajectory == nil {
+		bestTrajectory = []float64{}
 	}
 
 	return bestPlan, bestTrajectory

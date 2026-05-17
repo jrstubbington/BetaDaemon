@@ -28,6 +28,9 @@ func HovorkaEquations(t float64, state solver.BodyState, params solver.Parameter
 		uI = params.InsulinInput(t)
 	}
 
+	// Add continuous background basal insulin infusion to prevent decay
+	uI += params.Ke * 10.0 * params.VI * params.Weight
+
 	// 1. Gut Absorption Subsystem (D1, D2)
 	// uG is the rate of CHO appearance (mmol/min)
 	// D1 is the first compartment, D2 is the second.
@@ -72,6 +75,7 @@ func HovorkaEquations(t float64, state solver.BodyState, params solver.Parameter
 
 	// Insulin-dependent glucose utilization F_01
 	F_01 := params.F01c
+	
 	// EGP: Endogenous glucose production
 	EGP := params.EGP0 * params.Weight * math.Max(0.0, 1.0 - state.X3)
 

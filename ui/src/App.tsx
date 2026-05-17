@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp } from 'lucide-react';
+import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock } from 'lucide-react';
 import './index.css';
 
 interface TrajectoryState {
@@ -17,6 +17,14 @@ interface TrajectoryState {
   x3: number;
   q1: number;
   q2: number;
+}
+
+interface HistoricalData {
+  start_time: string;
+  bg_readings: { timestamp: string; value: number }[];
+  meals: { timestamp: string; carbs_g: number; fat_g: number; protein_g: number }[];
+  insulin: { timestamp: string; units: number; type: string }[];
+  forecast_band?: { min: number; max: number; mean: number }[];
 }
 
 interface ResultsData {
@@ -197,131 +205,111 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
             </>
           ) : (
             <>
-              {/* Symmetrical Dashed Callout Lines */}
-              <g fill="none" stroke={isDark ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.12)"} strokeWidth="1.5" strokeDasharray="3 3">
-                {/* Left Column connectors */}
-                <path d="M 388 122 L 170 122" /> {/* Stomach */}
-                <path d="M 400 155 L 170 155" /> {/* Intestine */}
-                <path d="M 410 230 L 170 230" /> {/* Tissues */}
+              {/* Scaled Human Silhouette */}
+              <g transform="translate(400, 160) scale(1.6) translate(-400, -160)">
+                {/* Torso & Limbs wireframe silhouette contour */}
+                <path d="M 375 80 
+                         C 360 80, 350 90, 345 105 
+                         L 330 170 
+                         C 328 178, 336 182, 340 174 
+                         L 353 118 
+                         L 353 200 
+                         C 353 215, 365 220, 375 220
+                         L 375 320
+                         C 375 326, 390 326, 390 320
+                         L 390 230
+                         L 410 230
+                         L 410 320
+                         C 410 326, 425 326, 425 320
+                         L 425 220
+                         C 435 220, 447 215, 447 200
+                         L 447 118
+                         L 460 174
+                         C 464 182, 472 178, 470 170
+                         L 455 105
+                         C 450 90, 440 80, 425 80
+                         Z"
+                  fill={isDark ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.03)"}
+                  stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"}
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round" />
 
-                {/* Right Column connectors */}
-                <path d={`M ${siteCoords.s1.x} ${siteCoords.s1.y} L 630 68`} /> {/* S1 Depot */}
-                <path d={`M ${siteCoords.s2.x} ${siteCoords.s2.y} L 630 168`} /> {/* S2 Depot */}
-                <path d="M 400 105 L 520 105 L 520 268 L 630 268" /> {/* Blood Plasma */}
+                {/* Head & Neck */}
+                <circle cx="400" cy="55" r="16" fill="none" stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
+                <path d="M 395 71 L 395 80 M 405 71 L 405 80" stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
+
+                {/* Tissues (Q2) - Peripheral Glow in the Limbs */}
+                <circle cx="340" cy="150" r={4 + (q2Fill / 10)} fill="url(#glucoseGrad)" filter="url(#glow)" opacity={0.6} />
+                <circle cx="460" cy="150" r={4 + (q2Fill / 10)} fill="url(#glucoseGrad)" filter="url(#glow)" opacity={0.6} />
+                <circle cx="382" cy="280" r={5 + (q2Fill / 8)} fill="url(#glucoseGrad)" filter="url(#glow)" opacity={0.6} />
+                <circle cx="418" cy="280" r={5 + (q2Fill / 8)} fill="url(#glucoseGrad)" filter="url(#glow)" opacity={0.6} />
+
+                {/* Central Vascular System (Blood Plasma Q1 & I) */}
+                {/* Heart / Aorta */}
+                <ellipse cx="400" cy="120" rx={8 + (plasmaFill/10)} ry={12 + (plasmaFill/10)} fill={insulinColor} filter="url(#glow)" opacity={0.8} />
+                <ellipse cx="400" cy="120" rx={6 + (q1Fill/10)} ry={10 + (q1Fill/10)} fill={liquidColor} filter="url(#glow)" opacity={0.8} />
+
+                {/* Stomach (D1) */}
+                <g transform="translate(405, 145) rotate(15)">
+                  <ellipse cx="0" cy="0" rx="12" ry="16" fill={isDark ? "rgba(30,41,59,0.5)" : "rgba(226,232,240,0.5)"} stroke={isDark ? "rgba(71,85,105,0.8)" : "rgba(203,213,225,0.8)"} strokeWidth="1" />
+                  <ellipse cx="0" cy={16 - (stomachFill / 100) * 16} rx={10 * (stomachFill > 0 ? 1 : 0)} ry={(stomachFill / 100) * 14} fill={liquidColor} filter="url(#glow)" />
+                </g>
+
+                {/* Intestines (D2) */}
+                <g transform="translate(400, 185)">
+                  <rect x="-15" y="-12" width="30" height="24" rx="8" fill={isDark ? "rgba(30,41,59,0.5)" : "rgba(226,232,240,0.5)"} stroke={isDark ? "rgba(71,85,105,0.8)" : "rgba(203,213,225,0.8)"} strokeWidth="1" />
+                  <rect x="-13" y={10 - (intestineFill / 100) * 20} width="26" height={(intestineFill / 100) * 20} rx="6" fill={liquidColor} filter="url(#glow)" />
+                </g>
+
+                {/* Subcutaneous Depots (S1, S2) */}
+                <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r={3 + (subq1Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
+                <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r={3 + (subq2Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
+                
+                {/* Flow particles from S1/S2 to Heart */}
+                {state.subq_1 > 0.1 && (
+                  <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r="2" fill={insulinColor} filter="url(#glow)">
+                    <animate attributeName="cx" values={`${siteCoords.s1.x};400`} dur="1.5s" repeatCount="indefinite" />
+                    <animate attributeName="cy" values={`${siteCoords.s1.y};120`} dur="1.5s" repeatCount="indefinite" />
+                  </circle>
+                )}
+                {state.subq_2 > 0.1 && (
+                  <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r="2" fill={insulinColor} filter="url(#glow)">
+                    <animate attributeName="cx" values={`${siteCoords.s2.x};400`} dur="2s" repeatCount="indefinite" />
+                    <animate attributeName="cy" values={`${siteCoords.s2.y};120`} dur="2s" repeatCount="indefinite" />
+                  </circle>
+                )}
+                
+                {/* Flow from Stomach to Intestine to Blood */}
+                {state.gut_stomach > 1 && (
+                  <circle cx="405" cy="145" r="2" fill={liquidColor} filter="url(#glow)">
+                    <animate attributeName="cx" values="405;400" dur="1s" repeatCount="indefinite" />
+                    <animate attributeName="cy" values="145;185" dur="1s" repeatCount="indefinite" />
+                  </circle>
+                )}
+                {state.gut_intestine > 1 && (
+                  <circle cx="400" cy="185" r="2" fill={liquidColor} filter="url(#glow)">
+                    <animate attributeName="cy" values="185;120" dur="2s" repeatCount="indefinite" />
+                  </circle>
+                )}
               </g>
 
-              {/* Symmetrical flows / traveling particles */}
-              {state.gut_stomach > 1 && (
-                <circle cx="130" cy="115" r="4.5" fill={liquidColor} filter="url(#glow)">
-                  <animate attributeName="cy" values="100;135" dur="1s" repeatCount="indefinite" />
-                </circle>
-              )}
-              {state.gut_intestine > 1 && (
-                <circle cx="280" cy="155" r="4.5" fill={liquidColor} filter="url(#glow)">
-                  <animate attributeName="cx" values="170;385" dur="2s" repeatCount="indefinite" />
-                </circle>
-              )}
-              {state.subq_1 > 0.1 && (
-                <circle cx="670" cy="115" r="4.5" fill={insulinColor} filter="url(#glow)">
-                  <animate attributeName="cy" values="100;135" dur="1.5s" repeatCount="indefinite" />
-                </circle>
-              )}
-              {state.subq_2 > 0.1 && (
-                <circle cx="530" cy="168" r="4.5" fill={insulinColor} filter="url(#glow)">
-                  <animate attributeName="cx" values="630;375" dur="2.5s" repeatCount="indefinite" />
-                </circle>
-              )}
-
-              {/* Glowing circular vascular paths overlay on chest & core */}
-              <g fill="none" stroke={isDark ? "rgba(34, 211, 238, 0.25)" : "rgba(6, 182, 212, 0.2)"} strokeWidth="2.5" strokeLinecap="round">
-                <path d="M 400 95 L 400 230" />
-                <path d="M 400 230 L 385 300" />
-                <path d="M 400 230 L 415 300" />
-                <path d="M 400 95 L 345 130" />
-                <path d="M 400 95 L 455 130" />
+              {/* Minimalist Legend overlay on the left side */}
+              <g transform="translate(60, 100)">
+                <text x="0" y="0" fill={liquidColor} fontSize="14" fontWeight="800">Metabolic Flow</text>
+                <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Stomach Fill: {stomachFill.toFixed(0)}%</text>
+                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Intestine Fill: {intestineFill.toFixed(0)}%</text>
+                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Accessible Gluc (Q1): {state.q1.toFixed(1)}</text>
+                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Peripheral Tiss (Q2): {state.q2.toFixed(1)}</text>
               </g>
 
-              {/* Torso & Limbs wireframe silhouette contour */}
-              <path d="M 375 80 
-                       C 360 80, 350 90, 345 105 
-                       L 330 170 
-                       C 328 178, 336 182, 340 174 
-                       L 353 118 
-                       L 353 200 
-                       C 353 215, 365 220, 375 220
-                       L 375 320
-                       C 375 326, 390 326, 390 320
-                       L 390 230
-                       L 410 230
-                       L 410 320
-                       C 410 326, 425 326, 425 320
-                       L 425 220
-                       C 435 220, 447 215, 447 200
-                       L 447 118
-                       L 460 174
-                       C 464 182, 472 178, 470 170
-                       L 455 105
-                       C 450 90, 440 80, 425 80
-                       Z"
-                fill="none"
-                stroke={isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.18)"}
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round" />
-
-              {/* Head & Neck */}
-              <circle cx="400" cy="55" r="16" fill="none" stroke={isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.18)"} strokeWidth="3" />
-              <path d="M 395 71 L 395 80 M 405 71 L 405 80" stroke={isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.18)"} strokeWidth="3" />
-
-              {/* Glowing Organ Pins */}
-              <g>
-                <circle cx="388" cy="122" r="5" fill={liquidColor} filter="url(#glow)" />
-                <circle cx="400" cy="155" r="5" fill={liquidColor} filter="url(#glow)" />
-                <circle cx="410" cy="230" r="5" fill={liquidColor} filter="url(#glow)" />
-                <circle cx="400" cy="105" r="5.5" fill={isDark ? "#e11d48" : "#be123c"} filter="url(#glow)" /> {/* Blood Plasma heart */}
-                <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r="5" fill={insulinColor} filter="url(#glow)" />
-                <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r="5" fill={insulinColor} filter="url(#glow)" />
-              </g>
-
-              {/* LEFT Column Tanks (Metabolic/Glucose Track) */}
-              <g transform="translate(90, 35)">
-                <rect width="80" height="65" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect y={getLiquidY(stomachFill, 65)} width="80" height={65 - getLiquidY(stomachFill, 65)} rx="10" fill="url(#glucoseGrad)" />
-                <text x="40" y="38" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="12" fontWeight="800">Stomach</text>
-              </g>
-
-              <g transform="translate(90, 135)">
-                <rect width="80" height="65" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect y={getLiquidY(intestineFill, 65)} width="80" height={65 - getLiquidY(intestineFill, 65)} rx="10" fill="url(#glucoseGrad)" />
-                <text x="40" y="38" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="12" fontWeight="800">Intestine</text>
-              </g>
-
-              <g transform="translate(90, 235)">
-                <rect width="80" height="65" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect y={getLiquidY(q2Fill, 65)} width="80" height={65 - getLiquidY(q2Fill, 65)} rx="10" fill="url(#glucoseGrad)" />
-                <text x="40" y="38" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="12" fontWeight="800">Tissues</text>
-              </g>
-
-              {/* RIGHT Column Tanks (Insulin/Circulation Track) */}
-              <g transform="translate(630, 35)">
-                <rect width="80" height="65" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect y={getLiquidY(subq1Fill, 65)} width="80" height={65 - getLiquidY(subq1Fill, 65)} rx="10" fill="url(#insulinGrad)" />
-                <text x="40" y="38" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="12" fontWeight="800">Depot (S1)</text>
-              </g>
-
-              <g transform="translate(630, 135)">
-                <rect width="80" height="65" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect y={getLiquidY(subq2Fill, 65)} width="80" height={65 - getLiquidY(subq2Fill, 65)} rx="10" fill="url(#insulinGrad)" />
-                <text x="40" y="38" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="12" fontWeight="800">Depot (S2)</text>
-              </g>
-
-              <g transform="translate(630, 235)">
-                <rect width="100" height="65" rx="12" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
-                <rect x="0" y={getLiquidY(q1Fill, 65)} width="50" height={65 - getLiquidY(q1Fill, 65)} rx="10" fill="url(#glucoseGrad)" />
-                <rect x="50" y={getLiquidY(plasmaFill, 65)} width="50" height={65 - getLiquidY(plasmaFill, 65)} rx="10" fill="url(#insulinGrad)" />
-                <text x="50" y="28" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="11" fontWeight="800">Blood Plasma</text>
-                <text x="25" y="48" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="8">Glucose</text>
-                <text x="75" y="48" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="8">Insulin</text>
+              {/* Minimalist Legend overlay on the right side */}
+              <g transform="translate(580, 100)">
+                <text x="0" y="0" fill={insulinColor} fontSize="14" fontWeight="800">Insulin Kinetics</text>
+                <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Site: {infusionSite}</text>
+                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S1: {state.subq_1.toFixed(2)} U</text>
+                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S2: {state.subq_2.toFixed(2)} U</text>
+                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Plasma I: {state.plasma_insulin.toFixed(1)} mU/L</text>
               </g>
             </>
           )}
@@ -359,13 +347,17 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'optimize' | 'log'>('optimize');
+  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history'>('optimize');
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
     carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
     units: 0, type: 'rapid'
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
+  
+  // History State
+  const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
 
   // Playback State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -401,18 +393,84 @@ function App() {
     return () => clearInterval(interval);
   }, [isPlaying, playbackSpeed, results]);
 
-  const fetchPastPrediction = async () => {
+  const fetchForecastBand = async () => {
     try {
       const res = await fetch('http://localhost:8080/api/predictions/past');
       if (res.ok) {
         const data = await res.json();
-        return data.past_prediction || [];
+        return data.forecast_band || [];
       }
     } catch (e) {
       console.error(e);
     }
     return [];
   };
+
+  const loadHistoricalRecords = async () => {
+    setIsHistoryLoading(true);
+    try {
+      const res = await fetch('http://localhost:8080/api/history?hours=24');
+      if (res.ok) {
+        const data = await res.json();
+        setHistoryData(data);
+      }
+    } catch (e) {
+      console.error(e);
+      showNotification('Failed to load historical data', 'error');
+    } finally {
+      setIsHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'history') {
+      loadHistoricalRecords();
+    }
+  }, [activeTab]);
+
+  const preparedHistoryData = React.useMemo(() => {
+    if (!historyData) return [];
+    
+    const dataMap = new Map<number, any>();
+    
+    historyData.bg_readings?.forEach(bg => {
+      const ts = new Date(bg.timestamp).getTime();
+      if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      dataMap.get(ts).bg = bg.value;
+    });
+
+    historyData.meals?.forEach(m => {
+      const ts = new Date(m.timestamp).getTime();
+      // Round to near minute to group events slightly
+      const roundedTs = Math.round(ts / 60000) * 60000;
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      dataMap.get(roundedTs).carbs = (dataMap.get(roundedTs).carbs || 0) + m.carbs_g;
+    });
+
+    historyData.insulin?.forEach(i => {
+      const ts = new Date(i.timestamp).getTime();
+      const roundedTs = Math.round(ts / 60000) * 60000;
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
+    });
+
+    if (historyData.start_time && historyData.forecast_band) {
+      const startMs = new Date(historyData.start_time).getTime();
+      historyData.forecast_band.forEach((bucket, idx) => {
+        if (bucket.mean > 0) {
+          const ts = startMs + (idx * 5 * 60000);
+          if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+          const entry = dataMap.get(ts);
+          entry.pred_mean = bucket.mean;
+          entry.pred_min = bucket.min > 0 ? bucket.min : bucket.mean;
+          entry.pred_max = bucket.max > 0 ? bucket.max : bucket.mean;
+        }
+      });
+    }
+
+    const sorted = Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs);
+    return sorted;
+  }, [historyData]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -470,27 +528,38 @@ function App() {
       setCurrentTimeIndex(24); // Set to t=0 (index 24)
       setIsPlaying(false);
 
-      const pastPrediction = await fetchPastPrediction();
+      const forecastBand = await fetchForecastBand();
 
-      const historyData = (data.history || []).map((step, index) => ({
-        time: (index - 24) * 5,
-        history_bg: step.bg_error,
-        past_predicted_bg: (pastPrediction && pastPrediction.length > index) ? pastPrediction[index] : undefined
-      }));
+      const historyData = (data.history || []).map((step, index) => {
+        const bucket = (forecastBand && forecastBand.length > index && forecastBand[index].mean >= 0) ? forecastBand[index] : null;
+        return {
+          time: (index - 24) * 5,
+          history_bg: step.bg_error,
+          pred_min: bucket ? bucket.min : undefined,
+          pred_max: bucket ? bucket.max : undefined,
+          pred_mean: bucket ? bucket.mean : undefined
+        };
+      });
 
+      const tZeroBucket = (forecastBand && forecastBand.length > 24 && forecastBand[24].mean >= 0) ? forecastBand[24] : null;
       const tZero = {
         time: 0,
         history_bg: data.bg_curve[0],
-        predicted_bg: data.bg_curve[0],
-        past_predicted_bg: (pastPrediction && pastPrediction.length > 24) ? pastPrediction[24] : undefined
+        predicted_bg: data.bg_curve[0] < 0 ? 0 : data.bg_curve[0],
+        pred_min: tZeroBucket ? tZeroBucket.min : undefined,
+        pred_max: tZeroBucket ? tZeroBucket.max : undefined,
+        pred_mean: tZeroBucket ? tZeroBucket.mean : undefined
       };
 
       const predictedData = data.bg_curve.map((bg: number, index: number) => {
         if (index === 0) return null;
+        const bucket = (forecastBand && forecastBand.length > 24 + index && forecastBand[24 + index].mean >= 0) ? forecastBand[24 + index] : null;
         return {
           time: index * 5,
-          predicted_bg: bg,
-          past_predicted_bg: (pastPrediction && pastPrediction.length > 24 + index) ? pastPrediction[24 + index] : undefined
+          predicted_bg: bg < 0 ? 0 : bg,
+          pred_min: bucket ? bucket.min : undefined,
+          pred_max: bucket ? bucket.max : undefined,
+          pred_mean: bucket ? bucket.mean : undefined
         };
       }).filter(Boolean);
 
@@ -524,9 +593,19 @@ function App() {
             <button className={`tab-btn ${activeTab === 'log' ? 'active' : ''}`} onClick={() => setActiveTab('log')}>
               <Activity size={16} style={{ marginRight: '8px' }} /> Log Data
             </button>
+            <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
+              <Clock size={16} style={{ marginRight: '8px' }} /> History
+            </button>
           </div>
 
-          {activeTab === 'optimize' ? (
+          {activeTab === 'history' ? (
+            <div className="controls-form">
+              <p style={{ color: 'var(--text-muted)' }}>Viewing the last 24 hours of autonomous activity, including all logged meals and insulin injections.</p>
+              <button className="primary" onClick={loadHistoricalRecords} disabled={isHistoryLoading}>
+                {isHistoryLoading ? 'Loading...' : 'Refresh History'}
+              </button>
+            </div>
+          ) : activeTab === 'optimize' ? (
             <form className="controls-form" onSubmit={handleSimulate}>
               <div className="input-group">
                 <label>Weight (kg)</label>
@@ -597,7 +676,114 @@ function App() {
         </aside>
 
         <main className="glass-panel main-panel-scroll">
-          {isLoading ? (
+          {activeTab === 'history' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                    24-hour retrospective of blood glucose, meals, and insulin dosing
+                  </span>
+                </div>
+              </div>
+              
+              {!historyData || preparedHistoryData.length === 0 ? (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                  <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                  <p>No historical data available for the last 24 hours.</p>
+                </div>
+              ) : (
+                <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                      <XAxis 
+                        dataKey="time" 
+                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
+                        fontSize={11} 
+                        minTickGap={30}
+                      />
+                      <YAxis 
+                        yAxisId="bg"
+                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
+                        domain={[0, 'dataMax + 50']} 
+                        fontSize={11} 
+                      />
+                      <YAxis 
+                        yAxisId="events"
+                        orientation="right"
+                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
+                        domain={[0, 'dataMax + 10']}
+                        fontSize={11}
+                        hide={true}
+                      />
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
+                      />
+                      
+                      {/* Target ranges */}
+                      <ReferenceLine yAxisId="bg" y={120} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
+                      <ReferenceLine yAxisId="bg" y={90} stroke="#f43f5e" strokeOpacity={0.3} strokeDasharray="8 8" />
+                      
+                      {/* Forecast Uncertainty Band */}
+                      <Area
+                        yAxisId="bg"
+                        type="monotone"
+                        dataKey={['pred_min', 'pred_max'] as any}
+                        stroke="none"
+                        fill="var(--accent-orange)"
+                        fillOpacity={0.15}
+                        name="Historical Forecast Range"
+                        isAnimationActive={false}
+                        connectNulls={true}
+                      />
+                      
+                      <Line 
+                        yAxisId="bg"
+                        type="monotone"
+                        dataKey="pred_mean"
+                        stroke="var(--accent-orange)"
+                        strokeWidth={2}
+                        dot={false}
+                        strokeDasharray="4 4"
+                        name="Historical Forecast Mean"
+                        isAnimationActive={false}
+                        connectNulls={true}
+                      />
+
+                      <Line 
+                        yAxisId="bg"
+                        type="monotone" 
+                        dataKey="bg" 
+                        stroke="#94a3b8" 
+                        strokeWidth={3} 
+                        dot={{ r: 2, fill: '#94a3b8' }}
+                        name="Actual Blood Glucose" 
+                        isAnimationActive={false}
+                        connectNulls={true}
+                      />
+                      
+                      <Scatter
+                        yAxisId="events"
+                        dataKey="carbs"
+                        fill="var(--accent-cyan)"
+                        name="Carbs (g)"
+                        shape="triangle"
+                      />
+                      
+                      <Scatter
+                        yAxisId="events"
+                        dataKey="insulin"
+                        fill="var(--accent-magenta)"
+                        name="Insulin (U)"
+                        shape="circle"
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          ) : isLoading ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
               <div className="loader-spinner"></div>
               <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } } .loader-spinner { margin-bottom: 2rem; width: 60px; height: 60px; border: 4px solid rgba(255,255,255,0.05); border-top: 4px solid var(--accent-cyan); border-radius: 50%; animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }`}</style>
@@ -833,7 +1019,7 @@ function App() {
 
                     <div className="chart-container" style={{ flex: 1, minHeight: '380px', height: '100%', marginTop: 0 }}>
                       <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                        <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
                           <XAxis
                             dataKey="time"
@@ -844,6 +1030,7 @@ function App() {
                           <YAxis
                             stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
                             domain={[0, 300]}
+                            allowDataOverflow={true}
                             fontSize={11}
                           />
                           <Tooltip content={<CustomTooltip />} />
@@ -855,6 +1042,30 @@ function App() {
                             <ReferenceLine x={currentState.time_min} stroke="var(--accent-cyan)" strokeWidth={2} strokeOpacity={0.8} />
                           )}
 
+                          {/* Forecast Uncertainty Band */}
+                          <Area
+                            type="monotone"
+                            dataKey={['pred_min', 'pred_max'] as any}
+                            stroke="none"
+                            fill="var(--accent-orange)"
+                            fillOpacity={0.15}
+                            name="Forecast Range"
+                            isAnimationActive={false}
+                            connectNulls={true}
+                          />
+                          
+                          <Line
+                            type="monotone"
+                            dataKey="pred_mean"
+                            stroke="var(--accent-orange)"
+                            strokeWidth={2}
+                            dot={false}
+                            strokeDasharray="4 4"
+                            name="Historical Forecast Mean"
+                            isAnimationActive={false}
+                            connectNulls={true}
+                          />
+
                           <Line
                             type="monotone"
                             dataKey="history_bg"
@@ -863,6 +1074,8 @@ function App() {
                             dot={false}
                             name="Actual BG"
                             strokeOpacity={0.5}
+                            isAnimationActive={false}
+                            connectNulls={true}
                           />
                           <Line
                             type="monotone"
@@ -870,19 +1083,12 @@ function App() {
                             stroke="var(--accent-cyan)"
                             strokeWidth={5}
                             dot={false}
-                            name="Prediction"
+                            name="Current Prediction"
                             filter="drop-shadow(0 0 8px var(--glow-cyan))"
+                            isAnimationActive={false}
+                            connectNulls={true}
                           />
-                          <Line
-                            type="monotone"
-                            dataKey="past_predicted_bg"
-                            stroke="var(--accent-orange)"
-                            strokeWidth={3}
-                            dot={false}
-                            strokeDasharray="4 4"
-                            name="2h Forecast Accuracy"
-                          />
-                        </LineChart>
+                        </ComposedChart>
                       </ResponsiveContainer>
                     </div>
                   </div>

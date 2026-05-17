@@ -1,5 +1,6 @@
 import json
 import torch
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import List
 from model.lstm import ResidualLSTM
@@ -9,6 +10,13 @@ import trainer
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
 # input_dim = 7 (bg_error, carbs, fat, protein, active_insulin, time_sin, time_cos)
 model = ResidualLSTM(input_dim=7, hidden_dim=64, num_layers=2, output_dim=72)
+
+if os.path.exists('model.pt'):
+    try:
+        model.load_state_dict(torch.load('model.pt', map_location=torch.device('cpu')))
+        print("Successfully loaded trained weights from model.pt")
+    except Exception as e:
+        print(f"Warning: Failed to load model.pt: {e}")
 
 # Start background continuous learning loop
 trainer.start_background_loop(model, interval_seconds=3600)

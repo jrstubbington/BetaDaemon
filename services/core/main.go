@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"time"
 
 	"betadaemon/core/model"
 	"betadaemon/core/mpc"
@@ -48,10 +50,23 @@ type OptimizeResponse struct {
 	States    []TrajectoryState `json:"states"`
 }
 
-func mapStateToTrajectoryState(timeMin int, state solver.BodyState) TrajectoryState {
+func mapStateToTrajectoryState(timeMin int, state solver.BodyState, params solver.Parameters) TrajectoryState {
+	// A standard pump's IOB only reflects BOLUS insulin, not the background basal.
+	// Since our solver accurately tracks total physiological insulin (including basal),
+	// we must subtract the steady-state basal mass to report a familiar number to the user.
+	basalRateUI := params.Ke * 10.0 * params.VI * params.Weight // Assuming fasting I = 10.0 mU/L
+	basalS2 := basalRateUI * params.TMaxI
+	basalS1 := basalS2
+	basalIOB := (basalS1 + basalS2) / 1000.0
+	
+	reportedIOB := ((state.S1 + state.S2) / 1000.0) - basalIOB
+	if reportedIOB < 0 {
+		reportedIOB = 0
+	}
+
 	return TrajectoryState{
 		TimeMin:       timeMin,
-		IOB:           (state.S1 + state.S2) / 1000.0,
+		IOB:           reportedIOB,
 		COB:           (state.D1 + state.D2) / 5.55,
 		GutStomach:    state.D1 / 5.55,
 		GutIntestine:  state.D2 / 5.55,
@@ -79,18 +94,7 @@ func enableCORS(next http.Handler) http.Handler {
 	})
 }
 
-func handleOptimize(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var req OptimizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
+func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 1. Initialize Patient
 	params := model.InitializePatient(req.Weight)
 
@@ -137,16 +141,6 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		latestBG = history[len(history)-1].BGError
 	}
 
-	// --- OPTIMIZATION CACHE ---
-	// If the current BG and inputs are identical to the last run, return cached result.
-	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%f", 
-		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, latestBG)
-	if lastResponse != nil && lastCacheKey == cacheKey {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(lastResponse)
-		return
-	}
-
 	// 3. Initial state RECONSTRUCTION
 	// Instead of just starting at fasting, we replay the last 2 hours of history
 	// to account for "Insulin on Board" (IOB) and "Carbs on Board" (COB).
@@ -170,7 +164,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		}
 		
 		timeMin := (i - len(history)) * 5
-		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, state))
+		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, state, params))
 
 		// Integrate forward by 5 minutes
 		dt := 1.0
@@ -179,12 +173,32 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Force glucose compartment to match ACTUAL current BG to eliminate drift
+	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
 	currentBGMmol := latestBG / 18.0182
-	state.Q1 = currentBGMmol * (params.VG * params.Weight)
+	simulatedBGMmol := state.Q1 / (params.VG * params.Weight)
+	if simulatedBGMmol > 0 {
+		state.Q1 = currentBGMmol * (params.VG * params.Weight)
+		
+		// Record old EGP flux to preserve continuity
+		oldEGP := params.EGP0 * params.Weight * math.Max(0.0, 1.0 - state.X3)
+
+		// We keep X1, X2, X3 exactly as simulated from history (pure physics).
+		// No artificial scaling is applied.
+		
+		// Set Q2 to its quasi-steady state to prevent massive K12*Q2 influx spikes
+		state.Q2 = (state.X1 * state.Q1) / (params.K12 + state.X2)
+
+		// Adjust EGP0 so that the new EGP exactly matches the old EGP at T=0,
+		// preventing artificial "shoot up" spikes in the prediction.
+		newX3Term := math.Max(0.001, 1.0 - state.X3)
+		params.EGP0 = oldEGP / (params.Weight * newX3Term)
+	} else {
+		state.Q1 = currentBGMmol * (params.VG * params.Weight)
+		state.Q2 = (state.X1 * state.Q1) / (params.K12 + state.X2)
+	}
 	
 	// Add t=0 state
-	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, state))
+	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, state, params))
 
 	// 4. Run MPC Optimizer
 	horizonMin := 360 // 6 hours
@@ -200,7 +214,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			continue // skip t=0 as we already added it
 		}
 		timeMin := i * 5
-		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, s))
+		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, s, params))
 	}
 
 	// Save the predicted trajectory for historical comparison
@@ -212,10 +226,48 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		History:   history,
 		States:    trajectoryStates,
 	}
+	
+	return &resp, nil
+}
+
+func handleOptimize(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req OptimizeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// --- OPTIMIZATION CACHE ---
+	// If the current BG and inputs are identical to the last run, return cached result.
+	// Since we extracted RunOptimization, we can do cache check here or inside it.
+	// We'll do it here.
+	latestBG := 100.0
+	history := FetchHistoryFromDB()
+	if len(history) > 0 {
+		latestBG = history[len(history)-1].BGError
+	}
+	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%f", 
+		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, latestBG)
+	if lastResponse != nil && lastCacheKey == cacheKey {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(lastResponse)
+		return
+	}
+
+	resp, err := RunOptimization(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	// Update cache
 	lastCacheKey = cacheKey
-	lastResponse = &resp
+	lastResponse = resp
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
@@ -277,30 +329,75 @@ func handleGetPastPrediction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	curve, err := GetPastPrediction()
+	band, err := GetHistoricalForecastBand()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	
 	resp := struct {
-		PastPrediction []float64 `json:"past_prediction"`
+		ForecastBand []ForecastBucket `json:"forecast_band"`
 	}{
-		PastPrediction: curve,
+		ForecastBand: band,
 	}
 	
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
 }
 
+func handleGetHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	
+	// Default to 24 hours
+	hours := 24
+	
+	data, err := GetHistoricalData(hours)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}
+
+func StartAutonomousPredictor() {
+	ticker := time.NewTicker(5 * time.Minute)
+	for {
+		<-ticker.C
+		
+		// Default values for autonomous prediction run
+		req := OptimizeRequest{
+			Weight:       83.91,
+			InfusionSite: "Abdomen",
+			CarbsG:       0.0,
+			SugarG:       0.0,
+			FatG:         0.0,
+			ProteinG:     0.0,
+		}
+		
+		log.Println("Running autonomous background prediction...")
+		_, err := RunOptimization(req)
+		if err != nil {
+			log.Printf("Autonomous prediction error: %v", err)
+		}
+	}
+}
+
 func main() {
 	InitDB()
+
+	go StartAutonomousPredictor()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
+	mux.HandleFunc("/api/history", handleGetHistory)
 	
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

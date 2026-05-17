@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"math"
 	"net/http"
 	"time"
 
@@ -118,11 +119,22 @@ func MergePredictions(physics []float64, residuals []float64) []float64 {
 	final := make([]float64, len(physics))
 	final[0] = physics[0]
 
-	for i := 0; i < len(residuals) && i+1 < len(physics); i++ {
-		// Since the ML model currently predicts raw BG values, 
-		// we use an ensemble average (Physics + ML) / 2 to dampen errors 
-		// and prevent the "double counting" bug that caused massive over-bolusing.
-		final[i+1] = (physics[i+1] + residuals[i]) / 2.0
+	for i := 1; i < len(physics); i++ {
+		// Calculate a smooth transition weight that starts at 0.0 and approaches 1.0
+		// with a time constant of 30 minutes.
+		timeMin := float64(i) * 5.0
+		w := 1.0 - math.Exp(-timeMin/30.0)
+
+		if i-1 < len(residuals) && len(residuals) > 0 {
+			mlVal := residuals[i-1]
+			// The ML model (trainer.py) is currently trained to predict absolute BG values, not residuals.
+			// Instead of additive deltas (which double-counts drops if both physics and ML predict a drop),
+			// we must ensemble (weighted average) the two absolute predictions.
+			final[i] = (physics[i] * (1.0 - w)) + (mlVal * w)
+		} else {
+			final[i] = physics[i]
+		}
 	}
+
 	return final
 }

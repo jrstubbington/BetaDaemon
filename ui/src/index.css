@@ -45,7 +45,7 @@ body {
 }
 
 .app-container {
-  max-width: 1600px;
+  max-width: 1920px;
   margin: 0 auto;
   padding: 3rem;
   display: flex;
@@ -374,6 +374,9 @@ button.primary:disabled {
   color: var(--text-main);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  display: inline-block;
+  min-width: 110px;
+  text-align: center;
 }
 
 .svg-container {
