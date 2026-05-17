@@ -14,11 +14,15 @@ func OptimizeBolus(
 	horizonMin int,
 	maxBolus float64,
 	mealCarbsG float64,
+	enableLSTM bool,
 ) (BolusPlan, []float64) {
 	
 	// Pre-fetch the ML predictions (they only depend on historical state)
 	expectedMLPoints := horizonMin / 5
-	residuals := FetchResiduals(history, expectedMLPoints)
+	var residuals []float64
+	if enableLSTM {
+		residuals = FetchResiduals(history, expectedMLPoints)
+	}
 
 	var bestPlan BolusPlan
 	minCost := math.MaxFloat64

@@ -342,7 +342,8 @@ function App() {
     fat_g: 0.0,
     protein_g: 0.0,
     infusion_site: 'Abdomen',
-    model_type: 'hovorka'
+    model_type: 'hovorka',
+    enable_lstm: true
   });
 
   const [results, setResults] = useState<ResultsData | null>(null);
@@ -474,8 +475,13 @@ function App() {
   }, [historyData]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type') ? value : parseFloat(value) || 0 });
+    const { name, value, type } = e.target;
+    if (type === 'checkbox') {
+      const checked = (e.target as HTMLInputElement).checked;
+      setFormData({ ...formData, [name]: checked });
+    } else {
+      setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type') ? value : parseFloat(value) || 0 });
+    }
   };
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -643,7 +649,17 @@ function App() {
                   <option value="uva_padova">UVA/Padova (2014)</option>
                 </select>
               </div>
-              <button type="submit" className="primary" disabled={isLoading}>
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+                <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
+                <input 
+                  type="checkbox" 
+                  name="enable_lstm" 
+                  checked={formData.enable_lstm} 
+                  onChange={handleInputChange} 
+                  style={{ width: 'auto' }}
+                />
+              </div>
+              <button type="submit" className="primary" style={{ marginTop: '15px' }} disabled={isLoading}>
                 {isLoading ? 'Processing Physics...' : 'Execute Optimizer'}
               </button>
             </form>

@@ -26,6 +26,7 @@ type OptimizeRequest struct {
 	ProteinG      float64 `json:"protein_g"`
 	InfusionSite  string  `json:"infusion_site"`
 	ModelType     string  `json:"model_type"`
+	EnableLSTM    bool    `json:"enable_lstm"`
 }
 
 type TrajectoryState struct {
@@ -54,8 +55,8 @@ type OptimizeResponse struct {
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 	state := m.GetStateVector()
 	
-	switch typedModel := m.(*model.HovorkaModel); {
-	case typedModel != nil:
+	switch typedModel := m.(type) {
+	case *model.HovorkaModel:
 		params := typedModel.Params
 		// Baseline basal states (approx)
 		basalInsulin := 10.0
@@ -82,9 +83,8 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			Q1:            state[0] / 5.55,
 			Q2:            state[1] / 5.55,
 		}
-	default:
-		// Assume UvaPadova
-		uva := m.(*model.UvaPadovaModel)
+	case *model.UvaPadovaModel:
+		uva := typedModel
 		basalIsc1 := uva.Params.Ipb * 0.1
 		basalIsc2 := uva.Params.Ipb * 0.1
 		basalIOB := (basalIsc1 + basalIsc2) / 6000.0
@@ -107,6 +107,8 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			Q1:            state[0] / 18.0182, // roughly scale Gp to mmol for display
 			Q2:            state[1] / 18.0182,
 		}
+	default:
+		return TrajectoryState{}
 	}
 }
 
@@ -209,7 +211,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		hModel.SetStateVector(state)
 	} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
 		state := uvaModel.GetStateVector()
-		state[0] = latestBG * uvaModel.Params.VG
+		oldGp := state[0]
+		newGp := latestBG * uvaModel.Params.VG
+		state[0] = newGp
+		if oldGp > 0 {
+			state[1] = state[1] * (newGp / oldGp)
+		} else {
+			state[1] = newGp
+		}
 		uvaModel.SetStateVector(state)
 	}
 	
@@ -220,7 +229,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	horizonMin := 360 // 6 hours
 	maxBolus := 15.0
 
-	bestPlan, trajectory := mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs)
+	bestPlan, trajectory := mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
 	
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
@@ -270,8 +279,8 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	if len(history) > 0 {
 		latestBG = history[len(history)-1].BGError
 	}
-	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%f", 
-		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, latestBG)
+	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%s-%t-%f", 
+		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, req.ModelType, req.EnableLSTM, latestBG)
 	if lastResponse != nil && lastCacheKey == cacheKey {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(lastResponse)
@@ -396,6 +405,8 @@ func StartAutonomousPredictor() {
 			SugarG:       0.0,
 			FatG:         0.0,
 			ProteinG:     0.0,
+			ModelType:    "hovorka",
+			EnableLSTM:   false,
 		}
 		
 		log.Println("Running autonomous background prediction...")

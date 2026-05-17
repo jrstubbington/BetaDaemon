@@ -2,6 +2,7 @@ package model
 
 import (
 	"betadaemon/core/solver"
+	"math"
 )
 
 // UvaPadovaParameters holds standard adult parameters for the Dalla Man 2014 UVA/Padova model.
@@ -126,15 +127,30 @@ func (m *UvaPadovaModel) AddInsulin(units float64) {
 }
 
 func (m *UvaPadovaModel) InitializeFastingState() {
-	// Simplified steady state
 	Gp := m.Params.Gpb * m.Params.VG
-	Gt := Gp // Approx
+	
+	// At steady state: -Uid + K1*Gp - K2*Gt = 0
+	// Uid = Vm0*Gt / (Km0 + Gt)   since X=0
+	// K2*Gt^2 + (K2*Km0 + Vm0 - K1*Gp)*Gt - K1*Gp*Km0 = 0
+	a := m.Params.K2
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+	c := -m.Params.K1 * Gp * m.Params.Km0
+	Gt := (-b + math.Sqrt(b*b - 4*a*c)) / (2 * a)
+
 	Ip := m.Params.Ipb * m.Params.VI
-	Il := Ip // Approx
+	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
 	
-	Isc1 := m.Params.Ipb * 0.1
-	Isc2 := m.Params.Ipb * 0.1
+	// Enforce steady state for Gp:
+	// dGpdt + dGtdt = EGP - Uii - Uid = 0 => EGP = Uii + Uid
+	Uid_ss := m.Params.K1*Gp - m.Params.K2*Gt
+	EGP_ss := m.Params.Fcns + Uid_ss
+	m.Params.Kp1 = EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il
 	
+	RaI_ss := (m.Params.M2 + m.Params.M4)*Ip - m.Params.M1*Il
+	
+	Isc2 := RaI_ss * m.Params.BW / m.Params.Ka1
+	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
+
 	m.State = []float64{
 		Gp,   // 0: Gp
 		Gt,   // 1: Gt
@@ -176,7 +192,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 	
 	// Add basal
-	InsulinRate += m.Params.Ipb * m.Params.VI * m.Params.Kd * 10.0 // approx basal to maintain Ipb
+	Ip_ss := m.Params.Ipb * m.Params.VI
+	Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+	RaI_ss := (m.Params.M2 + m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
+	InsulinRate += RaI_ss * m.Params.BW // Base insulin infusion to maintain steady state
 
 	// 1. Gut absorption
 	dQsto1dt := -m.Params.Kmax*Qsto1 + CHO
