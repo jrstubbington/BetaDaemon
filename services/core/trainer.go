@@ -32,10 +32,10 @@ func StartAutonomousTrainer() {
 			log.Println("[Trainer] Starting autonomous training cycle...")
 			
 			// We need 96 steps total (24 context + 72 target)
-			// Let's fetch the last 288 steps (24 hours) to generate multiple samples
+			// Let's fetch the last 576 steps (48 hours) to generate multiple samples
 			now := time.Now().UTC()
-			startBucket := now.Add(-288 * 5 * time.Minute)
-			history := FetchHistoryIntervals(startBucket, 288)
+			startBucket := now.Add(-576 * 5 * time.Minute)
+			history := FetchHistoryIntervals(startBucket, 576)
 			
 			if len(history) < 96 {
 				log.Println("[Trainer] Not enough history to train ML model.")
@@ -139,8 +139,8 @@ func StartAutonomousTrainer() {
 				}
 			}
 
-			// Run once an hour
-			time.Sleep(1 * time.Hour)
+			// Run once every 24 hours
+			time.Sleep(24 * time.Hour)
 		}
 	}()
 }
