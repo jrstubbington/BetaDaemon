@@ -26,39 +26,57 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		return math.MaxFloat64
 	}
 
-	// Initialize baseline adult model at the starting BG
-	fastingBG := history[0].BGError
-	fastingInsulin := 10.0 // Default assumption for fasting pmol/L
-	m := model.NewUvaPadovaModel(weight, fastingBG, fastingInsulin)
+	windowSize := 72 // 6 hours
+	stepSize := 36   // 3 hours overlap
 
-	// Apply Scaling Parameters
-	m.ApplyTuning(params)
+	if len(history) <= windowSize {
+		windowSize = len(history)
+	}
 
-	// Run integration
 	var sumSE float64
 	validSteps := 0
 
-	for i := 0; i < len(history)-1; i++ {
-		step := history[i]
-
-		m.BasalRateUHr = step.BasalRateUHr
-
-		// Apply discrete events for this 5-minute bucket
-		if step.CarbsG > 0 { m.AddMeal(step.CarbsG) }
-		if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
-
-		dt := 1.0
-		for t := 0.0; t < 5.0; t += dt {
-			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
-			m.SetStateVector(newState)
+	for startIdx := 0; startIdx < len(history)-1; startIdx += stepSize {
+		endIdx := startIdx + windowSize
+		if endIdx > len(history) {
+			endIdx = len(history)
 		}
 
-		nextActual := history[i+1].BGError
-		if nextActual > 0 { // Ignore gaps if BG is 0
-			pred := m.GetBG()
-			err := pred - nextActual
-			sumSE += err * err
-			validSteps++
+		window := history[startIdx:endIdx]
+		if len(window) < 2 {
+			break
+		}
+
+		// Initialize baseline adult model at the starting BG for this specific window
+		fastingBG := window[0].BGError
+		fastingInsulin := 10.0 // Default assumption for fasting pmol/L
+		m := model.NewUvaPadovaModel(weight, fastingBG, fastingInsulin)
+
+		// Apply Scaling Parameters
+		m.ApplyTuning(params)
+
+		for i := 0; i < len(window)-1; i++ {
+			step := window[i]
+
+			m.BasalRateUHr = step.BasalRateUHr
+
+			// Apply discrete events for this 5-minute bucket
+			if step.CarbsG > 0 { m.AddMeal(step.CarbsG) }
+			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
+
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+
+			nextActual := window[i+1].BGError
+			if nextActual > 0 { // Ignore gaps if BG is 0
+				pred := m.GetBG()
+				err := pred - nextActual
+				sumSE += err * err
+				validSteps++
+			}
 		}
 	}
 

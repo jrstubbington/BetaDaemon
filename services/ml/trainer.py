@@ -37,7 +37,12 @@ def train_batch(model, optimizer, samples):
     X_all = torch.tensor(X_all, dtype=torch.float32)
     Y_all = torch.tensor(Y_all, dtype=torch.float32)
     
-    # Split into Train (oldest 80%) and Validation (newest 20%)
+    # Shuffle the dataset so the validation set contains a mix of meals and fasting
+    indices = torch.randperm(len(X_all))
+    X_all = X_all[indices]
+    Y_all = Y_all[indices]
+    
+    # Split into Train (80%) and Validation (20%)
     split_idx = int(len(X_all) * 0.8)
     if split_idx == 0:
         split_idx = 1
