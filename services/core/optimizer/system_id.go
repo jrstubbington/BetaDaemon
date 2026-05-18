@@ -50,8 +50,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Initialize baseline adult model at the starting BG for this specific window
 		fastingBG := window[0].BGError
-		fastingInsulin := 60.0 // Default assumption for fasting pmol/L (matches core simulation)
-		m := model.NewUvaPadovaModel(weight, fastingBG, fastingInsulin)
+		basalRate := window[0].BasalRateUHr 
+		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate)
 
 		// Apply Scaling Parameters
 		m.ApplyTuning(params)

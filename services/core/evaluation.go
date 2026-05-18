@@ -106,7 +106,8 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 		var physModel solver.Model
 		if mConfig.ModelType == "uva_padova" {
-			uvaModel := model.NewUvaPadovaModel(weight, startingBG, 60.0)
+			basalRate := contextHistory[0].BasalRateUHr
+			uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate)
 			uvaModel.ApplyTuning(FetchChampionParameters())
 			physModel = uvaModel
 		} else {

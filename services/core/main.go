@@ -144,10 +144,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		startingBG = history[0].BGError
 	}
 
+	basalRate := 1.0
+	if len(history) > 0 {
+		basalRate = history[len(history)-1].BasalRateUHr
+	}
+
 	// 2. Initialize Model
 	var physModel solver.Model
 	if req.ModelType == "uva_padova" {
-		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, 60.0) // 10 mU/L * 6.0 = 60 pmol/L
+		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, basalRate)
 		uvaModel.ApplyTuning(FetchChampionParameters())
 		physModel = uvaModel
 	} else {

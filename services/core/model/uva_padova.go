@@ -51,7 +51,7 @@ type UvaPadovaModel struct {
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
-func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pmolL float64) *UvaPadovaModel {
+func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:   weight,
 		VG:   1.88,
@@ -71,25 +71,35 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pm
 		F:    0.9,
 		Kp1:  2.7,
 		Kp2:  0.0021,
-		Kp3:  0.020,  // Tuned from 0.009 to match 1:10 ICR
+		Kp3:  0.009,  // Restored to Dalla Man 2014 standard
 		Kp4:  0.0618,
 		Ki:   0.0079,
 		Fcns: 1.0,
 		Vm0:  2.5,
-		Vmx:  0.150,  // Tuned from 0.047 to match 1:10 ICR
+		Vmx:  0.047,  // Restored to Dalla Man 2014 standard
 		Km0:  225.59,
 		P2U:  0.0331,
 		Kd:   0.0164,
 		Ka1:  0.018,  // Corrected typo from 0.0018
 		Ka2:  0.0182,
-		Gpb:  fastingBG_mgdL,
-		Ipb:  fastingInsulin_pmolL,
 	}
+
+	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
+	// RaI_ss (pmol/kg/min) = (basalRateUHr * 100.0) / BW
+	RaI_ss := (basalRateUHr * 100.0) / params.BW
+
+	// Ip_ss = RaI_ss / (M2 + M4 - (M1 * M2) / (M1 + M6))
+	K_I := params.M2 + params.M4 - (params.M1 * params.M2) / (params.M1 + params.M6)
+	Ip_ss := RaI_ss / K_I
+
+	// Ipb = Ip_ss / VI
+	params.Ipb = Ip_ss / params.VI
+	params.Gpb = fastingBG_mgdL
 
 	model := &UvaPadovaModel{
 		Params:       params,
 		State:        make([]float64, 13),
-		BasalRateUHr: -1.0,
+		BasalRateUHr: basalRateUHr,
 	}
 	model.InitializeFastingState()
 	return model
@@ -107,7 +117,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[1] = GER (Gastric Emptying Rate)
 	m.Params.Kmax *= params[1]
 
+	// Re-initialize fasting state so Kp1 is correctly balanced against the new Kp3 and Vmx to maintain steady-state
+	m.InitializeFastingState()
+
 	// p[2] = EGP (Endogenous Glucose Production)
+	// Now we scale Kp1 to allow intentional drift (e.g. modeling dawn phenomenon or fasting drops)
 	m.Params.Kp1 *= params[2]
 }
 

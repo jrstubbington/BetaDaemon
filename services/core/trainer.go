@@ -53,7 +53,8 @@ func StartAutonomousTrainer() {
 					}
 
 					// Always train against UVA/Padova for now as it performs best
-					uvaModel := model.NewUvaPadovaModel(weight, startingBG, 60.0)
+					basalRate := contextHistory[0].BasalRateUHr
+					uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate)
 					uvaModel.ApplyTuning(FetchChampionParameters())
 					var physModel solver.Model = uvaModel
 					// 1. Charge compartments using context
