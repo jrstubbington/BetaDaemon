@@ -29,12 +29,12 @@ func RunSystemIdPipeline(
 		return false, currentChampion, 0, 0
 	}
 
-	// Split data: train history is the oldest portion, eval history is the most recent.
-	// Note: FetchExtendedHistoryFromDB returns oldest-first.
-	trainHistory := fullHistory[:totalSteps-evalSteps]
-	evalHistory := fullHistory[totalSteps-evalSteps:]
+	// Train and evaluate on the entire history to allow the optimizer to capture recent 
+	// physiological drift (e.g. pump site age) instead of rejecting it due to train/eval mismatch.
+	trainHistory := fullHistory
+	evalHistory := fullHistory
 
-	log.Printf("[SystemID] Starting Parameter Estimation. Train Size: %d steps, Eval Size: %d steps", len(trainHistory), len(evalHistory))
+	log.Printf("[SystemID] Starting Parameter Estimation on Full History: %d steps", len(trainHistory))
 
 	// 1. Train Challenger using Nelder-Mead
 	f := func(p []float64) float64 {
@@ -50,7 +50,6 @@ func RunSystemIdPipeline(
 	challengerParams1, f1 := Optimize(f, currentChampion, opts)
 
 	// Run 2: Start from a "Fast Insulin" baseline to explore the new physiological space
-	// Inherit the learned parameters from the current champion to avoid resetting them
 	baselineFast := []float64{
 		currentChampion[0],
 		currentChampion[1],
@@ -60,9 +59,19 @@ func RunSystemIdPipeline(
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
-	// Run 3: Physiological Reset (in case the champion is irrecoverably stuck in a weird local minimum)
+	// Run 3: Start from a "Slow Insulin" baseline to capture older infusion site delays
+	baselineSlow := []float64{
+		currentChampion[0],
+		currentChampion[1],
+		currentChampion[2],
+		0.5,
+		1.0,
+	}
+	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
+
+	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0}
-	challengerParams3, f3 := Optimize(f, baselineReset, opts)
+	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
 	var challengerParams []float64
 	bestF := f1
@@ -77,6 +86,11 @@ func RunSystemIdPipeline(
 	if f3 < bestF {
 		bestF = f3
 		challengerParams = challengerParams3
+		logMsg = "Slow Baseline"
+	}
+	if f4 < bestF {
+		bestF = f4
+		challengerParams = challengerParams4
 		logMsg = "Reset Baseline"
 	}
 

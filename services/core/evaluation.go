@@ -56,7 +56,15 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 	
 	// Pearson Correlation Coefficient
 	numerator := (n * sumXY) - (sumX * sumY)
-	denominator := math.Sqrt(((n * sumX2) - (sumX * sumX)) * ((n * sumY2) - (sumY * sumY)))
+	varX := (n * sumX2) - (sumX * sumX)
+	varY := (n * sumY2) - (sumY * sumY)
+	if varX < 0 {
+		varX = 0
+	}
+	if varY < 0 {
+		varY = 0
+	}
+	denominator := math.Sqrt(varX * varY)
 	
 	correlation := 0.0
 	if denominator != 0 {
@@ -143,7 +151,24 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			oldGp := state[0]
 			newGp := latestContextBG * uvaModel.Params.VG
 			state[0] = newGp
-			if oldGp > 0 { state[1] = state[1] * (newGp / oldGp) } else { state[1] = newGp }
+			if oldGp > 0 {
+				state[1] = state[1] * (newGp / oldGp)
+			} else {
+				state[1] = newGp
+			}
+
+			champParams := FetchChampionParameters()
+			pEGP := 1.0
+			if len(champParams) > 2 {
+				pEGP = champParams[2]
+			}
+
+			Uid_ss := uvaModel.Params.K1*state[0] - uvaModel.Params.K2*state[1]
+			EGP_ss := uvaModel.Params.Fcns + Uid_ss
+			Ip_ss := uvaModel.Params.Ipb * uvaModel.Params.VI
+			Il_ss := Ip_ss * uvaModel.Params.M2 / (uvaModel.Params.M1 + uvaModel.Params.M6)
+			uvaModel.Params.Kp1 = (EGP_ss + uvaModel.Params.Kp2*state[0] + uvaModel.Params.Kp3*uvaModel.Params.Ipb + uvaModel.Params.Kp4*Il_ss) * pEGP
+
 			uvaModel.SetStateVector(state)
 		}
 

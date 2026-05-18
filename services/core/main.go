@@ -232,6 +232,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		} else {
 			state[1] = newGp
 		}
+
+		champParams := FetchChampionParameters()
+		pEGP := 1.0
+		if len(champParams) > 2 {
+			pEGP = champParams[2]
+		}
+
+		Uid_ss := uvaModel.Params.K1*state[0] - uvaModel.Params.K2*state[1]
+		EGP_ss := uvaModel.Params.Fcns + Uid_ss
+		Ip_ss := uvaModel.Params.Ipb * uvaModel.Params.VI
+		Il_ss := Ip_ss * uvaModel.Params.M2 / (uvaModel.Params.M1 + uvaModel.Params.M6)
+		uvaModel.Params.Kp1 = (EGP_ss + uvaModel.Params.Kp2*state[0] + uvaModel.Params.Kp3*uvaModel.Params.Ipb + uvaModel.Params.Kp4*Il_ss) * pEGP
+
 		uvaModel.SetStateVector(state)
 	}
 	
