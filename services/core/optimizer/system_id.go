@@ -34,6 +34,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	}
 
 	var sumSE float64
+	var sumX, sumY, sumXY, sumX2, sumY2 float64
 	validSteps := 0
 
 	for startIdx := 0; startIdx < len(history)-1; startIdx += stepSize {
@@ -49,7 +50,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Initialize baseline adult model at the starting BG for this specific window
 		fastingBG := window[0].BGError
-		fastingInsulin := 10.0 // Default assumption for fasting pmol/L
+		fastingInsulin := 60.0 // Default assumption for fasting pmol/L (matches core simulation)
 		m := model.NewUvaPadovaModel(weight, fastingBG, fastingInsulin)
 
 		// Apply Scaling Parameters
@@ -75,15 +76,40 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				pred := m.GetBG()
 				err := pred - nextActual
 				sumSE += err * err
+
+				sumX += pred
+				sumY += nextActual
+				sumXY += pred * nextActual
+				sumX2 += pred * pred
+				sumY2 += nextActual * nextActual
+
 				validSteps++
 			}
 		}
 	}
 
-	if validSteps == 0 {
+	if validSteps < 2 {
 		return math.MaxFloat64
 	}
 
-	rmse := math.Sqrt(sumSE / float64(validSteps))
-	return rmse + penalty
+	n := float64(validSteps)
+	rmse := math.Sqrt(sumSE / n)
+
+	// Pearson Correlation Coefficient
+	numerator := (n * sumXY) - (sumX * sumY)
+	denominator := math.Sqrt(((n * sumX2) - (sumX * sumX)) * ((n * sumY2) - (sumY * sumY)))
+	
+	correlation := 0.0
+	if denominator != 0 {
+		correlation = numerator / denominator
+	}
+
+	// Blended Score logic
+	// The Nelder-Mead algorithm minimizes the objective function.
+	// We want to minimize RMSE and maximize Correlation.
+	// To keep the score strictly positive (which is required for the 0.5% margin check),
+	// we penalize the lack of correlation: (1.0 - Max(0, Correlation)) * 100
+	blendedScore := rmse + ((1.0 - math.Max(0, correlation)) * 100.0)
+
+	return blendedScore + penalty
 }

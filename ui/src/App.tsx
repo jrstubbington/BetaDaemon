@@ -517,6 +517,8 @@ function App() {
   // Food Library State
   const [foods, setFoods] = useState<FoodItem[]>([]);
   const [mealComponents, setMealComponents] = useState<MealComponent[]>([]);
+  const [optimizeMealComponents, setOptimizeMealComponents] = useState<MealComponent[]>([]);
+  const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
@@ -840,10 +842,30 @@ function App() {
     e.preventDefault();
     setIsLoading(true);
     try {
+      let finalCarbs = formData.carbs_g;
+      let finalFat = formData.fat_g;
+      let finalProtein = formData.protein_g;
+      let finalSugar = formData.sugar_g;
+
+      if (optimizeMealComponents.length > 0) {
+        finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0;
+        optimizeMealComponents.forEach(mc => {
+          const f = foods.find(x => x.id === mc.foodId);
+          if (f) {
+            finalCarbs += f.carbs_g * mc.servings;
+            finalFat += f.fat_g * mc.servings;
+            finalProtein += f.protein_g * mc.servings;
+            finalSugar += f.sugar_g * mc.servings;
+          }
+        });
+      }
+
+      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar };
+
       const response = await fetch('http://localhost:8080/api/optimize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(simData)
       });
 
       if (!response.ok) throw new Error('Failed to fetch from API');
@@ -1015,22 +1037,81 @@ function App() {
                 <label>Weight (kg)</label>
                 <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
               </div>
-              <div className="input-group">
-                <label>Carbohydrates (g)</label>
-                <input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', marginTop: '1rem' }}>
+                <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
+                <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
+                  + Food Library
+                </button>
               </div>
-              <div className="input-group">
-                <label>Sugar (g)</label>
-                <input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} />
+
+              <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
+                {optimizeMealComponents.length > 0 ? (
+                  optimizeMealComponents.map((mc, idx) => {
+                    const f = foods.find(x => x.id === mc.foodId);
+                    return (
+                      <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
+                        <input 
+                          type="number" 
+                          min="0.1" step="0.1"
+                          value={mc.servings} 
+                          onChange={(e) => {
+                            const newComps = [...optimizeMealComponents];
+                            newComps[idx].servings = parseFloat(e.target.value) || 0;
+                            setOptimizeMealComponents(newComps);
+                          }}
+                          style={{ width: '80px', padding: '4px 8px' }}
+                        />
+                        <span style={{ color: 'var(--text-muted)' }}>servings</span>
+                        <button type="button" onClick={() => {
+                          setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
+                        }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
+                    No foods added to meal yet. Select below or manually enter macros.
+                  </div>
+                )}
+
+                <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
+                    style={{
+                      width: '100%',
+                      background: 'var(--gradient-brand)',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '8px',
+                      padding: '12px',
+                      fontSize: '1rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.5rem',
+                      boxShadow: 'var(--shadow)'
+                    }}
+                  >
+                    + Open Fast Add Menu
+                  </button>
+                </div>
               </div>
-              <div className="input-group">
-                <label>Fat (g)</label>
-                <input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} />
+
+              <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem', marginBottom: '1rem' }}>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override (ignores builder if used)</p>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                  <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                  <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                  <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                  <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                </div>
               </div>
-              <div className="input-group">
-                <label>Protein (g)</label>
-                <input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} />
-              </div>
+
               <div className="input-group">
                 <label>Infusion Site</label>
                 <select name="infusion_site" value={formData.infusion_site} onChange={handleInputChange}>
@@ -1092,7 +1173,7 @@ function App() {
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                       <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
-                      <button type="button" className="tab-btn" onClick={() => setIsFoodLibraryModalOpen(true)} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
+                      <button type="button" className="tab-btn" onClick={() => { setModalContext('log'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
                         + Food Library
                       </button>
                     </div>
@@ -1136,7 +1217,7 @@ function App() {
                       <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
                         <button
                           type="button"
-                          onClick={() => setIsFastAddModalOpen(true)}
+                          onClick={() => { setModalContext('log'); setIsFastAddModalOpen(true); }}
                           style={{
                             width: '100%',
                             background: 'var(--gradient-brand)',
@@ -1963,7 +2044,12 @@ function App() {
                           key={f.id}
                           type="button"
                           onClick={() => {
-                            setMealComponents(prev => [...prev, { foodId: f.id, servings: 1 }]);
+                            const newComp = { foodId: f.id, servings: 1 };
+                            if (modalContext === 'log') {
+                              setMealComponents(prev => [...prev, newComp]);
+                            } else {
+                              setOptimizeMealComponents(prev => [...prev, newComp]);
+                            }
                             showNotification(`Added ${f.name} to meal`, 'success');
                           }}
                           style={{ 
