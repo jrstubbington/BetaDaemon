@@ -40,7 +40,7 @@ func main() {
 		log.Fatalf("Failed to create data directory: %v", err)
 	}
 
-	dbPath := filepath.Join("../../data", "betadaemon.db")
+	dbPath := getDBPath()
 	db = InitDB(dbPath)
 	defer db.Close()
 

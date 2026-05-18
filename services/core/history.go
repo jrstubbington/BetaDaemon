@@ -21,8 +21,11 @@ var (
 	dbPath string
 )
 
+func init() {
+	dbPath = getDBPath()
+}
+
 func InitDB() {
-	dbPath = filepath.Join("../../data", "betadaemon.db")
 	var err error
 	db, err = sql.Open("sqlite3", dbPath)
 	if err != nil {

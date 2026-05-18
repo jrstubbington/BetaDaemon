@@ -2,3 +2,4 @@
 betadaemon
 **/__pycache__/
 services/core/core
+betadaemon.db*

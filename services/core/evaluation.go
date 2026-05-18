@@ -217,10 +217,9 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		// We want a higher score to be better.
 		// A correlation of 1.0 is perfect, 0 is none, -1 is inverse.
 		// RMSE is an error term (lower is better, typically 20-60).
-		// Blended Score = (Max(0, Correlation) * 100) - RMSE
-		// This prioritizes a strong positive correlation, while penalizing high RMSE.
-		rVal := math.Max(0, correlation)
-		blendedScore := (rVal * 100) - rmse
+		// Blended Score = (Correlation * 100) - RMSE
+		// This prioritizes a strong positive correlation, while heavily penalizing inverse correlation.
+		blendedScore := (correlation * 100) - rmse
 
 		scores = append(scores, ModelScore{
 			Name:         mConfig.Name,
