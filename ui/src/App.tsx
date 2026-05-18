@@ -1339,6 +1339,14 @@ function App() {
                       {physiologyData.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average."}
                     </div>
                   </div>
+
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(236, 72, 153, 0.1), transparent)', borderColor: '#ec4899' }}>
+                    <span className="stat-label">Insulin Action Speed</span>
+                    <div className="stat-value">{physiologyData.insulin_action_speed_multiplier ? physiologyData.insulin_action_speed_multiplier.toFixed(2) : "1.00"}x</div>
+                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                      {physiologyData.insulin_action_speed_multiplier > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average."}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

@@ -15,10 +15,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
 	for _, p := range params {
-		if p < 0.6 {
-			penalty += (0.6 - p) * 10000.0
-		} else if p > 1.4 {
-			penalty += (p - 1.4) * 10000.0
+		if p < 0.3 {
+			penalty += (0.3 - p) * 10000.0
+		} else if p > 2.0 {
+			penalty += (p - 2.0) * 10000.0
 		}
 	}
 

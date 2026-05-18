@@ -11,7 +11,7 @@ import (
 func RunSystemIdPipeline(
 	weight float64,
 	fullHistory []mpc.TimeStep,
-	currentChampion []float64, // [p_is, p_ger, p_egp]
+	currentChampion []float64, // [p_is, p_ger, p_egp, p_ia]
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 
 	totalSteps := len(fullHistory)

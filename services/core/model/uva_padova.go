@@ -73,7 +73,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kp2:  0.0021,
 		Kp3:  0.009,  // Restored to Dalla Man 2014 standard
 		Kp4:  0.0618,
-		Ki:   0.0079,
+		Ki:   0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns: 1.0,
 		Vm0:  2.5,
 		Vmx:  0.047,  // Restored to Dalla Man 2014 standard
@@ -107,7 +107,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 
 // ApplyTuning applies scaled system identification multipliers to personalize the model
 func (m *UvaPadovaModel) ApplyTuning(params []float64) {
-	if len(params) != 3 {
+	if len(params) < 3 {
 		return
 	}
 	// p[0] = IS (Insulin Sensitivity)
@@ -116,6 +116,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	
 	// p[1] = GER (Gastric Emptying Rate)
 	m.Params.Kmax *= params[1]
+	m.Params.Kmin *= params[1] // Scale Kmin as well to extend the slow meal tail
+
+	// p[3] = IA (Insulin Action Speed / Delay)
+	if len(params) >= 4 {
+		m.Params.Ka1 *= params[3] // Scale SubQ absorption to model faster acting insulins
+		m.Params.Kd *= params[3]
+	}
 
 	// Re-initialize fasting state so Kp1 is correctly balanced against the new Kp3 and Vmx to maintain steady-state
 	m.InitializeFastingState()
@@ -188,19 +195,19 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
 
 	m.State = []float64{
-		Gp,   // 0: Gp
-		Gt,   // 1: Gt
-		Ip,   // 2: Ip
-		Il,   // 3: Il
-		0.0,  // 4: Qsto1
-		0.0,  // 5: Qsto2
-		0.0,  // 6: Qgut
-		Isc1, // 7: Isc1
-		Isc2, // 8: Isc2
-		0.0,  // 9: X
-		0.0,  // 10: I1
-		0.0,  // 11: Id
-		0.0,  // 12: I_delay
+		Gp,           // 0: Gp
+		Gt,           // 1: Gt
+		Ip,           // 2: Ip
+		Il,           // 3: Il
+		0.0,          // 4: Qsto1
+		0.0,          // 5: Qsto2
+		0.0,          // 6: Qgut
+		Isc1,         // 7: Isc1
+		Isc2,         // 8: Isc2
+		0.0,          // 9: X
+		m.Params.Ipb, // 10: I1
+		m.Params.Ipb, // 11: Id
+		0.0,          // 12: I_delay
 	}
 }
 
@@ -239,10 +246,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		InsulinRate += RaI_ss * m.Params.BW 
 	}
 
-	// 1. Gut absorption
-	dQsto1dt := -m.Params.Kmax*Qsto1 + CHO
-	dQsto2dt := m.Params.Kmax*Qsto1 - m.Params.Kgri*Qsto2
-	dQgutdt := m.Params.Kgri*Qsto2 - m.Params.Kabs*Qgut
+	// 1. Gut absorption (Approximated for a solid/mixed meal instead of liquid OGTT)
+	// We heavily weight Kmin (80%) and Kmax (20%) to simulate a slow, complex mixed meal
+	kempt := (0.2 * m.Params.Kmax) + (0.8 * m.Params.Kmin)
+	dQsto1dt := -kempt*Qsto1 + CHO
+	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
+	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 
 	// 2. Subcutaneous Insulin
