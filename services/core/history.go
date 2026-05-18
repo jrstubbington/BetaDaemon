@@ -55,6 +55,27 @@ func configureDB(conn *sql.DB) {
 		log.Printf("Failed to initialize predictions table: %v", err)
 	}
 
+	// Ensure the foods table exists
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS foods (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		category TEXT NOT NULL DEFAULT 'Uncategorized',
+		serving_desc TEXT NOT NULL,
+		carbs_g REAL NOT NULL,
+		fat_g REAL NOT NULL,
+		protein_g REAL NOT NULL,
+		sugar_g REAL NOT NULL
+	)`)
+	if err != nil {
+		log.Printf("Failed to initialize foods table: %v", err)
+	}
+
+	// Add migration for "category" column in foods if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE foods ADD COLUMN category TEXT NOT NULL DEFAULT 'Uncategorized'`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
 	// Add migration for "name" column in meals if it doesn't exist
 	_, err = conn.Exec(`ALTER TABLE meals ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
 	if err != nil {
@@ -761,4 +782,88 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	}
 
 	return nil
+}
+
+type FoodItem struct {
+	ID          int     `json:"id"`
+	Name        string  `json:"name"`
+	Category    string  `json:"category"`
+	ServingDesc string  `json:"serving_desc"`
+	CarbsG      float64 `json:"carbs_g"`
+	FatG        float64 `json:"fat_g"`
+	ProteinG    float64 `json:"protein_g"`
+	SugarG      float64 `json:"sugar_g"`
+}
+
+func FetchFoods() ([]FoodItem, error) {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+
+	rows, err := db.Query(`SELECT id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g FROM foods ORDER BY category ASC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var foods []FoodItem
+	for rows.Next() {
+		var f FoodItem
+		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.ServingDesc, &f.CarbsG, &f.FatG, &f.ProteinG, &f.SugarG); err != nil {
+			log.Printf("[DB] Error scanning food row: %v", err)
+			continue
+		}
+		foods = append(foods, f)
+	}
+	return foods, nil
+}
+
+func AddFood(f FoodItem) error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+
+	if f.Category == "" {
+		f.Category = "Uncategorized"
+	}
+
+	_, err := db.Exec(`
+		INSERT INTO foods (name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG)
+	return err
+}
+
+func DeleteFood(id int) error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+
+	_, err := db.Exec(`DELETE FROM foods WHERE id = ?`, id)
+	return err
+}
+
+func EditFood(id int, f FoodItem) error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+
+	if f.Category == "" {
+		f.Category = "Uncategorized"
+	}
+
+	_, err := db.Exec(`
+		UPDATE foods
+		SET name = ?, category = ?, serving_desc = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?
+		WHERE id = ?
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, id)
+	return err
 }

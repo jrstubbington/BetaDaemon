@@ -3,6 +3,22 @@ import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Toolti
 import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock } from 'lucide-react';
 import './index.css';
 
+interface FoodItem {
+  id: number;
+  name: string;
+  category: string;
+  serving_desc: string;
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  sugar_g: number;
+}
+
+interface MealComponent {
+  foodId: number;
+  servings: number;
+}
+
 interface TrajectoryState {
   time_min: number;
   iob: number;
@@ -498,6 +514,18 @@ function App() {
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
 
+  // Food Library State
+  const [foods, setFoods] = useState<FoodItem[]>([]);
+  const [mealComponents, setMealComponents] = useState<MealComponent[]>([]);
+  const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
+  const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
+  const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
+  const [foodSearchQuery, setFoodSearchQuery] = useState('');
+  const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
+  const [newFoodForm, setNewFoodForm] = useState({
+    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0
+  });
+
   // Leaderboard State
   const [leaderboardData, setLeaderboardData] = useState<any[] | null>(null);
   const [leaderboardActuals, setLeaderboardActuals] = useState<number[]>([]);
@@ -578,6 +606,57 @@ function App() {
     }
   };
 
+  const loadFoods = async () => {
+    try {
+      const res = await fetch('http://localhost:8080/api/foods');
+      if (res.ok) {
+        const data = await res.json();
+        setFoods(data || []);
+      }
+    } catch (e) {
+      console.error("Failed to load foods:", e);
+    }
+  };
+
+  const handleCreateFood = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const url = editingFoodId ? `http://localhost:8080/api/foods?id=${editingFoodId}` : 'http://localhost:8080/api/foods';
+      const method = editingFoodId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...newFoodForm,
+          carbs_g: parseFloat(newFoodForm.carbs_g.toString()) || 0,
+          fat_g: parseFloat(newFoodForm.fat_g.toString()) || 0,
+          protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
+          sugar_g: parseFloat(newFoodForm.sugar_g.toString()) || 0,
+        })
+      });
+      if (res.ok) {
+        showNotification(editingFoodId ? "Food updated" : "Food added to library", "success");
+        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0 });
+        setEditingFoodId(null);
+        loadFoods();
+      }
+    } catch (e) {
+      showNotification(editingFoodId ? "Failed to update food" : "Failed to add food", "error");
+    }
+  };
+
+  const handleDeleteFood = async (id: number) => {
+    try {
+      const res = await fetch(`http://localhost:8080/api/foods?id=${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        showNotification("Food deleted", "success");
+        loadFoods();
+      }
+    } catch (e) {
+      showNotification("Failed to delete food", "error");
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'history') {
       loadHistoricalRecords();
@@ -640,6 +719,10 @@ function App() {
     }
   };
 
+  useEffect(() => {
+    loadFoods();
+  }, []);
+
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
     if (name === 'type' || name === 'name') {
@@ -653,9 +736,29 @@ function App() {
     e.preventDefault();
     try {
       const endpoint = logType === 'meal' ? '/api/log/meal' : '/api/log/insulin';
-      const body = logType === 'meal'
-        ? { name: logFormData.name, carbs_g: logFormData.carbs_g, fat_g: logFormData.fat_g, protein_g: logFormData.protein_g, sugar_g: logFormData.sugar_g }
-        : { units: logFormData.units, type: logFormData.type };
+      let body;
+      if (logType === 'meal') {
+        let finalCarbs = logFormData.carbs_g;
+        let finalFat = logFormData.fat_g;
+        let finalProtein = logFormData.protein_g;
+        let finalSugar = logFormData.sugar_g;
+
+        if (mealComponents.length > 0) {
+          finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0;
+          mealComponents.forEach(mc => {
+            const f = foods.find(x => x.id === mc.foodId);
+            if (f) {
+              finalCarbs += f.carbs_g * mc.servings;
+              finalFat += f.fat_g * mc.servings;
+              finalProtein += f.protein_g * mc.servings;
+              finalSugar += f.sugar_g * mc.servings;
+            }
+          });
+        }
+        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar };
+      } else {
+        body = { units: logFormData.units, type: logFormData.type };
+      }
 
       const res = await fetch(`http://localhost:8080${endpoint}`, {
         method: 'POST',
@@ -666,6 +769,7 @@ function App() {
       if (res.ok) {
         showNotification(`${logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
         setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, units: 0, type: 'rapid' });
+        setMealComponents([]);
         if (results) {
           handleSimulate(new Event('submit') as any);
         }
@@ -986,11 +1090,84 @@ function App() {
               <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                 {logType === 'meal' ? (
                   <>
-                    <div className="input-group"><label>Meal Name / Description</label><input type="text" name="name" value={logFormData.name} onChange={handleLogInputChange} placeholder="e.g. Turkey Sandwich" /></div>
-                    <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} /></div>
-                    <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} /></div>
-                    <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} /></div>
-                    <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} /></div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                      <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
+                      <button type="button" className="tab-btn" onClick={() => setIsFoodLibraryModalOpen(true)} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
+                        + Food Library
+                      </button>
+                    </div>
+                    
+                    <div className="input-group">
+                      <label>Meal Name / Description</label>
+                      <input type="text" name="name" value={logFormData.name} onChange={handleLogInputChange} placeholder="e.g. Turkey Sandwich" />
+                    </div>
+
+                    <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
+                      {mealComponents.length > 0 ? (
+                        mealComponents.map((mc, idx) => {
+                          const f = foods.find(x => x.id === mc.foodId);
+                          return (
+                            <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+                              <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
+                              <input 
+                                type="number" 
+                                min="0.1" step="0.1"
+                                value={mc.servings} 
+                                onChange={(e) => {
+                                  const newComps = [...mealComponents];
+                                  newComps[idx].servings = parseFloat(e.target.value) || 0;
+                                  setMealComponents(newComps);
+                                }}
+                                style={{ width: '80px', padding: '4px 8px' }}
+                              />
+                              <span style={{ color: 'var(--text-muted)' }}>servings</span>
+                              <button type="button" onClick={() => {
+                                setMealComponents(mealComponents.filter((_, i) => i !== idx));
+                              }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
+                          No foods added to meal yet. Select below or manually enter macros.
+                        </div>
+                      )}
+
+                      <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => setIsFastAddModalOpen(true)}
+                          style={{
+                            width: '100%',
+                            background: 'var(--gradient-brand)',
+                            color: 'white',
+                            border: 'none',
+                            borderRadius: '8px',
+                            padding: '12px',
+                            fontSize: '1rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.5rem',
+                            boxShadow: 'var(--shadow)'
+                          }}
+                        >
+                          + Open Fast Add Menu
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem' }}>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override (ignores builder if used)</p>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                        <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                        <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                        <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                        <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                      </div>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -1669,10 +1846,157 @@ function App() {
         </main>
       </div>
 
+      {isFoodLibraryModalOpen && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '90%', maxWidth: '600px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Library</h2>
+              <button onClick={() => setIsFoodLibraryModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+            </div>
+
+            <div style={{ marginBottom: '2rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                <h3 style={{ color: 'var(--text-primary)', margin: 0 }}>Saved Foods</h3>
+                <input 
+                  type="text" 
+                  placeholder="Search foods..." 
+                  value={foodSearchQuery} 
+                  onChange={e => setFoodSearchQuery(e.target.value)}
+                  style={{ padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                />
+              </div>
+              {foods.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)' }}>No foods saved yet.</p>
+              ) : (
+                <div style={{ display: 'grid', gap: '0.5rem' }}>
+                  {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).map(f => (
+                    <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
+                      <div>
+                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br/>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        <button onClick={() => {
+                          setEditingFoodId(f.id);
+                          setNewFoodForm({
+                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g
+                          });
+                        }} style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
+                        <button onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
+                      </div>
+                    </div>
+                  ))}
+                  {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).length === 0 && (
+                    <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No matching foods found.</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <h3 style={{ color: 'var(--text-primary)', marginBottom: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>{editingFoodId ? 'Edit Food' : 'Add New Food'}</h3>
+            <form onSubmit={handleCreateFood} style={{ display: 'grid', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '1rem' }}>
+                <div className="input-group"><label>Food Name</label><input type="text" required value={newFoodForm.name} onChange={e => setNewFoodForm({...newFoodForm, name: e.target.value})} placeholder="e.g. Medium Apple" /></div>
+                <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({...newFoodForm, category: e.target.value})} placeholder="e.g. Breakfast" /></div>
+              </div>
+              <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({...newFoodForm, serving_desc: e.target.value})} placeholder="e.g. 1 apple (182g)" /></div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({...newFoodForm, carbs_g: parseFloat(e.target.value) || 0})} /></div>
+                <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({...newFoodForm, sugar_g: parseFloat(e.target.value) || 0})} /></div>
+                <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({...newFoodForm, fat_g: parseFloat(e.target.value) || 0})} /></div>
+                <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({...newFoodForm, protein_g: parseFloat(e.target.value) || 0})} /></div>
+              </div>
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+                <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
+                {editingFoodId && (
+                  <button type="button" onClick={() => {
+                    setEditingFoodId(null);
+                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0 });
+                  }} style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {notification && (
         <div className="notification" style={{ borderColor: notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)' }}>
           <Zap size={20} color={notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)'} />
           <span>{notification.message}</span>
+        </div>
+      )}
+
+      {isFastAddModalOpen && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '95%', maxWidth: '900px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '1rem' }}>
+              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Fast Add Menu</h2>
+              <button onClick={() => setIsFastAddModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+            </div>
+            
+            <div style={{ marginBottom: '2rem' }}>
+              <input 
+                type="text" 
+                placeholder="Search foods or categories..." 
+                value={fastAddSearchQuery} 
+                onChange={e => setFastAddSearchQuery(e.target.value)}
+                style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '1rem' }}
+              />
+            </div>
+
+            {foods.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No foods in library. Add foods using the Food Library button first!</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+                {Object.entries(foods.filter(f => f.name.toLowerCase().includes(fastAddSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(fastAddSearchQuery.toLowerCase())).reduce((acc, f) => {
+                  const cat = f.category || 'Uncategorized';
+                  if (!acc[cat]) acc[cat] = [];
+                  acc[cat].push(f);
+                  return acc;
+                }, {} as Record<string, FoodItem[]>)).sort((a, b) => a[0].localeCompare(b[0])).map(([category, catFoods]) => (
+                  <div key={category}>
+                    <h3 style={{ margin: '0 0 1rem 0', color: 'var(--text-primary)', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>{category}</h3>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '1rem' }}>
+                      {catFoods.map(f => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            setMealComponents(prev => [...prev, { foodId: f.id, servings: 1 }]);
+                            showNotification(`Added ${f.name} to meal`, 'success');
+                          }}
+                          style={{ 
+                            background: 'var(--bg-secondary)', 
+                            border: '1px solid var(--border-color)', 
+                            borderRadius: '8px', 
+                            padding: '1rem', 
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            textAlign: 'left',
+                            gap: '4px',
+                            transition: 'all 0.2s',
+                          }}
+                          onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent-primary)'}
+                          onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border-color)'}
+                        >
+                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '1rem' }}>{f.name}</span>
+                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.serving_desc}</span>
+                          <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', fontSize: '0.8rem', width: '100%', justifyContent: 'space-between' }}>
+                            <span style={{ color: 'var(--accent-secondary)' }}>C: {f.carbs_g}g</span>
+                            <span style={{ color: 'var(--text-muted)' }}>P: {f.protein_g}g</span>
+                            <span style={{ color: 'var(--text-muted)' }}>F: {f.fat_g}g</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

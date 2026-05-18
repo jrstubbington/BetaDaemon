@@ -50,6 +50,17 @@ func InitDB(filepath string) *sql.DB {
 		sugar_g REAL NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS foods (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		category TEXT NOT NULL DEFAULT 'Uncategorized',
+		serving_desc TEXT NOT NULL,
+		carbs_g REAL NOT NULL,
+		fat_g REAL NOT NULL,
+		protein_g REAL NOT NULL,
+		sugar_g REAL NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		created_at DATETIME NOT NULL,
