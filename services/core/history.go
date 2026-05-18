@@ -252,14 +252,38 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 
 // FetchExtendedHistoryFromDB retrieves history for a specific number of hours.
 func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
-	numSteps := hours * 12 // 12 intervals of 5 minutes per hour
-	history := make([]mpc.TimeStep, numSteps)
 	if db == nil {
-		return history // Return dummy history if DB is unavailable
+		return make([]mpc.TimeStep, 0) // Return empty if DB is unavailable
 	}
 
 	now := time.Now().UTC()
 	startBucket := now.Add(-time.Duration(hours) * time.Hour)
+
+	var firstBGStr sql.NullString
+	err := db.QueryRow(`SELECT MIN(timestamp) FROM bg_readings`).Scan(&firstBGStr)
+
+	if err == nil && firstBGStr.Valid {
+		if firstBG, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", firstBGStr.String); err == nil {
+			if firstBG.After(startBucket) {
+				startBucket = firstBG
+			}
+		} else if firstBG, err := time.Parse(time.RFC3339, firstBGStr.String); err == nil {
+			if firstBG.After(startBucket) {
+				startBucket = firstBG
+			}
+		}
+	}
+
+	startBucket = startBucket.Truncate(5 * time.Minute)
+	
+	totalDuration := now.Sub(startBucket)
+	numSteps := int(totalDuration.Minutes() / 5)
+
+	if numSteps <= 0 {
+		return make([]mpc.TimeStep, 0)
+	}
+
+	history := make([]mpc.TimeStep, numSteps)
 
 	var lastValidBG float64 = 100.0 // Default fallback
 

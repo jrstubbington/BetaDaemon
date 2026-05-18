@@ -42,10 +42,31 @@ func RunSystemIdPipeline(
 	}
 
 	opts := DefaultNelderMeadOptions()
-	opts.MaxIter = 100 // Cap iterations to limit background CPU load
+	opts.MaxIter = 1000 // Allow full exploration of the 4D space
+	opts.Step = 0.2     // Larger initial step size to explore wider bounds
 
-	// Initialize search near the current champion
-	challengerParams, _ := Optimize(f, currentChampion, opts)
+	// Multi-Start Nelder-Mead to escape local minima
+	// Run 1: Start near the current champion
+	challengerParams1, f1 := Optimize(f, currentChampion, opts)
+
+	// Run 2: Start from a "Fast Insulin" baseline to explore the new physiological space
+	// Inherit the learned parameters from the current champion to avoid resetting them
+	baselineFast := []float64{
+		currentChampion[0],
+		currentChampion[1],
+		currentChampion[2],
+		2.5,
+	}
+	challengerParams2, f2 := Optimize(f, baselineFast, opts)
+
+	var challengerParams []float64
+	if f2 < f1 {
+		challengerParams = challengerParams2
+		log.Printf("[SystemID] Multi-Start: Selected Fast Baseline (Loss: %.2f vs %.2f)", f2, f1)
+	} else {
+		challengerParams = challengerParams1
+		log.Printf("[SystemID] Multi-Start: Selected Champion Baseline (Loss: %.2f vs %.2f)", f1, f2)
+	}
 
 	// 2. Evaluate both on Eval Set
 	champRmse = EvaluateSystemId(weight, currentChampion, evalHistory)

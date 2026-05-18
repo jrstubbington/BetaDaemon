@@ -1,7 +1,7 @@
 package optimizer
 
 import (
-	"math"
+	
 	"testing"
 
 	"betadaemon/core/mpc"

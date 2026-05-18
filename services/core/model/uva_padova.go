@@ -247,8 +247,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	// 1. Gut absorption (Approximated for a solid/mixed meal instead of liquid OGTT)
-	// We heavily weight Kmin (80%) and Kmax (20%) to simulate a slow, complex mixed meal
-	kempt := (0.2 * m.Params.Kmax) + (0.8 * m.Params.Kmin)
+	// Nonlinear gastric emptying: empty fast when stomach is full, slow down as it empties
+	Qsto := Qsto1 + Qsto2
+	alpha := Qsto / (Qsto + 10000.0) // 10g threshold for half-max emptying rate
+	kempt := m.Params.Kmin + alpha*(m.Params.Kmax - m.Params.Kmin)
 	dQsto1dt := -kempt*Qsto1 + CHO
 	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
