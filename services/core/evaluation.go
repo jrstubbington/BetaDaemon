@@ -67,10 +67,10 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 }
 
 func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64) {
-	// Fetch context + eval hours: 2 hours context + evalHours
-	totalHours := 2 + evalHours
+	// Fetch context + eval hours: 6 hours context + evalHours
+	totalHours := 6 + evalHours
 	totalSteps := totalHours * 12 // 12 steps/hour
-	contextSteps := 24 // 2 hours context
+	contextSteps := 72 // 6 hours context
 
 	fullHistory := FetchExtendedHistoryFromDB(totalHours)
 	if len(fullHistory) < totalSteps {

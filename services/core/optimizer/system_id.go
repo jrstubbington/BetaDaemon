@@ -31,38 +31,49 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		return math.MaxFloat64
 	}
 
-	windowSize := 72 // 6 hours
+	evalSize := 72 // 6 hours
+	contextSize := 72 // 6 hours burn-in
 	stepSize := 36   // 3 hours overlap
 
-	if len(history) <= windowSize {
-		windowSize = len(history)
+	if len(history) <= contextSize+evalSize {
+		return math.MaxFloat64
 	}
 
 	var sumSE float64
 	var sumX, sumY, sumXY, sumX2, sumY2 float64
 	validSteps := 0
 
-	for startIdx := 0; startIdx < len(history)-1; startIdx += stepSize {
-		endIdx := startIdx + windowSize
-		if endIdx > len(history) {
-			endIdx = len(history)
-		}
+	for startIdx := 0; startIdx <= len(history)-(contextSize+evalSize); startIdx += stepSize {
+		evalStartIdx := startIdx + contextSize
+		evalEndIdx := evalStartIdx + evalSize
 
-		window := history[startIdx:endIdx]
-		if len(window) < 2 {
-			break
-		}
+		contextWindow := history[startIdx:evalStartIdx]
+		evalWindow := history[evalStartIdx:evalEndIdx]
 
-		// Initialize baseline adult model at the starting BG for this specific window
-		fastingBG := window[0].BGError
-		basalRate := window[0].BasalRateUHr
+		// Initialize baseline adult model at the starting BG for the context window
+		fastingBG := contextWindow[0].BGError
+		basalRate := contextWindow[0].BasalRateUHr
 		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate)
 
 		// Apply Scaling Parameters
 		m.ApplyTuning(params)
 
-		for i := 0; i < len(window)-1; i++ {
-			step := window[i]
+		// 1. Burn-in Phase (charge compartments)
+		for _, step := range contextWindow {
+			m.BasalRateUHr = step.BasalRateUHr
+			if step.CarbsG > 0 { m.AddMeal(step.CarbsG) }
+			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
+
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+		}
+
+		// 2. Evaluation Phase
+		for i := 0; i < len(evalWindow)-1; i++ {
+			step := evalWindow[i]
 
 			m.BasalRateUHr = step.BasalRateUHr
 
@@ -80,7 +91,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				m.SetStateVector(newState)
 			}
 
-			nextActual := window[i+1].BGError
+			nextActual := evalWindow[i+1].BGError
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
 				err := pred - nextActual
@@ -91,7 +102,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				weightMultiplier := 1.0
 				if i >= 36 {
 					// Linearly increase the penalty from 1.0x at 180m to 5.0x at the end
-					weightMultiplier = 1.0 + 4.0*(float64(i-36)/float64(windowSize-36))
+					weightMultiplier = 1.0 + 4.0*(float64(i-36)/float64(evalSize-36))
 				}
 
 				sumSE += (err * err) * weightMultiplier
