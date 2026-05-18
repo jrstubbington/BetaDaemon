@@ -15,12 +15,17 @@ func RunSystemIdPipeline(
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 
 	totalSteps := len(fullHistory)
-	// Default split: last 2 days for evaluation, rest for training
-	// 1 day = 24 * 12 = 288 steps
-	evalSteps := 2 * 288
+	
+	// Dynamic 80/20 split, capped at 7 days (2016 steps) for evaluation
+	evalSteps := int(float64(totalSteps) * 0.20)
+	maxEvalSteps := 7 * 288
+	if evalSteps > maxEvalSteps {
+		evalSteps = maxEvalSteps
+	}
 
-	if totalSteps < evalSteps+288 {
-		log.Printf("Not enough history for System ID pipeline. Expected > %d, got %d", evalSteps+288, totalSteps)
+	// We need a minimum amount of data to meaningfully train (e.g., 288 steps for 1 day total)
+	if totalSteps < 288 {
+		log.Printf("Not enough history for System ID pipeline. Expected > 288, got %d", totalSteps)
 		return false, currentChampion, 0, 0
 	}
 

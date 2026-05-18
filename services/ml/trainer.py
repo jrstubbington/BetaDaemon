@@ -63,7 +63,7 @@ def train_batch(model, optimizer, samples):
     
     # 2. Train on Training Set
     model.train()
-    epochs = 50
+    epochs = 150
     for epoch in range(epochs):
         optimizer.zero_grad()
         pred = model(X_train)

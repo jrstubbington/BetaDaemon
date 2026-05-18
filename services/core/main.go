@@ -448,8 +448,8 @@ func StartDailySystemIdPipeline() {
 		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
 		weight := 83.91 // Default weight for now
 		
-		// 7 days of history: 7 * 24 hours
-		history := FetchExtendedHistoryFromDB(7 * 24)
+		// 28 days of history (4 weeks) for broad parameter estimation
+		history := FetchExtendedHistoryFromDB(28 * 24)
 		currentChampion := FetchChampionParameters()
 		
 		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion)
