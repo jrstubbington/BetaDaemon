@@ -14,10 +14,12 @@ import (
 
 // ModelScore represents the evaluation of a specific model configuration
 type ModelScore struct {
-	Name        string    `json:"name"`
-	MAE         float64   `json:"mae"`
-	RMSE        float64   `json:"rmse"`
-	Predictions []float64 `json:"predictions"`
+	Name         string    `json:"name"`
+	MAE          float64   `json:"mae"`
+	RMSE         float64   `json:"rmse"`
+	Correlation  float64   `json:"correlation"`
+	BlendedScore float64   `json:"blended_score"`
+	Predictions  []float64 `json:"predictions"`
 }
 
 type LeaderboardResponse struct {
@@ -25,18 +27,43 @@ type LeaderboardResponse struct {
 	Scores    []ModelScore `json:"scores"`
 }
 
-func calculateMetrics(predictions []float64, actuals []float64) (float64, float64) {
+func calculateMetrics(predictions []float64, actuals []float64) (float64, float64, float64) {
 	if len(predictions) != len(actuals) || len(predictions) == 0 {
-		return 0.0, 0.0
+		return 0.0, 0.0, 0.0
 	}
 	var sumAE, sumSE float64
+	var sumX, sumY, sumXY, sumX2, sumY2 float64
+	
+	n := float64(len(predictions))
+	
 	for i := range predictions {
-		err := predictions[i] - actuals[i]
+		p := predictions[i]
+		a := actuals[i]
+		
+		err := p - a
 		sumAE += math.Abs(err)
 		sumSE += err * err
+		
+		sumX += p
+		sumY += a
+		sumXY += p * a
+		sumX2 += p * p
+		sumY2 += a * a
 	}
-	n := float64(len(predictions))
-	return sumAE / n, math.Sqrt(sumSE / n)
+	
+	mae := sumAE / n
+	rmse := math.Sqrt(sumSE / n)
+	
+	// Pearson Correlation Coefficient
+	numerator := (n * sumXY) - (sumX * sumY)
+	denominator := math.Sqrt(((n * sumX2) - (sumX * sumX)) * ((n * sumY2) - (sumY * sumY)))
+	
+	correlation := 0.0
+	if denominator != 0 {
+		correlation = numerator / denominator
+	}
+	
+	return mae, rmse, correlation
 }
 
 func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64) {
@@ -158,12 +185,24 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			}
 		}
 
-		mae, rmse := calculateMetrics(predictions, actualBGs)
+		mae, rmse, correlation := calculateMetrics(predictions, actualBGs)
+		
+		// Blended Score logic
+		// We want a higher score to be better.
+		// A correlation of 1.0 is perfect, 0 is none, -1 is inverse.
+		// RMSE is an error term (lower is better, typically 20-60).
+		// Blended Score = (Max(0, Correlation) * 100) - RMSE
+		// This prioritizes a strong positive correlation, while penalizing high RMSE.
+		rVal := math.Max(0, correlation)
+		blendedScore := (rVal * 100) - rmse
+
 		scores = append(scores, ModelScore{
-			Name:        mConfig.Name,
-			MAE:         mae,
-			RMSE:        rmse,
-			Predictions: predictions,
+			Name:         mConfig.Name,
+			MAE:          mae,
+			RMSE:         rmse,
+			Correlation:  correlation,
+			BlendedScore: blendedScore,
+			Predictions:  predictions,
 		})
 	}
 

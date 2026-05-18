@@ -504,6 +504,7 @@ function App() {
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
   const [evalHours, setEvalHours] = useState(6);
+  const [leaderboardSortBy, setLeaderboardSortBy] = useState<'blended' | 'rmse' | 'correlation'>('blended');
 
   // Physiology State
   const [physiologyData, setPhysiologyData] = useState<any>(null);
@@ -801,7 +802,12 @@ function App() {
       const response = await fetch(`http://localhost:8080/api/leaderboard?hours=${evalHours}`);
       if (!response.ok) throw new Error('Failed to load leaderboard data');
       const data = await response.json();
-      const sorted = (data.scores || []).sort((a: any, b: any) => a.mae - b.mae);
+      const rawScores = data.scores || [];
+      const sorted = [...rawScores].sort((a: any, b: any) => {
+        if (leaderboardSortBy === 'blended') return b.blended_score - a.blended_score; // higher is better
+        if (leaderboardSortBy === 'correlation') return b.correlation - a.correlation; // higher is better
+        return a.rmse - b.rmse; // lower is better
+      });
       setLeaderboardActuals(data.actualBGs || []);
       setLeaderboardData(sorted);
       if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
@@ -811,6 +817,18 @@ function App() {
       setIsLeaderboardLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (leaderboardData) {
+      const sorted = [...leaderboardData].sort((a: any, b: any) => {
+        if (leaderboardSortBy === 'blended') return b.blended_score - a.blended_score;
+        if (leaderboardSortBy === 'correlation') return b.correlation - a.correlation;
+        return a.rmse - b.rmse;
+      });
+      setLeaderboardData(sorted);
+      if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
+    }
+  }, [leaderboardSortBy]);
 
   const loadPhysiology = async () => {
     setIsPhysiologyLoading(true);
@@ -1189,9 +1207,22 @@ function App() {
                     Comparing prediction accuracy over the last {evalHours} hours
                   </span>
                 </div>
-                <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading}>
-                  {isLeaderboardLoading ? 'Evaluating...' : 'Refresh Rankings'}
-                </button>
+                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                  <div className="input-group" style={{ marginBottom: 0 }}>
+                    <select 
+                      value={leaderboardSortBy} 
+                      onChange={(e) => setLeaderboardSortBy(e.target.value as any)}
+                      style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)' }}
+                    >
+                      <option value="blended">Sort by Blended Score</option>
+                      <option value="correlation">Sort by Correlation</option>
+                      <option value="rmse">Sort by RMSE</option>
+                    </select>
+                  </div>
+                  <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading}>
+                    {isLeaderboardLoading ? 'Evaluating...' : 'Refresh Rankings'}
+                  </button>
+                </div>
               </div>
               
               {isLeaderboardLoading ? (
@@ -1231,9 +1262,17 @@ function App() {
                         </div>
                         <div style={{ textAlign: 'right' }}>
                           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                            ±{model.mae.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (MAE)</span>
+                            {leaderboardSortBy === 'blended' ? (
+                                <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Blended)</span></>
+                            ) : leaderboardSortBy === 'correlation' ? (
+                                <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
+                            ) : (
+                                <>±{model.rmse.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (RMSE)</span></>
+                            )}
                           </div>
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>RMSE: ±{model.rmse.toFixed(1)} mg/dL</span>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            RMSE: ±{model.rmse.toFixed(1)} | r = {model.correlation?.toFixed(3)}
+                          </span>
                         </div>
                       </div>
 
