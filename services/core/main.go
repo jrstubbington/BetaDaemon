@@ -49,10 +49,11 @@ type TrajectoryState struct {
 }
 
 type OptimizeResponse struct {
-	BolusPlan mpc.BolusPlan     `json:"bolus_plan"`
-	BgCurve   []float64         `json:"bg_curve"`
-	History   []mpc.TimeStep    `json:"history"`
-	States    []TrajectoryState `json:"states"`
+	BolusPlan         mpc.BolusPlan         `json:"bolus_plan"`
+	BgCurve           []float64             `json:"bg_curve"`
+	History           []mpc.TimeStep        `json:"history"`
+	States            []TrajectoryState     `json:"states"`
+	ConfidenceMetrics mpc.ConfidenceMetrics `json:"confidence_metrics"`
 }
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
@@ -237,6 +238,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	var bestPlan mpc.BolusPlan
 	var trajectory []float64
+	var metrics mpc.ConfidenceMetrics
 
 	if req.SimulateOnly {
 		bestPlan = mpc.BolusPlan{
@@ -244,8 +246,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 		physModelForSim := physModel.Clone()
 		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs)
+		// No confidence metrics for manual simulation
 	} else {
-		bestPlan, trajectory = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
+		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
 	}
 	
 	// Now re-run physics with bestPlan to get the state trajectory
@@ -266,10 +269,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	SavePrediction(trajectory)
 
 	resp := OptimizeResponse{
-		BolusPlan: bestPlan,
-		BgCurve:   trajectory,
-		History:   history,
-		States:    trajectoryStates,
+		BolusPlan:         bestPlan,
+		BgCurve:           trajectory,
+		History:           history,
+		States:            trajectoryStates,
+		ConfidenceMetrics: metrics,
 	}
 	
 	return &resp, nil

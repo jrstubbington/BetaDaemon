@@ -46,6 +46,14 @@ interface ResultsData {
     time_cos: number;
   }[];
   states: TrajectoryState[];
+  confidence_metrics?: {
+    min_total_dose: number;
+    max_total_dose: number;
+    min_immediate_dose: number;
+    max_immediate_dose: number;
+    min_delayed_dose: number;
+    max_delayed_dose: number;
+  };
 }
 
 const CustomTooltip = ({ active, payload, label }: any) => {
@@ -1282,6 +1290,52 @@ function App() {
                   </div>
                 </div>
               </div>
+
+              {results.confidence_metrics && (
+                <div style={{
+                  background: 'rgba(30, 41, 59, 0.4)',
+                  border: '1px solid var(--border-color)',
+                  padding: '1.25rem 1.5rem',
+                  borderRadius: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '1rem',
+                  marginBottom: '0.5rem'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <div style={{ padding: '0.5rem', background: 'rgba(14, 165, 233, 0.1)', borderRadius: '8px', color: 'var(--accent-primary)' }}>
+                      <Activity size={20} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Safe Dosage Ranges</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Based on evaluated near-optimal trajectories within safety margin</div>
+                    </div>
+                  </div>
+                  
+                  <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-primary)' }}>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Immediate</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {results.confidence_metrics.min_immediate_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_immediate_dose.toFixed(1)}U
+                      </div>
+                    </div>
+                    
+                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-secondary)' }}>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Delayed</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {results.confidence_metrics.min_delayed_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_delayed_dose.toFixed(1)}U
+                      </div>
+                    </div>
+                    
+                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--text-primary)' }}>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Total Dose</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {results.confidence_metrics.min_total_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_total_dose.toFixed(1)}U
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {results.bg_curve.some(bg => bg < 70) && (
                 <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#ef4444', fontWeight: 800 }}>
