@@ -111,5 +111,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// we penalize the lack of correlation: (1.0 - Max(0, Correlation)) * 100
 	blendedScore := rmse + ((1.0 - math.Max(0, correlation)) * 100.0)
 
-	return blendedScore + penalty
+	// L2 Regularization (Ridge Regression)
+	// Penalize parameters that deviate significantly from 1.0
+	l2Penalty := 0.0
+	lambda := 25.0 // Tuning weight for the L2 penalty
+	for _, p := range params {
+		l2Penalty += lambda * (p - 1.0) * (p - 1.0)
+	}
+
+	return blendedScore + penalty + l2Penalty
 }

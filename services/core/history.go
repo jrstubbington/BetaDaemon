@@ -202,7 +202,14 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein)
 
 		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumInsulin)
+		_ = db.QueryRow(`
+			SELECT SUM(units) FROM (
+				SELECT units 
+				FROM insulin_doses 
+				WHERE timestamp >= ? AND timestamp < ? 
+				GROUP BY CAST(strftime('%s', timestamp) AS INTEGER) / 60, units
+			)
+		`, bucketTime, bucketEnd).Scan(&sumInsulin)
 
 		var activeBasalRate sql.NullFloat64
 		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
@@ -298,7 +305,14 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein)
 
 		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumInsulin)
+		_ = db.QueryRow(`
+			SELECT SUM(units) FROM (
+				SELECT units 
+				FROM insulin_doses 
+				WHERE timestamp >= ? AND timestamp < ? 
+				GROUP BY CAST(strftime('%s', timestamp) AS INTEGER) / 60, units
+			)
+		`, bucketTime, bucketEnd).Scan(&sumInsulin)
 
 		var activeBasalRate sql.NullFloat64
 		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)

@@ -59,14 +59,27 @@ func RunSystemIdPipeline(
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
+	// Run 3: Physiological Reset (in case the champion is irrecoverably stuck in a weird local minimum)
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0}
+	challengerParams3, f3 := Optimize(f, baselineReset, opts)
+
 	var challengerParams []float64
-	if f2 < f1 {
+	bestF := f1
+	challengerParams = challengerParams1
+	logMsg := "Champion Baseline"
+
+	if f2 < bestF {
+		bestF = f2
 		challengerParams = challengerParams2
-		log.Printf("[SystemID] Multi-Start: Selected Fast Baseline (Loss: %.2f vs %.2f)", f2, f1)
-	} else {
-		challengerParams = challengerParams1
-		log.Printf("[SystemID] Multi-Start: Selected Champion Baseline (Loss: %.2f vs %.2f)", f1, f2)
+		logMsg = "Fast Baseline"
 	}
+	if f3 < bestF {
+		bestF = f3
+		challengerParams = challengerParams3
+		logMsg = "Reset Baseline"
+	}
+
+	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f)", logMsg, bestF)
 
 	// 2. Evaluate both on Eval Set
 	champRmse = EvaluateSystemId(weight, currentChampion, evalHistory)
