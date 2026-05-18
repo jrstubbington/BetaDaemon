@@ -7,39 +7,39 @@ import (
 
 // UvaPadovaParameters holds standard adult parameters for the Dalla Man 2014 UVA/Padova model.
 type UvaPadovaParameters struct {
-	BW    float64 // Body weight (kg)
-	VG    float64 // Distribution volume of glucose (dL/kg)
-	K1    float64 // Rate parameter (1/min)
-	K2    float64 // Rate parameter (1/min)
-	VI    float64 // Distribution volume of insulin (L/kg)
-	M1    float64 // Rate parameter (1/min)
-	M2    float64 // Rate parameter (1/min)
-	M4    float64 // Rate parameter (1/min)
-	M5    float64 // Rate parameter (min*kg/pmol)
-	M6    float64 // Fraction of hepatic extraction
-	HEeq  float64 // Hepatic extraction at basal
-	Kmax  float64 // Max emptying rate (1/min)
-	Kmin  float64 // Min emptying rate (1/min)
-	Kabs  float64 // Rate of intestinal absorption (1/min)
-	Kgri  float64 // Rate of grinding (1/min)
-	F     float64 // Fraction of intestinal absorption
-	Kp1   float64 // Extrapolated EGP at zero insulin (mg/kg/min)
-	Kp2   float64 // Liver glucose effectiveness (1/min)
-	Kp3   float64 // Amplitude of insulin action on liver (mg/kg/min per pmol/L)
-	Kp4   float64 // Amplitude of portal insulin action on liver (mg/kg/min per pmol/L)
-	Ki    float64 // Delay for insulin action on liver (1/min)
-	Fcns  float64 // CNS glucose uptake (mg/kg/min)
-	Vm0   float64 // Michaelis-Menten Vmax (mg/kg/min)
-	Vmx   float64 // Michaelis-Menten Vmax per insulin action (mg/kg/min per pmol/L)
-	Km0   float64 // Michaelis-Menten Km (mg/dL)
-	P2U   float64 // Insulin action on glucose utilization (1/min)
-	Kd    float64 // Subcutaneous insulin absorption rate (1/min)
-	Ka1   float64 // Subcutaneous insulin absorption rate 1 (1/min)
-	Ka2   float64 // Subcutaneous insulin absorption rate 2 (1/min)
-	
+	BW   float64 // Body weight (kg)
+	VG   float64 // Distribution volume of glucose (dL/kg)
+	K1   float64 // Rate parameter (1/min)
+	K2   float64 // Rate parameter (1/min)
+	VI   float64 // Distribution volume of insulin (L/kg)
+	M1   float64 // Rate parameter (1/min)
+	M2   float64 // Rate parameter (1/min)
+	M4   float64 // Rate parameter (1/min)
+	M5   float64 // Rate parameter (min*kg/pmol)
+	M6   float64 // Fraction of hepatic extraction
+	HEeq float64 // Hepatic extraction at basal
+	Kmax float64 // Max emptying rate (1/min)
+	Kmin float64 // Min emptying rate (1/min)
+	Kabs float64 // Rate of intestinal absorption (1/min)
+	Kgri float64 // Rate of grinding (1/min)
+	F    float64 // Fraction of intestinal absorption
+	Kp1  float64 // Extrapolated EGP at zero insulin (mg/kg/min)
+	Kp2  float64 // Liver glucose effectiveness (1/min)
+	Kp3  float64 // Amplitude of insulin action on liver (mg/kg/min per pmol/L)
+	Kp4  float64 // Amplitude of portal insulin action on liver (mg/kg/min per pmol/L)
+	Ki   float64 // Delay for insulin action on liver (1/min)
+	Fcns float64 // CNS glucose uptake (mg/kg/min)
+	Vm0  float64 // Michaelis-Menten Vmax (mg/kg/min)
+	Vmx  float64 // Michaelis-Menten Vmax per insulin action (mg/kg/min per pmol/L)
+	Km0  float64 // Michaelis-Menten Km (mg/dL)
+	P2U  float64 // Insulin action on glucose utilization (1/min)
+	Kd   float64 // Subcutaneous insulin absorption rate (1/min)
+	Ka1  float64 // Subcutaneous insulin absorption rate 1 (1/min)
+	Ka2  float64 // Subcutaneous insulin absorption rate 2 (1/min)
+
 	// Basal steady state targets
-	Gpb   float64 // Basal plasma glucose (mg/dL)
-	Ipb   float64 // Basal plasma insulin (pmol/L)
+	Gpb float64 // Basal plasma glucose (mg/dL)
+	Ipb float64 // Basal plasma insulin (pmol/L)
 }
 
 type UvaPadovaModel struct {
@@ -71,16 +71,16 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		F:    0.9,
 		Kp1:  2.7,
 		Kp2:  0.0021,
-		Kp3:  0.009,  // Restored to Dalla Man 2014 standard
+		Kp3:  0.009, // Restored to Dalla Man 2014 standard
 		Kp4:  0.0618,
 		Ki:   0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns: 1.0,
 		Vm0:  2.5,
-		Vmx:  0.047,  // Restored to Dalla Man 2014 standard
+		Vmx:  0.047, // Restored to Dalla Man 2014 standard
 		Km0:  225.59,
 		P2U:  0.0331,
 		Kd:   0.0164,
-		Ka1:  0.018,  // Corrected typo from 0.0018
+		Ka1:  0.018, // Corrected typo from 0.0018
 		Ka2:  0.0182,
 	}
 
@@ -95,7 +95,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	RaI_ss := (safeBasalRate * 100.0) / params.BW
 
 	// Ip_ss = RaI_ss / (M2 + M4 - (M1 * M2) / (M1 + M6))
-	K_I := params.M2 + params.M4 - (params.M1 * params.M2) / (params.M1 + params.M6)
+	K_I := params.M2 + params.M4 - (params.M1*params.M2)/(params.M1+params.M6)
 	Ip_ss := RaI_ss / K_I
 
 	// Ipb = Ip_ss / VI
@@ -119,7 +119,7 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[0] = IS (Insulin Sensitivity)
 	m.Params.Vmx *= params[0]
 	m.Params.Kp3 *= params[0]
-	
+
 	// p[1] = GER (Gastric Emptying Rate)
 	m.Params.Kmax *= params[1]
 	m.Params.Kmin *= params[1] // Scale Kmin as well to extend the slow meal tail
@@ -182,26 +182,26 @@ func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
-	
+
 	// At steady state: -Uid + K1*Gp - K2*Gt = 0
 	// Uid = Vm0*Gt / (Km0 + Gt)   since X=0
 	// K2*Gt^2 + (K2*Km0 + Vm0 - K1*Gp)*Gt - K1*Gp*Km0 = 0
 	a := m.Params.K2
 	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
 	c := -m.Params.K1 * Gp * m.Params.Km0
-	Gt := (-b + math.Sqrt(b*b - 4*a*c)) / (2 * a)
+	Gt := (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	Ip := m.Params.Ipb * m.Params.VI
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-	
+
 	// Enforce steady state for Gp:
 	// dGpdt + dGtdt = EGP - Uii - Uid = 0 => EGP = Uii + Uid
 	Uid_ss := m.Params.K1*Gp - m.Params.K2*Gt
 	EGP_ss := m.Params.Fcns + Uid_ss
 	m.Params.Kp1 = EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il
-	
-	RaI_ss := (m.Params.M2 + m.Params.M4)*Ip - m.Params.M1*Il
-	
+
+	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
+
 	Isc2 := RaI_ss * m.Params.BW / m.Params.Ka1
 	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
 
@@ -244,24 +244,37 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.InsulinInput != nil {
 		InsulinRate = m.InsulinInput(t) * 6000.0 // U/min to pmol/min approx
 	}
-	
+
 	// Add basal
-	if m.BasalRateUHr >= 0 {
-		// Use dynamic basal rate requested by Omnipod/user
-		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
-	} else {
-		// Base insulin infusion to maintain steady state
-		Ip_ss := m.Params.Ipb * m.Params.VI
-		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-		RaI_ss := (m.Params.M2 + m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
-		InsulinRate += RaI_ss * m.Params.BW 
+	// Simulate Omnipod 5 / Closed Loop Basal Suspension
+	// Omnipod 5 proactively suspends when predicting < 80. Since we don't have lookahead here,
+	// we suspend if current BG < 100 to approximate the proactive suspension.
+	G := Gp / m.Params.VG
+	isSuspended := false
+	if G < 100.0 {
+		isSuspended = true // Suspend basal delivery when predicting low
+	}
+
+	if !isSuspended {
+		if m.BasalRateUHr >= 0 {
+			// Use dynamic basal rate requested by Omnipod/user
+			InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
+		} else {
+			// Base insulin infusion to maintain steady state
+			Ip_ss := m.Params.Ipb * m.Params.VI
+			Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+			RaI_ss := (m.Params.M2+m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
+			InsulinRate += RaI_ss * m.Params.BW
+		}
 	}
 
 	// 1. Gut absorption (Approximated for a solid/mixed meal instead of liquid OGTT)
 	// Nonlinear gastric emptying: empty fast when stomach is full, slow down as it empties
+	// Use 40000.0 (40g) threshold for half-max to better simulate complex solid meals
+	// instead of the 10g liquid glucose OGTT baseline from the original paper.
 	Qsto := Qsto1 + Qsto2
-	alpha := Qsto / (Qsto + 10000.0) // 10g threshold for half-max emptying rate
-	kempt := m.Params.Kmin + alpha*(m.Params.Kmax - m.Params.Kmin)
+	alpha := Qsto / (Qsto + 40000.0) 
+	kempt := m.Params.Kmin + alpha*(m.Params.Kmax-m.Params.Kmin)
 	dQsto1dt := -kempt*Qsto1 + CHO
 	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
@@ -274,34 +287,43 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	// 3. Insulin Kinetics
 	HE := m.Params.M5 * Il
-	if HE > 0.9 { HE = 0.9 }
+	if HE > 0.9 {
+		HE = 0.9
+	}
 	m3 := m.Params.M6
-	dIpdt := -(m.Params.M2 + m.Params.M4)*Ip + m.Params.M1*Il + RaI
-	dIldt := m.Params.M2*Ip - (m.Params.M1 + m3)*Il
+	dIpdt := -(m.Params.M2+m.Params.M4)*Ip + m.Params.M1*Il + RaI
+	dIldt := m.Params.M2*Ip - (m.Params.M1+m3)*Il
 
 	I := Ip / m.Params.VI
 
 	// 4. Insulin Action
-	dXdt := -m.Params.P2U*X + m.Params.P2U*(I - m.Params.Ipb)
-	dI1dt := -m.Params.Ki*(I1 - I)
-	dIddt := -m.Params.Ki*(Id - I1)
+	dXdt := -m.Params.P2U*X + m.Params.P2U*(I-m.Params.Ipb)
+	dI1dt := -m.Params.Ki * (I1 - I)
+	dIddt := -m.Params.Ki * (Id - I1)
 
 	// 5. Glucose Kinetics
-	G := Gp / m.Params.VG
+	G = Gp / m.Params.VG
 	EGP := m.Params.Kp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
-	if EGP < 0 { EGP = 0 }
-	
-	// Add Counter-Regulatory Response (Glucagon simulation)
-	// If BG drops below 75 mg/dL, liver massively increases EGP to prevent artificial crashes
-	if G < 75.0 {
-		EGP += 0.05 * (75.0 - G)
+	if EGP < 0 {
+		EGP = 0
 	}
-	
+
+	// Add Counter-Regulatory Response
+	// Since this single-step integration lacks the Omnipod's 60-minute predictive lookahead
+	// to proactively suspend basal insulin, we mathematically simulate that proactive defense
+	// by raising the EGP floor to 90 mg/dL. This prevents the delayed suspension from crashing the model.
+	if G < 90.0 {
+		deficit := 90.0 - G
+		EGP += 0.1*deficit + 0.01*(deficit*deficit)
+	}
+
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	E := 0.0
-	if G > 160.0 { E = 0.003 * (G - 160.0) * m.Params.VG } // Renal
+	if G > 160.0 {
+		E = 0.003 * (G - 160.0) * m.Params.VG
+	} // Renal
 
 	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt
 	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt

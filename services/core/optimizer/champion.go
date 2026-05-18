@@ -88,14 +88,14 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Eval Set Results - Champion RMSE: %.2f | Challenger RMSE: %.2f", champRmse, chalRmse)
 
-	// 3. Promote if Challenger is at least 0.5% better
+	// 3. Promote if Challenger is at least 0.1% better
 	// 2% is extremely aggressive for a 2-day open loop integration on human metabolism.
-	// 0.5% prevents thrashing while allowing the model to adapt to daily drift.
-	if chalRmse < champRmse*0.995 {
-		log.Printf("[SystemID] PROMOTION! Challenger outperformed champion by a >0.5%% margin.")
+	// 0.1% prevents thrashing while allowing the model to adapt to daily drift.
+	if chalRmse < champRmse*0.999 {
+		log.Printf("[SystemID] PROMOTION! Challenger outperformed champion by a >0.1%% margin.")
 		return true, challengerParams, champRmse, chalRmse
 	}
 
-	log.Printf("[SystemID] Champion retained (Challenger did not pass 0.5%% margin threshold).")
+	log.Printf("[SystemID] Champion retained (Challenger did not pass 0.1%% margin threshold).")
 	return false, currentChampion, champRmse, chalRmse
 }

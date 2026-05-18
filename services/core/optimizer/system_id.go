@@ -15,10 +15,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
 	for _, p := range params {
-		if p < 0.3 {
-			penalty += (0.3 - p) * 10000.0
-		} else if p > 3.0 {
-			penalty += (p - 3.0) * 10000.0
+		lowerBound := 0.3
+		upperBound := 3.0
+
+		// All parameters use the default 0.3 to 3.0 bounds.
+
+		if p < lowerBound {
+			penalty += (lowerBound - p) * 10000.0
+		} else if p > upperBound {
+			penalty += (p - upperBound) * 10000.0
 		}
 	}
 
@@ -50,7 +55,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Initialize baseline adult model at the starting BG for this specific window
 		fastingBG := window[0].BGError
-		basalRate := window[0].BasalRateUHr 
+		basalRate := window[0].BasalRateUHr
 		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate)
 
 		// Apply Scaling Parameters
@@ -62,8 +67,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			m.BasalRateUHr = step.BasalRateUHr
 
 			// Apply discrete events for this 5-minute bucket
-			if step.CarbsG > 0 { m.AddMeal(step.CarbsG) }
-			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
 
 			dt := 1.0
 			for t := 0.0; t < 5.0; t += dt {
@@ -75,8 +84,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
 				err := pred - nextActual
-				
-				// Temporal Weighting Penalty: penalize tail-end errors to force 
+
+				// Temporal Weighting Penalty: penalize tail-end errors to force
 				// the model to stabilize and prevent artificial crashes.
 				// After 180 minutes (step 36), multiply the squared error.
 				weightMultiplier := 1.0
@@ -84,7 +93,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 					// Linearly increase the penalty from 1.0x at 180m to 5.0x at the end
 					weightMultiplier = 1.0 + 4.0*(float64(i-36)/float64(windowSize-36))
 				}
-				
+
 				sumSE += (err * err) * weightMultiplier
 
 				sumX += pred
@@ -108,7 +117,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// Pearson Correlation Coefficient
 	numerator := (n * sumXY) - (sumX * sumY)
 	denominator := math.Sqrt(((n * sumX2) - (sumX * sumX)) * ((n * sumY2) - (sumY * sumY)))
-	
+
 	correlation := 0.0
 	if denominator != 0 {
 		correlation = numerator / denominator
