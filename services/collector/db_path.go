@@ -13,7 +13,7 @@ func getDBPath() string {
 	dir, err := os.Getwd()
 	if err == nil {
 		for {
-			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
 				return filepath.Join(dir, "data", "betadaemon.db")
 			}
 			parent := filepath.Dir(dir)
