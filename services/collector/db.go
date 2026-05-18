@@ -31,7 +31,8 @@ func InitDB(filepath string) *sql.DB {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,
 		units REAL NOT NULL,
-		type TEXT NOT NULL
+		type TEXT NOT NULL,
+		UNIQUE(timestamp, type)
 	);
 
 	CREATE TABLE IF NOT EXISTS basal_rates (

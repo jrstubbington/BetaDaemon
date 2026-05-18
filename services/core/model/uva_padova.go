@@ -85,8 +85,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
-	// RaI_ss (pmol/kg/min) = (basalRateUHr * 100.0) / BW
-	RaI_ss := (basalRateUHr * 100.0) / params.BW
+	// If the basal rate is missing (-1.0), estimate it based on body weight
+	safeBasalRate := basalRateUHr
+	if safeBasalRate <= 0.0 {
+		safeBasalRate = (params.BW * 0.5) / 24.0 // e.g. ~1.45 U/hr for a 70kg person
+	}
+
+	// RaI_ss (pmol/kg/min) = (safeBasalRate * 100.0) / BW
+	RaI_ss := (safeBasalRate * 100.0) / params.BW
 
 	// Ip_ss = RaI_ss / (M2 + M4 - (M1 * M2) / (M1 + M6))
 	K_I := params.M2 + params.M4 - (params.M1 * params.M2) / (params.M1 + params.M6)
@@ -284,6 +290,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	G := Gp / m.Params.VG
 	EGP := m.Params.Kp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
 	if EGP < 0 { EGP = 0 }
+	
+	// Add Counter-Regulatory Response (Glucagon simulation)
+	// If BG drops below 75 mg/dL, liver massively increases EGP to prevent artificial crashes
+	if G < 75.0 {
+		EGP += 0.05 * (75.0 - G)
+	}
 	
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)

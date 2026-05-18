@@ -75,7 +75,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
 				err := pred - nextActual
-				sumSE += err * err
+				
+				// Temporal Weighting Penalty: penalize tail-end errors to force 
+				// the model to stabilize and prevent artificial crashes.
+				// After 180 minutes (step 36), multiply the squared error.
+				weightMultiplier := 1.0
+				if i >= 36 {
+					// Linearly increase the penalty from 1.0x at 180m to 5.0x at the end
+					weightMultiplier = 1.0 + 4.0*(float64(i-36)/float64(windowSize-36))
+				}
+				
+				sumSE += (err * err) * weightMultiplier
 
 				sumX += pred
 				sumY += nextActual
@@ -114,7 +124,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// L2 Regularization (Ridge Regression)
 	// Penalize parameters that deviate significantly from 1.0
 	l2Penalty := 0.0
-	lambda := 25.0 // Tuning weight for the L2 penalty
+	lambda := 5.0 // Tuning weight for the L2 penalty
 	for _, p := range params {
 		l2Penalty += lambda * (p - 1.0) * (p - 1.0)
 	}
