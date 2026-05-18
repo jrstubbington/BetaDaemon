@@ -32,8 +32,30 @@ func OptimizeBolus(
 	// Checking every 15 minutes up to 5 hours (300 minutes)
 	delays := []int{15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225, 240, 255, 270, 285, 300}
 	
-	// Pre-bolus wait times (in minutes) before eating
-	preBoluses := []int{0, 5, 10, 15, 20, 25, 30, 35, 40, 45}
+	// Clinically safe pre-bolus limits based on starting blood glucose.
+	// If starting glucose is low or near-normal, waiting 45 minutes after a large bolus
+	// is extremely dangerous in the real world due to rapid-acting insulin onset,
+	// even if the model's delayed subcutaneous absorption compartments don't fully capture it.
+	currentBG := physModel.GetBG()
+	var maxPreBolus int
+	if currentBG < 100.0 {
+		maxPreBolus = 0
+	} else if currentBG < 130.0 {
+		maxPreBolus = 15
+	} else if currentBG < 180.0 {
+		maxPreBolus = 30
+	} else if currentBG < 220.0 {
+		maxPreBolus = 40
+	} else {
+		maxPreBolus = 45
+	}
+
+	var preBoluses []int
+	for _, pb := range []int{0, 5, 10, 15, 20, 25, 30, 35, 40, 45} {
+		if pb <= maxPreBolus {
+			preBoluses = append(preBoluses, pb)
+		}
+	}
 
 	// Search Total Bolus from 0.0 to maxBolus in 0.1U increments using integer loop to avoid floating-point drift
 	maxBolusSteps := int(maxBolus * 10.0)

@@ -174,7 +174,12 @@ func (m *HovorkaModel) Equations(t float64, state []float64) []float64 {
 
 	EGP := m.Params.EGP0 * m.Params.Weight * math.Max(0.0, 1.0 - X3)
 
-	dQ1dt := -(m.Params.F01c + F_R) - X1*Q1 + m.Params.K12*Q2 + rateUG + EGP
+	f01 := m.Params.F01c
+	if bg < 4.5 {
+		f01 = m.Params.F01c * (bg / 4.5)
+	}
+
+	dQ1dt := -(f01 + F_R) - X1*Q1 + m.Params.K12*Q2 + rateUG + EGP
 	dQ2dt := X1*Q1 - (m.Params.K12 + X2)*Q2
 
 	return []float64{dQ1dt, dQ2dt, dS1dt, dS2dt, dIdt, dX1dt, dX2dt, dX3dt, dD1dt, dD2dt}

@@ -10,6 +10,7 @@ import (
 
 	"betadaemon/core/model"
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
 )
 
@@ -27,6 +28,8 @@ type OptimizeRequest struct {
 	InfusionSite  string  `json:"infusion_site"`
 	ModelType     string  `json:"model_type"`
 	EnableLSTM    bool    `json:"enable_lstm"`
+	SimulateOnly  bool    `json:"simulate_only"`
+	ManualBolus   float64 `json:"manual_bolus"`
 }
 
 type TrajectoryState struct {
@@ -142,7 +145,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 2. Initialize Model
 	var physModel solver.Model
 	if req.ModelType == "uva_padova" {
-		physModel = model.NewUvaPadovaModel(req.Weight, startingBG, 60.0) // 10 mU/L * 6.0 = 60 pmol/L
+		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, 60.0) // 10 mU/L * 6.0 = 60 pmol/L
+		uvaModel.ApplyTuning(FetchChampionParameters())
+		physModel = uvaModel
 	} else {
 		physModel = model.NewHovorkaModel(req.Weight, startingBG/18.0182, 10.0)
 		hModel := physModel.(*model.HovorkaModel)
@@ -175,6 +180,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// Replay history to "charge" the compartments with insulin and carbs on board
 	for i, step := range history {
+		physModel.SetBasalRate(step.BasalRateUHr)
 		if step.CarbsG > 0 {
 			physModel.AddMeal(step.CarbsG)
 		}
@@ -229,7 +235,18 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	horizonMin := 360 // 6 hours
 	maxBolus := 15.0
 
-	bestPlan, trajectory := mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
+	var bestPlan mpc.BolusPlan
+	var trajectory []float64
+
+	if req.SimulateOnly {
+		bestPlan = mpc.BolusPlan{
+			ImmediateUnits: req.ManualBolus,
+		}
+		physModelForSim := physModel.Clone()
+		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs)
+	} else {
+		bestPlan, trajectory = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
+	}
 	
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
@@ -418,13 +435,65 @@ func StartAutonomousPredictor() {
 	}
 }
 
+func StartDailySystemIdPipeline() {
+	// Wait 5 seconds before first run to ensure system is up
+	time.Sleep(5 * time.Second)
+	
+	// We'll run it immediately on startup, and then every 24 hours.
+	for {
+		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
+		weight := 83.91 // Default weight for now
+		
+		// 7 days of history: 7 * 24 hours
+		history := FetchExtendedHistoryFromDB(7 * 24)
+		currentChampion := FetchChampionParameters()
+		
+		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion)
+		
+		if promoted {
+			log.Printf("[SystemID] Saving new challenger parameters! RMSE improved from %.2f to %.2f", champRMSE, chalRMSE)
+			_ = SaveChallengerParameters(newParams, chalRMSE, true)
+		} else {
+			// Save challenger for telemetry/history but don't promote
+			_ = SaveChallengerParameters(newParams, chalRMSE, false)
+		}
+		
+		// Sleep 24 hours
+		time.Sleep(24 * time.Hour)
+	}
+}
+
+func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	
+	params := FetchChampionParameters()
+	
+	resp := struct {
+		InsulinSensitivity      float64 `json:"insulin_sensitivity_multiplier"`
+		GastricEmptyingRate     float64 `json:"gastric_emptying_multiplier"`
+		EndogenousGlucoseProd   float64 `json:"egp_multiplier"`
+	}{
+		InsulinSensitivity:    params[0],
+		GastricEmptyingRate:   params[1],
+		EndogenousGlucoseProd: params[2],
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
 func main() {
 	InitDB()
 
 	go StartAutonomousPredictor()
+	go StartDailySystemIdPipeline()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
+	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)

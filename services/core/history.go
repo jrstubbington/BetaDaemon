@@ -60,6 +60,19 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at DATETIME NOT NULL,
+		is_champion BOOLEAN NOT NULL DEFAULT 0,
+		p_is REAL NOT NULL DEFAULT 1.0,
+		p_ger REAL NOT NULL DEFAULT 1.0,
+		p_egp REAL NOT NULL DEFAULT 1.0,
+		eval_rmse REAL NOT NULL DEFAULT 0.0
+	)`)
+	if err != nil {
+		log.Printf("Failed to initialize patient_parameters table: %v", err)
+	}
 }
 
 // reconnectDB closes the existing handle and opens a fresh one.
@@ -691,4 +704,61 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	}
 
 	return data, nil
+}
+
+// FetchChampionParameters fetches the current champion tuning parameters from the database.
+func FetchChampionParameters() []float64 {
+	defaultParams := []float64{1.0, 1.0, 1.0}
+	if db == nil {
+		return defaultParams
+	}
+
+	var pIS, pGER, pEGP float64
+	err := db.QueryRow(`
+		SELECT p_is, p_ger, p_egp 
+		FROM patient_parameters 
+		WHERE is_champion = 1 
+		ORDER BY created_at DESC LIMIT 1
+	`).Scan(&pIS, &pGER, &pEGP)
+
+	if err != nil {
+		return defaultParams
+	}
+
+	return []float64{pIS, pGER, pEGP}
+}
+
+// SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
+func SaveChallengerParameters(params []float64, rmse float64, promote bool) error {
+	if db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	if promote {
+		// Demote existing champions
+		_, err := db.Exec(`UPDATE patient_parameters SET is_champion = 0 WHERE is_champion = 1`)
+		if err != nil {
+			log.Printf("[DB] Error demoting champions: %v", err)
+		}
+	}
+
+	champInt := 0
+	if promote {
+		champInt = 1
+	}
+
+	_, err := db.Exec(`
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], rmse)
+
+	if err != nil {
+		log.Printf("[DB] Error inserting new parameters: %v", err)
+		return err
+	}
+
+	return nil
 }

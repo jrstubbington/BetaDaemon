@@ -333,6 +333,133 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
   );
 };
 
+const loadingPhrases = [
+  "Reticulating splines...",
+  "Solving Physiology ODEs...",
+  "Calibrating insulin sensitivity...",
+  "Searching for global bolus optimum...",
+  "Estimating gastric emptying rate...",
+  "Backpropagating LSTM errors...",
+  "Consulting the pancreas...",
+  "Modeling carbohydrate absorption...",
+  "Crunching endogenous glucose production...",
+  "Warming up the Hovorka equations...",
+  "Tuning UVA/Padova constants...",
+  "Calculating residual standard error...",
+  "Evaluating multi-phase insulin kinetics...",
+  "Simulating hepatic extraction...",
+  "Deriving beta-cell responsiveness...",
+  "Aligning subcutaneous delays...",
+  "Integrating glucose-insulin dynamics...",
+  "Optimizing objective function...",
+  "Applying Nelder-Mead simplex...",
+  "Scaling physiological bounds...",
+  "Bypassing the liver...",
+  "Negotiating with glucose receptors...",
+  "Checking interstitial fluid levels...",
+  "Predicting the future...",
+  "Generating multi-horizon forecasts...",
+  "Computing optimal wait times..."
+];
+
+const SimsLoadingScreen = () => {
+  const [mainText, setMainText] = useState(loadingPhrases[1]);
+  const [subText, setSubText] = useState(loadingPhrases[3]);
+
+  useEffect(() => {
+    const mainInterval = setInterval(() => {
+      setMainText(loadingPhrases[Math.floor(Math.random() * loadingPhrases.length)]);
+    }, 2800);
+
+    const subInterval = setInterval(() => {
+      setSubText(loadingPhrases[Math.floor(Math.random() * loadingPhrases.length)]);
+    }, 1400);
+
+    return () => {
+      clearInterval(mainInterval);
+      clearInterval(subInterval);
+    };
+  }, []);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
+      <div className="loader-spinner"></div>
+      <style>{`
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        @keyframes fade { 0% { opacity: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
+        .loader-spinner { margin-bottom: 2rem; width: 60px; height: 60px; border: 4px solid rgba(255,255,255,0.05); border-top: 4px solid var(--accent-cyan); border-radius: 50%; animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+        .sims-main-text { fontFamily: var(--font-title); color: var(--text-main); fontSize: 1.75rem; animation: fade 2.8s infinite; }
+        .sims-sub-text { marginTop: 0.5rem; animation: fade 1.4s infinite; }
+      `}</style>
+      <h2 key={mainText} className="sims-main-text">{mainText}</h2>
+      <p key={subText} className="sims-sub-text">{subText}</p>
+    </div>
+  );
+};
+
+const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
+  if (!data || !data.bg_readings || data.bg_readings.length === 0) return null;
+
+  const readings = data.bg_readings.map(r => r.value);
+  const total = readings.length;
+  
+  let inRange = 0;
+  let belowRange = 0;
+  let aboveRange = 0;
+  let sum = 0;
+
+  readings.forEach(bg => {
+    if (bg < 70) belowRange++;
+    else if (bg > 180) aboveRange++;
+    else inRange++;
+    sum += bg;
+  });
+
+  const tir = (inRange / total) * 100;
+  const tbr = (belowRange / total) * 100;
+  const tar = (aboveRange / total) * 100;
+  const avgBg = sum / total;
+  
+  // GMI Formula: 3.31 + (0.02392 * mean_BG)
+  const gmi = 3.31 + (0.02392 * avgBg);
+
+  // Coefficient of Variation (CV)
+  const meanSqDiff = readings.reduce((acc, val) => acc + Math.pow(val - avgBg, 2), 0) / total;
+  const stdDev = Math.sqrt(meanSqDiff);
+  const cv = (stdDev / avgBg) * 100;
+
+  return (
+    <div className="top-row" style={{ marginBottom: '1.5rem' }}>
+      <div className="result-cards" style={{ flex: 1, marginBottom: 0, gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))' }}>
+        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.12), transparent)', borderColor: 'var(--accent-emerald)' }} title="Time In Range (70-180 mg/dL). Goal: >70%">
+          <span className="stat-label">Time In Range</span>
+          <div className="stat-value">{tir.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+        </div>
+        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(239, 68, 68, 0.12), transparent)', borderColor: 'rgba(239, 68, 68, 0.4)' }} title="Time Below Range (<70 mg/dL). Goal: <4%">
+          <span className="stat-label">Time Below</span>
+          <div className="stat-value" style={{ color: tbr > 4 ? '#ef4444' : undefined }}>{tbr.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+        </div>
+        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="Time Above Range (>180 mg/dL). Goal: <25%">
+          <span className="stat-label">Time Above</span>
+          <div className="stat-value" style={{ color: tar > 25 ? 'var(--accent-secondary)' : undefined }}>{tar.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+        </div>
+        <div className="stat-card highlight" title="Average Glucose">
+          <span className="stat-label">Average BG</span>
+          <div className="stat-value">{avgBg.toFixed(0)} <span style={{ fontSize: '1rem' }}>mg/dL</span></div>
+        </div>
+        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="Glucose Management Indicator (eA1C)">
+          <span className="stat-label">GMI (eA1C)</span>
+          <div className="stat-value">{gmi.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+        </div>
+        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.1), transparent)', borderColor: 'rgba(139, 92, 246, 0.4)' }} title="Coefficient of Variation (Glycemic Variability). Goal: <36%">
+          <span className="stat-label">Variability (CV)</span>
+          <div className="stat-value" style={{ color: cv > 36 ? '#8b5cf6' : undefined }}>{cv.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 function App() {
   const [theme, setTheme] = useState('dark');
   const [formData, setFormData] = useState({
@@ -343,13 +470,15 @@ function App() {
     protein_g: 0.0,
     infusion_site: 'Abdomen',
     model_type: 'hovorka',
-    enable_lstm: true
+    enable_lstm: true,
+    simulate_only: false,
+    manual_bolus: 0.0
   });
 
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard'>('optimize');
+  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology'>('optimize');
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
@@ -367,6 +496,10 @@ function App() {
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
   const [evalHours, setEvalHours] = useState(6);
+
+  // Physiology State
+  const [physiologyData, setPhysiologyData] = useState<any>(null);
+  const [isPhysiologyLoading, setIsPhysiologyLoading] = useState(false);
 
   // Meals State
   const [mealsList, setMealsList] = useState<any[]>([]);
@@ -671,6 +804,20 @@ function App() {
     }
   };
 
+  const loadPhysiology = async () => {
+    setIsPhysiologyLoading(true);
+    try {
+      const response = await fetch('http://localhost:8080/api/physiology');
+      if (!response.ok) throw new Error('Failed to load physiology data');
+      const data = await response.json();
+      setPhysiologyData(data);
+    } catch (err: any) {
+      showNotification(err.message, 'error');
+    } finally {
+      setIsPhysiologyLoading(false);
+    }
+  };
+
   return (
     <div className="app-container">
       <header className="header">
@@ -690,16 +837,19 @@ function App() {
         <aside className="glass-panel">
           <div className="tab-nav">
             <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
-              <Zap size={16} style={{ marginRight: '8px' }} /> Optimize
+              <Zap size={18} /> <span>Optimize</span>
             </button>
             <button className={`tab-btn ${activeTab === 'log' ? 'active' : ''}`} onClick={() => setActiveTab('log')}>
-              <Activity size={16} style={{ marginRight: '8px' }} /> Log Data
+              <Activity size={18} /> <span>Log Data</span>
             </button>
             <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
-              <Clock size={16} style={{ marginRight: '8px' }} /> History
+              <Clock size={18} /> <span>History</span>
             </button>
             <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
-              <TrendingUp size={16} style={{ marginRight: '8px' }} /> Leaderboard
+              <TrendingUp size={18} /> <span>Ranks</span>
+            </button>
+            <button className={`tab-btn ${activeTab === 'physiology' ? 'active' : ''}`} onClick={() => { setActiveTab('physiology'); loadPhysiology(); }}>
+              <Activity size={18} /> <span>Profile</span>
             </button>
           </div>
 
@@ -767,6 +917,22 @@ function App() {
                 </select>
               </div>
               <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+                <label style={{ margin: 0 }}>Manual Simulation Mode</label>
+                <input 
+                  type="checkbox" 
+                  name="simulate_only" 
+                  checked={formData.simulate_only} 
+                  onChange={handleInputChange} 
+                  style={{ width: 'auto' }}
+                />
+              </div>
+              {formData.simulate_only && (
+                <div className="input-group" style={{ marginTop: '10px' }}>
+                  <label style={{ color: 'var(--accent-secondary)' }}>Manual Insulin (Units)</label>
+                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--accent-secondary)' }} />
+                </div>
+              )}
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
                 <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
                 <input 
                   type="checkbox" 
@@ -777,10 +943,10 @@ function App() {
                 />
               </div>
               <button type="submit" className="primary" style={{ marginTop: '15px' }} disabled={isLoading}>
-                {isLoading ? 'Processing Physics...' : 'Execute Optimizer'}
+                {isLoading ? 'Processing Physics...' : formData.simulate_only ? 'Run Simulation' : 'Execute Optimizer'}
               </button>
             </form>
-          ) : (
+          ) : activeTab === 'log' ? (
             <div className="controls-form">
               <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem' }}>
                 <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
@@ -855,7 +1021,44 @@ function App() {
                 </div>
               )}
             </div>
-          )}
+          ) : activeTab === 'physiology' ? (
+            <div className="controls-form">
+              <h3 style={{ fontSize: '1.2rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Physiological Profile</h3>
+              <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', lineHeight: 1.5 }}>
+                Your unique physiological parameters, derived via System Identification over the last 7 days of your actual CGM data. These multipliers modify the baseline UVA/Padova model to exactly match your metabolism.
+              </p>
+              
+              {isPhysiologyLoading || !physiologyData ? (
+                <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading...</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(20, 184, 166, 0.1), transparent)', borderColor: 'var(--accent-primary)' }}>
+                    <span className="stat-label">Insulin Sensitivity Multiplier</span>
+                    <div className="stat-value">{physiologyData.insulin_sensitivity_multiplier.toFixed(2)}x</div>
+                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                      {physiologyData.insulin_sensitivity_multiplier > 1.0 ? "You are more sensitive to insulin than average." : "You are more resistant to insulin than average."}
+                    </div>
+                  </div>
+
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.1), transparent)', borderColor: 'var(--accent-secondary)' }}>
+                    <span className="stat-label">Gastric Emptying Multiplier</span>
+                    <div className="stat-value">{physiologyData.gastric_emptying_multiplier.toFixed(2)}x</div>
+                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                      {physiologyData.gastric_emptying_multiplier > 1.0 ? "Your digestion and carb absorption is faster than average." : "Your digestion and carb absorption is slower than average."}
+                    </div>
+                  </div>
+
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }}>
+                    <span className="stat-label">Endogenous Glucose Prod. (Liver)</span>
+                    <div className="stat-value">{physiologyData.egp_multiplier.toFixed(2)}x</div>
+                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                      {physiologyData.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average."}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
         </aside>
 
         <main className="glass-panel main-panel-scroll">
@@ -876,8 +1079,10 @@ function App() {
                   <p>No historical data available for the last 24 hours.</p>
                 </div>
               ) : (
-                <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
-                  <ResponsiveContainer width="100%" height="100%">
+                <>
+                  <HistoryMetrics data={historyData} />
+                  <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
+                    <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
                       <XAxis 
@@ -964,6 +1169,7 @@ function App() {
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
+                </>
               )}
             </div>
           ) : activeTab === 'leaderboard' ? (
@@ -1052,12 +1258,7 @@ function App() {
               )}
             </div>
           ) : isLoading ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
-              <div className="loader-spinner"></div>
-              <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } } .loader-spinner { margin-bottom: 2rem; width: 60px; height: 60px; border: 4px solid rgba(255,255,255,0.05); border-top: 4px solid var(--accent-cyan); border-radius: 50%; animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }`}</style>
-              <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.75rem' }}>Solving Physiology ODEs</h2>
-              <p style={{ marginTop: '0.5rem' }}>Searching for global bolus optimum...</p>
-            </div>
+            <SimsLoadingScreen />
           ) : results ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
 

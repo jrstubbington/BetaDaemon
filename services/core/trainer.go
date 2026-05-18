@@ -30,13 +30,13 @@ func StartAutonomousTrainer() {
 
 		for {
 			log.Println("[Trainer] Starting autonomous training cycle...")
-			
+
 			// We need 96 steps total (24 context + 72 target)
 			// Let's fetch the last 576 steps (48 hours) to generate multiple samples
 			now := time.Now().UTC()
 			startBucket := now.Add(-576 * 5 * time.Minute)
 			history := FetchHistoryIntervals(startBucket, 576)
-			
+
 			if len(history) < 96 {
 				log.Println("[Trainer] Not enough history to train ML model.")
 			} else {
@@ -53,14 +53,19 @@ func StartAutonomousTrainer() {
 					}
 
 					// Always train against UVA/Padova for now as it performs best
-					var physModel solver.Model = model.NewUvaPadovaModel(weight, startingBG, 60.0)
-
+					uvaModel := model.NewUvaPadovaModel(weight, startingBG, 60.0)
+					uvaModel.ApplyTuning(FetchChampionParameters())
+					var physModel solver.Model = uvaModel
 					// 1. Charge compartments using context
 					for _, step := range contextHistory {
-						if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
-						if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+						if step.CarbsG > 0 {
+							physModel.AddMeal(step.CarbsG)
+						}
+						if step.ActiveInsulin > 0 {
+							physModel.AddInsulin(step.ActiveInsulin)
+						}
 						physModel.SetBasalRate(step.BasalRateUHr)
-						
+
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {
 							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
@@ -73,10 +78,10 @@ func StartAutonomousTrainer() {
 					if hModel, ok := physModel.(*model.HovorkaModel); ok {
 						state := hModel.GetStateVector()
 						if state[0] > 0 {
-							oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0 - state[7])
+							oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0-state[7])
 							state[0] = (latestContextBG / 18.0182) * (hModel.Params.VG * hModel.Params.Weight)
 							state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-							hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * math.Max(0.001, 1.0 - state[7]))
+							hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * math.Max(0.001, 1.0-state[7]))
 						}
 						hModel.SetStateVector(state)
 					} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
@@ -84,15 +89,23 @@ func StartAutonomousTrainer() {
 						oldGp := state[0]
 						newGp := latestContextBG * uvaModel.Params.VG
 						state[0] = newGp
-						if oldGp > 0 { state[1] = state[1] * (newGp / oldGp) } else { state[1] = newGp }
+						if oldGp > 0 {
+							state[1] = state[1] * (newGp / oldGp)
+						} else {
+							state[1] = newGp
+						}
 						uvaModel.SetStateVector(state)
 					}
 
 					// 3. Run evaluation window open-loop and calculate residuals
 					var targetResiduals []float64
 					for _, step := range targetHistory {
-						if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
-						if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+						if step.CarbsG > 0 {
+							physModel.AddMeal(step.CarbsG)
+						}
+						if step.ActiveInsulin > 0 {
+							physModel.AddInsulin(step.ActiveInsulin)
+						}
 						physModel.SetBasalRate(step.BasalRateUHr)
 
 						dt := 1.0
@@ -100,20 +113,20 @@ func StartAutonomousTrainer() {
 							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 							physModel.SetStateVector(newState)
 						}
-						
+
 						predicted := physModel.GetBG()
 						actual := step.BGError
-						// If missing data, we fallback to predicting 0 residual, 
+						// If missing data, we fallback to predicting 0 residual,
 						// or we could skip. For robust training, let's skip invalid samples.
 						if actual <= 0 {
 							targetResiduals = nil
 							break
 						}
-						
+
 						// Residual = Actual - Physics
-						targetResiduals = append(targetResiduals, actual - predicted)
+						targetResiduals = append(targetResiduals, actual-predicted)
 					}
-					
+
 					if targetResiduals != nil && len(targetResiduals) == 72 {
 						// Create a copy of the context history for the sample
 						historyCopy := make([]mpc.TimeStep, len(contextHistory))
@@ -128,7 +141,7 @@ func StartAutonomousTrainer() {
 
 				if len(samples) > 0 {
 					log.Printf("[Trainer] Sending %d samples to ML service...", len(samples))
-					
+
 					reqBody, _ := json.Marshal(TrainRequest{Samples: samples})
 					resp, err := http.Post("http://127.0.0.1:8000/train", "application/json", bytes.NewBuffer(reqBody))
 					if err != nil {

@@ -3,7 +3,6 @@ package mpc
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"time"
 
@@ -46,7 +45,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 	// A horizon of 240 mins divided by 5 min intervals = 48 steps + 1 for t=0.
 	var bgPredictions []float64
 	var statePredictions [][]float64
-	
+
 	// Apply the immediate wave of the bolus
 	if plan.ImmediateUnits > 0 {
 		physModel.AddInsulin(plan.ImmediateUnits)
@@ -56,7 +55,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 	for t := 0.0; t <= float64(horizonMin); t += dt {
 		if int(t)%5 == 0 {
 			bgPredictions = append(bgPredictions, physModel.GetBG())
-			
+
 			// Copy the state vector for historical recording
 			currentState := physModel.GetStateVector()
 			stateCopy := make([]float64, len(currentState))
@@ -111,7 +110,6 @@ func FetchResiduals(history []TimeStep, expectedOutputLen int) []float64 {
 
 	residuals := pResp.PredictedResiduals
 	if len(residuals) != expectedOutputLen {
-		log.Printf("[Dexcom] WARNING: ML service returned %d residuals, but Go MPC expects %d. Slicing ML output if needed.", len(residuals), expectedOutputLen)
 		if len(residuals) > expectedOutputLen {
 			return residuals[:expectedOutputLen]
 		}

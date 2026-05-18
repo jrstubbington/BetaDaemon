@@ -49,6 +49,16 @@ func InitDB(filepath string) *sql.DB {
 		protein_g REAL NOT NULL,
 		sugar_g REAL NOT NULL
 	);
+
+	CREATE TABLE IF NOT EXISTS patient_parameters (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at DATETIME NOT NULL,
+		is_champion BOOLEAN NOT NULL DEFAULT 0,
+		p_is REAL NOT NULL DEFAULT 1.0,
+		p_ger REAL NOT NULL DEFAULT 1.0,
+		p_egp REAL NOT NULL DEFAULT 1.0,
+		eval_rmse REAL NOT NULL DEFAULT 0.0
+	);
 	`
 
 	_, err = db.Exec(createTablesSQL)

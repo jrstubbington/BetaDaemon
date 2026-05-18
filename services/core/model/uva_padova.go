@@ -95,6 +95,22 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, fastingInsulin_pm
 	return model
 }
 
+// ApplyTuning applies scaled system identification multipliers to personalize the model
+func (m *UvaPadovaModel) ApplyTuning(params []float64) {
+	if len(params) != 3 {
+		return
+	}
+	// p[0] = IS (Insulin Sensitivity)
+	m.Params.Vmx *= params[0]
+	m.Params.Kp3 *= params[0]
+	
+	// p[1] = GER (Gastric Emptying Rate)
+	m.Params.Kmax *= params[1]
+
+	// p[2] = EGP (Endogenous Glucose Production)
+	m.Params.Kp1 *= params[2]
+}
+
 func (m *UvaPadovaModel) Clone() solver.Model {
 	newState := make([]float64, len(m.State))
 	copy(newState, m.State)
