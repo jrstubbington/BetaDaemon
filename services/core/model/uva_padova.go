@@ -124,6 +124,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 		m.Params.Kd *= params[3]
 	}
 
+	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)
+	if len(params) >= 5 {
+		m.Params.F *= params[4]
+	}
+
 	// Re-initialize fasting state so Kp1 is correctly balanced against the new Kp3 and Vmx to maintain steady-state
 	m.InitializeFastingState()
 

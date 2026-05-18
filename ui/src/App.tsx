@@ -1347,6 +1347,14 @@ function App() {
                       {physiologyData.insulin_action_speed_multiplier > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average."}
                     </div>
                   </div>
+
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.1), transparent)', borderColor: '#10b981' }}>
+                    <span className="stat-label">Carb Bioavailability</span>
+                    <div className="stat-value">{physiologyData.carb_bioavailability_multiplier ? physiologyData.carb_bioavailability_multiplier.toFixed(2) : "1.00"}x</div>
+                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                      {physiologyData.carb_bioavailability_multiplier > 1.0 ? "Carbs have a stronger glycemic impact than average." : "Carbs have a weaker glycemic impact than average."}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

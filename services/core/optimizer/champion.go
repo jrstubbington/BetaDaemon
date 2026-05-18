@@ -56,11 +56,12 @@ func RunSystemIdPipeline(
 		currentChampion[1],
 		currentChampion[2],
 		2.5,
+		1.0,
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
 	// Run 3: Physiological Reset (in case the champion is irrecoverably stuck in a weird local minimum)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0}
 	challengerParams3, f3 := Optimize(f, baselineReset, opts)
 
 	var challengerParams []float64

@@ -90,6 +90,7 @@ func configureDB(conn *sql.DB) {
 		p_ger REAL NOT NULL DEFAULT 1.0,
 		p_egp REAL NOT NULL DEFAULT 1.0,
 		p_ia REAL NOT NULL DEFAULT 1.0,
+		p_meal REAL NOT NULL DEFAULT 1.0,
 		eval_rmse REAL NOT NULL DEFAULT 0.0
 	)`)
 	if err != nil {
@@ -98,6 +99,12 @@ func configureDB(conn *sql.DB) {
 
 	// Add migration for "p_ia" column in patient_parameters if it doesn't exist
 	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ia REAL NOT NULL DEFAULT 1.0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
+	// Add migration for "p_meal" column in patient_parameters if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_meal REAL NOT NULL DEFAULT 1.0`)
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
@@ -774,34 +781,44 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 // FetchChampionParameters fetches the current champion tuning parameters from the database.
 func FetchChampionParameters() []float64 {
-	defaultParams := []float64{1.0, 1.0, 1.0, 1.0}
+	defaultParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0}
 	if db == nil {
 		return defaultParams
 	}
 
-	var pIS, pGER, pEGP, pIA float64
+	var pIS, pGER, pEGP, pIA, pMeal float64
 	err := db.QueryRow(`
-		SELECT p_is, p_ger, p_egp, p_ia
+		SELECT p_is, p_ger, p_egp, p_ia, p_meal
 		FROM patient_parameters 
 		WHERE is_champion = 1 
 		ORDER BY created_at DESC LIMIT 1
-	`).Scan(&pIS, &pGER, &pEGP, &pIA)
+	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal)
 
 	if err != nil {
 		// Try fallback if the column doesn't exist yet for some reason
 		errFallback := db.QueryRow(`
+			SELECT p_is, p_ger, p_egp, p_ia
+			FROM patient_parameters 
+			WHERE is_champion = 1 
+			ORDER BY created_at DESC LIMIT 1
+		`).Scan(&pIS, &pGER, &pEGP, &pIA)
+		if errFallback == nil {
+			return []float64{pIS, pGER, pEGP, pIA, 1.0}
+		}
+		// Fallback to default if even older schema
+		errOlder := db.QueryRow(`
 			SELECT p_is, p_ger, p_egp 
 			FROM patient_parameters 
 			WHERE is_champion = 1 
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP)
-		if errFallback == nil {
-			return []float64{pIS, pGER, pEGP, 1.0}
+		if errOlder == nil {
+			return []float64{pIS, pGER, pEGP, 1.0, 1.0}
 		}
 		return defaultParams
 	}
 
-	return []float64{pIS, pGER, pEGP, pIA}
+	return []float64{pIS, pGER, pEGP, pIA, pMeal}
 }
 
 // SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
@@ -830,11 +847,15 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 3 {
 		pIA = params[3]
 	}
+	var pMeal float64 = 1.0
+	if len(params) > 4 {
+		pMeal = params[4]
+	}
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)
