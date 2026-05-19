@@ -2,11 +2,20 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+def shape_loss(pred, target):
+    mse = nn.MSELoss()(pred, target)
+    # Calculate differences between consecutive time steps to represent the "slope"
+    pred_diff = pred[:, 1:] - pred[:, :-1]
+    target_diff = target[:, 1:] - target[:, :-1]
+    diff_loss = nn.MSELoss()(pred_diff, target_diff)
+    # Weight the shape matching heavily to force granulation
+    return mse + (diff_loss * 10.0)
+
 def train_batch(model, optimizer, samples):
     if not samples or len(samples) < 2:
         return 0.0
         
-    criterion = nn.MSELoss()
+    criterion = shape_loss
     
     # Pre-process all samples into tensors
     X_all = []
