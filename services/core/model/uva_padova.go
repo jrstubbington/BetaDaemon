@@ -397,20 +397,29 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		InsulinRate += RaI_ss * m.Params.BW * suspensionFactor
 	}
 
-	// 1. Gut absorption (Approximated for a solid/mixed meal instead of liquid OGTT)
-	// Nonlinear gastric emptying: empty fast when stomach is full, slow down as it empties
-	Qsto := Qsto1 + Qsto2
-	alpha := Qsto / (Qsto + 10000.0) // 10g threshold for half-max emptying rate
-
-	// Apply the transient meal delay factor to Kmin for this specific physics step
+	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
+	
+	// Step A: Apply fat/protein delay proportionally to ALL gastric parameters
+	effectiveKmax := m.Params.Kmax
 	effectiveKmin := m.Params.Kmin
+	effectiveKgri := m.Params.Kgri
+	
 	if m.MealDelayFactor > 0 {
+		effectiveKmax *= m.MealDelayFactor
 		effectiveKmin *= m.MealDelayFactor
+		effectiveKgri *= m.MealDelayFactor
 	}
 
-	kempt := effectiveKmin + alpha*(m.Params.Kmax-effectiveKmin)
-	dQsto1dt := -kempt*Qsto1 + CHO
-	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
+	// Step B: Calculate non-linear emptying rate for liquid stomach
+	Qsto := Qsto1 + Qsto2
+	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
+	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
+	
+	// Step C: Execute single-bottleneck mass transfer
+	// Solids grind at Kgri. Liquids empty at kempt.
+	dQsto1dt := -effectiveKgri*Qsto1 + CHO
+	dQsto2dt := effectiveKgri*Qsto1 - kempt*Qsto2
+	
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 
