@@ -152,7 +152,10 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 			mae, rmse, correlation := calculateMetrics(predictions, actuals)
 			if rmse > 0 {
-				blendedScore := (correlation * 100) - rmse
+				dtwDist := computeDTW(predictions, actuals)
+				
+				// Use DTW to evaluate phase-shifted models accurately instead of point-to-point error
+				blendedScore := (correlation * 100) - dtwDist 
 				sumMAE += mae
 				sumRMSE += rmse
 				sumCorr += correlation

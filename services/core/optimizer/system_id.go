@@ -22,7 +22,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 1 || i == 3 {
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 5.0
+		} else if i == 5 {
+			// Fasting EGP Decay is an absolute rate, usually near 0.0
+			lowerBound = 0.0
+			upperBound = 0.2
 		}
 
 		if p < lowerBound {
@@ -36,17 +40,18 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		return math.MaxFloat64
 	}
 
-	evalSize := 72 // 6 hours
+	evalSize := 72    // 6 hours
 	contextSize := 72 // 6 hours burn-in
-	stepSize := 36   // 3 hours overlap
+	stepSize := 36    // 3 hours overlap
 
 	if len(history) <= contextSize+evalSize {
 		return math.MaxFloat64
 	}
 
-	var sumSE float64
+	var sumDTW float64
 	var sumX, sumY, sumXY, sumX2, sumY2 float64
 	validSteps := 0
+	numWindows := 0
 
 	for startIdx := 0; startIdx <= len(history)-(contextSize+evalSize); startIdx += stepSize {
 		evalStartIdx := startIdx + contextSize
@@ -68,8 +73,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		for _, step := range contextWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
-			if step.CarbsG > 0 { m.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
-			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
 
 			dt := 1.0
 			for t := 0.0; t < 5.0; t += dt {
@@ -81,6 +90,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Apply state shock override for prediction to match the start of the evaluation window exactly
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
 		m.ForceMatchBG(latestContextBG)
+
+		var preds []float64
+		var actuals []float64
 
 		// 2. Evaluation Phase
 		for i := 0; i < len(evalWindow)-1; i++ {
@@ -106,18 +118,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			nextActual := evalWindow[i+1].BGError
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
-				err := pred - nextActual
-
-				// Temporal Weighting Penalty: penalize tail-end errors to force
-				// the model to stabilize and prevent artificial crashes.
-				// After 180 minutes (step 36), multiply the squared error.
-				weightMultiplier := 1.0
-				if i >= 36 {
-					// Linearly increase the penalty from 1.0x at 180m to 1.5x at the end
-					weightMultiplier = 1.0 + 0.5*(float64(i-36)/float64(evalSize-36))
-				}
-
-				sumSE += (err * err) * weightMultiplier
+				preds = append(preds, pred)
+				actuals = append(actuals, nextActual)
 
 				sumX += pred
 				sumY += nextActual
@@ -128,14 +130,19 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				validSteps++
 			}
 		}
+
+		if len(preds) > 0 {
+			sumDTW += computeDTW(preds, actuals, evalSize)
+			numWindows++
+		}
 	}
 
-	if validSteps < 2 {
+	if validSteps < 2 || numWindows == 0 {
 		return math.MaxFloat64
 	}
 
 	n := float64(validSteps)
-	rmse := math.Sqrt(sumSE / n)
+	mae := sumDTW / float64(numWindows)
 
 	// Pearson Correlation Coefficient
 	numerator := (n * sumXY) - (sumX * sumY)
@@ -156,18 +163,22 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 	// Blended Score logic
 	// The Nelder-Mead algorithm minimizes the objective function.
-	// We want to minimize RMSE and maximize Correlation.
+	// We want to minimize MAE and maximize Correlation.
 	// To keep the score strictly positive (which is required for the 0.5% margin check),
 	// we penalize the lack of correlation: (1.0 - Correlation) * 100.
 	// This ensures negative correlation (where the model goes the wrong way) is heavily punished.
-	blendedScore := rmse + ((1.0 - correlation) * 100.0)
+	blendedScore := mae + ((1.0 - correlation) * 100.0)
 
 	// L2 Regularization (Ridge Regression)
-	// Penalize parameters that deviate significantly from 1.0
+	// Penalize parameters that deviate significantly from their expected baseline
 	l2Penalty := 0.0
 	lambda := 1.0 // Reduced tuning weight for L2 penalty to let the optimizer focus on RMSE
-	for _, p := range params {
-		l2Penalty += lambda * (p - 1.0) * (p - 1.0)
+	for i, p := range params {
+		target := 1.0
+		if i == 5 {
+			target = 0.0 // Fasting EGP Decay baseline is 0.0
+		}
+		l2Penalty += lambda * (p - target) * (p - target)
 	}
 
 	return blendedScore + penalty + l2Penalty

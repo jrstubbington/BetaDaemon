@@ -131,10 +131,12 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[1] = GER (Gastric Emptying Rate)
 	m.Params.Kmax *= params[1]
 	m.Params.Kmin *= params[1] // Scale Kmin as well to extend the slow meal tail
+	m.Params.Kabs *= params[1] // Scale Kabs to ensure digestion speed aligns with gastric emptying
 
 	// p[3] = IA (Insulin Action Speed / Delay)
 	if len(params) >= 4 {
 		m.Params.Ka1 *= params[3] // Scale SubQ absorption to model faster acting insulins
+		m.Params.Ka2 *= params[3] // Scale the slower insulin compartment
 		m.Params.Kd *= params[3]
 	}
 
@@ -320,7 +322,14 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	// dGpdt + dGtdt = EGP - Uii - Uid = 0 => EGP = Uii + Uid
 	Uid_ss := m.Params.K1*Gp - m.Params.K2*Gt
 	EGP_ss := m.Params.Fcns + Uid_ss
-	m.Params.Kp1 = EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il
+
+	decayFactor := 1.0
+	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 240.0 {
+		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 240.0) / 1000.0)
+		decayFactor = math.Max(0.5, decayFactor)
+	}
+
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 
