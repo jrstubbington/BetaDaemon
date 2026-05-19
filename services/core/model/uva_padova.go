@@ -135,12 +135,9 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 
 	// p[3] = IA (Insulin Action Speed / Delay)
 	if len(params) >= 4 {
-		// FIASP hits early but still lasts a long time.
-		// We apply the full scalar to the initial dissociation rate (Kd) for fast onset.
-		// We only apply the square root to the transfer rate (Ka1/Ka2) to preserve the long tail.
 		m.Params.Kd *= params[3]
-		m.Params.Ka1 *= math.Sqrt(params[3])
-		m.Params.Ka2 *= math.Sqrt(params[3]) // Scale the slower insulin compartment
+		m.Params.Ka1 *= params[3] // Open the bottleneck
+		m.Params.Ka2 *= params[3] // Open the bottleneck
 	}
 
 	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)
@@ -242,12 +239,12 @@ func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
 
 	// Determine what decayFactor will be applied in the next integration step
 	decayFactor := 1.0
-	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 240.0 {
-		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 240.0) / 1000.0)
+	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 180.0 {
+		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 180.0) / 1000.0)
 		decayFactor = math.Max(0.5, decayFactor)
 	}
 
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier * decayFactor
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier / decayFactor
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -268,8 +265,8 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 		return
 	}
 
-	// Only adapt EGP if fasting (e.g. > 4 hours since meal)
-	if timeSinceMeal < 240.0 {
+	// Only adapt EGP if fasting (e.g. > 3 hours since meal to capture late-stage basal drift)
+	if timeSinceMeal < 180.0 {
 		return
 	}
 
@@ -327,12 +324,12 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	EGP_ss := m.Params.Fcns + Uid_ss
 
 	decayFactor := 1.0
-	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 240.0 {
-		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 240.0) / 1000.0)
+	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 180.0 {
+		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 180.0) / 1000.0)
 		decayFactor = math.Max(0.5, decayFactor)
 	}
 
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier * decayFactor
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 
@@ -382,24 +379,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Add basal
 	// Simulate Omnipod 5 / Closed Loop Basal Suspension
 	// Omnipod 5 proactively suspends when predicting < 80. Since we don't have lookahead here,
-	// we suspend if current BG < 100 to approximate the proactive suspension.
+	// we suspend softly as current BG approaches 90 to approximate proactive suspension without
+	// creating a mathematical cliff that destroys the optimizer gradient.
 	G := Gp / m.Params.VG
-	isSuspended := false
-	if G < 100.0 {
-		isSuspended = true // Suspend basal delivery when predicting low
-	}
+	suspensionFactor := 1.0 / (1.0 + math.Exp(-0.3*(G-90.0)))
 
-	if !isSuspended {
-		if m.BasalRateUHr >= 0 {
-			// Use dynamic basal rate requested by Omnipod/user
-			InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
-		} else {
-			// Base insulin infusion to maintain steady state
-			Ip_ss := m.Params.Ipb * m.Params.VI
-			Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-			RaI_ss := (m.Params.M2+m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
-			InsulinRate += RaI_ss * m.Params.BW
-		}
+	if m.BasalRateUHr >= 0 {
+		// Use dynamic basal rate requested by Omnipod/user
+		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 * suspensionFactor // U/hr -> U/min -> pmol/min
+	} else {
+		// Base insulin infusion to maintain steady state
+		Ip_ss := m.Params.Ipb * m.Params.VI
+		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+		RaI_ss := (m.Params.M2+m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
+		InsulinRate += RaI_ss * m.Params.BW * suspensionFactor
 	}
 
 	// 1. Gut absorption (Approximated for a solid/mixed meal instead of liquid OGTT)
@@ -467,7 +460,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	} // Renal
 
-	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt
+	// Glucagon rescue: exponential pushback to physically stop a crash
+	rescue := 0.0
+	if G < 75.0 {
+		rescue = 2.0 * math.Exp(0.1 * (75.0 - G))
+	}
+
+	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
 
 	return []float64{

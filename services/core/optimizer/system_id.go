@@ -211,10 +211,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	l2Penalty := 0.0
 	lambda := 1.0 // Reduced tuning weight for L2 penalty to let the optimizer focus on RMSE
 	for i, p := range params {
-		// Do not penalize Insulin Action Speed (i=3) or Carb Bioavailability (i=4)
+		// Do not penalize Gastric Emptying (i=1), Insulin Action Speed (i=3) or Carb Bioavailability (i=4)
 		// These variables change wildly based on infusion site health and meal composition,
 		// so they should be completely free to explore their boundaries (e.g., 5.0x fast insulin)
-		if i == 3 || i == 4 {
+		if i == 1 || i == 3 || i == 4 {
 			continue
 		}
 

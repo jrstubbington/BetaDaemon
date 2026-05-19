@@ -58,20 +58,20 @@ func RunSystemIdPipeline(
 	// Both Gastric Emptying (p_ger) and Insulin Action (p_ia) are fast
 	baselineFast := []float64{
 		1.0,
-		2.5, // p_ger (Gastric Emptying)
+		1.5, // p_ger (Gastric Emptying) - Set to upper bound
 		1.0,
-		2.5, // p_ia (Insulin Action)
+		2.0, // p_ia (Insulin Action) - Set to upper bound
 		1.0,
 		0.0,
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
-	// Run 3: Start from a "Slow Insulin" baseline to capture older infusion site delays
+	// Run 3: Start from a "Slow Metabolism" baseline to capture older infusion site delays and slow digestion
 	baselineSlow := []float64{
 		1.0,
+		0.8, // p_ger (Gastric Emptying) - Set to lower bound
 		1.0,
-		1.0,
-		0.5,
+		0.5, // p_ia (Insulin Action) - Set to lower bound
 		1.0,
 		0.0,
 	}

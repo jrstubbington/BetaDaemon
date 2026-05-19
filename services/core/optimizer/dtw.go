@@ -41,22 +41,22 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 				actSlope = actuals[j-1] - actuals[j-2]
 			}
 
-			absErr := math.Abs(preds[i-1] - actuals[j-1])
+			sqErr := math.Pow(preds[i-1] - actuals[j-1], 2)
 			
 			// Multiply derivative error by 1.0 (removed 5.0 multiplier) to avoid suppressing sharp predictions.
-			shapeErr := math.Abs(predSlope - actSlope)
+			shapeErr := math.Pow(predSlope - actSlope, 2)
 			
 			// Mild temporal penalty: 0.5 mg/dL penalty per 5-minute shift.
 			timeShift := math.Abs(float64(i - j))
-			temporalPenalty := timeShift * 0.5
+			temporalPenalty := math.Pow(timeShift * 0.5, 2)
 			
-			cost := absErr + shapeErr + temporalPenalty
+			cost := sqErr + shapeErr + temporalPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
 		}
 	}
-	baseLoss := dtw[n][m] / float64(n)
+	baseLoss := math.Sqrt(dtw[n][m] / float64(n))
 
 	return baseLoss
 }
