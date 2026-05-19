@@ -62,6 +62,8 @@ interface ResultsData {
     time_cos: number;
   }[];
   states: TrajectoryState[];
+  is_coherent?: boolean;
+  coherence_reason?: string;
   confidence_metrics?: {
     min_total_dose: number;
     max_total_dose: number;
@@ -533,7 +535,7 @@ function App() {
   const [leaderboardActuals, setLeaderboardActuals] = useState<number[]>([]);
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
-  const [evalHours, setEvalHours] = useState(6);
+  const [evalHours, setEvalHours] = useState(12);
   const [leaderboardSortBy, setLeaderboardSortBy] = useState<'blended' | 'rmse' | 'correlation'>('blended');
 
   // Physiology State
@@ -1582,6 +1584,29 @@ function App() {
             <SimsLoadingScreen />
           ) : results ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+
+              {results.is_coherent === false && (
+                <div style={{
+                  padding: '1rem',
+                  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  borderRadius: '12px',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.75rem',
+                  color: 'rgb(252, 165, 165)'
+                }}>
+                  <svg style={{ width: '20px', height: '20px', flexShrink: 0, marginTop: '2px', color: '#ef4444' }} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                  <div>
+                    <h4 style={{ margin: '0 0 0.25rem 0', fontWeight: 600, color: '#fca5a5' }}>Safety Check Failed: Incoherent Model</h4>
+                    <p style={{ margin: 0, fontSize: '0.875rem', lineHeight: '1.4' }}>
+                      {results.coherence_reason} Bolus recommendations may be highly unreliable. Please use caution and consider manually adjusting or switching to a more stable model.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <div className="top-row" style={{ marginBottom: 0 }}>
                 <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>

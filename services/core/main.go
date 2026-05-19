@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -54,6 +55,8 @@ type OptimizeResponse struct {
 	History           []mpc.TimeStep        `json:"history"`
 	States            []TrajectoryState     `json:"states"`
 	ConfidenceMetrics mpc.ConfidenceMetrics `json:"confidence_metrics"`
+	IsCoherent        bool                  `json:"is_coherent"`
+	CoherenceReason   string                `json:"coherence_reason"`
 }
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
@@ -195,6 +198,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	var trajectoryStates []TrajectoryState
 
+	var simulatedBGs []float64
+	var actualBGs []float64
+
 	// Replay history to "charge" the compartments with insulin and carbs on board
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
@@ -215,6 +221,35 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 			physModel.SetStateVector(newState)
 		}
+		simulatedBGs = append(simulatedBGs, physModel.GetBG())
+		actualBGs = append(actualBGs, step.BGError)
+	}
+
+	// Calculate RMSE to determine if model is coherent
+	var residuals []float64
+	if req.EnableLSTM {
+		residuals = mpc.FetchResiduals(history, len(history))
+	}
+	
+	var sumSE float64
+	for i := range simulatedBGs {
+		pred := simulatedBGs[i]
+		if req.EnableLSTM && i < len(residuals) {
+			pred += residuals[i]
+		}
+		err := pred - actualBGs[i]
+		sumSE += err * err
+	}
+	rmse := 0.0
+	if len(simulatedBGs) > 0 {
+		rmse = math.Sqrt(sumSE / float64(len(simulatedBGs)))
+	}
+
+	isCoherent := true
+	coherenceReason := ""
+	if rmse > 35.0 {
+		isCoherent = false
+		coherenceReason = fmt.Sprintf("Model RMSE over the past 2 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
 	}
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
@@ -265,6 +300,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		History:           history,
 		States:            trajectoryStates,
 		ConfidenceMetrics: metrics,
+		IsCoherent:        isCoherent,
+		CoherenceReason:   coherenceReason,
 	}
 
 	return &resp, nil
