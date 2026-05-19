@@ -323,15 +323,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		EGP = 0
 	}
 
-	// Add Counter-Regulatory Response
-	// Since this single-step integration lacks the Omnipod's 60-minute predictive lookahead
-	// to proactively suspend basal insulin, we mathematically simulate that proactive defense
-	// by raising the EGP floor to 90 mg/dL. This prevents the delayed suspension from crashing the model.
-	if G < 90.0 {
-		deficit := 90.0 - G
-		EGP += 0.1*deficit + 0.01*(deficit*deficit)
-	}
-
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
