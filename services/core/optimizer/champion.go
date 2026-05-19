@@ -82,10 +82,10 @@ func RunSystemIdPipeline(
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
-	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f", f1, challengerParams1[3])
-	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f", f2, challengerParams2[3])
-	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f", f3, challengerParams3[3])
-	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f", f4, challengerParams4[3])
+	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f", f1, challengerParams1[3], challengerParams1[0])
+	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f", f2, challengerParams2[3], challengerParams2[0])
+	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f", f3, challengerParams3[3], challengerParams3[0])
+	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f", f4, challengerParams4[3], challengerParams4[0])
 
 	var challengerParams []float64
 	bestF := f1
