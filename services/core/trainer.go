@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
-	"math"
 	"net/http"
 	"time"
 
@@ -76,27 +75,7 @@ func StartAutonomousTrainer() {
 
 					// 2. Force match to actual BG at the start of evaluation window
 					latestContextBG := contextHistory[len(contextHistory)-1].BGError
-					if hModel, ok := physModel.(*model.HovorkaModel); ok {
-						state := hModel.GetStateVector()
-						if state[0] > 0 {
-							oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0-state[7])
-							state[0] = (latestContextBG / 18.0182) * (hModel.Params.VG * hModel.Params.Weight)
-							state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-							hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * math.Max(0.001, 1.0-state[7]))
-						}
-						hModel.SetStateVector(state)
-					} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
-						state := uvaModel.GetStateVector()
-						oldGp := state[0]
-						newGp := latestContextBG * uvaModel.Params.VG
-						state[0] = newGp
-						if oldGp > 0 {
-							state[1] = state[1] * (newGp / oldGp)
-						} else {
-							state[1] = newGp
-						}
-						uvaModel.SetStateVector(state)
-					}
+					physModel.ForceMatchBG(latestContextBG)
 
 					// 3. Run evaluation window open-loop and calculate residuals
 					var targetResiduals []float64

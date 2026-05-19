@@ -139,26 +139,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 		// 2. Force match to actual BG at the start of evaluation window
 		latestContextBG := contextHistory[len(contextHistory)-1].BGError
-		if hModel, ok := physModel.(*model.HovorkaModel); ok {
-			state := hModel.GetStateVector()
-			if state[0] > 0 {
-				state[0] = (latestContextBG / 18.0182) * (hModel.Params.VG * hModel.Params.Weight)
-				state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-			}
-			hModel.SetStateVector(state)
-		} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
-			state := uvaModel.GetStateVector()
-			oldGp := state[0]
-			newGp := latestContextBG * uvaModel.Params.VG
-			state[0] = newGp
-			if oldGp > 0 {
-				state[1] = state[1] * (newGp / oldGp)
-			} else {
-				state[1] = newGp
-			}
-
-			uvaModel.SetStateVector(state)
-		}
+		physModel.ForceMatchBG(latestContextBG)
 
 		// 3. Run evaluation window open-loop
 		var predictions []float64

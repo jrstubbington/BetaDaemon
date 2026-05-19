@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,16 +20,16 @@ var (
 )
 
 type OptimizeRequest struct {
-	Weight        float64 `json:"weight"`
-	CarbsG        float64 `json:"carbs_g"`
-	SugarG        float64 `json:"sugar_g"`
-	FatG          float64 `json:"fat_g"`
-	ProteinG      float64 `json:"protein_g"`
-	InfusionSite  string  `json:"infusion_site"`
-	ModelType     string  `json:"model_type"`
-	EnableLSTM    bool    `json:"enable_lstm"`
-	SimulateOnly  bool    `json:"simulate_only"`
-	ManualBolus   float64 `json:"manual_bolus"`
+	Weight       float64 `json:"weight"`
+	CarbsG       float64 `json:"carbs_g"`
+	SugarG       float64 `json:"sugar_g"`
+	FatG         float64 `json:"fat_g"`
+	ProteinG     float64 `json:"protein_g"`
+	InfusionSite string  `json:"infusion_site"`
+	ModelType    string  `json:"model_type"`
+	EnableLSTM   bool    `json:"enable_lstm"`
+	SimulateOnly bool    `json:"simulate_only"`
+	ManualBolus  float64 `json:"manual_bolus"`
 }
 
 type TrajectoryState struct {
@@ -59,7 +58,7 @@ type OptimizeResponse struct {
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 	state := m.GetStateVector()
-	
+
 	switch typedModel := m.(type) {
 	case *model.HovorkaModel:
 		params := typedModel.Params
@@ -69,9 +68,11 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		basalS2 := rateUI * params.TMaxI
 		basalS1 := basalS2
 		basalIOB := (basalS1 + basalS2) / 1000.0
-		
+
 		reportedIOB := ((state[2] + state[3]) / 1000.0) - basalIOB
-		if reportedIOB < 0 { reportedIOB = 0 }
+		if reportedIOB < 0 {
+			reportedIOB = 0
+		}
 
 		return TrajectoryState{
 			TimeMin:       timeMin,
@@ -93,9 +94,11 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		basalIsc1 := uva.Params.Ipb * 0.1
 		basalIsc2 := uva.Params.Ipb * 0.1
 		basalIOB := (basalIsc1 + basalIsc2) / 6000.0
-		
+
 		reportedIOB := ((state[7] + state[8]) / 6000.0) - basalIOB
-		if reportedIOB < 0 { reportedIOB = 0 }
+		if reportedIOB < 0 {
+			reportedIOB = 0
+		}
 
 		return TrajectoryState{
 			TimeMin:       timeMin,
@@ -133,7 +136,7 @@ func enableCORS(next http.Handler) http.Handler {
 func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 1. Fetch History and latest BG
 	history := FetchHistoryFromDB()
-	
+
 	latestBG := 100.0
 	if len(history) > 0 {
 		latestBG = history[len(history)-1].BGError
@@ -170,13 +173,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 		// Adjust TMaxG based on macronutrients
 		totalCarbs := req.CarbsG
-		if req.SugarG > totalCarbs { totalCarbs = req.SugarG }
+		if req.SugarG > totalCarbs {
+			totalCarbs = req.SugarG
+		}
 		delay := (req.FatG * 1.5) + (req.ProteinG * 0.5)
 		sugarRatio := 0.0
-		if totalCarbs > 0 { sugarRatio = req.SugarG / totalCarbs }
+		if totalCarbs > 0 {
+			sugarRatio = req.SugarG / totalCarbs
+		}
 		speedup := sugarRatio * 25.0
 		hModel.Params.TMaxG = 40.0 + delay - speedup
-		if hModel.Params.TMaxG < 15.0 { hModel.Params.TMaxG = 15.0 }
+		if hModel.Params.TMaxG < 15.0 {
+			hModel.Params.TMaxG = 15.0
+		}
 	}
 
 	totalCarbs := req.CarbsG
@@ -196,7 +205,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
 		}
-		
+
 		timeMin := (i - len(history)) * 5
 		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, physModel))
 
@@ -209,47 +218,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
-	if hModel, ok := physModel.(*model.HovorkaModel); ok {
-		currentBGMmol := latestBG / 18.0182
-		state := hModel.GetStateVector()
-		simulatedBGMmol := state[0] / (hModel.Params.VG * hModel.Params.Weight)
-		if simulatedBGMmol > 0 {
-			state[0] = currentBGMmol * (hModel.Params.VG * hModel.Params.Weight)
-			oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0 - state[7])
-			state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-			newX3Term := math.Max(0.001, 1.0 - state[7])
-			hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * newX3Term)
-		} else {
-			state[0] = currentBGMmol * (hModel.Params.VG * hModel.Params.Weight)
-			state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-		}
-		hModel.SetStateVector(state)
-	} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
-		state := uvaModel.GetStateVector()
-		oldGp := state[0]
-		newGp := latestBG * uvaModel.Params.VG
-		state[0] = newGp
-		if oldGp > 0 {
-			state[1] = state[1] * (newGp / oldGp)
-		} else {
-			state[1] = newGp
-		}
+	physModel.ForceMatchBG(latestBG)
 
-		champParams := FetchChampionParameters()
-		pEGP := 1.0
-		if len(champParams) > 2 {
-			pEGP = champParams[2]
-		}
-
-		Uid_ss := uvaModel.Params.K1*state[0] - uvaModel.Params.K2*state[1]
-		EGP_ss := uvaModel.Params.Fcns + Uid_ss
-		Ip_ss := uvaModel.Params.Ipb * uvaModel.Params.VI
-		Il_ss := Ip_ss * uvaModel.Params.M2 / (uvaModel.Params.M1 + uvaModel.Params.M6)
-		uvaModel.Params.Kp1 = (EGP_ss + uvaModel.Params.Kp2*state[0] + uvaModel.Params.Kp3*uvaModel.Params.Ipb + uvaModel.Params.Kp4*Il_ss) * pEGP
-
-		uvaModel.SetStateVector(state)
-	}
-	
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 
@@ -271,7 +241,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	} else {
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
 	}
-	
+
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
 	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs)
@@ -296,7 +266,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		States:            trajectoryStates,
 		ConfidenceMetrics: metrics,
 	}
-	
+
 	return &resp, nil
 }
 
@@ -321,7 +291,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	if len(history) > 0 {
 		latestBG = history[len(history)-1].BGError
 	}
-	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%s-%t-%f", 
+	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%s-%t-%f",
 		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, req.ModelType, req.EnableLSTM, latestBG)
 	if lastResponse != nil && lastCacheKey == cacheKey {
 		w.Header().Set("Content-Type", "application/json")
@@ -361,7 +331,7 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	
+
 	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -385,7 +355,7 @@ func handleLogInsulin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	
+
 	if err := LogInsulin(req.Units, req.Type); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -399,19 +369,19 @@ func handleGetPastPrediction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	band, err := GetHistoricalForecastBand()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	
+
 	resp := struct {
 		ForecastBand []ForecastBucket `json:"forecast_band"`
 	}{
 		ForecastBand: band,
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
 }
@@ -421,16 +391,16 @@ func handleGetHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	// Default to 24 hours
 	hours := 24
-	
+
 	data, err := GetHistoricalData(hours)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(data)
 }
@@ -439,7 +409,7 @@ func StartAutonomousPredictor() {
 	ticker := time.NewTicker(5 * time.Minute)
 	for {
 		<-ticker.C
-		
+
 		// Default values for autonomous prediction run
 		req := OptimizeRequest{
 			Weight:       83.91,
@@ -451,7 +421,7 @@ func StartAutonomousPredictor() {
 			ModelType:    "uva_padova",
 			EnableLSTM:   false,
 		}
-		
+
 		log.Println("Running autonomous background prediction...")
 		_, err := RunOptimization(req)
 		if err != nil {
@@ -463,18 +433,18 @@ func StartAutonomousPredictor() {
 func StartDailySystemIdPipeline() {
 	// Wait 5 seconds before first run to ensure system is up
 	time.Sleep(5 * time.Second)
-	
+
 	// We'll run it immediately on startup, and then every 24 hours.
 	for {
 		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
 		weight := 83.91 // Default weight for now
-		
+
 		// 28 days of history (4 weeks) for broad parameter estimation
 		history := FetchExtendedHistoryFromDB(28 * 24)
 		currentChampion := FetchChampionParameters()
-		
+
 		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion)
-		
+
 		if promoted {
 			log.Printf("[SystemID] Saving new challenger parameters! RMSE improved from %.2f to %.2f", champRMSE, chalRMSE)
 			_ = SaveChallengerParameters(newParams, chalRMSE, true)
@@ -482,7 +452,7 @@ func StartDailySystemIdPipeline() {
 			// Save challenger for telemetry/history but don't promote
 			_ = SaveChallengerParameters(newParams, chalRMSE, false)
 		}
-		
+
 		// Sleep 24 hours
 		time.Sleep(24 * time.Hour)
 	}
@@ -493,15 +463,15 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	params := FetchChampionParameters()
-	
+
 	resp := struct {
-		InsulinSensitivity      float64 `json:"insulin_sensitivity_multiplier"`
-		GastricEmptyingRate     float64 `json:"gastric_emptying_multiplier"`
-		EndogenousGlucoseProd   float64 `json:"egp_multiplier"`
-		InsulinActionSpeed      float64 `json:"insulin_action_speed_multiplier"`
-		CarbBioavailability     float64 `json:"carb_bioavailability_multiplier"`
+		InsulinSensitivity    float64 `json:"insulin_sensitivity_multiplier"`
+		GastricEmptyingRate   float64 `json:"gastric_emptying_multiplier"`
+		EndogenousGlucoseProd float64 `json:"egp_multiplier"`
+		InsulinActionSpeed    float64 `json:"insulin_action_speed_multiplier"`
+		CarbBioavailability   float64 `json:"carb_bioavailability_multiplier"`
 	}{
 		InsulinSensitivity:    params[0],
 		GastricEmptyingRate:   params[1],
@@ -557,7 +527,7 @@ func main() {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
-	
+
 	mux.HandleFunc("/api/meals", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -598,7 +568,7 @@ func main() {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
-	
+
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("healthy"))
@@ -608,9 +578,9 @@ func main() {
 
 	port := ":8080"
 	fmt.Println("BetaDaemon Go API Server starting on port", port)
-	
+
 	StartAutonomousTrainer()
-	
+
 	if err := http.ListenAndServe(port, handler); err != nil {
 		log.Fatal(err)
 	}
@@ -621,7 +591,7 @@ func handleGetFoods(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
-	
+
 	foods, err := FetchFoods()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -707,4 +677,3 @@ func handleEditFood(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 }
-

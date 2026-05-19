@@ -43,6 +43,7 @@ type UvaPadovaParameters struct {
 
 	// Dynamic features
 	FastingEGPDecay float64 // Rate of EGP decay during prolonged fasts
+	PEGPMultiplier  float64 // Stored tuning parameter to maintain steady-state during force match
 }
 
 type UvaPadovaModel struct {
@@ -106,7 +107,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	// Ipb = Ip_ss / VI
 	params.Ipb = Ip_ss / params.VI
 	params.Gpb = fastingBG_mgdL
-
+	params.PEGPMultiplier = 1.0
 	model := &UvaPadovaModel{
 		Params:          params,
 		State:           make([]float64, 13),
@@ -147,6 +148,7 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 
 	// p[2] = EGP (Endogenous Glucose Production)
 	// Now we scale Kp1 to allow intentional drift (e.g. modeling dawn phenomenon or fasting drops)
+	m.Params.PEGPMultiplier = params[2]
 	m.Params.Kp1 *= params[2]
 
 	// p[5] = Fasting EGP Decay Rate
@@ -165,6 +167,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		InsulinInput: m.InsulinInput,
 		BasalRateUHr: m.BasalRateUHr,
 		MealDelayFactor: m.MealDelayFactor,
+		CurrentTimeSinceMeal: m.CurrentTimeSinceMeal,
 	}
 }
 
@@ -213,6 +216,33 @@ func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 
 func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 	m.CurrentTimeSinceMeal = minutes
+}
+
+func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
+	oldGp := m.State[0]
+	newGp := bgMgDl * m.Params.VG
+	m.State[0] = newGp
+	if oldGp > 0 {
+		m.State[1] = m.State[1] * (newGp / oldGp)
+	} else {
+		m.State[1] = newGp
+	}
+
+	// Recalculate Kp1 to perfectly maintain EGP at this new steady state,
+	// accounting for any currently active decay factor so it doesn't immediately drift!
+	Uid_ss := m.Params.K1*m.State[0] - m.Params.K2*m.State[1]
+	EGP_ss := m.Params.Fcns + Uid_ss
+	Ip_ss := m.Params.Ipb * m.Params.VI
+	Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+
+	// Determine what decayFactor will be applied in the next integration step
+	decayFactor := 1.0
+	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 240.0 {
+		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 240.0) / 1000.0)
+		decayFactor = math.Max(0.5, decayFactor)
+	}
+
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier / decayFactor
 }
 
 func (m *UvaPadovaModel) InitializeFastingState() {

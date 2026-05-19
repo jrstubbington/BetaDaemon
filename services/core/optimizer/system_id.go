@@ -80,17 +80,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Apply state shock override for prediction to match the start of the evaluation window exactly
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
-		state := m.GetStateVector()
-		oldGp := state[0]
-		newGp := latestContextBG * m.Params.VG
-		state[0] = newGp
-		if oldGp > 0 {
-			state[1] = state[1] * (newGp / oldGp)
-		} else {
-			state[1] = newGp
-		}
-
-		m.SetStateVector(state)
+		m.ForceMatchBG(latestContextBG)
 
 		// 2. Evaluation Phase
 		for i := 0; i < len(evalWindow)-1; i++ {

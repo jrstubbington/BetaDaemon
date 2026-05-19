@@ -25,6 +25,9 @@ type Model interface {
 	// SetBasalRate sets the continuous basal rate delivery (in units per hour)
 	SetBasalRate(rateUHr float64)
 
+	// ForceMatchBG updates the glucose compartments and recalculates steady-state parameters to prevent drift
+	ForceMatchBG(bgMgDl float64)
+
 	// SetTimeSinceMeal updates the model's internal tracker for fasting kinetics
 	SetTimeSinceMeal(minutes float64)
 

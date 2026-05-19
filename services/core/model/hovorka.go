@@ -124,6 +124,15 @@ func (m *HovorkaModel) SetTimeSinceMeal(minutes float64) {
 	// Not used in Hovorka model currently, but required by interface
 }
 
+func (m *HovorkaModel) ForceMatchBG(bgMgDl float64) {
+	if m.State[0] > 0 {
+		oldEGP := m.Params.EGP0 * m.Params.Weight * math.Max(0.0, 1.0-m.State[7])
+		m.State[0] = (bgMgDl / 18.0182) * (m.Params.VG * m.Params.Weight)
+		m.State[1] = (m.State[5] * m.State[0]) / (m.Params.K12 + m.State[6])
+		m.Params.EGP0 = oldEGP / (m.Params.Weight * math.Max(0.001, 1.0-m.State[7]))
+	}
+}
+
 func (m *HovorkaModel) Equations(t float64, state []float64) []float64 {
 	Q1 := state[0]
 	Q2 := state[1]
