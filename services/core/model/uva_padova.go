@@ -221,14 +221,14 @@ func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 }
 
 func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
-	oldGp := m.State[0]
 	newGp := bgMgDl * m.Params.VG
 	m.State[0] = newGp
-	if oldGp > 0 {
-		m.State[1] = m.State[1] * (newGp / oldGp)
-	} else {
-		m.State[1] = newGp
-	}
+
+	// Recalculate Gt using quadratic steady state equation
+	a := m.Params.K2
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*newGp
+	c := -m.Params.K1 * newGp * m.Params.Km0
+	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	// Recalculate Kp1 to perfectly maintain EGP at this new steady state,
 	// accounting for any currently active decay factor so it doesn't immediately drift!
@@ -244,7 +244,7 @@ func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
 		decayFactor = math.Max(0.5, decayFactor)
 	}
 
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier / decayFactor
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier * decayFactor
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -329,7 +329,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		decayFactor = math.Max(0.5, decayFactor)
 	}
 
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier * decayFactor
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 

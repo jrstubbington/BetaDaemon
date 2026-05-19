@@ -43,9 +43,8 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 
 			absErr := math.Abs(preds[i-1] - actuals[j-1])
 			
-			// Multiply derivative error by 5.0 to give it strong weight in the feature matching.
-			// A 2 mg/dL/min slope difference becomes a 10 mg/dL penalty.
-			shapeErr := math.Abs(predSlope - actSlope) * 5.0 
+			// Multiply derivative error by 1.0 (removed 5.0 multiplier) to avoid suppressing sharp predictions.
+			shapeErr := math.Abs(predSlope - actSlope)
 			
 			// Mild temporal penalty: 0.5 mg/dL penalty per 5-minute shift.
 			timeShift := math.Abs(float64(i - j))
@@ -57,5 +56,7 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 			dtw[i][j] = cost + minPrev
 		}
 	}
-	return dtw[n][m] / float64(n)
+	baseLoss := dtw[n][m] / float64(n)
+
+	return baseLoss
 }
