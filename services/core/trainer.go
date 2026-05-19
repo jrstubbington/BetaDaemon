@@ -41,7 +41,7 @@ func StartAutonomousTrainer() {
 				var samples []TrainSample
 				weight := 70.0 // Default
 
-				for i := 0; i <= len(history)-96; i += 12 { // step by 1 hour (12 * 5m)
+				for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m) to increase sample density
 					contextHistory := history[i : i+24]
 					targetHistory := history[i+24 : i+96]
 
