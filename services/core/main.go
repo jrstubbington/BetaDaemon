@@ -138,7 +138,7 @@ func enableCORS(next http.Handler) http.Handler {
 
 func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 1. Fetch History and latest BG
-	history := FetchHistoryFromDB()
+	history := FetchExtendedHistoryFromDB(6)
 
 	latestBG := 100.0
 	if len(history) > 0 {
@@ -226,18 +226,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	// Calculate RMSE to determine if model is coherent
-	var residuals []float64
-	if req.EnableLSTM {
-		residuals = mpc.FetchResiduals(history, len(history))
-	}
-	
 	var sumSE float64
 	for i := range simulatedBGs {
-		pred := simulatedBGs[i]
-		if req.EnableLSTM && i < len(residuals) {
-			pred += residuals[i]
-		}
-		err := pred - actualBGs[i]
+		err := simulatedBGs[i] - actualBGs[i]
 		sumSE += err * err
 	}
 	rmse := 0.0
@@ -249,7 +240,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	coherenceReason := ""
 	if rmse > 35.0 {
 		isCoherent = false
-		coherenceReason = fmt.Sprintf("Model RMSE over the past 2 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
+		coherenceReason = fmt.Sprintf("Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
 	}
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely

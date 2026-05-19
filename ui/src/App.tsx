@@ -535,7 +535,7 @@ function App() {
   const [leaderboardActuals, setLeaderboardActuals] = useState<number[]>([]);
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
-  const [evalHours, setEvalHours] = useState(12);
+  const [evalHours, setEvalHours] = useState(6);
   const [leaderboardSortBy, setLeaderboardSortBy] = useState<'blended' | 'rmse' | 'correlation'>('blended');
 
   // Physiology State
@@ -874,7 +874,7 @@ function App() {
 
       const data: ResultsData = await response.json();
       setResults(data);
-      setCurrentTimeIndex(24); // Set to t=0 (index 24)
+      setCurrentTimeIndex(data.history.length); // Set to t=0
       setIsPlaying(false);
 
       const forecastBand = await fetchForecastBand();
@@ -882,7 +882,7 @@ function App() {
       const historyData = (data.history || []).map((step, index) => {
         const bucket = (forecastBand && forecastBand.length > index && forecastBand[index].mean >= 0) ? forecastBand[index] : null;
         return {
-          time: (index - 24) * 5,
+          time: (index - data.history.length) * 5,
           history_bg: step.bg_error,
           pred_min: bucket ? bucket.min : undefined,
           pred_max: bucket ? bucket.max : undefined,
@@ -890,7 +890,7 @@ function App() {
         };
       });
 
-      const tZeroBucket = (forecastBand && forecastBand.length > 24 && forecastBand[24].mean >= 0) ? forecastBand[24] : null;
+      const tZeroBucket = (forecastBand && forecastBand.length > data.history.length && forecastBand[data.history.length].mean >= 0) ? forecastBand[data.history.length] : null;
       const tZero = {
         time: 0,
         history_bg: data.bg_curve[0],
@@ -902,7 +902,7 @@ function App() {
 
       const predictedData = data.bg_curve.map((bg: number, index: number) => {
         if (index === 0) return null;
-        const bucket = (forecastBand && forecastBand.length > 24 + index && forecastBand[24 + index].mean >= 0) ? forecastBand[24 + index] : null;
+        const bucket = (forecastBand && forecastBand.length > data.history.length + index && forecastBand[data.history.length + index].mean >= 0) ? forecastBand[data.history.length + index] : null;
         return {
           time: index * 5,
           predicted_bg: bg < 0 ? 0 : bg,

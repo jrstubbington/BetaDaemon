@@ -570,21 +570,21 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 	}
 	
 	now := time.Now().UTC()
-	timelineStart := now.Add(-120 * time.Minute)
+	timelineStart := now.Add(-360 * time.Minute)
 	
-	// Fetch all predictions made in the last 6 hours
+	// Fetch all predictions made in the last 12 hours
 	rows, err := db.Query(`
 		SELECT created_at, curve_json FROM predictions 
 		WHERE created_at >= ?
-		ORDER BY created_at ASC`, now.Add(-6 * time.Hour))
+		ORDER BY created_at ASC`, now.Add(-12 * time.Hour))
 		
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	// Our timeline covers 2 hours of history + 6 hours of future = 8 hours (96 steps)
-	band := make([]ForecastBucket, 96)
+	// Our timeline covers 6 hours of history + 6 hours of future = 12 hours (144 steps)
+	band := make([]ForecastBucket, 144)
 	for i := range band {
 		band[i].Min = math.MaxFloat64
 		band[i].Max = -math.MaxFloat64

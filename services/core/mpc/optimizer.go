@@ -36,7 +36,11 @@ func OptimizeBolus(
 	expectedMLPoints := horizonMin / 5
 	var residuals []float64
 	if enableLSTM {
-		residuals = FetchResiduals(history, expectedMLPoints)
+		lstmContext := history
+		if len(history) > 24 {
+			lstmContext = history[len(history)-24:]
+		}
+		residuals = FetchResiduals(lstmContext, expectedMLPoints)
 	}
 
 	var bestPlan BolusPlan

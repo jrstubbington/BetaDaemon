@@ -221,7 +221,7 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	weight := 83.91
 	
 	evalHoursStr := r.URL.Query().Get("hours")
-	evalHours := 12
+	evalHours := 6
 	if evalHoursStr != "" {
 		if parsed, err := strconv.Atoi(evalHoursStr); err == nil && parsed > 0 {
 			evalHours = parsed
