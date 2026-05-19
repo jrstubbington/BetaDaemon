@@ -181,7 +181,8 @@ func (m *UvaPadovaModel) AddMeal(carbs_g, fat_g, protein_g float64) {
 		}
 		
 		delayFactor := 1.0 - delay
-		m.Params.Kmax *= delayFactor
+		// ONLY slow down Kmin (the tail of the digestion) 
+		// We leave Kmax alone so the fast-acting carbs still hit the bloodstream quickly!
 		m.Params.Kmin *= delayFactor
 	}
 }
