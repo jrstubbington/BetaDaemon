@@ -49,8 +49,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	}
 
 	var sumDTW float64
-	var sumX, sumY, sumXY, sumX2, sumY2 float64
-	validSteps := 0
+	var sumWeights float64
 	numWindows := 0
 
 	for startIdx := 0; startIdx <= len(history)-(contextSize+evalSize); startIdx += stepSize {
@@ -59,6 +58,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		contextWindow := history[startIdx:evalStartIdx]
 		evalWindow := history[evalStartIdx:evalEndIdx]
+
+		var preds, actuals []float64
+		validSteps := 0
 
 		// Initialize baseline adult model at the starting BG for the context window
 		fastingBG := contextWindow[0].BGError
@@ -91,13 +93,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
 		m.ForceMatchBG(latestContextBG)
 
-		var preds []float64
-		var actuals []float64
-
 		// 2. Evaluation Phase
-		for i := 0; i < len(evalWindow)-1; i++ {
-			step := evalWindow[i]
-
+		for i, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
 
@@ -115,33 +112,32 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				m.SetStateVector(newState)
 			}
 
-			nextActual := evalWindow[i+1].BGError
+			// BUGFIX: We were comparing pred at i with actual at i+1. Let's use i for both to align correctly with evaluation
+			nextActual := evalWindow[i].BGError
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
 				preds = append(preds, pred)
 				actuals = append(actuals, nextActual)
-
-				sumX += pred
-				sumY += nextActual
-				sumXY += pred * nextActual
-				sumX2 += pred * pred
-				sumY2 += nextActual * nextActual
-
 				validSteps++
 			}
 		}
 
 		if len(preds) > 0 {
-			sumDTW += computeDTW(preds, actuals, evalSize)
+			// Recency Weighting: Weight recent windows exponentially more to capture physiological drift
+			progress := float64(startIdx) / float64(len(history)-(contextSize+evalSize))
+			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
+
+			sumDTW += computeDTW(preds, actuals, evalSize) * recencyWeight
+			sumWeights += recencyWeight
 			numWindows++
 		}
 	}
 
-	if validSteps < 2 || numWindows == 0 {
+	if numWindows == 0 {
 		return math.MaxFloat64
 	}
 
-	mae := sumDTW / float64(numWindows)
+	mae := sumDTW / sumWeights
 
 	blendedScore := mae
 
