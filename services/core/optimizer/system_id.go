@@ -206,23 +206,34 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 	blendedScore := mae
 
-	// L2 Regularization (Ridge Regression)
-	// Penalize parameters that deviate significantly from their expected baseline
+	// Parameter-Specific L2 Regularization (Ridge Regression)
 	l2Penalty := 0.0
-	lambda := 1.0 // Reduced tuning weight for L2 penalty to let the optimizer focus on RMSE
+	
+	// We drop the global lambda from 1.0 down to a much smaller baseline
+	baseLambda := 0.05 
+	
 	for i, p := range params {
-		// Do not penalize Gastric Emptying (i=1), Insulin Action Speed (i=3) or Carb Bioavailability (i=4)
-		// These variables change wildly based on infusion site health and meal composition,
-		// so they should be completely free to explore their boundaries (e.g., 5.0x fast insulin)
-		if i == 1 || i == 3 || i == 4 {
-			continue
-		}
-
 		target := 1.0
 		if i == 5 {
-			target = 0.0 // Fasting EGP Decay baseline is 0.0
+			target = 0.0 // Fasting EGP Decay baseline
 		}
-		l2Penalty += lambda * (p - target) * (p - target)
+
+		// Apply specific slack based on biological volatility
+		localLambda := baseLambda
+		switch i {
+		case 0: // IS (Insulin Sensitivity) - Moderately stable, but fluctuates with stress
+			localLambda = baseLambda * 1.0 
+		case 1: // GER (Gastric Emptying) - Highly volatile based on meal composition. Loosen the band.
+			localLambda = baseLambda * 0.1 
+		case 2: // EGP (Liver) - Highly stable baseline. Keep the band tight.
+			localLambda = baseLambda * 5.0 
+		case 3: // IA (Insulin Action) - Pharmacokinetics are stable. Keep the band tight.
+			localLambda = baseLambda * 5.0 
+		case 4: // Carb Bioavailability - Moderately volatile based on fiber.
+			localLambda = baseLambda * 0.5 
+		}
+
+		l2Penalty += localLambda * (p - target) * (p - target)
 	}
 
 	return blendedScore + penalty + l2Penalty
