@@ -216,7 +216,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 				SELECT units 
 				FROM insulin_doses 
 				WHERE timestamp >= ? AND timestamp < ? 
-				GROUP BY CAST(strftime('%s', timestamp) AS INTEGER) / 60, units
+				GROUP BY CAST(strftime('%s', timestamp) AS INTEGER) / 300, units
 			)
 		`, bucketTime, bucketEnd).Scan(&sumInsulin)
 

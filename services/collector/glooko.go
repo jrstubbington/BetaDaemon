@@ -184,9 +184,10 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 			timestampStr = strings.TrimSuffix(timestampStr, "Z")
 		}
 
-		parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05.000", timestampStr, time.Local)
+		loc := time.FixedZone("America/Chicago", -5*60*60)
+		parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05.000", timestampStr, loc)
 		if err != nil {
-			parsedTime, err = time.ParseInLocation("2006-01-02T15:04:05", timestampStr, time.Local)
+			parsedTime, err = time.ParseInLocation("2006-01-02T15:04:05", timestampStr, loc)
 			if err != nil {
 				continue
 			}

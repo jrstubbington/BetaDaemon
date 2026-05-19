@@ -80,9 +80,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:  0.047, // Restored to Dalla Man 2014 standard
 		Km0:  225.59,
 		P2U:  0.0331,
-		Kd:   0.0164,
-		Ka1:  0.018, // Corrected typo from 0.0018
-		Ka2:  0.0182,
+		Kd:   0.05, // Adjusted for Fiasp (ultra-rapid)
+		Ka1:  0.05, // Adjusted for Fiasp
+		Ka2:  0.05,
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
