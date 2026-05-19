@@ -192,7 +192,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			}
 			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
 
-			sumDTW += computeDTW(preds, actuals, len(evalWindow)) * recencyWeight * study.Weight
+			// THE FIX: Strip DTW out of the training loop.
+			// Use strict, point-by-point rigid time matching.
+			var windowError float64
+			for k := 0; k < len(preds); k++ {
+				// Use the huberLoss function you already wrote!
+				// delta of 15.0 provides a smooth gradient for Nelder-Mead
+				windowError += huberLoss(preds[k], actuals[k], 15.0) 
+			}
+			avgWindowError := windowError / float64(len(preds))
+
+			sumDTW += avgWindowError * recencyWeight * study.Weight
 			sumWeights += recencyWeight * study.Weight
 			numWindows++
 		}

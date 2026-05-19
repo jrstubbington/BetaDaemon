@@ -136,8 +136,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[3] = IA (Insulin Action Speed / Delay)
 	if len(params) >= 4 {
 		m.Params.Kd *= params[3]
-		m.Params.Ka1 *= params[3] // Open the bottleneck
-		m.Params.Ka2 *= params[3] // Open the bottleneck
+		m.Params.Ka1 *= params[3]
+		m.Params.Ka2 *= params[3]
+		
+		// THE FIX: Also scale the cellular and liver reaction speeds!
+		// If it enters the blood faster, it binds to the receptors faster.
+		m.Params.P2U *= params[3]
+		m.Params.Ki *= params[3]
 	}
 
 	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)
