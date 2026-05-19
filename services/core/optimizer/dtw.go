@@ -30,14 +30,28 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 		start := int(math.Max(1, float64(i-w)))
 		end := int(math.Min(float64(m), float64(i+w)))
 		for j := start; j <= end; j++ {
-			err := math.Abs(preds[i-1] - actuals[j-1])
+			// Hybrid DTW + DDTW (Derivative DTW) for Feature/Shape Matching
+			// Calculate the slope (derivative) of the prediction and actual curves
+			predSlope := 0.0
+			if i > 1 {
+				predSlope = preds[i-1] - preds[i-2]
+			}
+			actSlope := 0.0
+			if j > 1 {
+				actSlope = actuals[j-1] - actuals[j-2]
+			}
+
+			absErr := math.Abs(preds[i-1] - actuals[j-1])
+			
+			// Multiply derivative error by 5.0 to give it strong weight in the feature matching.
+			// A 2 mg/dL/min slope difference becomes a 10 mg/dL penalty.
+			shapeErr := math.Abs(predSlope - actSlope) * 5.0 
 			
 			// Mild temporal penalty: 0.5 mg/dL penalty per 5-minute shift.
-			// This forces the optimizer to align the timing of the V-shape (increasing insulin speed)
-			// rather than just matching the shape 30-minutes late.
 			timeShift := math.Abs(float64(i - j))
 			temporalPenalty := timeShift * 0.5
-			cost := err + temporalPenalty
+			
+			cost := absErr + shapeErr + temporalPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
