@@ -135,7 +135,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
 			if step.CarbsG > 0 {
-				m.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 			}
 			if step.ActiveInsulin > 0 {
 				m.AddInsulin(step.ActiveInsulin)
@@ -150,7 +150,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Apply state shock override for prediction to match the start of the evaluation window exactly
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
-		m.ForceMatchBG(latestContextBG)
+		m.InjectBG(latestContextBG)
 
 		// 2. Evaluation Phase
 		for i, step := range evalWindow {
@@ -159,7 +159,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {
-				m.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 			}
 			if step.ActiveInsulin > 0 {
 				m.AddInsulin(step.ActiveInsulin)

@@ -195,7 +195,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	for _, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG) }
 		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 		
 		dt := 1.0
@@ -207,7 +207,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 
 	// 2. Force match to actual BG at the start of evaluation window
 	latestContextBG := contextHistory[len(contextHistory)-1].BGError
-	physModel.ForceMatchBG(latestContextBG)
+	physModel.InjectBG(latestContextBG)
 
 	// 3. Run evaluation window open-loop
 	var predictions []float64
@@ -216,7 +216,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		// Apply actual inputs as they happened
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG) }
 		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 
 		dt := 1.0

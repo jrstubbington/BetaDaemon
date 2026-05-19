@@ -58,7 +58,7 @@ func StartAutonomousTrainer() {
 					// 1. Charge compartments using context
 					for _, step := range contextHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)
@@ -75,13 +75,13 @@ func StartAutonomousTrainer() {
 
 					// 2. Force match to actual BG at the start of evaluation window
 					latestContextBG := contextHistory[len(contextHistory)-1].BGError
-					physModel.ForceMatchBG(latestContextBG)
+					physModel.InjectBG(latestContextBG)
 
 					// 3. Run evaluation window open-loop and calculate residuals
 					var targetResiduals []float64
 					for _, step := range targetHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)

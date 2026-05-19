@@ -228,7 +228,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -244,7 +244,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Force match to actual BG at the start of evaluation window
 	if len(contextHistory) > 0 {
 		latestContextBG := contextHistory[len(contextHistory)-1].BGError
-		physModel.ForceMatchBG(latestContextBG)
+		physModel.InjectBG(latestContextBG)
 	}
 
 	// Replay history to evaluate the 6-hour window and record states for UI
@@ -252,7 +252,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -290,7 +290,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
-	physModel.ForceMatchBG(latestBG)
+	physModel.InjectBG(latestBG)
 
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
@@ -308,15 +308,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			ImmediateUnits: req.ManualBolus,
 		}
 		physModelForSim := physModel.Clone()
-		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs)
+		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG)
 		// No confidence metrics for manual simulation
 	} else {
-		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.EnableLSTM)
+		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.EnableLSTM)
 	}
 
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
-	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs)
+	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG)
 
 	for i, s := range futureStates {
 		if i == 0 {

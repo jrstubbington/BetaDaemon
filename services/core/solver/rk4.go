@@ -16,8 +16,8 @@ type Model interface {
 	// GetBG returns the current blood glucose concentration in mg/dL.
 	GetBG() float64
 	
-	// AddMeal adds a meal with carbs, fat, and protein in grams
-	AddMeal(carbs_g, fat_g, protein_g float64)
+	// AddMeal adds a meal with carbs, sugars, fat, and protein in grams
+	AddMeal(carbs_g, sugars_g, fat_g, protein_g float64)
 
 	// AddInsulin adds an instantaneous insulin bolus (in units)
 	AddInsulin(units float64)
@@ -25,8 +25,9 @@ type Model interface {
 	// SetBasalRate sets the continuous basal rate delivery (in units per hour)
 	SetBasalRate(rateUHr float64)
 
-	// ForceMatchBG updates the glucose compartments and recalculates steady-state parameters to prevent drift
-	ForceMatchBG(bgMgDl float64)
+	// InjectBG gently aligns the simulation to the actual CGM reading
+	// without recalculating the basal steady-state parameters.
+	InjectBG(bgMgDl float64)
 
 	// SetTimeSinceMeal updates the model's internal tracker for fasting kinetics
 	SetTimeSinceMeal(minutes float64)

@@ -47,12 +47,12 @@ type UvaPadovaParameters struct {
 }
 
 type UvaPadovaModel struct {
-	Params       UvaPadovaParameters
-	State        []float64
-	MealInput    func(t float64) float64
-	InsulinInput func(t float64) float64
-	BasalRateUHr float64
-	MealDelayFactor float64
+	Params               UvaPadovaParameters
+	State                []float64
+	MealInput            func(t float64) float64
+	InsulinInput         func(t float64) float64
+	BasalRateUHr         float64
+	MealDelayFactor      float64
 	CurrentTimeSinceMeal float64
 }
 
@@ -85,9 +85,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:  0.047, // Restored to Dalla Man 2014 standard
 		Km0:  225.59,
 		P2U:  0.0331,
-		Kd:   0.05, // Adjusted for Fiasp (ultra-rapid)
-		Ka1:  0.05, // Adjusted for Fiasp
-		Ka2:  0.05,
+		Kd:   0.15, // Adjusted for Fiasp (ultra-rapid)
+		Ka1:  0.07, // Adjusted for Fiasp
+		Ka2:  0.07,
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -109,10 +109,10 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.Gpb = fastingBG_mgdL
 	params.PEGPMultiplier = 1.0
 	model := &UvaPadovaModel{
-		Params:          params,
-		State:           make([]float64, 13),
-		BasalRateUHr:    basalRateUHr,
-		MealDelayFactor: 1.0,
+		Params:               params,
+		State:                make([]float64, 13),
+		BasalRateUHr:         basalRateUHr,
+		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
 	}
 	model.InitializeFastingState()
@@ -163,12 +163,12 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 	newState := make([]float64, len(m.State))
 	copy(newState, m.State)
 	return &UvaPadovaModel{
-		Params:       m.Params,
-		State:        newState,
-		MealInput:    m.MealInput,
-		InsulinInput: m.InsulinInput,
-		BasalRateUHr: m.BasalRateUHr,
-		MealDelayFactor: m.MealDelayFactor,
+		Params:               m.Params,
+		State:                newState,
+		MealInput:            m.MealInput,
+		InsulinInput:         m.InsulinInput,
+		BasalRateUHr:         m.BasalRateUHr,
+		MealDelayFactor:      m.MealDelayFactor,
 		CurrentTimeSinceMeal: m.CurrentTimeSinceMeal,
 	}
 }
@@ -184,25 +184,32 @@ func (m *UvaPadovaModel) GetBG() float64 {
 	return m.State[0] / m.Params.VG
 }
 
-func (m *UvaPadovaModel) AddMeal(carbs_g, fat_g, protein_g float64) {
-	// Add directly to Qsto1 compartment (mg)
-	m.State[4] += carbs_g * 1000.0
+// Update signature to include sugars
+func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g float64) {
+	// 1. Partition the carbohydrates
+	complex_carbs_g := total_carbs_g - sugars_g
+	if complex_carbs_g < 0 {
+		complex_carbs_g = 0
+	}
 
-	// Dynamic Gastric Emptying Delay for Mixed Meals
-	// Fat and protein significantly slow down gastric emptying.
-	if carbs_g > 0 {
-		// Calculate a delay factor. 
-		// Example: 20g fat, 23g protein -> 20*0.015 + 23*0.005 = 0.3 + 0.115 = 0.415
-		// Factor = 1.0 - 0.415 = 0.585 (so emptying takes almost 2x as long)
+	// 2. Complex carbs go to the Solid Stomach (Qsto1) to be ground up
+	m.State[4] += complex_carbs_g * 1000.0
+
+	// 3. Simple sugars bypass the solid stomach and go straight to the Liquid Stomach (Qsto2)
+	// They will immediately begin flowing into the gut and blood.
+	m.State[5] += sugars_g * 1000.0
+
+	// Dynamic Gastric Emptying Delay
+	// Fat and protein delay SHOULD ONLY apply to the complex carbs in the solid stomach
+	if complex_carbs_g > 0 {
 		delay := (fat_g * 0.015) + (protein_g * 0.005)
 		if delay > 0.8 {
-			delay = 0.8 // Cap the max delay so digestion doesn't completely halt
+			delay = 0.8
 		}
-		
-		delayFactor := 1.0 - delay
-		// ONLY slow down Kmin (the tail of the digestion) 
-		// We leave Kmax alone so the fast-acting carbs still hit the bloodstream quickly!
-		m.MealDelayFactor = delayFactor
+		m.MealDelayFactor = 1.0 - delay
+	} else {
+		// Pure sugar rescue (no complex carbs). Do not apply fat/protein delays.
+		m.MealDelayFactor = 1.0
 	}
 }
 
@@ -220,31 +227,21 @@ func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 	m.CurrentTimeSinceMeal = minutes
 }
 
-func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
+// InjectBG gently aligns the simulation to the actual CGM reading
+// without recalculating the basal EGP (Kp1) steady-state.
+func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	newGp := bgMgDl * m.Params.VG
 	m.State[0] = newGp
 
-	// Recalculate Gt using quadratic steady state equation
+	// Recalculate Gt (tissue glucose) to perfectly match the new Gp
+	// so diffusion equations don't immediately snap back
 	a := m.Params.K2
 	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*newGp
 	c := -m.Params.K1 * newGp * m.Params.Km0
 	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
-	// Recalculate Kp1 to perfectly maintain EGP at this new steady state,
-	// accounting for any currently active decay factor so it doesn't immediately drift!
-	Uid_ss := m.Params.K1*m.State[0] - m.Params.K2*m.State[1]
-	EGP_ss := m.Params.Fcns + Uid_ss
-	Ip_ss := m.Params.Ipb * m.Params.VI
-	Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-
-	// Determine what decayFactor will be applied in the next integration step
-	decayFactor := 1.0
-	if m.Params.FastingEGPDecay > 0 && m.CurrentTimeSinceMeal > 180.0 {
-		decayFactor = math.Exp(-m.Params.FastingEGPDecay * (m.CurrentTimeSinceMeal - 180.0) / 1000.0)
-		decayFactor = math.Max(0.5, decayFactor)
-	}
-
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier / decayFactor
+	// Notice we do NOT touch m.Params.Kp1 here.
+	// We let the burn-in momentum dictate the liver output.
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -399,13 +396,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Nonlinear gastric emptying: empty fast when stomach is full, slow down as it empties
 	Qsto := Qsto1 + Qsto2
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold for half-max emptying rate
-	
+
 	// Apply the transient meal delay factor to Kmin for this specific physics step
 	effectiveKmin := m.Params.Kmin
 	if m.MealDelayFactor > 0 {
 		effectiveKmin *= m.MealDelayFactor
 	}
-	
+
 	kempt := effectiveKmin + alpha*(m.Params.Kmax-effectiveKmin)
 	dQsto1dt := -kempt*Qsto1 + CHO
 	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
@@ -463,7 +460,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Glucagon rescue: exponential pushback to physically stop a crash
 	rescue := 0.0
 	if G < 75.0 {
-		rescue = 2.0 * math.Exp(0.1 * (75.0 - G))
+		rescue = 2.0 * math.Exp(0.1*(75.0-G))
 	}
 
 	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue

@@ -22,6 +22,7 @@ type TimeStep struct {
 	Timestamp     string  `json:"timestamp"`
 	BGError       float64 `json:"bg_error"`
 	CarbsG        float64 `json:"carbs_g"`
+	SugarsG       float64 `json:"sugars_g"`
 	FatG          float64 `json:"fat_g"`
 	ProteinG      float64 `json:"protein_g"`
 	ActiveInsulin float64 `json:"active_insulin"`
@@ -42,7 +43,7 @@ type PredictResponse struct {
 // PredictTrajectory runs the RK4 solver forward for a given horizon (in minutes).
 // It returns an array of Blood Glucose (mg/dL) predictions at 5-minute intervals,
 // along with the full physiological state at each interval.
-func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG float64) ([]float64, [][]float64) {
+func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG float64, mealSugarsG float64) ([]float64, [][]float64) {
 	// A horizon of 240 mins divided by 5 min intervals = 48 steps + 1 for t=0.
 	var bgPredictions []float64
 	var statePredictions [][]float64
@@ -66,7 +67,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 
 		// Inject the meal when the pre-bolus wait time is over
 		if int(t) == plan.PreBolusMin && mealCarbsG > 0 {
-			physModel.AddMeal(mealCarbsG, 0.0, 0.0)
+			physModel.AddMeal(mealCarbsG, mealSugarsG, 0.0, 0.0)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute

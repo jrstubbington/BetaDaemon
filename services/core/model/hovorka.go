@@ -105,9 +105,9 @@ func (m *HovorkaModel) GetBG() float64 {
 	return bg_mmolL * 18.0182
 }
 
-func (m *HovorkaModel) AddMeal(carbs_g, fat_g, protein_g float64) {
+func (m *HovorkaModel) AddMeal(carbs_g, sugars_g, fat_g, protein_g float64) {
 	// Add directly to D1 compartment (mmol)
-	// 1g carbs approx 5.55 mmol
+	// 1g carbs approx 5.55 mmol. Hovorka natively treats all carbs identically in D1.
 	m.State[8] += carbs_g * 5.55
 }
 
@@ -124,12 +124,10 @@ func (m *HovorkaModel) SetTimeSinceMeal(minutes float64) {
 	// Not used in Hovorka model currently, but required by interface
 }
 
-func (m *HovorkaModel) ForceMatchBG(bgMgDl float64) {
+func (m *HovorkaModel) InjectBG(bgMgDl float64) {
 	if m.State[0] > 0 {
-		oldEGP := m.Params.EGP0 * m.Params.Weight * math.Max(0.0, 1.0-m.State[7])
 		m.State[0] = (bgMgDl / 18.0182) * (m.Params.VG * m.Params.Weight)
 		m.State[1] = (m.State[5] * m.State[0]) / (m.Params.K12 + m.State[6])
-		m.Params.EGP0 = oldEGP / (m.Params.Weight * math.Max(0.001, 1.0-m.State[7]))
 	}
 }
 
