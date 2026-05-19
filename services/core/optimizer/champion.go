@@ -23,18 +23,24 @@ func RunSystemIdPipeline(
 		evalSteps = maxEvalSteps
 	}
 
-	// We need a minimum amount of data to meaningfully train (e.g., 288 steps for 1 day total)
-	if totalSteps < 288 {
-		log.Printf("Not enough history for System ID pipeline. Expected > 288, got %d", totalSteps)
+	// We need a minimum amount of data to meaningfully train (e.g., 144 steps for 12 hours total)
+	if totalSteps < 144 {
+		log.Printf("Not enough history for System ID pipeline. Expected > 144, got %d", totalSteps)
 		return false, currentChampion, 0, 0
 	}
 
-	// Train and evaluate on the entire history to allow the optimizer to capture recent 
-	// physiological drift (e.g. pump site age) instead of rejecting it due to train/eval mismatch.
-	trainHistory := fullHistory
-	evalHistory := fullHistory
+	// Train ONLY on the most recent 24 hours (288 steps) to ensure the model adapts
+	// to the CURRENT infusion site's insulin absorption and insulin sensitivity.
+	// Training on too much history causes the model to pick an "average" that misses
+	// sharp, recent physiological changes.
+	trainHistorySize := 288
+	if totalSteps < trainHistorySize {
+		trainHistorySize = totalSteps
+	}
+	trainHistory := fullHistory[totalSteps-trainHistorySize:]
+	evalHistory := fullHistory[totalSteps-trainHistorySize:]
 
-	log.Printf("[SystemID] Starting Parameter Estimation on Full History: %d steps", len(trainHistory))
+	log.Printf("[SystemID] Starting Parameter Estimation on Recent History: %d steps", len(trainHistory))
 
 	// 1. Train Challenger using Nelder-Mead
 	f := func(p []float64) float64 {
@@ -49,12 +55,13 @@ func RunSystemIdPipeline(
 	// Run 1: Start near the current champion
 	challengerParams1, f1 := Optimize(f, currentChampion, opts)
 
-	// Run 2: Start from a "Fast Insulin" baseline to explore the new physiological space
+	// Run 2: Start from a "Fast Metabolism" baseline to explore the new physiological space
+	// Both Gastric Emptying (p_ger) and Insulin Action (p_ia) are fast
 	baselineFast := []float64{
 		1.0,
+		2.5, // p_ger (Gastric Emptying)
 		1.0,
-		1.0,
-		2.5,
+		2.5, // p_ia (Insulin Action)
 		1.0,
 		0.0,
 	}
@@ -74,6 +81,11 @@ func RunSystemIdPipeline(
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
+
+	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f", f1, challengerParams1[3])
+	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f", f2, challengerParams2[3])
+	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f", f3, challengerParams3[3])
+	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f", f4, challengerParams4[3])
 
 	var challengerParams []float64
 	bestF := f1
@@ -96,7 +108,13 @@ func RunSystemIdPipeline(
 		logMsg = "Reset Baseline"
 	}
 
-	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f)", logMsg, bestF)
+	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f", logMsg, bestF, challengerParams[3])
+
+	// Hard-lock p_ia to 1.0 to prevent random drift along the flat loss surface
+	// from being saved to the database.
+	if len(challengerParams) >= 4 {
+		challengerParams[3] = 1.0
+	}
 
 	// 2. Evaluate both on Eval Set
 	champRmse = EvaluateSystemId(weight, currentChampion, evalHistory)
