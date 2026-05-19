@@ -42,8 +42,10 @@ type UvaPadovaParameters struct {
 	Ipb float64 // Basal plasma insulin (pmol/L)
 
 	// Dynamic features
-	FastingEGPDecay float64 // Rate of EGP decay during prolonged fasts
-	PEGPMultiplier  float64 // Stored tuning parameter to maintain steady-state during force match
+	FastingEGPDecay        float64 // Rate of EGP decay during prolonged fasts
+	PEGPMultiplier         float64 // Stored tuning parameter to maintain steady-state during force match
+	FatDelayMultiplier     float64 // Baseline is 0.015
+	ProteinDelayMultiplier float64 // Baseline is 0.005
 }
 
 type UvaPadovaModel struct {
@@ -88,6 +90,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kd:   0.15, // Adjusted for Fiasp (ultra-rapid)
 		Ka1:  0.07, // Adjusted for Fiasp
 		Ka2:  0.07,
+		FatDelayMultiplier: 0.015,
+		ProteinDelayMultiplier: 0.005,
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -207,14 +211,24 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g float
 	// Dynamic Gastric Emptying Delay
 	// Fat and protein delay SHOULD ONLY apply to the complex carbs in the solid stomach
 	if complex_carbs_g > 0 {
-		delay := (fat_g * 0.015) + (protein_g * 0.005)
+		delay := (fat_g * m.Params.FatDelayMultiplier) + (protein_g * m.Params.ProteinDelayMultiplier)
 		if delay > 0.8 {
 			delay = 0.8
 		}
-		m.MealDelayFactor = 1.0 - delay
+		newFactor := 1.0 - delay
+		
+		// If there is already a delay factor applied to existing solid carbs,
+		// calculate a mass-weighted average so we don't accidentally speed up or slow down old food inappropriately.
+		existing_carbs := m.State[4] / 1000.0
+		if existing_carbs > 0 {
+			m.MealDelayFactor = ((m.MealDelayFactor * existing_carbs) + (newFactor * complex_carbs_g)) / (existing_carbs + complex_carbs_g)
+		} else {
+			m.MealDelayFactor = newFactor
+		}
 	} else {
-		// Pure sugar rescue (no complex carbs). Do not apply fat/protein delays.
-		m.MealDelayFactor = 1.0
+		// Pure sugar rescue (no complex carbs). 
+		// CRITICAL BUGFIX: Do NOT reset m.MealDelayFactor to 1.0 here!
+		// Doing so causes all the slowly-digesting complex carbs already in the stomach to suddenly dump at 5x speed!
 	}
 }
 

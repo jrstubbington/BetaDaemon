@@ -83,19 +83,27 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
-		if i == 1 {
+		if i == 0 {
+			// Insulin Sensitivity (p_is). Can fluctuate heavily with exercise/stress.
+			lowerBound = 0.5
+			upperBound = 2.0
+		} else if i == 1 {
 			// Gastric Emptying
-			lowerBound = 0.8
-			upperBound = 1.5
+			lowerBound = 0.5
+			upperBound = 2.0
 		} else if i == 3 {
 			// Insulin Action Speed. It shouldn't be allowed to hit 4.7x because
 			// that makes insulin instantly vanish, bypassing physiological reality.
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 2.5
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
 			upperBound = 0.2
+		} else if i == 6 || i == 7 {
+			// Fat and Protein Delays (Indian food, pizza, etc., can vastly exceed baseline delays)
+			lowerBound = 0.1
+			upperBound = 5.0
 		}
 
 		if p < lowerBound {
@@ -232,15 +240,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		localLambda := baseLambda
 		switch i {
 		case 0: // IS (Insulin Sensitivity) - Moderately stable, but fluctuates with stress
-			localLambda = baseLambda * 1.0 
+			localLambda = baseLambda * 0.5 
 		case 1: // GER (Gastric Emptying) - Highly volatile based on meal composition. Loosen the band.
 			localLambda = baseLambda * 0.1 
 		case 2: // EGP (Liver) - Highly stable baseline. Keep the band tight.
 			localLambda = baseLambda * 5.0 
 		case 3: // IA (Insulin Action) - Pharmacokinetics are stable. Keep the band tight.
-			localLambda = baseLambda * 5.0 
+			localLambda = baseLambda * 2.0 
 		case 4: // Carb Bioavailability - Moderately volatile based on fiber.
 			localLambda = baseLambda * 0.5 
+		case 6, 7: // Fat / Protein delays - Extremely volatile depending on meal type.
+			localLambda = baseLambda * 0.05
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)
