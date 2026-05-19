@@ -40,10 +40,9 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 		start := int(math.Max(1, float64(i-w)))
 		end := int(math.Min(float64(m), float64(i+w)))
 		for j := start; j <= end; j++ {
-			// 1. Calculate a smoother, 2-step derivative to avoid CGM noise
+			// 1. Calculate the 2-step derivative
 			predSlope := 0.0
 			if i > 2 {
-				// Slope over 10 minutes (2 steps) instead of 5
 				predSlope = (preds[i-1] - preds[i-3]) / 2.0
 			}
 			actSlope := 0.0
@@ -51,15 +50,24 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 				actSlope = (actuals[j-1] - actuals[j-3]) / 2.0
 			}
 
-			// 2. ONLY calculate the shape cost. No absolute value penalty.
-			huberShape := huberLoss(predSlope, actSlope, 2.0) // Tighter delta for slope
+			// 2. Reintroduce Absolute Error (Altitude)
+			huberAbs := huberLoss(preds[i-1], actuals[j-1], 15.0)
 
-			// 3. Keep the mild temporal penalty
+			// 3. Keep Shape Error (Velocity)
+			huberShape := huberLoss(predSlope, actSlope, 2.0)
+
+			// 4. Apply weights to balance the scales
+			// We scale down the absolute error so it acts only as an anchor,
+			// while letting the shape error drive the pathfinding.
+			weightAbs := 0.2
+			weightShape := 1.0
+
+			// 5. Keep the mild temporal penalty
 			timeShift := math.Abs(float64(i - j))
 			temporalPenalty := timeShift * 0.1
 
-			// 4. The path cost is now entirely slope-driven
-			cost := huberShape + temporalPenalty
+			// 6. Calculate the blended cost
+			cost := (weightAbs * huberAbs) + (weightShape * huberShape) + temporalPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
