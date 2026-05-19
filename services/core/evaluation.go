@@ -179,9 +179,15 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		// 4. Apply LSTM residuals if enabled
 		if mConfig.EnableLSTM {
 			// Use the context history to predict the next 72 steps (6 hours).
+			// The ML service expects exactly 120 minutes (24 steps) of history.
+			lstmContext := contextHistory
+			if len(contextHistory) > 24 {
+				lstmContext = contextHistory[len(contextHistory)-24:]
+			}
+			
 			// For longer windows (12h/24h), we apply the 72 residuals we have
 			// and smoothly decay the correction back to the physics baseline.
-			residuals := mpc.FetchResiduals(contextHistory, len(evalHistory))
+			residuals := mpc.FetchResiduals(lstmContext, len(evalHistory))
 			if len(residuals) > 0 {
 				lastResidual := 0.0
 				for i := range predictions {
