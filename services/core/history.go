@@ -231,8 +231,8 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein)
+		var sumCarbs, sumFat, sumProtein, sumSugars sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`
@@ -287,6 +287,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		}
 		if sumProtein.Valid {
 			history[i].ProteinG = sumProtein.Float64
+		}
+		if sumSugars.Valid {
+			history[i].SugarsG = sumSugars.Float64
 		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
@@ -344,8 +347,8 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein)
+		var sumCarbs, sumFat, sumProtein, sumSugars sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`
@@ -399,6 +402,9 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		}
 		if sumProtein.Valid {
 			history[i].ProteinG = sumProtein.Float64
+		}
+		if sumSugars.Valid {
+			history[i].SugarsG = sumSugars.Float64
 		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64

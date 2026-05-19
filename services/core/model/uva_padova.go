@@ -477,13 +477,29 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		rescue = 2.0 * math.Exp(0.1*(75.0-G))
 	}
 
-	dGpdt := EGP + Ra - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
+	// Hepatic First-Pass (Glycogen Replenishment)
+	// If the liver had to dump glycogen to rescue from a crash, it intercepts incoming carbs to refill.
+	glycogenDeficit := state[12]
+	divertedRa := 0.0
+	if glycogenDeficit > 0 {
+		// Liver intercepts up to 80% of Ra to refill the deficit
+		divertedRa = 0.8 * Ra
+		// Throttle if deficit is almost full
+		if divertedRa > glycogenDeficit {
+			divertedRa = glycogenDeficit
+		}
+	}
+	// Reduce Ra by the amount the liver extracted
+	effectiveRa := Ra - divertedRa
+	dGlycogenDeficitdt := rescue - divertedRa
+
+	dGpdt := EGP + effectiveRa - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
 
 	return []float64{
 		dGpdt, dGtdt, dIpdt, dIldt,
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
-		dI1dt, dIddt, 0.0,
+		dI1dt, dIddt, dGlycogenDeficitdt,
 	}
 }
