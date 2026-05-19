@@ -14,11 +14,16 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// Boundary Constraint: If parameters deviate more than 40% (i.e. < 0.6 or > 1.4),
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
-	for _, p := range params {
-		lowerBound := 0.3
-		upperBound := 3.0
+	for i, p := range params {
+		lowerBound := 0.6
+		upperBound := 1.4
 
-		// All parameters use the default 0.3 to 3.0 bounds.
+		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
+		// since digestion and site absorption can vary more significantly.
+		if i == 1 || i == 3 {
+			lowerBound = 0.5
+			upperBound = 2.0
+		}
 
 		if p < lowerBound {
 			penalty += (lowerBound - p) * 10000.0

@@ -51,9 +51,9 @@ func RunSystemIdPipeline(
 
 	// Run 2: Start from a "Fast Insulin" baseline to explore the new physiological space
 	baselineFast := []float64{
-		currentChampion[0],
-		currentChampion[1],
-		currentChampion[2],
+		1.0,
+		1.0,
+		1.0,
 		2.5,
 		1.0,
 	}
@@ -61,9 +61,9 @@ func RunSystemIdPipeline(
 
 	// Run 3: Start from a "Slow Insulin" baseline to capture older infusion site delays
 	baselineSlow := []float64{
-		currentChampion[0],
-		currentChampion[1],
-		currentChampion[2],
+		1.0,
+		1.0,
+		1.0,
 		0.5,
 		1.0,
 	}
