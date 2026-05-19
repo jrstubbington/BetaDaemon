@@ -125,7 +125,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		// 1. Charge compartments using context
 		for _, step := range contextHistory {
 			physModel.SetBasalRate(step.BasalRateUHr)
-			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
+			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 			
 			dt := 1.0
@@ -163,7 +163,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		for _, step := range evalHistory {
 			physModel.SetBasalRate(step.BasalRateUHr)
 			// Apply actual inputs as they happened
-			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG) }
+			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 
 			dt := 1.0

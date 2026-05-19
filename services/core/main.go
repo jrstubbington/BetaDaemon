@@ -189,7 +189,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG)
+			physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)

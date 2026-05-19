@@ -65,7 +65,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 
 		// Inject the meal when the pre-bolus wait time is over
 		if int(t) == plan.PreBolusMin && mealCarbsG > 0 {
-			physModel.AddMeal(mealCarbsG)
+			physModel.AddMeal(mealCarbsG, 0.0, 0.0)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute

@@ -165,9 +165,25 @@ func (m *UvaPadovaModel) GetBG() float64 {
 	return m.State[0] / m.Params.VG
 }
 
-func (m *UvaPadovaModel) AddMeal(carbs_g float64) {
+func (m *UvaPadovaModel) AddMeal(carbs_g, fat_g, protein_g float64) {
 	// Add directly to Qsto1 compartment (mg)
 	m.State[4] += carbs_g * 1000.0
+
+	// Dynamic Gastric Emptying Delay for Mixed Meals
+	// Fat and protein significantly slow down gastric emptying.
+	if carbs_g > 0 {
+		// Calculate a delay factor. 
+		// Example: 20g fat, 23g protein -> 20*0.015 + 23*0.005 = 0.3 + 0.115 = 0.415
+		// Factor = 1.0 - 0.415 = 0.585 (so emptying takes almost 2x as long)
+		delay := (fat_g * 0.015) + (protein_g * 0.005)
+		if delay > 0.8 {
+			delay = 0.8 // Cap the max delay so digestion doesn't completely halt
+		}
+		
+		delayFactor := 1.0 - delay
+		m.Params.Kmax *= delayFactor
+		m.Params.Kmin *= delayFactor
+	}
 }
 
 func (m *UvaPadovaModel) AddInsulin(units float64) {

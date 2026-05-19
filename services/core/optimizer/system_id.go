@@ -61,7 +61,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// 1. Burn-in Phase (charge compartments)
 		for _, step := range contextWindow {
 			m.BasalRateUHr = step.BasalRateUHr
-			if step.CarbsG > 0 { m.AddMeal(step.CarbsG) }
+			if step.CarbsG > 0 { m.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
 
 			dt := 1.0
@@ -93,7 +93,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {
-				m.AddMeal(step.CarbsG)
+				m.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
 			}
 			if step.ActiveInsulin > 0 {
 				m.AddInsulin(step.ActiveInsulin)

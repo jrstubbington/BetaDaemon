@@ -60,7 +60,7 @@ func StartAutonomousTrainer() {
 					// 1. Charge compartments using context
 					for _, step := range contextHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG)
+							physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)
@@ -102,7 +102,7 @@ func StartAutonomousTrainer() {
 					var targetResiduals []float64
 					for _, step := range targetHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG)
+							physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)
