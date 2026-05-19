@@ -40,28 +40,26 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 		start := int(math.Max(1, float64(i-w)))
 		end := int(math.Min(float64(m), float64(i+w)))
 		for j := start; j <= end; j++ {
-			// Hybrid DTW + DDTW (Derivative DTW) for Feature/Shape Matching
-			// Calculate the slope (derivative) of the prediction and actual curves
+			// 1. Calculate a smoother, 2-step derivative to avoid CGM noise
 			predSlope := 0.0
-			if i > 1 {
-				predSlope = preds[i-1] - preds[i-2]
+			if i > 2 {
+				// Slope over 10 minutes (2 steps) instead of 5
+				predSlope = (preds[i-1] - preds[i-3]) / 2.0
 			}
 			actSlope := 0.0
-			if j > 1 {
-				actSlope = actuals[j-1] - actuals[j-2]
+			if j > 2 {
+				actSlope = (actuals[j-1] - actuals[j-3]) / 2.0
 			}
 
-			// Use Huber Loss to avoid the L2 "Smoothing Trap"
-			huberAbs := huberLoss(preds[i-1], actuals[j-1], 5.0)
+			// 2. ONLY calculate the shape cost. No absolute value penalty.
+			huberShape := huberLoss(predSlope, actSlope, 2.0) // Tighter delta for slope
 
-			// Multiply derivative error by 1.0 (removed 5.0 multiplier) to avoid suppressing sharp predictions.
-			huberShape := huberLoss(predSlope, actSlope, 5.0)
-
-			// Mild temporal penalty: 0.1 mg/dL penalty per 5-minute shift. Must be linear to preserve elasticity.
+			// 3. Keep the mild temporal penalty
 			timeShift := math.Abs(float64(i - j))
 			temporalPenalty := timeShift * 0.1
 
-			cost := huberAbs + huberShape + temporalPenalty
+			// 4. The path cost is now entirely slope-driven
+			cost := huberShape + temporalPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
