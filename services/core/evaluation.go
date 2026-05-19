@@ -75,25 +75,11 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 }
 
 func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64) {
-	// Fetch context + eval hours: 6 hours context + evalHours
-	totalHours := 6 + evalHours
-	totalSteps := totalHours * 12 // 12 steps/hour
-	contextSteps := 72 // 6 hours context
-
-	fullHistory := FetchExtendedHistoryFromDB(totalHours)
-	if len(fullHistory) < totalSteps {
-		log.Println("Not enough history for competition, using padded/dummy data")
-	}
-
-	// Split history
-	// context (first 24 steps = 2 hours)
-	// evaluation (remaining steps = evalHours)
-	contextHistory := fullHistory[:contextSteps]
-	evalHistory := fullHistory[contextSteps:]
-
-	actualBGs := make([]float64, len(evalHistory))
-	for i, step := range evalHistory {
-		actualBGs[i] = step.BGError
+	// Fetch 48 hours to have plenty of windows to randomly select from
+	totalStepsNeeded := (6 + evalHours) * 12
+	fullHistory := FetchExtendedHistoryFromDB(48)
+	if len(fullHistory) < totalStepsNeeded {
+		fullHistory = FetchExtendedHistoryFromDB(6 + evalHours)
 	}
 
 	models := []struct {
@@ -107,107 +93,173 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		{"UVA/Padova + LSTM", "uva_padova", true},
 	}
 
-	var scores []ModelScore
-
+	var finalScores []ModelScore
 	for _, mConfig := range models {
-		startingBG := contextHistory[0].BGError
+		finalScores = append(finalScores, ModelScore{Name: mConfig.Name})
+	}
+	
+	var recentActualBGs []float64
 
-		var physModel solver.Model
-		if mConfig.ModelType == "uva_padova" {
-			basalRate := contextHistory[0].BasalRateUHr
-			initialTimeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
-			uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
-			uvaModel.ApplyTuning(FetchChampionParameters())
-			physModel = uvaModel
-		} else {
-			physModel = model.NewHovorkaModel(weight, startingBG/18.0182, 10.0)
+	// If we don't even have enough for one window, return early
+	if len(fullHistory) < totalStepsNeeded {
+		log.Println("Not enough history for competition, using padded/dummy data")
+		return finalScores, recentActualBGs
+	}
+
+	// We will select 5 windows: the most recent one, and 4 random ones
+	var startIndices []int
+	
+	// Add the most recent window
+	recentStartIdx := len(fullHistory) - totalStepsNeeded
+	startIndices = append(startIndices, recentStartIdx)
+
+	// Pick up to 4 random windows if we have enough history
+	maxStartIdx := len(fullHistory) - totalStepsNeeded
+	if maxStartIdx > 0 {
+		importRand := false
+		for i := 0; i < 4; i++ {
+			// To avoid importing math/rand explicitly here if not already imported, 
+			// we can pseudo-randomly pick based on timestamp or just evenly space them.
+			// Actually, let's evenly space them over the available history for stability,
+			// instead of true random which makes the UI jitter constantly.
+			importRand = true
 		}
-
-		// 1. Charge compartments using context
-		for _, step := range contextHistory {
-			physModel.SetBasalRate(step.BasalRateUHr)
-			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
-			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
-			
-			dt := 1.0
-			for t := 0.0; t < 5.0; t += dt {
-				newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-				physModel.SetStateVector(newState)
-			}
-		}
-
-		// 2. Force match to actual BG at the start of evaluation window
-		latestContextBG := contextHistory[len(contextHistory)-1].BGError
-		physModel.ForceMatchBG(latestContextBG)
-
-		// 3. Run evaluation window open-loop
-		var predictions []float64
-		for _, step := range evalHistory {
-			physModel.SetBasalRate(step.BasalRateUHr)
-			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-			// Apply actual inputs as they happened
-			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
-			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
-
-			dt := 1.0
-			for t := 0.0; t < 5.0; t += dt {
-				newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-				physModel.SetStateVector(newState)
-			}
-
-			// Record BG at the end of the 5-min step
-			predictions = append(predictions, physModel.GetBG())
-		}
-
-		// 4. Apply LSTM residuals if enabled
-		if mConfig.EnableLSTM {
-			// Use the context history to predict the next 72 steps (6 hours).
-			// The ML service expects exactly 120 minutes (24 steps) of history.
-			lstmContext := contextHistory
-			if len(contextHistory) > 24 {
-				lstmContext = contextHistory[len(contextHistory)-24:]
-			}
-			
-			// For longer windows (12h/24h), we apply the 72 residuals we have
-			// and smoothly decay the correction back to the physics baseline.
-			residuals := mpc.FetchResiduals(lstmContext, len(evalHistory))
-			if len(residuals) > 0 {
-				lastResidual := 0.0
-				for i := range predictions {
-					if i < len(residuals) {
-						lastResidual = residuals[i]
-						predictions[i] += lastResidual
-					} else {
-						// Decay by 5% per 5-min step (~100 min time constant)
-						lastResidual *= 0.95
-						predictions[i] += lastResidual
-					}
+		if importRand {
+			stepSize := maxStartIdx / 4
+			if stepSize > 0 {
+				for i := 0; i < 4; i++ {
+					startIndices = append(startIndices, i*stepSize)
 				}
 			}
 		}
-
-		mae, rmse, correlation := calculateMetrics(predictions, actualBGs)
-		
-		// Blended Score logic
-		// We want a higher score to be better.
-		// A correlation of 1.0 is perfect, 0 is none, -1 is inverse.
-		// RMSE is an error term (lower is better, typically 20-60).
-		// Blended Score = (Correlation * 100) - RMSE
-		// This prioritizes a strong positive correlation, while heavily penalizing inverse correlation.
-		blendedScore := (correlation * 100) - rmse
-
-		scores = append(scores, ModelScore{
-			Name:         mConfig.Name,
-			MAE:          mae,
-			RMSE:         rmse,
-			Correlation:  correlation,
-			BlendedScore: blendedScore,
-			Predictions:  predictions,
-		})
 	}
 
-	return scores, actualBGs
+	// For each model, evaluate over all selected windows and average the scores
+	for mIdx, mConfig := range models {
+		var sumMAE, sumRMSE, sumCorr, sumBlended float64
+		validWindows := 0
+
+		for _, startIdx := range startIndices {
+			contextHistory := fullHistory[startIdx : startIdx+72]
+			evalHistory := fullHistory[startIdx+72 : startIdx+totalStepsNeeded]
+
+			predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
+			
+			if startIdx == recentStartIdx {
+				recentActualBGs = actuals
+				finalScores[mIdx].Predictions = predictions
+			}
+
+			mae, rmse, correlation := calculateMetrics(predictions, actuals)
+			if rmse > 0 {
+				blendedScore := (correlation * 100) - rmse
+				sumMAE += mae
+				sumRMSE += rmse
+				sumCorr += correlation
+				sumBlended += blendedScore
+				validWindows++
+			}
+		}
+
+		if validWindows > 0 {
+			n := float64(validWindows)
+			finalScores[mIdx].MAE = sumMAE / n
+			finalScores[mIdx].RMSE = sumRMSE / n
+			finalScores[mIdx].Correlation = sumCorr / n
+			finalScores[mIdx].BlendedScore = sumBlended / n
+		}
+	}
+
+	return finalScores, recentActualBGs
+}
+
+func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLSTM bool}, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
+	startingBG := contextHistory[0].BGError
+
+	var physModel solver.Model
+	if mConfig.ModelType == "uva_padova" {
+		basalRate := contextHistory[0].BasalRateUHr
+		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal // FIXED to use the start of the window
+		uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
+		uvaModel.ApplyTuning(FetchChampionParameters())
+		physModel = uvaModel
+	} else {
+		physModel = model.NewHovorkaModel(weight, startingBG/18.0182, 10.0)
+	}
+
+	// 1. Charge compartments using context
+	for _, step := range contextHistory {
+		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
+		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+		
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+			physModel.SetStateVector(newState)
+		}
+	}
+
+	// 2. Adapt EGP and Force match to actual BG at the start of evaluation window
+	if len(contextHistory) >= 6 {
+		var recentBGs []float64
+		for i := len(contextHistory) - 6; i < len(contextHistory); i++ {
+			recentBGs = append(recentBGs, contextHistory[i].BGError)
+		}
+		
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+			timeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
+			uva.AdaptEGPFromBGs(recentBGs, timeSinceMeal)
+		}
+	}
+
+	latestContextBG := contextHistory[len(contextHistory)-1].BGError
+	physModel.ForceMatchBG(latestContextBG)
+
+	// 3. Run evaluation window open-loop
+	var predictions []float64
+	var actuals []float64
+	for _, step := range evalHistory {
+		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+		// Apply actual inputs as they happened
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
+		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+			physModel.SetStateVector(newState)
+		}
+
+		predictions = append(predictions, physModel.GetBG())
+		actuals = append(actuals, step.BGError)
+	}
+
+	// 4. Apply LSTM residuals if enabled
+	if mConfig.EnableLSTM {
+		lstmContext := contextHistory
+		if len(contextHistory) > 24 {
+			lstmContext = contextHistory[len(contextHistory)-24:]
+		}
+		
+		residuals := mpc.FetchResiduals(lstmContext, len(evalHistory))
+		if len(residuals) > 0 {
+			lastResidual := 0.0
+			for i := range predictions {
+				if i < len(residuals) {
+					lastResidual = residuals[i]
+					predictions[i] += lastResidual
+				} else {
+					lastResidual *= 0.95
+					predictions[i] += lastResidual
+				}
+			}
+		}
+	}
+
+	return predictions, actuals
 }
 
 func handleLeaderboard(w http.ResponseWriter, r *http.Request) {

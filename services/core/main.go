@@ -138,7 +138,22 @@ func enableCORS(next http.Handler) http.Handler {
 
 func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// 1. Fetch History and latest BG
-	history := FetchExtendedHistoryFromDB(6)
+	// We use 8 hours of history: 2 hours to charge up the compartments, and 6 hours to evaluate the coherency of the base physics model.
+	fullHistory := FetchExtendedHistoryFromDB(8)
+
+	var history []mpc.TimeStep
+	var contextHistory []mpc.TimeStep
+
+	if len(fullHistory) >= 24 {
+		contextHistory = fullHistory[:24] // First 2 hours
+		history = fullHistory[24:]        // The remaining 6 hours
+	} else {
+		history = fullHistory
+	}
+
+	if len(history) == 0 {
+		return nil, fmt.Errorf("insufficient recent CGM history to run optimizer")
+	}
 
 	latestBG := 100.0
 	if len(history) > 0 {
@@ -146,19 +161,26 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	startingBG := 100.0
-	if len(history) > 0 {
+	if len(contextHistory) > 0 {
+		startingBG = contextHistory[0].BGError
+	} else if len(history) > 0 {
 		startingBG = history[0].BGError
 	}
 
 	basalRate := 1.0
-	if len(history) > 0 {
-		basalRate = history[0].BasalRateUHr
+	if len(fullHistory) > 0 {
+		basalRate = fullHistory[0].BasalRateUHr
 	}
 
 	// 2. Initialize Model
 	var physModel solver.Model
 	if req.ModelType == "uva_padova" {
-		initialTimeSinceMeal := history[len(history)-1].TimeSinceMeal
+		initialTimeSinceMeal := 0.0
+		if len(contextHistory) > 0 {
+			initialTimeSinceMeal = contextHistory[0].TimeSinceMeal
+		} else {
+			initialTimeSinceMeal = history[0].TimeSinceMeal
+		}
 		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
 		physModel = uvaModel
@@ -201,7 +223,44 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var simulatedBGs []float64
 	var actualBGs []float64
 
-	// Replay history to "charge" the compartments with insulin and carbs on board
+	// Charge compartments using context history
+	for _, step := range contextHistory {
+		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+		if step.CarbsG > 0 {
+			physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
+		}
+		if step.ActiveInsulin > 0 {
+			physModel.AddInsulin(step.ActiveInsulin)
+		}
+
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+			physModel.SetStateVector(newState)
+		}
+	}
+
+	// Force match to actual BG at the start of evaluation window
+	if len(contextHistory) >= 6 {
+		var recentBGs []float64
+		for i := len(contextHistory) - 6; i < len(contextHistory); i++ {
+			recentBGs = append(recentBGs, contextHistory[i].BGError)
+		}
+		
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+			timeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
+			uva.AdaptEGPFromBGs(recentBGs, timeSinceMeal)
+		}
+		
+		latestContextBG := contextHistory[len(contextHistory)-1].BGError
+		physModel.ForceMatchBG(latestContextBG)
+	} else if len(contextHistory) > 0 {
+		latestContextBG := contextHistory[len(contextHistory)-1].BGError
+		physModel.ForceMatchBG(latestContextBG)
+	}
+
+	// Replay history to evaluate the 6-hour window and record states for UI
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)

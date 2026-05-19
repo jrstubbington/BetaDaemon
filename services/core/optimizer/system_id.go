@@ -58,7 +58,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Initialize baseline adult model at the starting BG for the context window
 		fastingBG := contextWindow[0].BGError
 		basalRate := contextWindow[0].BasalRateUHr
-		initialTimeSinceMeal := contextWindow[len(contextWindow)-1].TimeSinceMeal
+		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate, initialTimeSinceMeal)
 
 		// Apply Scaling Parameters

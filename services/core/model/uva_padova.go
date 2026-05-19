@@ -245,6 +245,63 @@ func (m *UvaPadovaModel) ForceMatchBG(bgMgDl float64) {
 	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*m.State[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * m.Params.PEGPMultiplier / decayFactor
 }
 
+// AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
+// This allows the model to capture Dawn Phenomenon or fasting drops by backtraining the EGP multiplier.
+func (m *UvaPadovaModel) AdaptEGP(contextHistory []interface{}) {
+	if len(contextHistory) < 6 {
+		return
+	}
+
+	// We expect mpc.TimeStep but we use interface{} to avoid circular imports.
+	// Since TimeStep is in the mpc package, we'll extract the BGError and TimeSinceMeal using reflection or just pass floats.
+	// Actually, let's just pass the last 6 BGs and the timeSinceMeal!
+}
+
+// AdaptEGPFromBGs dynamically tunes the EGP based on the recent CGM drift.
+func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal float64) {
+	if len(recentBGs) < 6 {
+		return
+	}
+
+	// Only adapt EGP if fasting (e.g. > 4 hours since meal)
+	if timeSinceMeal < 240.0 {
+		return
+	}
+
+	// Calculate recent actual BG slope (last 30 minutes = 6 steps)
+	var sumX, sumY, sumXY, sumX2 float64
+	n := float64(len(recentBGs))
+	for i, bg := range recentBGs {
+		x := float64(i * 5) // 5 mins per step
+		sumX += x
+		sumY += bg
+		sumXY += x * bg
+		sumX2 += x * x
+	}
+
+	// slope in mg/dL per minute
+	slope := (n*sumXY - sumX*sumY) / (n*sumX2 - sumX*sumX)
+
+	// If slope is significant (e.g. > 0.1 mg/dL/min which is 6 mg/dL per hour)
+	if math.Abs(slope) > 0.1 {
+		// Convert slope (mg/dL/min) to EGP units (mg/kg/min)
+		egpAdjustment := slope * m.Params.VG
+
+		// Adjust the PEGPMultiplier to reflect this trend
+		currentEGP := m.Params.Kp1 * m.Params.PEGPMultiplier
+		if currentEGP > 0 {
+			multiplier := (currentEGP + egpAdjustment) / currentEGP
+			// Clamp the multiplier to prevent extreme divergence (e.g. max 2.0x, min 0.5x)
+			if multiplier > 2.0 {
+				multiplier = 2.0
+			} else if multiplier < 0.5 {
+				multiplier = 0.5
+			}
+			m.Params.PEGPMultiplier *= multiplier
+		}
+	}
+}
+
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
 
