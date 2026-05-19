@@ -32,9 +32,12 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 		for j := start; j <= end; j++ {
 			err := math.Abs(preds[i-1] - actuals[j-1])
 			
-			// We no longer penalize tail-end errors, because V-shape rebounds at the tail end 
-			// are physiologically valid and should not be artificially suppressed.
-			cost := err
+			// Mild temporal penalty: 0.5 mg/dL penalty per 5-minute shift.
+			// This forces the optimizer to align the timing of the V-shape (increasing insulin speed)
+			// rather than just matching the shape 30-minutes late.
+			timeShift := math.Abs(float64(i - j))
+			temporalPenalty := timeShift * 0.5
+			cost := err + temporalPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev

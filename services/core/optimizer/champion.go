@@ -29,10 +29,10 @@ func RunSystemIdPipeline(
 		return false, currentChampion, 0, 0
 	}
 
-	// Train ONLY on the most recent 12 hours (144 steps) to ensure the model perfectly
-	// fits the most recent meal/bolus event. Training on 24 hours dilutes the error
-	// because 18 hours of flat baseline will reward a flat-line prediction.
-	trainHistorySize := 144
+	// Train on up to 7 days of history (2016 steps). The SystemID evaluation logic
+	// will extract high-signal "Case Studies" (meals and fasting periods) from this window
+	// to prevent flat-line dilution.
+	trainHistorySize := 2016
 	if totalSteps < trainHistorySize {
 		trainHistorySize = totalSteps
 	}

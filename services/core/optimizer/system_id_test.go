@@ -16,7 +16,7 @@ func TestSystemIdPipeline(t *testing.T) {
 		step := mpc.TimeStep{
 			BGError:       100.0, // Stable BG
 			CarbsG:        0.0,
-			ActiveInsulin: 0.1, // Very tiny micro-boluses
+			ActiveInsulin: 0.0, // No bolus during fasting
 			BasalRateUHr:  0.5,
 		}
 		
@@ -35,7 +35,7 @@ func TestSystemIdPipeline(t *testing.T) {
 	}
 
 	weight := 80.0
-	currentChampion := []float64{1.0, 1.0, 1.0} // Baseline adult
+	currentChampion := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0} // Baseline adult
 
 	// Run Pipeline
 	promoted, newParams, champRMSE, chalRMSE := RunSystemIdPipeline(weight, history, currentChampion)

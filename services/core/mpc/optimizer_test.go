@@ -29,7 +29,7 @@ func TestOptimizeBolus(t *testing.T) {
 	horizonMin := 240 // 4 hours
 	maxBolus := 15.0  // 15 Units max
 
-	bestPlan, trajectory := OptimizeBolus(physModel, history, horizonMin, maxBolus, 100.0, false)
+	bestPlan, trajectory, _ := OptimizeBolus(physModel, history, horizonMin, maxBolus, 100.0, false)
 
 	fmt.Printf("Optimal Plan found: %.1f U Now, %.1f U at %d mins\n", bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.DelayMin)
 	fmt.Printf("Final BG at 4 hours: %.1f mg/dL\n", trajectory[len(trajectory)-1])

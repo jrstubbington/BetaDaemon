@@ -8,6 +8,69 @@ import (
 	"betadaemon/core/solver"
 )
 
+// CaseStudy represents a specific period of metabolic activity
+type CaseStudy struct {
+	Type          string
+	ContextWindow []mpc.TimeStep
+	EvalWindow    []mpc.TimeStep
+	Weight        float64
+	OriginalIdx   int
+}
+
+func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
+	var studies []CaseStudy
+	n := len(history)
+
+	mealContextSize := 24 // 2 hours
+	fastContextSize := 24 // 2 hours
+	evalSize := 72        // 6 hours
+
+	if n < mealContextSize+evalSize {
+		return studies
+	}
+
+	i := 0
+	for i <= n-(mealContextSize+evalSize) {
+		hasMeal := false
+		var mealIdx int
+		for j := i; j < i+(mealContextSize+evalSize); j++ {
+			if history[j].CarbsG > 0 || history[j].ActiveInsulin > 0 {
+				hasMeal = true
+				mealIdx = j
+				break
+			}
+		}
+
+		if hasMeal {
+			if mealIdx >= mealContextSize && mealIdx+evalSize <= n {
+				studies = append(studies, CaseStudy{
+					Type:          "Meal",
+					ContextWindow: history[mealIdx-mealContextSize : mealIdx],
+					EvalWindow:    history[mealIdx : mealIdx+evalSize],
+					Weight:        1.0,
+					OriginalIdx:   mealIdx,
+				})
+				i = mealIdx + evalSize
+				continue
+			} else {
+				i = mealIdx + 1
+				continue
+			}
+		} else {
+			studies = append(studies, CaseStudy{
+				Type:          "Fasting",
+				ContextWindow: history[i : i+fastContextSize],
+				EvalWindow:    history[i+fastContextSize : i+fastContextSize+evalSize],
+				Weight:        0.5,
+				OriginalIdx:   i,
+			})
+			i += (fastContextSize + evalSize)
+		}
+	}
+
+	return studies
+}
+
 // EvaluateSystemId calculates the RMSE of the UVA/Padova model over a historical
 // window using the provided scaling parameters: [IS_scalar, GER_scalar, EGP_scalar]
 func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) float64 {
@@ -42,15 +105,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		}
 	}
 
-	if len(history) < 2 {
-		return math.MaxFloat64
-	}
-
-	evalSize := 72    // 6 hours
-	contextSize := 72 // 6 hours burn-in
-	stepSize := 36    // 3 hours overlap
-
-	if len(history) < contextSize+evalSize {
+	studies := extractCaseStudies(history)
+	if len(studies) == 0 {
 		return math.MaxFloat64
 	}
 
@@ -58,12 +114,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	var sumWeights float64
 	numWindows := 0
 
-	for startIdx := 0; startIdx <= len(history)-(contextSize+evalSize); startIdx += stepSize {
-		evalStartIdx := startIdx + contextSize
-		evalEndIdx := evalStartIdx + evalSize
-
-		contextWindow := history[startIdx:evalStartIdx]
-		evalWindow := history[evalStartIdx:evalEndIdx]
+	for _, study := range studies {
+		contextWindow := study.ContextWindow
+		evalWindow := study.EvalWindow
 
 		var preds, actuals []float64
 		validSteps := 0
@@ -130,17 +183,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		if len(preds) > 0 {
 			// Recency Weighting: Weight recent windows exponentially more to capture physiological drift
-			denominator := float64(len(history) - (contextSize + evalSize))
+			denominator := float64(len(history))
 			var progress float64
 			if denominator > 0 {
-				progress = float64(startIdx) / denominator
+				progress = float64(study.OriginalIdx) / denominator
 			} else {
 				progress = 1.0
 			}
 			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
 
-			sumDTW += computeDTW(preds, actuals, evalSize) * recencyWeight
-			sumWeights += recencyWeight
+			sumDTW += computeDTW(preds, actuals, len(evalWindow)) * recencyWeight * study.Weight
+			sumWeights += recencyWeight * study.Weight
 			numWindows++
 		}
 	}
