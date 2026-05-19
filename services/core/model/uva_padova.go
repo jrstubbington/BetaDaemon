@@ -151,6 +151,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		State:        newState,
 		MealInput:    m.MealInput,
 		InsulinInput: m.InsulinInput,
+		BasalRateUHr: m.BasalRateUHr,
 	}
 }
 
