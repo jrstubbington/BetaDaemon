@@ -96,15 +96,6 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		}
 
 		// Apply state shock override for prediction to match the start of the evaluation window exactly
-		if len(contextWindow) >= 6 {
-			var recentBGs []float64
-			for i := len(contextWindow) - 6; i < len(contextWindow); i++ {
-				recentBGs = append(recentBGs, contextWindow[i].BGError)
-			}
-			timeSinceMeal := contextWindow[len(contextWindow)-1].TimeSinceMeal
-			m.AdaptEGPFromBGs(recentBGs, timeSinceMeal)
-		}
-
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
 		m.ForceMatchBG(latestContextBG)
 

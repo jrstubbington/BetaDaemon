@@ -205,19 +205,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 		}
 	}
 
-	// 2. Adapt EGP and Force match to actual BG at the start of evaluation window
-	if len(contextHistory) >= 6 {
-		var recentBGs []float64
-		for i := len(contextHistory) - 6; i < len(contextHistory); i++ {
-			recentBGs = append(recentBGs, contextHistory[i].BGError)
-		}
-		
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-			timeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
-			uva.AdaptEGPFromBGs(recentBGs, timeSinceMeal)
-		}
-	}
-
+	// 2. Force match to actual BG at the start of evaluation window
 	latestContextBG := contextHistory[len(contextHistory)-1].BGError
 	physModel.ForceMatchBG(latestContextBG)
 

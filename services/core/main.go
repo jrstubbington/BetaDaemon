@@ -242,20 +242,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	// Force match to actual BG at the start of evaluation window
-	if len(contextHistory) >= 6 {
-		var recentBGs []float64
-		for i := len(contextHistory) - 6; i < len(contextHistory); i++ {
-			recentBGs = append(recentBGs, contextHistory[i].BGError)
-		}
-		
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-			timeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
-			uva.AdaptEGPFromBGs(recentBGs, timeSinceMeal)
-		}
-		
-		latestContextBG := contextHistory[len(contextHistory)-1].BGError
-		physModel.ForceMatchBG(latestContextBG)
-	} else if len(contextHistory) > 0 {
+	if len(contextHistory) > 0 {
 		latestContextBG := contextHistory[len(contextHistory)-1].BGError
 		physModel.ForceMatchBG(latestContextBG)
 	}

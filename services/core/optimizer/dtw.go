@@ -22,8 +22,8 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 	}
 	dtw[0][0] = 0
 
-	// 30 minute window (6 steps) restricts how far ahead/behind the model can match
-	window := 6 
+	// 120 minute window (24 steps) allows aligning delayed insulin crashes
+	window := 24 
 	w := int(math.Max(float64(window), math.Abs(float64(n-m))))
 
 	for i := 1; i <= n; i++ {
@@ -32,12 +32,9 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 		for j := start; j <= end; j++ {
 			err := math.Abs(preds[i-1] - actuals[j-1])
 			
-			// Temporal Weighting Penalty: penalize tail-end errors 
-			weightMultiplier := 1.0
-			if i >= 36 { // After 180 minutes
-				weightMultiplier = 1.0 + 0.5*(float64(i-36)/float64(evalSize-36))
-			}
-			cost := err * weightMultiplier
+			// We no longer penalize tail-end errors, because V-shape rebounds at the tail end 
+			// are physiologically valid and should not be artificially suppressed.
+			cost := err
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
