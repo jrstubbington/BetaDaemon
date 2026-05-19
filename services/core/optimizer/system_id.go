@@ -50,7 +50,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	contextSize := 72 // 6 hours burn-in
 	stepSize := 36    // 3 hours overlap
 
-	if len(history) <= contextSize+evalSize {
+	if len(history) < contextSize+evalSize {
 		return math.MaxFloat64
 	}
 
@@ -130,7 +130,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		if len(preds) > 0 {
 			// Recency Weighting: Weight recent windows exponentially more to capture physiological drift
-			progress := float64(startIdx) / float64(len(history)-(contextSize+evalSize))
+			denominator := float64(len(history) - (contextSize + evalSize))
+			var progress float64
+			if denominator > 0 {
+				progress = float64(startIdx) / denominator
+			} else {
+				progress = 1.0
+			}
 			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
 
 			sumDTW += computeDTW(preds, actuals, evalSize) * recencyWeight

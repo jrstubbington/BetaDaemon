@@ -29,11 +29,10 @@ func RunSystemIdPipeline(
 		return false, currentChampion, 0, 0
 	}
 
-	// Train ONLY on the most recent 24 hours (288 steps) to ensure the model adapts
-	// to the CURRENT infusion site's insulin absorption and insulin sensitivity.
-	// Training on too much history causes the model to pick an "average" that misses
-	// sharp, recent physiological changes.
-	trainHistorySize := 288
+	// Train ONLY on the most recent 12 hours (144 steps) to ensure the model perfectly
+	// fits the most recent meal/bolus event. Training on 24 hours dilutes the error
+	// because 18 hours of flat baseline will reward a flat-line prediction.
+	trainHistorySize := 144
 	if totalSteps < trainHistorySize {
 		trainHistorySize = totalSteps
 	}
