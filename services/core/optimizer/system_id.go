@@ -78,20 +78,20 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
 	for i, p := range params {
-		lowerBound := 0.6
-		upperBound := 1.4
+		lowerBound := 0.90
+		upperBound := 1.20
 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 1 {
-			lowerBound = 0.5
-			upperBound = 5.0
+			// Gastric Emptying
+			lowerBound = 0.8
+			upperBound = 1.5
 		} else if i == 3 {
-			// User wants to force the optimizer to look for FASTER insulin.
-			// Set the floor to 1.0 (baseline Fiasp) so it can never pull it slower,
-			// forcing it to explore the 1.0x to 5.0x range.
-			lowerBound = 1.0
-			upperBound = 5.0
+			// Insulin Action Speed. It shouldn't be allowed to hit 4.7x because
+			// that makes insulin instantly vanish, bypassing physiological reality.
+			lowerBound = 0.5
+			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0

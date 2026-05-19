@@ -135,9 +135,12 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 
 	// p[3] = IA (Insulin Action Speed / Delay)
 	if len(params) >= 4 {
-		m.Params.Ka1 *= params[3] // Scale SubQ absorption to model faster acting insulins
-		m.Params.Ka2 *= params[3] // Scale the slower insulin compartment
+		// FIASP hits early but still lasts a long time.
+		// We apply the full scalar to the initial dissociation rate (Kd) for fast onset.
+		// We only apply the square root to the transfer rate (Ka1/Ka2) to preserve the long tail.
 		m.Params.Kd *= params[3]
+		m.Params.Ka1 *= math.Sqrt(params[3])
+		m.Params.Ka2 *= math.Sqrt(params[3]) // Scale the slower insulin compartment
 	}
 
 	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)
