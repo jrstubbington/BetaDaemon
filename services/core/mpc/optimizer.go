@@ -166,7 +166,7 @@ func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residu
 	predictedTrajectory := MergePredictions(physicsTrajectory, residuals)
 
 	// Evaluate the clinical safety and target accuracy cost
-	cost := EvaluateCost(predictedTrajectory)
+	cost := EvaluateCost(physicsTrajectory, predictedTrajectory)
 	return cost, predictedTrajectory
 }
 
@@ -175,19 +175,29 @@ func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residu
 // - Target range: 90-120 mg/dL
 // - Lows (< 90) are heavily penalized (multiplier: 20x).
 // - Highs (> 120) are moderately penalized (multiplier: 1x).
-func EvaluateCost(trajectory []float64) float64 {
+// Safety rule: Hypoglycemia is penalized if it occurs in EITHER the physics or merged trajectory.
+func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64) float64 {
 	cost := 0.0
-	for _, bg := range trajectory {
-		if bg < 70.0 {
+	for i := 0; i < len(mergedTrajectory); i++ {
+		bg := mergedTrajectory[i]
+		physBg := physicsTrajectory[i]
+		
+		// Take the worst-case (lowest) BG for safety checks
+		lowestBg := bg
+		if physBg < bg {
+			lowestBg = physBg
+		}
+
+		if lowestBg < 70.0 {
 			// Severe Hypoglycemia penalty: Extreme weight to force optimizer to 0 bolus
-			diff := 90.0 - bg
+			diff := 90.0 - lowestBg
 			cost += (diff * diff) * 500.0
-		} else if bg < 90.0 {
+		} else if lowestBg < 90.0 {
 			// Hypoglycemia penalty: Scales quadratically, heavily weighted
-			diff := 90.0 - bg
+			diff := 90.0 - lowestBg
 			cost += (diff * diff) * 100.0
 		} else if bg > 120.0 {
-			// Hyperglycemia penalty: Scales quadratically, lightly weighted
+			// Hyperglycemia penalty applies to the merged prediction
 			diff := bg - 120.0
 			cost += (diff * diff) * 1.0
 		}

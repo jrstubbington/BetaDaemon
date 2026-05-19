@@ -48,6 +48,7 @@ type UvaPadovaModel struct {
 	MealInput    func(t float64) float64
 	InsulinInput func(t float64) float64
 	BasalRateUHr float64
+	MealDelayFactor float64
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -103,9 +104,10 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.Gpb = fastingBG_mgdL
 
 	model := &UvaPadovaModel{
-		Params:       params,
-		State:        make([]float64, 13),
-		BasalRateUHr: basalRateUHr,
+		Params:          params,
+		State:           make([]float64, 13),
+		BasalRateUHr:    basalRateUHr,
+		MealDelayFactor: 1.0,
 	}
 	model.InitializeFastingState()
 	return model
@@ -152,6 +154,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		MealInput:    m.MealInput,
 		InsulinInput: m.InsulinInput,
 		BasalRateUHr: m.BasalRateUHr,
+		MealDelayFactor: m.MealDelayFactor,
 	}
 }
 
@@ -184,7 +187,7 @@ func (m *UvaPadovaModel) AddMeal(carbs_g, fat_g, protein_g float64) {
 		delayFactor := 1.0 - delay
 		// ONLY slow down Kmin (the tail of the digestion) 
 		// We leave Kmax alone so the fast-acting carbs still hit the bloodstream quickly!
-		m.Params.Kmin *= delayFactor
+		m.MealDelayFactor = delayFactor
 	}
 }
 
@@ -290,7 +293,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Nonlinear gastric emptying: empty fast when stomach is full, slow down as it empties
 	Qsto := Qsto1 + Qsto2
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold for half-max emptying rate
-	kempt := m.Params.Kmin + alpha*(m.Params.Kmax-m.Params.Kmin)
+	
+	// Apply the transient meal delay factor to Kmin for this specific physics step
+	effectiveKmin := m.Params.Kmin
+	if m.MealDelayFactor > 0 {
+		effectiveKmin *= m.MealDelayFactor
+	}
+	
+	kempt := effectiveKmin + alpha*(m.Params.Kmax-effectiveKmin)
 	dQsto1dt := -kempt*Qsto1 + CHO
 	dQsto2dt := kempt*Qsto1 - kempt*Qsto2
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
