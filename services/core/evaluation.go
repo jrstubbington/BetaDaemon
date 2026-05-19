@@ -154,8 +154,9 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			if rmse > 0 {
 				dtwDist := computeDTW(predictions, actuals)
 				
-				// Use DTW to evaluate phase-shifted models accurately instead of point-to-point error
-				blendedScore := (correlation * 100) - dtwDist 
+				// Use purely negative DTW to evaluate phase-shifted models.
+				// A higher (closer to 0) score means a better match in shape.
+				blendedScore := -dtwDist 
 				sumMAE += mae
 				sumRMSE += rmse
 				sumCorr += correlation

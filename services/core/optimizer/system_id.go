@@ -141,33 +141,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		return math.MaxFloat64
 	}
 
-	n := float64(validSteps)
 	mae := sumDTW / float64(numWindows)
 
-	// Pearson Correlation Coefficient
-	numerator := (n * sumXY) - (sumX * sumY)
-	varX := (n * sumX2) - (sumX * sumX)
-	varY := (n * sumY2) - (sumY * sumY)
-	if varX < 0 {
-		varX = 0
-	}
-	if varY < 0 {
-		varY = 0
-	}
-	denominator := math.Sqrt(varX * varY)
-
-	correlation := 0.0
-	if denominator != 0 {
-		correlation = numerator / denominator
-	}
-
-	// Blended Score logic
-	// The Nelder-Mead algorithm minimizes the objective function.
-	// We want to minimize MAE and maximize Correlation.
-	// To keep the score strictly positive (which is required for the 0.5% margin check),
-	// we penalize the lack of correlation: (1.0 - Correlation) * 100.
-	// This ensures negative correlation (where the model goes the wrong way) is heavily punished.
-	blendedScore := mae + ((1.0 - correlation) * 100.0)
+	blendedScore := mae
 
 	// L2 Regularization (Ridge Regression)
 	// Penalize parameters that deviate significantly from their expected baseline
