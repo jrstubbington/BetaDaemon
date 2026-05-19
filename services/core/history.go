@@ -191,6 +191,23 @@ func FetchHistoryFromDB() []mpc.TimeStep {
 	return FetchHistoryIntervals(time.Now().UTC().Add(-120*time.Minute), 24)
 }
 
+func getLastMealTimeBefore(t time.Time) time.Time {
+	if db == nil {
+		return t.Add(-12 * time.Hour)
+	}
+	var lastMealStr sql.NullString
+	_ = db.QueryRow(`SELECT timestamp FROM meals WHERE timestamp <= ? AND carbs_g > 0 ORDER BY timestamp DESC LIMIT 1`, t).Scan(&lastMealStr)
+	
+	if lastMealStr.Valid {
+		if pt, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", lastMealStr.String); err == nil {
+			return pt
+		} else if pt, err := time.Parse(time.RFC3339, lastMealStr.String); err == nil {
+			return pt
+		}
+	}
+	return t.Add(-12 * time.Hour)
+}
+
 // FetchHistoryIntervals retrieves history data starting from startBucket for numSteps intervals.
 func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	history := make([]mpc.TimeStep, numSteps)
@@ -199,6 +216,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	}
 
 	var lastValidBG float64 = 100.0 // Default fallback
+	lastMealTime := getLastMealTimeBefore(startBucket)
 
 	for i := 0; i < numSteps; i++ {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
@@ -234,6 +252,14 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
 		timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
 
+		if sumCarbs.Valid && sumCarbs.Float64 > 0 {
+			lastMealTime = bucketTime
+		}
+		timeSinceMeal := bucketTime.Sub(lastMealTime).Minutes()
+		if timeSinceMeal < 0 {
+			timeSinceMeal = 0
+		}
+
 		history[i] = mpc.TimeStep{
 			Timestamp:     bucketTime.Format(time.RFC3339),
 			BGError:       bg, // Will be diffed against model prediction in ML layer
@@ -244,6 +270,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 			BasalRateUHr:  -1.0, // Default to using physics model's steady state
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
+			TimeSinceMeal: timeSinceMeal,
 		}
 
 		if sumCarbs.Valid {
@@ -302,6 +329,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	history := make([]mpc.TimeStep, numSteps)
 
 	var lastValidBG float64 = 100.0 // Default fallback
+	lastMealTime := getLastMealTimeBefore(startBucket)
 
 	for i := 0; i < numSteps; i++ {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
@@ -336,6 +364,14 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
 		timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
 
+		if sumCarbs.Valid && sumCarbs.Float64 > 0 {
+			lastMealTime = bucketTime
+		}
+		timeSinceMeal := bucketTime.Sub(lastMealTime).Minutes()
+		if timeSinceMeal < 0 {
+			timeSinceMeal = 0
+		}
+
 		history[i] = mpc.TimeStep{
 			Timestamp:     bucketTime.Format(time.RFC3339),
 			BGError:       bg,
@@ -346,6 +382,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 			BasalRateUHr:  -1.0,
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
+			TimeSinceMeal: timeSinceMeal,
 		}
 
 		if sumCarbs.Valid {

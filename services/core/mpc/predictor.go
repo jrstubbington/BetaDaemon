@@ -28,6 +28,7 @@ type TimeStep struct {
 	BasalRateUHr  float64 `json:"basal_rate_u_hr"`
 	TimeSin       float64 `json:"time_sin"`
 	TimeCos       float64 `json:"time_cos"`
+	TimeSinceMeal float64 `json:"time_since_meal"`
 }
 
 type PredictRequest struct {

@@ -26,7 +26,8 @@ def train_batch(model, optimizer, samples):
                 step.get('protein_g', 0.0),
                 step.get('active_insulin', 0.0),
                 step.get('time_sin', 0.0),
-                step.get('time_cos', 0.0)
+                step.get('time_cos', 0.0),
+                step.get('time_since_meal', 0.0)
             ])
         X_all.append(hist_seq)
         Y_all.append(targets)
@@ -59,34 +60,47 @@ def train_batch(model, optimizer, samples):
         baseline_val_loss = criterion(base_pred, Y_val).item()
         
     import copy
+    import os
     best_weights = copy.deepcopy(model.state_dict())
+    best_val_loss = baseline_val_loss
     
     # 2. Train on Training Set
-    model.train()
-    epochs = 150
+    epochs = 100
     for epoch in range(epochs):
+        model.train()
         optimizer.zero_grad()
         pred = model(X_train)
         loss = criterion(pred, Y_train)
         loss.backward()
         optimizer.step()
         
-    # 3. New Evaluation
-    model.eval()
-    with torch.no_grad():
-        new_pred = model(X_val)
-        new_val_loss = criterion(new_pred, Y_val).item()
+        model.eval()
+        with torch.no_grad():
+            new_pred = model(X_val)
+            val_loss = criterion(new_pred, Y_val).item()
+            
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            best_weights = copy.deepcopy(model.state_dict())
         
     # 4. Election
-    if new_val_loss < baseline_val_loss:
-        print(f"[Trainer] Challenger wins! Val Loss: {baseline_val_loss:.4f} -> {new_val_loss:.4f}")
+    model.load_state_dict(best_weights)
+    if best_val_loss < baseline_val_loss:
+        print(f"[Trainer] Challenger wins! Val Loss: {baseline_val_loss:.4f} -> {best_val_loss:.4f}")
         try:
             torch.save(model.state_dict(), 'model.pt')
         except Exception as e:
             print(f"Failed to save model: {e}")
-        return new_val_loss
+        return best_val_loss
     else:
-        print(f"[Trainer] Champion retained. Val Loss: {baseline_val_loss:.4f} vs New: {new_val_loss:.4f}")
-        model.load_state_dict(best_weights)
-        return baseline_val_loss
+        if not os.path.exists('model.pt'):
+            print(f"[Trainer] Model did not beat random baseline, but no model.pt exists. Saving anyway to bootstrap. Val Loss: {baseline_val_loss:.4f}")
+            try:
+                torch.save(model.state_dict(), 'model.pt')
+            except Exception as e:
+                pass
+            return baseline_val_loss
+        else:
+            print(f"[Trainer] Champion retained. Val Loss: {baseline_val_loss:.4f} vs New: {best_val_loss:.4f}")
+            return baseline_val_loss
 

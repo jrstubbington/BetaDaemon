@@ -6,7 +6,7 @@ class ResidualLSTM(nn.Module):
     LSTM Network designed to predict the 'residuals' (errors) of the mathematical
     Hovorka equations over a 4-hour horizon based on a 2-hour historical lookback.
     """
-    def __init__(self, input_dim=7, hidden_dim=64, num_layers=2, output_dim=48):
+    def __init__(self, input_dim=8, hidden_dim=64, num_layers=2, output_dim=48):
         super(ResidualLSTM, self).__init__()
         # batch_first=True means inputs are (batch, seq, feature)
         self.lstm = nn.LSTM(input_dim, hidden_dim, num_layers, batch_first=True)

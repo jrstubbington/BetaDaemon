@@ -8,8 +8,8 @@ import trainer
 
 # Initialize the model 
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
-# input_dim = 7 (bg_error, carbs, fat, protein, active_insulin, time_sin, time_cos)
-model = ResidualLSTM(input_dim=7, hidden_dim=64, num_layers=2, output_dim=72)
+# input_dim = 8 (bg_error, carbs, fat, protein, active_insulin, time_sin, time_cos, time_since_meal)
+model = ResidualLSTM(input_dim=8, hidden_dim=64, num_layers=2, output_dim=72)
 
 if os.path.exists('model.pt'):
     try:
@@ -20,7 +20,7 @@ if os.path.exists('model.pt'):
 
 # Initialize the optimizer
 import torch.optim as optim
-optimizer = optim.Adam(model.parameters(), lr=0.001)
+optimizer = optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-3)
 
 model.eval()
 
@@ -62,11 +62,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                         step.get('protein_g', 0.0),
                         step.get('active_insulin', 0.0),
                         step.get('time_sin', 0.0),
-                        step.get('time_cos', 0.0)
+                        step.get('time_cos', 0.0),
+                        step.get('time_since_meal', 0.0)
                     ])
                 
                 # Reshape into a PyTorch tensor batch of size 1
-                # Shape: (1 batch, 24 timesteps, 7 features)
+                # Shape: (1 batch, 24 timesteps, 8 features)
                 x = torch.tensor([seq], dtype=torch.float32)
                 
                 # Run the forward pass without tracking gradients
