@@ -205,6 +205,20 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 			bolusType = "manual"
 		}
 
+		// Deduplication check: Is there a dose within 5 minutes (300s) and 0.2U?
+		var exists int
+		err = db.QueryRow(`
+			SELECT 1 FROM insulin_doses 
+			WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
+			AND abs(units - ?) <= 0.2
+			LIMIT 1
+		`, parsedTime.Unix(), units).Scan(&exists)
+
+		if err == nil {
+			// Found a matching dose! Skip inserting this duplicate.
+			continue
+		}
+
 		_, err = db.Exec(
 			"INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
 			parsedTime, units, bolusType,
