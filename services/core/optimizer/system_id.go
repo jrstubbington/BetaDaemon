@@ -11,14 +11,6 @@ import (
 // EvaluateSystemId calculates the RMSE of the UVA/Padova model over a historical
 // window using the provided scaling parameters: [IS_scalar, GER_scalar, EGP_scalar]
 func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) float64 {
-	// The user requested we remove Insulin Action Speed as a parameter because Nelder-Mead
-	// keeps getting stuck at 0.50 (slow insulin) to minimize temporal mismatches, which
-	// ruins the shape of the insulin dips. By locking it to 1.0, we force the baseline
-	// Fiasp profile (which is already fast).
-	if len(params) >= 4 {
-		params[3] = 1.0
-	}
-
 	// Boundary Constraint: If parameters deviate more than 40% (i.e. < 0.6 or > 1.4),
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
@@ -28,8 +20,14 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
-		if i == 1 || i == 3 {
+		if i == 1 {
 			lowerBound = 0.5
+			upperBound = 5.0
+		} else if i == 3 {
+			// User wants to force the optimizer to look for FASTER insulin.
+			// Set the floor to 1.0 (baseline Fiasp) so it can never pull it slower,
+			// forcing it to explore the 1.0x to 5.0x range.
+			lowerBound = 1.0
 			upperBound = 5.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0

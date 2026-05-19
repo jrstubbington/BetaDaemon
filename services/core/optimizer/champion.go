@@ -110,12 +110,6 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f", logMsg, bestF, challengerParams[3])
 
-	// Hard-lock p_ia to 1.0 to prevent random drift along the flat loss surface
-	// from being saved to the database.
-	if len(challengerParams) >= 4 {
-		challengerParams[3] = 1.0
-	}
-
 	// 2. Evaluate both on Eval Set
 	champRmse = EvaluateSystemId(weight, currentChampion, evalHistory)
 	chalRmse = EvaluateSystemId(weight, challengerParams, evalHistory)
