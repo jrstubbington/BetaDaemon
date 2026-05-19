@@ -99,6 +99,12 @@ func configureDB(conn *sql.DB) {
 		log.Printf("Failed to initialize patient_parameters table: %v", err)
 	}
 
+	// Add migration for "p_decay" column in patient_parameters if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_decay REAL NOT NULL DEFAULT 0.0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
 	// Add migration for "p_ia" column in patient_parameters if it doesn't exist
 	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ia REAL NOT NULL DEFAULT 1.0`)
 	if err != nil {
@@ -825,13 +831,13 @@ func FetchChampionParameters() []float64 {
 		return defaultParams
 	}
 
-	var pIS, pGER, pEGP, pIA, pMeal float64
+	var pIS, pGER, pEGP, pIA, pMeal, pDecay float64
 	err := db.QueryRow(`
-		SELECT p_is, p_ger, p_egp, p_ia, p_meal
+		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay
 		FROM patient_parameters 
 		WHERE is_champion = 1 
 		ORDER BY created_at DESC LIMIT 1
-	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal)
+	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay)
 
 	if err != nil {
 		// Try fallback if the column doesn't exist yet for some reason
@@ -842,7 +848,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA)
 		if errFallback == nil {
-			return []float64{pIS, pGER, pEGP, pIA, 1.0}
+			return []float64{pIS, pGER, pEGP, pIA, 1.0, 0.0}
 		}
 		// Fallback to default if even older schema
 		errOlder := db.QueryRow(`
@@ -852,12 +858,12 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP)
 		if errOlder == nil {
-			return []float64{pIS, pGER, pEGP, 1.0, 1.0}
+			return []float64{pIS, pGER, pEGP, 1.0, 1.0, 0.0}
 		}
 		return defaultParams
 	}
 
-	return []float64{pIS, pGER, pEGP, pIA, pMeal}
+	return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay}
 }
 
 // SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
@@ -890,11 +896,15 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 4 {
 		pMeal = params[4]
 	}
+	var pDecay float64 = 0.0
+	if len(params) > 5 {
+		pDecay = params[5]
+	}
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

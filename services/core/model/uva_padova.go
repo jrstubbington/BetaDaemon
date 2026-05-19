@@ -40,6 +40,9 @@ type UvaPadovaParameters struct {
 	// Basal steady state targets
 	Gpb float64 // Basal plasma glucose (mg/dL)
 	Ipb float64 // Basal plasma insulin (pmol/L)
+
+	// Dynamic features
+	FastingEGPDecay float64 // Rate of EGP decay during prolonged fasts
 }
 
 type UvaPadovaModel struct {
@@ -49,10 +52,11 @@ type UvaPadovaModel struct {
 	InsulinInput func(t float64) float64
 	BasalRateUHr float64
 	MealDelayFactor float64
+	CurrentTimeSinceMeal float64
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
-func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64) *UvaPadovaModel {
+func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:   weight,
 		VG:   1.88,
@@ -108,6 +112,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		State:           make([]float64, 13),
 		BasalRateUHr:    basalRateUHr,
 		MealDelayFactor: 1.0,
+		CurrentTimeSinceMeal: initialTimeSinceMeal,
 	}
 	model.InitializeFastingState()
 	return model
@@ -143,6 +148,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[2] = EGP (Endogenous Glucose Production)
 	// Now we scale Kp1 to allow intentional drift (e.g. modeling dawn phenomenon or fasting drops)
 	m.Params.Kp1 *= params[2]
+
+	// p[5] = Fasting EGP Decay Rate
+	if len(params) >= 6 {
+		m.Params.FastingEGPDecay = params[5]
+	}
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {
@@ -199,6 +209,10 @@ func (m *UvaPadovaModel) AddInsulin(units float64) {
 
 func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 	m.BasalRateUHr = rateUHr
+}
+
+func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
+	m.CurrentTimeSinceMeal = minutes
 }
 
 func (m *UvaPadovaModel) InitializeFastingState() {
@@ -329,7 +343,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	// 5. Glucose Kinetics
 	G = Gp / m.Params.VG
-	EGP := m.Params.Kp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	// Calculate Dynamic EGP
+	// EGP = Kp1 - Kp2*Gp - Kp3*Id - Kp4*Il
+	// We apply a decay to Kp1 if the time since meal is very large (e.g. > 4 hours / 240 mins)
+	dynamicKp1 := m.Params.Kp1
+	// The current time since meal increases by `t` (offset from the 5-min step)
+	currentTimeSinceMeal := m.CurrentTimeSinceMeal + t
+	if m.Params.FastingEGPDecay > 0 && currentTimeSinceMeal > 240.0 {
+		decayFactor := math.Exp(-m.Params.FastingEGPDecay * (currentTimeSinceMeal - 240.0) / 1000.0)
+		decayFactor = math.Max(0.5, decayFactor) // Cap the decay so EGP doesn't drop to 0
+		dynamicKp1 *= decayFactor
+	}
+
+	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
 	if EGP < 0 {
 		EGP = 0
 	}

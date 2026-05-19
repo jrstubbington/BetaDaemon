@@ -146,13 +146,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	basalRate := 1.0
 	if len(history) > 0 {
-		basalRate = history[len(history)-1].BasalRateUHr
+		basalRate = history[0].BasalRateUHr
 	}
 
 	// 2. Initialize Model
 	var physModel solver.Model
 	if req.ModelType == "uva_padova" {
-		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, basalRate)
+		initialTimeSinceMeal := history[len(history)-1].TimeSinceMeal
+		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
 		physModel = uvaModel
 	} else {
@@ -188,6 +189,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Replay history to "charge" the compartments with insulin and carbs on board
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		if step.CarbsG > 0 {
 			physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG)
 		}

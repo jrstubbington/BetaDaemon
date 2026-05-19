@@ -120,6 +120,10 @@ func (m *HovorkaModel) SetBasalRate(rateUHr float64) {
 	m.BasalRateUHr = rateUHr
 }
 
+func (m *HovorkaModel) SetTimeSinceMeal(minutes float64) {
+	// Not used in Hovorka model currently, but required by interface
+}
+
 func (m *HovorkaModel) Equations(t float64, state []float64) []float64 {
 	Q1 := state[0]
 	Q2 := state[1]

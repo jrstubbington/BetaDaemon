@@ -52,7 +52,8 @@ func StartAutonomousTrainer() {
 
 					// Always train against UVA/Padova for now as it performs best
 					basalRate := contextHistory[0].BasalRateUHr
-					uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate)
+					initialTimeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
+					uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
 					uvaModel.ApplyTuning(FetchChampionParameters())
 					var physModel solver.Model = uvaModel
 					// 1. Charge compartments using context
@@ -64,6 +65,7 @@ func StartAutonomousTrainer() {
 							physModel.AddInsulin(step.ActiveInsulin)
 						}
 						physModel.SetBasalRate(step.BasalRateUHr)
+						physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {
@@ -106,6 +108,7 @@ func StartAutonomousTrainer() {
 							physModel.AddInsulin(step.ActiveInsulin)
 						}
 						physModel.SetBasalRate(step.BasalRateUHr)
+						physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {

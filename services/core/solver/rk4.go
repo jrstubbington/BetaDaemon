@@ -25,6 +25,9 @@ type Model interface {
 	// SetBasalRate sets the continuous basal rate delivery (in units per hour)
 	SetBasalRate(rateUHr float64)
 
+	// SetTimeSinceMeal updates the model's internal tracker for fasting kinetics
+	SetTimeSinceMeal(minutes float64)
+
 	// Clone returns a deep copy of the model to allow safe branching
 	// during the MPC grid search.
 	Clone() Model

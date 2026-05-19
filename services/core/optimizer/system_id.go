@@ -58,14 +58,16 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Initialize baseline adult model at the starting BG for the context window
 		fastingBG := contextWindow[0].BGError
 		basalRate := contextWindow[0].BasalRateUHr
-		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate)
+		initialTimeSinceMeal := contextWindow[len(contextWindow)-1].TimeSinceMeal
+		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate, initialTimeSinceMeal)
 
 		// Apply Scaling Parameters
 		m.ApplyTuning(params)
 
 		// 1. Burn-in Phase (charge compartments)
 		for _, step := range contextWindow {
-			m.BasalRateUHr = step.BasalRateUHr
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
 			if step.CarbsG > 0 { m.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { m.AddInsulin(step.ActiveInsulin) }
 
@@ -94,7 +96,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		for i := 0; i < len(evalWindow)-1; i++ {
 			step := evalWindow[i]
 
-			m.BasalRateUHr = step.BasalRateUHr
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {

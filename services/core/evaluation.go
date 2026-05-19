@@ -115,7 +115,8 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		var physModel solver.Model
 		if mConfig.ModelType == "uva_padova" {
 			basalRate := contextHistory[0].BasalRateUHr
-			uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate)
+			initialTimeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
+			uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
 			uvaModel.ApplyTuning(FetchChampionParameters())
 			physModel = uvaModel
 		} else {
@@ -125,6 +126,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		// 1. Charge compartments using context
 		for _, step := range contextHistory {
 			physModel.SetBasalRate(step.BasalRateUHr)
+			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 			
@@ -162,6 +164,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		var predictions []float64
 		for _, step := range evalHistory {
 			physModel.SetBasalRate(step.BasalRateUHr)
+			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			// Apply actual inputs as they happened
 			if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.FatG, step.ProteinG) }
 			if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
