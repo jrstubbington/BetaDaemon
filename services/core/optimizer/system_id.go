@@ -83,17 +83,6 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			state[1] = newGp
 		}
 
-		pEGP := 1.0
-		if len(params) > 2 {
-			pEGP = params[2]
-		}
-
-		Uid_ss := m.Params.K1*state[0] - m.Params.K2*state[1]
-		EGP_ss := m.Params.Fcns + Uid_ss
-		Ip_ss := m.Params.Ipb * m.Params.VI
-		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-		m.Params.Kp1 = (EGP_ss + m.Params.Kp2*state[0] + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il_ss) * pEGP
-
 		m.SetStateVector(state)
 
 		// 2. Evaluation Phase
@@ -178,7 +167,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	// L2 Regularization (Ridge Regression)
 	// Penalize parameters that deviate significantly from 1.0
 	l2Penalty := 0.0
-	lambda := 5.0 // Tuning weight for the L2 penalty
+	lambda := 1.0 // Reduced tuning weight for L2 penalty to let the optimizer focus on RMSE
 	for _, p := range params {
 		l2Penalty += lambda * (p - 1.0) * (p - 1.0)
 	}

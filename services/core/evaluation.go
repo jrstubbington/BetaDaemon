@@ -140,10 +140,8 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		if hModel, ok := physModel.(*model.HovorkaModel); ok {
 			state := hModel.GetStateVector()
 			if state[0] > 0 {
-				oldEGP := hModel.Params.EGP0 * hModel.Params.Weight * math.Max(0.0, 1.0 - state[7])
 				state[0] = (latestContextBG / 18.0182) * (hModel.Params.VG * hModel.Params.Weight)
 				state[1] = (state[5] * state[0]) / (hModel.Params.K12 + state[6])
-				hModel.Params.EGP0 = oldEGP / (hModel.Params.Weight * math.Max(0.001, 1.0 - state[7]))
 			}
 			hModel.SetStateVector(state)
 		} else if uvaModel, ok := physModel.(*model.UvaPadovaModel); ok {
@@ -156,18 +154,6 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			} else {
 				state[1] = newGp
 			}
-
-			champParams := FetchChampionParameters()
-			pEGP := 1.0
-			if len(champParams) > 2 {
-				pEGP = champParams[2]
-			}
-
-			Uid_ss := uvaModel.Params.K1*state[0] - uvaModel.Params.K2*state[1]
-			EGP_ss := uvaModel.Params.Fcns + Uid_ss
-			Ip_ss := uvaModel.Params.Ipb * uvaModel.Params.VI
-			Il_ss := Ip_ss * uvaModel.Params.M2 / (uvaModel.Params.M1 + uvaModel.Params.M6)
-			uvaModel.Params.Kp1 = (EGP_ss + uvaModel.Params.Kp2*state[0] + uvaModel.Params.Kp3*uvaModel.Params.Ipb + uvaModel.Params.Kp4*Il_ss) * pEGP
 
 			uvaModel.SetStateVector(state)
 		}
