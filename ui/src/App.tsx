@@ -488,6 +488,55 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
   );
 };
 
+const LogbookChart = ({ prediction, createdAt }: { prediction: number[], createdAt: string }) => {
+  const [chartData, setChartData] = useState<any[]>([]);
+
+  useEffect(() => {
+    // Build prediction data
+    const data: any[] = prediction.map((bg, i) => ({ time: i * 5, predicted: bg }));
+
+    // Fetch actual CGM
+    const dur = prediction.length * 5;
+    fetch(`http://localhost:8080/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`)
+      .then(r => r.json())
+      .then((cgm: any[]) => {
+        // Merge CGM into nearest 5-min slots
+        if (cgm && cgm.length > 0) {
+          cgm.forEach((pt: any) => {
+            const slot = Math.round(pt.min / 5) * 5;
+            const idx = data.findIndex(d => d.time === slot);
+            if (idx >= 0) {
+              data[idx].actual = pt.value;
+            }
+          });
+        }
+        setChartData([...data]);
+      })
+      .catch(() => setChartData(data));
+  }, [prediction, createdAt]);
+
+  if (chartData.length === 0) return null;
+
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <ComposedChart data={chartData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+        <XAxis dataKey="time" stroke="var(--text-muted)" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `${v}m`} />
+        <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
+        <Tooltip
+          contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px', fontSize: '0.75rem' }}
+          formatter={(value: number, name: string) => [`${value.toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual']}
+          labelFormatter={(label) => `T+${label} min`}
+        />
+        <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="3 3" />
+        <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="3 3" />
+        <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={1.5} dot={false} name="predicted" />
+        <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.7)" strokeWidth={1.5} strokeDasharray="4 3" dot={false} name="actual" connectNulls={false} />
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
+};
+
 function App() {
   const [theme, setTheme] = useState('dark');
   const [formData, setFormData] = useState({
@@ -1627,7 +1676,7 @@ function App() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
                           <div>
                             <span style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)', fontWeight: 600 }}>
-                              {new Date(entry.created_at + 'Z').toLocaleString()}
+                              {new Date(entry.created_at.includes('T') ? entry.created_at : entry.created_at.replace(' ', 'T') + 'Z').toLocaleString()}
                             </span>
                             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
                               {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} • BG: {entry.starting_bg} mg/dL
@@ -1677,8 +1726,23 @@ function App() {
                         )}
 
                         {entry.predicted_trajectory && entry.predicted_trajectory.length > 0 && (
-                          <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                            📈 Prediction stored ({entry.predicted_trajectory.length} points)
+                          <div style={{ marginTop: '0.5rem' }}>
+                            <button
+                              style={{ background: 'none', border: 'none', color: 'var(--accent-cyan)', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}
+                              onClick={(e) => {
+                                const wrapper = e.currentTarget.nextElementSibling as HTMLElement;
+                                if (wrapper.style.display !== 'none') {
+                                  wrapper.style.display = 'none';
+                                } else {
+                                  wrapper.style.display = 'block';
+                                }
+                              }}
+                            >
+                              📈 {entry.predicted_trajectory.length} point prediction — click to toggle
+                            </button>
+                            <div style={{ display: 'none', marginTop: '0.5rem', height: '140px' }}>
+                              <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
+                            </div>
                           </div>
                         )}
 

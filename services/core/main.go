@@ -724,6 +724,50 @@ func main() {
 		}
 	})
 
+	// CGM range query for logbook prediction overlay
+	mux.HandleFunc("/api/cgm", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		startStr := r.URL.Query().Get("start")
+		durationMin := 360 // default 6 hours
+		if d := r.URL.Query().Get("duration"); d != "" {
+			if v, err := strconv.Atoi(d); err == nil && v > 0 && v <= 720 {
+				durationMin = v
+			}
+		}
+		startTime, err := time.Parse("2006-01-02 15:04:05", startStr)
+		if err != nil {
+			startTime, err = time.Parse(time.RFC3339, startStr)
+			if err != nil {
+				http.Error(w, "invalid start param", http.StatusBadRequest)
+				return
+			}
+		}
+		endTime := startTime.Add(time.Duration(durationMin) * time.Minute)
+		rows, err := db.Query(`SELECT timestamp, value_mgdl FROM bg_readings WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC`, startTime, endTime)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer rows.Close()
+		type Point struct {
+			MinOffset float64 `json:"min"`
+			Value     float64 `json:"value"`
+		}
+		var points []Point
+		for rows.Next() {
+			var ts time.Time
+			var val float64
+			if err := rows.Scan(&ts, &val); err == nil {
+				offset := ts.Sub(startTime).Minutes()
+				points = append(points, Point{MinOffset: offset, Value: val})
+			}
+		}
+		if points == nil {
+			points = []Point{}
+		}
+		json.NewEncoder(w).Encode(points)
+	})
+
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("healthy"))
