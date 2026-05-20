@@ -49,11 +49,11 @@ type UvaPadovaParameters struct {
 	InitBasalRatePmolMin   float64 // Basal rate used to pre-load Isc1/Isc2 in InitializeFastingState (pmol/min)
 
 	// Counter-regulatory glucagon response (Stubbington extension)
-	Kg1                  float64 // Static glucagon sensitivity: response proportional to (threshold - BG)
-	Kg2                  float64 // Rate glucagon sensitivity: response proportional to BG drop rate
-	Kg3                  float64 // Glucagon clearance rate (1/min), fixed at ~0.1 (t½ ≈ 7 min)
-	EGPMin               float64 // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
-	BGThresholdGlucagon  float64 // BG threshold below which glucagon secretion begins (mg/dL)
+	Kg1                 float64 // Static glucagon sensitivity: response proportional to (threshold - BG)
+	Kg2                 float64 // Rate glucagon sensitivity: response proportional to BG drop rate
+	Kg3                 float64 // Glucagon clearance rate (1/min), fixed at ~0.1 (t½ ≈ 7 min)
+	EGPMin              float64 // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
+	BGThresholdGlucagon float64 // BG threshold below which glucagon secretion begins (mg/dL)
 }
 
 type UvaPadovaModel struct {
@@ -105,11 +105,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 
 		// Counter-regulatory glucagon response (Stubbington extension)
-		Kg1:                    0.01,   // Static glucagon sensitivity (optimizable as p[10])
-		Kg2:                    0.02,   // Rate glucagon sensitivity (optimizable as p[11])
-		Kg3:                    0.1,    // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
-		EGPMin:                 0.5,    // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
-		BGThresholdGlucagon:    120.0,  // Glucagon secretion begins when BG < 120 mg/dL
+		Kg1:                 0.01,  // Static glucagon sensitivity (optimizable as p[10])
+		Kg2:                 0.02,  // Rate glucagon sensitivity (optimizable as p[11])
+		Kg3:                 0.1,   // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
+		EGPMin:              0.5,   // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
+		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -721,23 +721,23 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 // DiagnosticSnapshot holds the instantaneous glucose/insulin budget for debugging
 type DiagnosticSnapshot struct {
-	BG          float64 // Plasma glucose (mg/dL)
-	Ra          float64 // Glucose appearance from gut (mg/kg/min)
-	EGP         float64 // Endogenous glucose production (mg/kg/min)
-	Uid         float64 // Insulin-dependent glucose utilization (mg/kg/min)
-	Uii         float64 // Insulin-independent glucose utilization (mg/kg/min)
-	E           float64 // Renal excretion (mg/kg/min)
-	Rescue      float64 // Legacy rescue (mg/kg/min) — now always 0.0
-	SRGlucagon  float64 // Glucagon-driven hepatic stimulation (mg/kg/min)
-	K1Gp        float64 // Glucose flow plasma→tissue (mg/kg/min)
-	K2Gt        float64 // Glucose flow tissue→plasma (mg/kg/min)
-	NetdGp      float64 // Net dGp/dt (mg/kg/min)
-	X           float64 // Insulin action (pmol/L)
-	I           float64 // Plasma insulin (pmol/L)
-	Qsto        float64 // Total stomach contents (mg)
-	Qgut        float64 // Gut contents (mg)
-	Isc1        float64 // Subcutaneous insulin depot 1 (pmol)
-	Isc2        float64 // Subcutaneous insulin depot 2 (pmol)
+	BG         float64 // Plasma glucose (mg/dL)
+	Ra         float64 // Glucose appearance from gut (mg/kg/min)
+	EGP        float64 // Endogenous glucose production (mg/kg/min)
+	Uid        float64 // Insulin-dependent glucose utilization (mg/kg/min)
+	Uii        float64 // Insulin-independent glucose utilization (mg/kg/min)
+	E          float64 // Renal excretion (mg/kg/min)
+	Rescue     float64 // Legacy rescue (mg/kg/min) — now always 0.0
+	SRGlucagon float64 // Glucagon-driven hepatic stimulation (mg/kg/min)
+	K1Gp       float64 // Glucose flow plasma→tissue (mg/kg/min)
+	K2Gt       float64 // Glucose flow tissue→plasma (mg/kg/min)
+	NetdGp     float64 // Net dGp/dt (mg/kg/min)
+	X          float64 // Insulin action (pmol/L)
+	I          float64 // Plasma insulin (pmol/L)
+	Qsto       float64 // Total stomach contents (mg)
+	Qgut       float64 // Gut contents (mg)
+	Isc1       float64 // Subcutaneous insulin depot 1 (pmol)
+	Isc2       float64 // Subcutaneous insulin depot 2 (pmol)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -781,7 +781,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	return DiagnosticSnapshot{
 		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
 		SRGlucagon: SR_glucagon,
-		K1Gp: K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
+		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		Isc1: Isc1, Isc2: Isc2,
 	}
