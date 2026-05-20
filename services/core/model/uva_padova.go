@@ -65,7 +65,7 @@ type UvaPadovaModel struct {
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:                     weight,
-		VG:                     1.25, // Stubbington variant — 33% reduction from published 1.88; trained champion matches this
+		VG:                     1.69, // Stubbington variant — 33% reduction from published 1.88; trained champion matches this
 		K1:                     0.065,
 		K2:                     0.079,
 		VI:                     0.05,
@@ -131,7 +131,74 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	return model
 }
 
-// ApplyTuning applies scaled system identification multipliers to personalize the model
+// NewBaselineUvaPadovaModel creates an unmodified Dalla Man 2014 UVA/Padova model.
+// This uses published parameter values with standard (non-Fiasp) insulin kinetics.
+// It serves as a scientific control for comparing the Stubbington-Padova variant.
+//
+// Reference: Dalla Man C, et al. "The UVA/PADOVA Type 1 Diabetes Simulator:
+// New Features." J Diabetes Sci Technol. 2014;8(1):26-34.
+func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
+	params := UvaPadovaParameters{
+		BW:                     weight,
+		VG:                     1.88,   // Published value (L/kg)
+		K1:                     0.065,  // Published glucose kinetics
+		K2:                     0.079,  // Published glucose kinetics
+		VI:                     0.05,   // Published insulin volume
+		M1:                     0.190,  // Published hepatic extraction
+		M2:                     0.284,  // Published hepatic extraction
+		M4:                     0.214,  // Published hepatic extraction
+		M5:                     0.0304, // Published hepatic extraction
+		M6:                     0.6471, // Published hepatic extraction
+		HEeq:                   0.6,    // Published hepatic extraction equilibrium
+		Kmax:                   0.0558, // Published gastric emptying max
+		Kmin:                   0.0080, // Published gastric emptying min
+		Kabs:                   0.057,  // Published gut absorption rate
+		Kgri:                   0.0558, // Published gastric to intestinal transit
+		F:                      0.90,   // Published bioavailability (90%)
+		Kp1:                    2.7,    // Published EGP base
+		Kp2:                    0.0021, // Published EGP glucose feedback
+		Kp3:                    0.009,  // Published EGP insulin feedback
+		Kp4:                    0.0618, // Published EGP incretin effect
+		Ki:                     0.0079, // Published delayed insulin action
+		Fcns:                   1.0,    // Published CNS glucose uptake
+		Vm0:                    2.5,    // Published peripheral utilization base
+		Vmx:                    0.047,  // Published peripheral utilization insulin-dependent
+		Km0:                    225.59, // Published Michaelis-Menten constant
+		P2U:                    0.0331, // Published insulin action rate (τ ≈ 30 min)
+		Kd:                     0.0164, // Published regular insulin: subcutaneous degradation
+		Ka1:                    0.0018, // Published regular insulin: slow absorption
+		Ka2:                    0.0182, // Published regular insulin: fast absorption
+		FatDelayMultiplier:     0.005,  // Standard macronutrient delay
+		ProteinDelayMultiplier: 0.002,  // Standard macronutrient delay
+	}
+
+	// Same steady-state initialization as the Stubbington variant
+	safeBasalRate := basalRateUHr
+	if safeBasalRate <= 0.0 {
+		safeBasalRate = (params.BW * 0.4) / 24.0
+	}
+
+	RaI_ss := (safeBasalRate * 100.0) / params.BW
+	K_I := params.M2 + params.M4 - (params.M1*params.M2)/(params.M1+params.M6)
+	Ip_ss := RaI_ss / K_I
+
+	params.Ipb = Ip_ss / params.VI
+	params.Gpb = fastingBG_mgdL
+	params.PEGPMultiplier = 1.0
+	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0
+
+	baselineModel := &UvaPadovaModel{
+		Params:               params,
+		State:                make([]float64, 14),
+		BasalRateUHr:         basalRateUHr,
+		MealDelayFactor:      1.0,
+		CurrentTimeSinceMeal: initialTimeSinceMeal,
+		AutoBasalMultiplier:  1.0,
+	}
+	baselineModel.InitializeFastingState()
+	return baselineModel
+}
+
 func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return

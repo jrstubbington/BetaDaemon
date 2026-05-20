@@ -86,11 +86,13 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		Name       string
 		ModelType  string
 		EnableLSTM bool
+		IsBaseline bool
 	}{
-		{"Hovorka", "hovorka", false},
-		{"Hovorka + LSTM", "hovorka", true},
-		{"UVA/Padova", "uva_padova", false},
-		{"UVA/Padova + LSTM", "uva_padova", true},
+		{"Hovorka", "hovorka", false, false},
+		{"Hovorka + LSTM", "hovorka", true, false},
+		{"UVA/Padova (Dalla Man 2014)", "uva_padova_baseline", false, true},
+		{"Stubbington-Padova", "uva_padova", false, false},
+		{"Stubbington-Padova + LSTM", "uva_padova", true, false},
 	}
 
 	var finalScores []ModelScore
@@ -181,6 +183,7 @@ func evaluateSingleWindow(mConfig struct {
 	Name       string
 	ModelType  string
 	EnableLSTM bool
+	IsBaseline bool
 }, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
 	startingBG := contextHistory[0].BGError
 
@@ -198,6 +201,16 @@ func evaluateSingleWindow(mConfig struct {
 		uvaModel.InjectBG(startingBG)
 
 		physModel = uvaModel
+	} else if mConfig.ModelType == "uva_padova_baseline" {
+		basalRate := contextHistory[0].BasalRateUHr
+		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal
+
+		trueFastingAnchor := 110.0
+		// Use published Dalla Man 2014 parameters — NO champion tuning
+		baselineModel := model.NewBaselineUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		baselineModel.InjectBG(startingBG)
+
+		physModel = baselineModel
 	} else {
 		trueFastingAnchor := 110.0
 		physModel = model.NewHovorkaModel(weight, trueFastingAnchor/18.0182, 10.0)
