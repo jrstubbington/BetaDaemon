@@ -66,8 +66,15 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 			timeShift := math.Abs(float64(i - j))
 			temporalPenalty := timeShift * 0.1
 
-			// 6. Calculate the blended cost
-			cost := (weightAbs * huberAbs) + (weightShape * huberShape) + temporalPenalty
+			// 6. Physiological impossibility penalty: predictions below 20 mg/dL
+			// are impossible in a living person and indicate a broken model.
+			physPenalty := 0.0
+			if preds[i-1] < 20.0 {
+				physPenalty = (20.0 - preds[i-1]) * 10.0
+			}
+
+			// 7. Calculate the blended cost
+			cost := (weightAbs * huberAbs) + (weightShape * huberShape) + temporalPenalty + physPenalty
 
 			minPrev := math.Min(dtw[i-1][j], math.Min(dtw[i][j-1], dtw[i-1][j-1]))
 			dtw[i][j] = cost + minPrev
