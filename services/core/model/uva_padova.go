@@ -64,7 +64,7 @@ type UvaPadovaModel struct {
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:                     weight,
-		VG:                     1.88,
+		VG:                     1.49,  // Reduced from 1.88 — amplifies BG response to glucose flux (+26%), fixing 'too slow to rise/fall'
 		K1:                     0.065,
 		K2:                     0.079,
 		VI:                     0.05,

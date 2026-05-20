@@ -76,8 +76,8 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
 		{0.25, 2.0},  // 0: IS (safe at 2.0 now that Kp3 is decoupled — won't crush liver EGP)
-		{0.7, 2.0},   // 1: GER
-		{0.7, 1.5},   // 2: EGP
+		{0.50, 2.5},  // 1: GER (widened — was 0.7-2.0, optimizer was pinned at floor)
+		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
 		{0.5, 2.0},   // 3: IAS
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
@@ -116,11 +116,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.25
 			upperBound = 2.0
 		} else if i == 1 {
-			// Gastric Emptying — floor at 0.7 to prevent unrealistically slow absorption.
-			// At 0.50x, meals take 6+ hours to absorb, causing steady glucose drip across
-			// the entire eval window. The user's CGM shows rapid meal spikes.
-			lowerBound = 0.7
-			upperBound = 2.0
+			// Gastric Emptying — widened to let optimizer find the right meal dynamics.
+			// Was pinned at 0.70 floor. High-fat/fiber meals CAN be very slow.
+			lowerBound = 0.50
+			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed (subcutaneous transit only — P2U/Ki no longer scaled).
 			// CRITICAL: With baseline Kd=0.15, Ka1=0.07, the insulin peak time is:
@@ -133,8 +132,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.5
 			upperBound = 2.0
 		} else if i == 2 {
-			// EGP (Liver glucose production)
-			lowerBound = 0.7
+			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
+			// T1D patients on pump therapy often have suppressed hepatic output.
+			lowerBound = 0.50
 			upperBound = 1.5
 		} else if i == 4 {
 			// Carb Bioavailability — how much glucose actually reaches the blood from food.
