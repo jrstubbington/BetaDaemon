@@ -65,7 +65,7 @@ type UvaPadovaModel struct {
 	MealDelayFactor        float64
 	CurrentTimeSinceMeal   float64
 	EGPOffset              float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
-	AutoBasalMultiplier    float64 // Omnipod 5 auto-mode delivers more than programmed basal (default 1.0)
+	AutoBasalGain          float64 // Reactive auto-basal gain: controls how aggressively the virtual pump responds to BG (default 2.0)
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
 }
 
@@ -140,7 +140,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
-		AutoBasalMultiplier:    1.0,
+		AutoBasalGain:          2.0, // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 	}
 	model.InitializeFastingState()
@@ -209,7 +209,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
-		AutoBasalMultiplier:  1.0,
+		AutoBasalGain:        2.0,
 	}
 	baselineModel.InitializeFastingState()
 	return baselineModel
@@ -277,13 +277,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 		m.Params.ProteinDelayMultiplier *= params[7]
 	}
 
-	// p[8] = Auto-Basal Multiplier (Omnipod 5 phantom insulin)
-	// The Omnipod 5 in auto-mode delivers micro-corrections and auto-boluses
-	// that don't appear in our bolus data. The actual insulin delivered is
-	// typically 1.2-2.0x the programmed basal rate. This multiplier lets the
-	// optimizer learn the true delivery ratio from the BG data.
+	// p[8] = Auto-Basal Gain (Reactive Omnipod 5 virtual pump)
+	// The Omnipod 5 in auto-mode adjusts basal delivery based on BG:
+	// high BG → increase basal proportionally, low BG → reduce/suspend.
+	// This gain controls how aggressively the virtual pump responds.
+	// A gain of 2.0 means at BG=220 (1.0× excess), multiplier = 3.0×.
 	if len(params) >= 9 {
-		m.AutoBasalMultiplier = params[8]
+		m.AutoBasalGain = params[8]
 	}
 
 	// p[9] = VG Multiplier (Volume of Distribution of Glucose)
@@ -322,7 +322,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		MealDelayFactor:        m.MealDelayFactor,
 		CurrentTimeSinceMeal:   m.CurrentTimeSinceMeal,
 		EGPOffset:              m.EGPOffset,
-		AutoBasalMultiplier:    m.AutoBasalMultiplier,
+		AutoBasalGain:          m.AutoBasalGain,
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
 	}
 }
@@ -392,6 +392,41 @@ func (m *UvaPadovaModel) AddInsulin(units float64) {
 
 func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 	m.BasalRateUHr = rateUHr
+}
+
+// reactiveBasalMultiplier computes a dynamic basal delivery multiplier based on
+// the current plasma glucose concentration. This simulates the Omnipod 5 auto-mode
+// behavior since Insulet doesn't share actual delivery data via Glooko.
+//
+// Algorithm:
+//   BG > 110 mg/dL: Proportional increase — multiplier = 1.0 + gain × (BG-110)/110
+//                   Capped at 5.0× to prevent runaway insulin in extreme highs.
+//   BG 80–110:      Normal delivery (1.0×) — pump is near target, no adjustment.
+//   BG < 80:        Linear ramp-down toward suspension — multiplier → 0 at BG=50.
+//                   The Omnipod 5 reduces/suspends basal to prevent hypoglycemia.
+func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
+	const target = 110.0    // Omnipod 5 default target
+	const suspendBG = 50.0  // Full suspension threshold
+	const rampStart = 80.0  // Start reducing basal below this
+	const maxMult = 5.0     // Hard cap on multiplier
+
+	if bgMgDl > target {
+		// Proportional increase: more insulin the higher BG is
+		excess := (bgMgDl - target) / target // normalized distance from target
+		mult := 1.0 + m.AutoBasalGain*excess
+		if mult > maxMult {
+			mult = maxMult
+		}
+		return mult
+	} else if bgMgDl < rampStart {
+		// Linear ramp-down: reduce basal as BG approaches suspension threshold
+		if bgMgDl <= suspendBG {
+			return 0.0
+		}
+		return (bgMgDl - suspendBG) / (rampStart - suspendBG)
+	}
+	// Near target (80–110): deliver programmed basal
+	return 1.0
 }
 
 func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
@@ -558,22 +593,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		InsulinRate = m.InsulinInput(t) * 6000.0 // U/min to pmol/min approx
 	}
 
-	// Add basal insulin.
-	// NOTE: No suspension factor. The Omnipod 5's actual delivery decisions (including
-	// suspend/reduce) are already captured in the bolus data from Glooko. Simulating
-	// suspension here would double-count the pump's behavior and create an artificial
-	// floor that prevents the model from reaching real BG lows.
+	// Add basal insulin with reactive auto-basal (Virtual Omnipod 5).
+	// The pump adjusts delivery based on current BG: more when high, less when low.
+	// Since Insulet doesn't share auto-mode delivery data via Glooko, we simulate
+	// the pump's behavior using the current predicted glucose.
 	G := Gp / m.Params.VG
 
 	if m.BasalRateUHr > 0 {
 		// The subcutaneous compartments (Isc1, Isc2) are pre-loaded during InitializeFastingState()
 		// to produce steady-state insulin at the rate used for initialization (safeBasalRate).
 		// Here we only add the DELTA between the current dynamic basal and the initialization rate.
-		// If they're the same, this adds nothing (correct — already at steady state).
 		initBasalPmolMin := m.Params.InitBasalRatePmolMin
-		// AutoBasalMultiplier accounts for Omnipod 5 auto-mode phantom insulin:
-		// micro-corrections and auto-boluses that don't appear in our bolus data.
-		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0 * m.AutoBasalMultiplier
+		// Reactive auto-basal: compute dynamic multiplier from current BG
+		multiplier := m.reactiveBasalMultiplier(G)
+		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0 * multiplier
 		InsulinRate += dynamicBasalPmolMin - initBasalPmolMin
 	}
 	// If BasalRateUHr <= 0, the initialization rate sustains steady state via the pre-loaded compartments.

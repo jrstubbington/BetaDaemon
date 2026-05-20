@@ -83,7 +83,7 @@ func clampToBounds(params []float64) {
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
 		{0.1, 5.0},   // 7: Protein Delay
-		{1.0, 3.0},   // 8: Auto-Basal (Omnipod 5 delivers 1.0-3.0x programmed basal in auto-mode)
+		{0.5, 4.0},   // 8: Auto-Basal Gain (reactive Omnipod 5 — gain of 2.0 means 3× at BG=220)
 		{0.66, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [1.24, 1.88])
 		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
 		{0.0, 0.1},   // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
@@ -152,11 +152,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.1
 			upperBound = 5.0
 		} else if i == 8 {
-			// Auto-Basal Multiplier — Omnipod 5 auto-mode delivers micro-corrections
-			// and auto-boluses that don't appear in our data. Floor at 1.0 (pump
-			// never delivers less than programmed in auto-mode), cap at 3.0.
-			lowerBound = 1.0
-			upperBound = 3.0
+			// Auto-Basal Gain — reactive Omnipod 5 virtual pump.
+			// Controls how aggressively basal increases when BG is above target.
+			// gain=2.0 → 3× basal at BG=220, 5× (capped) at BG=330.
+			// Insulet doesn't share auto-mode data via Glooko, so we simulate.
+			lowerBound = 0.5
+			upperBound = 4.0
 		} else if i == 9 {
 			// VG Multiplier — Volume of Distribution of Glucose.
 			// Controls amplitude of glucose swings. Lower = sharper dynamics.
