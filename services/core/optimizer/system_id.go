@@ -129,16 +129,22 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		var preds, actuals []float64
 		validSteps := 0
 
-		// Initialize baseline adult model at the starting BG for the context window
-		fastingBG := contextWindow[0].BGError
+		// 1. Anchor the model to a true physiological fasting baseline (e.g., 110 mg/dL)
+		// Do NOT use contextWindow[0].BGError here, or it will permanently corrupt the liver output (Kp1).
+		trueFastingAnchor := 110.0 
 		basalRate := contextWindow[0].BasalRateUHr
 		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
-		m := model.NewUvaPadovaModel(weight, fastingBG, basalRate, initialTimeSinceMeal)
+		
+		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 
-		// Apply Scaling Parameters
+		// Apply Scaling Parameters (Nelder-Mead testing these)
 		m.ApplyTuning(params)
+		
+		// 2. NOW gently inject the actual starting Dexcom reading to sync the plasma and sensor 
+		// without destroying the anchored Kp1 baseline we just built.
+		m.InjectBG(contextWindow[0].BGError)
 
-		// 1. Burn-in Phase (charge compartments)
+		// 3. Burn-in Phase (charge compartments)
 		var recentBGs []float64
 
 		for _, step := range contextWindow {

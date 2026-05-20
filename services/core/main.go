@@ -182,11 +182,20 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		} else {
 			initialTimeSinceMeal = history[0].TimeSinceMeal
 		}
-		uvaModel := model.NewUvaPadovaModel(req.Weight, startingBG, basalRate, initialTimeSinceMeal)
+		
+		// Anchor to true physiological fasting baseline
+		trueFastingAnchor := 110.0
+		uvaModel := model.NewUvaPadovaModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
+		
+		// Gently inject the actual starting Dexcom reading
+		uvaModel.InjectBG(startingBG)
+		
 		physModel = uvaModel
 	} else {
-		physModel = model.NewHovorkaModel(req.Weight, startingBG/18.0182, 10.0)
+		trueFastingAnchor := 110.0
+		physModel = model.NewHovorkaModel(req.Weight, trueFastingAnchor/18.0182, 10.0)
+		physModel.InjectBG(startingBG)
 		hModel := physModel.(*model.HovorkaModel)
 		// Modify TMaxI based on infusion site
 		switch req.InfusionSite {

@@ -52,8 +52,15 @@ func StartAutonomousTrainer() {
 					// Always train against UVA/Padova for now as it performs best
 					basalRate := contextHistory[0].BasalRateUHr
 					initialTimeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
-					uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
+					
+					// Anchor to true physiological fasting baseline
+					trueFastingAnchor := 110.0
+					uvaModel := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 					uvaModel.ApplyTuning(FetchChampionParameters())
+					
+					// Gently inject the actual starting Dexcom reading
+					uvaModel.InjectBG(startingBG)
+					
 					var physModel solver.Model = uvaModel
 					// 1. Charge compartments using context
 					var recentBGs []float64

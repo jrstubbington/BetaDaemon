@@ -184,11 +184,20 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	if mConfig.ModelType == "uva_padova" {
 		basalRate := contextHistory[0].BasalRateUHr
 		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal // FIXED to use the start of the window
-		uvaModel := model.NewUvaPadovaModel(weight, startingBG, basalRate, initialTimeSinceMeal)
+		
+		// Anchor to true physiological fasting baseline
+		trueFastingAnchor := 110.0
+		uvaModel := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
+		
+		// Gently inject the actual starting Dexcom reading
+		uvaModel.InjectBG(startingBG)
+		
 		physModel = uvaModel
 	} else {
-		physModel = model.NewHovorkaModel(weight, startingBG/18.0182, 10.0)
+		trueFastingAnchor := 110.0
+		physModel = model.NewHovorkaModel(weight, trueFastingAnchor/18.0182, 10.0)
+		physModel.InjectBG(startingBG)
 	}
 
 	// 1. Charge compartments using context
