@@ -182,15 +182,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		} else {
 			initialTimeSinceMeal = history[0].TimeSinceMeal
 		}
-		
+
 		// Anchor to true physiological fasting baseline
 		trueFastingAnchor := 110.0
 		uvaModel := model.NewUvaPadovaModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
-		
+
 		// Gently inject the actual starting Dexcom reading
 		uvaModel.InjectBG(startingBG)
-		
+
 		physModel = uvaModel
 	} else {
 		trueFastingAnchor := 110.0
@@ -510,7 +510,7 @@ func StartAutonomousPredictor() {
 
 		// Default values for autonomous prediction run
 		req := OptimizeRequest{
-			Weight:       83.91,
+			Weight:       81.87,
 			InfusionSite: "Abdomen",
 			CarbsG:       0.0,
 			SugarG:       0.0,
@@ -535,7 +535,7 @@ func StartDailySystemIdPipeline() {
 	// We'll run it immediately on startup, and then every 24 hours.
 	for {
 		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
-		weight := 83.91 // Default weight for now
+		weight := 81.87 // Default weight for now
 
 		// 28 days of history (4 weeks) for broad parameter estimation
 		history := FetchExtendedHistoryFromDB(28 * 24)

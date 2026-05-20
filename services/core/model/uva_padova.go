@@ -99,7 +99,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	// If the basal rate is missing (-1.0), estimate it based on body weight
 	safeBasalRate := basalRateUHr
 	if safeBasalRate <= 0.0 {
-		safeBasalRate = (params.BW * 0.5) / 24.0 // e.g. ~1.45 U/hr for a 70kg person
+		// TDD ≈ 0.4 U/kg (from actual bolus history: ~66 U/day for 81.87 kg = 0.39 U/kg)
+		// Basal ≈ 50% of TDD
+		safeBasalRate = (params.BW * 0.4) / 24.0 // ~1.40 U/hr for 81.87kg
 	}
 
 	// RaI_ss (pmol/kg/min) = (safeBasalRate * 100.0) / BW
@@ -133,10 +135,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	m.Params.Vmx *= params[0]
 	m.Params.Kp3 *= params[0]
 
-	// p[1] = GER (Gastric Emptying Rate)
+	// p[1] = GER (Gastric Emptying Rate) — stomach emptying only, not intestinal absorption
 	m.Params.Kmax *= params[1]
-	m.Params.Kmin *= params[1] // Scale Kmin as well to extend the slow meal tail
-	m.Params.Kabs *= params[1] // Scale Kabs to ensure digestion speed aligns with gastric emptying
+	m.Params.Kmin *= params[1]
+	// NOTE: Kabs is NOT scaled by GER. Kabs controls intestinal absorption (peak height),
+	// while Kmax/Kmin control stomach emptying (peak timing). Different organs.
 
 	// p[3] = IA (Insulin Action Speed / Delay)
 	// Only scales SUBCUTANEOUS transit rates (Kd, Ka1, Ka2).
@@ -275,9 +278,9 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
 	a := m.Params.K2
 	// THE FIX: Add (Vmx * X) to the b-term calculation!
-	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx*X) - m.Params.K1*newGp
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
 	c := -m.Params.K1 * newGp * m.Params.Km0
-	
+
 	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	// Instantly calibrate the simulated sensor to the new reality

@@ -8,10 +8,10 @@ import (
 )
 
 func TestOptimizeBolus(t *testing.T) {
-	weight := 83.91
+	weight := 81.87
 	// Fasting BG = 5.5 mmol/L (~99 mg/dL), Fasting Insulin = 10.0 mU/L
 	physModel := model.NewHovorkaModel(weight, 5.5, 10.0)
-	
+
 	// Simulate a "Pizza Effect" by artificially slowing down carb absorption
 	// Default TMaxG is ~40 mins. We'll stretch it to 120 mins.
 	physModel.Params.TMaxG = 120.0

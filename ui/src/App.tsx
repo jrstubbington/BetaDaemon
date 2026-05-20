@@ -275,8 +275,8 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
 
                 {/* Central Vascular System (Blood Plasma Q1 & I) */}
                 {/* Heart / Aorta */}
-                <ellipse cx="400" cy="120" rx={8 + (plasmaFill/10)} ry={12 + (plasmaFill/10)} fill={insulinColor} filter="url(#glow)" opacity={0.8} />
-                <ellipse cx="400" cy="120" rx={6 + (q1Fill/10)} ry={10 + (q1Fill/10)} fill={liquidColor} filter="url(#glow)" opacity={0.8} />
+                <ellipse cx="400" cy="120" rx={8 + (plasmaFill / 10)} ry={12 + (plasmaFill / 10)} fill={insulinColor} filter="url(#glow)" opacity={0.8} />
+                <ellipse cx="400" cy="120" rx={6 + (q1Fill / 10)} ry={10 + (q1Fill / 10)} fill={liquidColor} filter="url(#glow)" opacity={0.8} />
 
                 {/* Stomach (D1) */}
                 <g transform="translate(405, 145) rotate(15)">
@@ -293,7 +293,7 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 {/* Subcutaneous Depots (S1, S2) */}
                 <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r={3 + (subq1Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
                 <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r={3 + (subq2Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
-                
+
                 {/* Flow particles from S1/S2 to Heart */}
                 {state.subq_1 > 0.1 && (
                   <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r="2" fill={insulinColor} filter="url(#glow)">
@@ -307,7 +307,7 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                     <animate attributeName="cy" values={`${siteCoords.s2.y};120`} dur="2s" repeatCount="indefinite" />
                   </circle>
                 )}
-                
+
                 {/* Flow from Stomach to Intestine to Blood */}
                 {state.gut_stomach > 1 && (
                   <circle cx="405" cy="145" r="2" fill={liquidColor} filter="url(#glow)">
@@ -430,7 +430,7 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
 
   const readings = data.bg_readings.map(r => r.value);
   const total = readings.length;
-  
+
   let inRange = 0;
   let belowRange = 0;
   let aboveRange = 0;
@@ -447,7 +447,7 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
   const tbr = (belowRange / total) * 100;
   const tar = (aboveRange / total) * 100;
   const avgBg = sum / total;
-  
+
   // GMI Formula: 3.31 + (0.02392 * mean_BG)
   const gmi = 3.31 + (0.02392 * avgBg);
 
@@ -491,7 +491,7 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
 function App() {
   const [theme, setTheme] = useState('dark');
   const [formData, setFormData] = useState({
-    weight: 83.91,
+    weight: 81.87,
     carbs_g: 0.0,
     sugar_g: 0.0,
     fat_g: 0.0,
@@ -514,7 +514,7 @@ function App() {
     units: 0, type: 'rapid'
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
-  
+
   // History State
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
@@ -675,12 +675,12 @@ function App() {
 
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
-    
+
     const dataMap = new Map<number, any>();
-    
+
     historyData.bg_readings?.forEach(bg => {
       const ts = new Date(bg.timestamp).getTime();
-      if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
       dataMap.get(ts).bg = bg.value;
     });
 
@@ -688,14 +688,14 @@ function App() {
       const ts = new Date(m.timestamp).getTime();
       // Round to near minute to group events slightly
       const roundedTs = Math.round(ts / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
       dataMap.get(roundedTs).carbs = (dataMap.get(roundedTs).carbs || 0) + m.carbs_g;
     });
 
     historyData.insulin?.forEach(i => {
       const ts = new Date(i.timestamp).getTime();
       const roundedTs = Math.round(ts / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
       dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
     });
 
@@ -704,7 +704,7 @@ function App() {
       historyData.forecast_band.forEach((bucket, idx) => {
         if (bucket.mean > 0) {
           const ts = startMs + (idx * 5 * 60000);
-          if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) });
+          if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
           const entry = dataMap.get(ts);
           entry.pred_mean = bucket.mean;
           entry.pred_min = bucket.min > 0 ? bucket.min : bucket.mean;
@@ -1025,7 +1025,7 @@ function App() {
           ) : activeTab === 'leaderboard' ? (
             <div className="controls-form">
               <p style={{ color: 'var(--text-muted)' }}>The Model Leaderboard dynamically evaluates all physiological models against your actual continuous glucose monitor data.</p>
-              
+
               <div className="input-group" style={{ marginTop: '1.5rem', marginBottom: '1.5rem' }}>
                 <label>Evaluation Window</label>
                 <select value={evalHours} onChange={(e) => setEvalHours(Number(e.target.value))}>
@@ -1062,10 +1062,10 @@ function App() {
                     return (
                       <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
                         <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
-                        <input 
-                          type="number" 
+                        <input
+                          type="number"
                           min="0.1" step="0.1"
-                          value={mc.servings} 
+                          value={mc.servings}
                           onChange={(e) => {
                             const newComps = [...optimizeMealComponents];
                             newComps[idx].servings = parseFloat(e.target.value) || 0;
@@ -1140,11 +1140,11 @@ function App() {
               </div>
               <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
                 <label style={{ margin: 0 }}>Manual Simulation Mode</label>
-                <input 
-                  type="checkbox" 
-                  name="simulate_only" 
-                  checked={formData.simulate_only} 
-                  onChange={handleInputChange} 
+                <input
+                  type="checkbox"
+                  name="simulate_only"
+                  checked={formData.simulate_only}
+                  onChange={handleInputChange}
                   style={{ width: 'auto' }}
                 />
               </div>
@@ -1156,11 +1156,11 @@ function App() {
               )}
               <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
                 <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
-                <input 
-                  type="checkbox" 
-                  name="enable_lstm" 
-                  checked={formData.enable_lstm} 
-                  onChange={handleInputChange} 
+                <input
+                  type="checkbox"
+                  name="enable_lstm"
+                  checked={formData.enable_lstm}
+                  onChange={handleInputChange}
                   style={{ width: 'auto' }}
                 />
               </div>
@@ -1188,7 +1188,7 @@ function App() {
                         + Food Library
                       </button>
                     </div>
-                    
+
                     <div className="input-group">
                       <label>Meal Name / Description</label>
                       <input type="text" name="name" value={logFormData.name} onChange={handleLogInputChange} placeholder="e.g. Turkey Sandwich" />
@@ -1201,10 +1201,10 @@ function App() {
                           return (
                             <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
                               <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
-                              <input 
-                                type="number" 
+                              <input
+                                type="number"
                                 min="0.1" step="0.1"
-                                value={mc.servings} 
+                                value={mc.servings}
                                 onChange={(e) => {
                                   const newComps = [...mealComponents];
                                   newComps[idx].servings = parseFloat(e.target.value) || 0;
@@ -1285,11 +1285,11 @@ function App() {
                       <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                         {editingMealId === meal.id ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            <input type="text" value={editMealData.name} onChange={e => setEditMealData({...editMealData, name: e.target.value})} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
+                            <input type="text" value={editMealData.name} onChange={e => setEditMealData({ ...editMealData, name: e.target.value })} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
-                              <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({...editMealData, carbs_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
-                              <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({...editMealData, fat_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
-                              <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({...editMealData, protein_g: parseFloat(e.target.value) || 0})} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
+                              <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({ ...editMealData, carbs_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
+                              <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({ ...editMealData, fat_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
+                              <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({ ...editMealData, protein_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
                             </div>
                             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
                               <button onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
@@ -1300,13 +1300,13 @@ function App() {
                           <>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
                               <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.9rem' }}>{meal.name || 'Unnamed Meal'}</div>
-                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                             </div>
                             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
                               {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P
                             </div>
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
-                              <button onClick={() => { setEditingMealId(meal.id); setEditMealData({...meal}); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
+                              <button onClick={() => { setEditingMealId(meal.id); setEditMealData({ ...meal }); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
                               <button onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
                             </div>
                           </>
@@ -1323,7 +1323,7 @@ function App() {
               <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', lineHeight: 1.5 }}>
                 Your unique physiological parameters, derived via System Identification over the last 7 days of your actual CGM data. These multipliers modify the baseline UVA/Padova model to exactly match your metabolism.
               </p>
-              
+
               {isPhysiologyLoading || !physiologyData ? (
                 <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading...</div>
               ) : (
@@ -1384,7 +1384,7 @@ function App() {
                   </span>
                 </div>
               </div>
-              
+
               {!historyData || preparedHistoryData.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
                   <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
@@ -1395,92 +1395,92 @@ function App() {
                   <HistoryMetrics data={historyData} />
                   <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
                     <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
-                      <XAxis 
-                        dataKey="time" 
-                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
-                        fontSize={11} 
-                        minTickGap={30}
-                      />
-                      <YAxis 
-                        yAxisId="bg"
-                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
-                        domain={[0, 'dataMax + 50']} 
-                        fontSize={11} 
-                      />
-                      <YAxis 
-                        yAxisId="events"
-                        orientation="right"
-                        stroke={theme === 'dark' ? '#475569' : '#94a3b8'} 
-                        domain={[0, 'dataMax + 10']}
-                        fontSize={11}
-                        hide={true}
-                      />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
-                      />
-                      
-                      {/* Target ranges */}
-                      <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                      <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                      
-                      {/* Forecast Uncertainty Band */}
-                      <Area
-                        yAxisId="bg"
-                        type="monotone"
-                        dataKey={['pred_min', 'pred_max'] as any}
-                        stroke="none"
-                        fill="var(--accent-secondary)"
-                        fillOpacity={0.15}
-                        name="Historical Forecast Range"
-                        isAnimationActive={false}
-                        connectNulls={true}
-                      />
-                      
-                      <Line 
-                        yAxisId="bg"
-                        type="monotone"
-                        dataKey="pred_mean"
-                        stroke="var(--accent-secondary)"
-                        strokeWidth={2}
-                        dot={false}
-                        strokeDasharray="4 4"
-                        name="Historical Forecast Mean"
-                        isAnimationActive={false}
-                        connectNulls={true}
-                      />
+                      <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                        <XAxis
+                          dataKey="time"
+                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                          fontSize={11}
+                          minTickGap={30}
+                        />
+                        <YAxis
+                          yAxisId="bg"
+                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                          domain={[0, 'dataMax + 50']}
+                          fontSize={11}
+                        />
+                        <YAxis
+                          yAxisId="events"
+                          orientation="right"
+                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                          domain={[0, 'dataMax + 10']}
+                          fontSize={11}
+                          hide={true}
+                        />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
+                        />
 
-                      <Line 
-                        yAxisId="bg"
-                        type="monotone" 
-                        dataKey="bg" 
-                        stroke="#94a3b8" 
-                        strokeWidth={3} 
-                        dot={{ r: 2, fill: '#94a3b8' }}
-                        name="Actual Blood Glucose" 
-                        isAnimationActive={false}
-                        connectNulls={true}
-                      />
-                      
-                      <Scatter
-                        yAxisId="events"
-                        dataKey="carbs"
-                        fill="var(--accent-cyan)"
-                        name="Carbs (g)"
-                        shape="triangle"
-                      />
-                      
-                      <Scatter
-                        yAxisId="events"
-                        dataKey="insulin"
-                        fill="var(--accent-secondary)"
-                        name="Insulin (U)"
-                        shape="circle"
-                      />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
+                        {/* Target ranges */}
+                        <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                        <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+
+                        {/* Forecast Uncertainty Band */}
+                        <Area
+                          yAxisId="bg"
+                          type="monotone"
+                          dataKey={['pred_min', 'pred_max'] as any}
+                          stroke="none"
+                          fill="var(--accent-secondary)"
+                          fillOpacity={0.15}
+                          name="Historical Forecast Range"
+                          isAnimationActive={false}
+                          connectNulls={true}
+                        />
+
+                        <Line
+                          yAxisId="bg"
+                          type="monotone"
+                          dataKey="pred_mean"
+                          stroke="var(--accent-secondary)"
+                          strokeWidth={2}
+                          dot={false}
+                          strokeDasharray="4 4"
+                          name="Historical Forecast Mean"
+                          isAnimationActive={false}
+                          connectNulls={true}
+                        />
+
+                        <Line
+                          yAxisId="bg"
+                          type="monotone"
+                          dataKey="bg"
+                          stroke="#94a3b8"
+                          strokeWidth={3}
+                          dot={{ r: 2, fill: '#94a3b8' }}
+                          name="Actual Blood Glucose"
+                          isAnimationActive={false}
+                          connectNulls={true}
+                        />
+
+                        <Scatter
+                          yAxisId="events"
+                          dataKey="carbs"
+                          fill="var(--accent-cyan)"
+                          name="Carbs (g)"
+                          shape="triangle"
+                        />
+
+                        <Scatter
+                          yAxisId="events"
+                          dataKey="insulin"
+                          fill="var(--accent-secondary)"
+                          name="Insulin (U)"
+                          shape="circle"
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
                 </>
               )}
             </div>
@@ -1495,8 +1495,8 @@ function App() {
                 </div>
                 <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
                   <div className="input-group" style={{ marginBottom: 0 }}>
-                    <select 
-                      value={leaderboardSortBy} 
+                    <select
+                      value={leaderboardSortBy}
                       onChange={(e) => setLeaderboardSortBy(e.target.value as any)}
                       style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)' }}
                     >
@@ -1510,7 +1510,7 @@ function App() {
                   </button>
                 </div>
               </div>
-              
+
               {isLeaderboardLoading ? (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
                   <div className="loader-spinner"></div>
@@ -1519,8 +1519,8 @@ function App() {
               ) : leaderboardData && leaderboardData.length > 0 ? (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                   {leaderboardData.map((model, idx) => (
-                    <div 
-                      key={model.name} 
+                    <div
+                      key={model.name}
                       onClick={() => setSelectedLeaderboardModel(selectedLeaderboardModel === model.name ? null : model.name)}
                       style={{
                         padding: '1.5rem',
@@ -1529,11 +1529,11 @@ function App() {
                         border: idx === 0 ? '1px solid var(--accent-cyan)' : (selectedLeaderboardModel === model.name ? '1px solid rgba(255,255,255,0.2)' : '1px solid var(--border-color)'),
                         cursor: 'pointer',
                         transition: 'all 0.2s ease-in-out'
-                    }}>
+                      }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                          <div style={{ 
-                            width: '40px', height: '40px', borderRadius: '50%', 
+                          <div style={{
+                            width: '40px', height: '40px', borderRadius: '50%',
                             background: idx === 0 ? 'var(--accent-cyan)' : 'var(--bg-darker)',
                             display: 'flex', alignItems: 'center', justifyContent: 'center',
                             color: idx === 0 ? '#000' : 'var(--text-muted)',
@@ -1549,11 +1549,11 @@ function App() {
                         <div style={{ textAlign: 'right' }}>
                           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
                             {leaderboardSortBy === 'blended' ? (
-                                <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Blended)</span></>
+                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Blended)</span></>
                             ) : leaderboardSortBy === 'correlation' ? (
-                                <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
+                              <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
                             ) : (
-                                <>±{model.rmse.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (RMSE)</span></>
+                              <>±{model.rmse.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (RMSE)</span></>
                             )}
                           </div>
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
@@ -1565,17 +1565,17 @@ function App() {
                       {selectedLeaderboardModel === model.name && model.predictions && (
                         <div style={{ marginTop: '1.5rem', height: '200px', width: '100%' }}>
                           <ResponsiveContainer width="100%" height="100%">
-                            <ComposedChart data={model.predictions.map((p: number, i: number) => ({ time: i*5, actual: leaderboardActuals[i], predicted: p }))} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                               <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} />
-                               <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} />
-                               <Tooltip 
-                                  contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }} 
-                                  formatter={(value: number) => [`${value.toFixed(1)} mg/dL`]}
-                                  labelFormatter={(label) => `T+${label} min`}
-                               />
-                               <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeDasharray="5 5" strokeWidth={2} dot={false} name="Actual BG" />
-                               <Line type="monotone" dataKey="predicted" stroke={idx === 0 ? "var(--accent-cyan)" : "var(--text-main)"} strokeWidth={2} dot={false} name="Predicted BG" />
+                            <ComposedChart data={model.predictions.map((p: number, i: number) => ({ time: i * 5, actual: leaderboardActuals[i], predicted: p }))} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                              <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} />
+                              <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} />
+                              <Tooltip
+                                contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }}
+                                formatter={(value: number) => [`${value.toFixed(1)} mg/dL`]}
+                                labelFormatter={(label) => `T+${label} min`}
+                              />
+                              <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeDasharray="5 5" strokeWidth={2} dot={false} name="Actual BG" />
+                              <Line type="monotone" dataKey="predicted" stroke={idx === 0 ? "var(--accent-cyan)" : "var(--text-main)"} strokeWidth={2} dot={false} name="Predicted BG" />
                             </ComposedChart>
                           </ResponsiveContainer>
                         </div>
@@ -1659,7 +1659,7 @@ function App() {
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Based on evaluated near-optimal trajectories within safety margin</div>
                     </div>
                   </div>
-                  
+
                   <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                     <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-primary)' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Immediate</div>
@@ -1667,14 +1667,14 @@ function App() {
                         {results.confidence_metrics.min_immediate_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_immediate_dose.toFixed(1)}U
                       </div>
                     </div>
-                    
+
                     <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-secondary)' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Delayed</div>
                       <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
                         {results.confidence_metrics.min_delayed_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_delayed_dose.toFixed(1)}U
                       </div>
                     </div>
-                    
+
                     <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--text-primary)' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Total Dose</div>
                       <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -1924,7 +1924,7 @@ function App() {
                             isAnimationActive={false}
                             connectNulls={true}
                           />
-                          
+
                           <Line
                             type="monotone"
                             dataKey="pred_mean"
@@ -1989,10 +1989,10 @@ function App() {
             <div style={{ marginBottom: '2rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <h3 style={{ color: 'var(--text-primary)', margin: 0 }}>Saved Foods</h3>
-                <input 
-                  type="text" 
-                  placeholder="Search foods..." 
-                  value={foodSearchQuery} 
+                <input
+                  type="text"
+                  placeholder="Search foods..."
+                  value={foodSearchQuery}
                   onChange={e => setFoodSearchQuery(e.target.value)}
                   style={{ padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
                 />
@@ -2004,7 +2004,7 @@ function App() {
                   {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).map(f => (
                     <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
                       <div>
-                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br/>
+                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br />
                         <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g | Fib: {f.fiber_g}g</span>
                       </div>
                       <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -2028,16 +2028,16 @@ function App() {
             <h3 style={{ color: 'var(--text-primary)', marginBottom: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>{editingFoodId ? 'Edit Food' : 'Add New Food'}</h3>
             <form onSubmit={handleCreateFood} style={{ display: 'grid', gap: '1rem' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '1rem' }}>
-                <div className="input-group"><label>Food Name</label><input type="text" required value={newFoodForm.name} onChange={e => setNewFoodForm({...newFoodForm, name: e.target.value})} placeholder="e.g. Medium Apple" /></div>
-                <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({...newFoodForm, category: e.target.value})} placeholder="e.g. Breakfast" /></div>
+                <div className="input-group"><label>Food Name</label><input type="text" required value={newFoodForm.name} onChange={e => setNewFoodForm({ ...newFoodForm, name: e.target.value })} placeholder="e.g. Medium Apple" /></div>
+                <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({ ...newFoodForm, category: e.target.value })} placeholder="e.g. Breakfast" /></div>
               </div>
-              <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({...newFoodForm, serving_desc: e.target.value})} placeholder="e.g. 1 apple (182g)" /></div>
+              <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({ ...newFoodForm, serving_desc: e.target.value })} placeholder="e.g. 1 apple (182g)" /></div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({...newFoodForm, carbs_g: parseFloat(e.target.value) || 0})} /></div>
-                <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({...newFoodForm, sugar_g: parseFloat(e.target.value) || 0})} /></div>
-                <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({...newFoodForm, fat_g: parseFloat(e.target.value) || 0})} /></div>
-                <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({...newFoodForm, protein_g: parseFloat(e.target.value) || 0})} /></div>
-                <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({...newFoodForm, fiber_g: parseFloat(e.target.value) || 0})} /></div>
+                <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({ ...newFoodForm, carbs_g: parseFloat(e.target.value) || 0 })} /></div>
+                <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({ ...newFoodForm, sugar_g: parseFloat(e.target.value) || 0 })} /></div>
+                <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({ ...newFoodForm, fat_g: parseFloat(e.target.value) || 0 })} /></div>
+                <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({ ...newFoodForm, protein_g: parseFloat(e.target.value) || 0 })} /></div>
+                <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({ ...newFoodForm, fiber_g: parseFloat(e.target.value) || 0 })} /></div>
               </div>
               <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
                 <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
@@ -2067,12 +2067,12 @@ function App() {
               <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Fast Add Menu</h2>
               <button onClick={() => setIsFastAddModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
             </div>
-            
+
             <div style={{ marginBottom: '2rem' }}>
-              <input 
-                type="text" 
-                placeholder="Search foods or categories..." 
-                value={fastAddSearchQuery} 
+              <input
+                type="text"
+                placeholder="Search foods or categories..."
+                value={fastAddSearchQuery}
                 onChange={e => setFastAddSearchQuery(e.target.value)}
                 style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '1rem' }}
               />
@@ -2104,11 +2104,11 @@ function App() {
                             }
                             showNotification(`Added ${f.name} to meal`, 'success');
                           }}
-                          style={{ 
-                            background: 'var(--bg-secondary)', 
-                            border: '1px solid var(--border-color)', 
-                            borderRadius: '8px', 
-                            padding: '1rem', 
+                          style={{
+                            background: 'var(--bg-secondary)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '8px',
+                            padding: '1rem',
                             cursor: 'pointer',
                             display: 'flex',
                             flexDirection: 'column',

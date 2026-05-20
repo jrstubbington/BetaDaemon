@@ -33,27 +33,27 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 	}
 	var sumAE, sumSE float64
 	var sumX, sumY, sumXY, sumX2, sumY2 float64
-	
+
 	n := float64(len(predictions))
-	
+
 	for i := range predictions {
 		p := predictions[i]
 		a := actuals[i]
-		
+
 		err := p - a
 		sumAE += math.Abs(err)
 		sumSE += err * err
-		
+
 		sumX += p
 		sumY += a
 		sumXY += p * a
 		sumX2 += p * p
 		sumY2 += a * a
 	}
-	
+
 	mae := sumAE / n
 	rmse := math.Sqrt(sumSE / n)
-	
+
 	// Pearson Correlation Coefficient
 	numerator := (n * sumXY) - (sumX * sumY)
 	varX := (n * sumX2) - (sumX * sumX)
@@ -65,12 +65,12 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 		varY = 0
 	}
 	denominator := math.Sqrt(varX * varY)
-	
+
 	correlation := 0.0
 	if denominator != 0 {
 		correlation = numerator / denominator
 	}
-	
+
 	return mae, rmse, correlation
 }
 
@@ -97,7 +97,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 	for _, mConfig := range models {
 		finalScores = append(finalScores, ModelScore{Name: mConfig.Name})
 	}
-	
+
 	var recentActualBGs []float64
 
 	// If we don't even have enough for one window, return early
@@ -108,7 +108,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 	// We will select 5 windows: the most recent one, and 4 random ones
 	var startIndices []int
-	
+
 	// Add the most recent window
 	recentStartIdx := len(fullHistory) - totalStepsNeeded
 	startIndices = append(startIndices, recentStartIdx)
@@ -118,7 +118,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 	if maxStartIdx > 0 {
 		importRand := false
 		for i := 0; i < 4; i++ {
-			// To avoid importing math/rand explicitly here if not already imported, 
+			// To avoid importing math/rand explicitly here if not already imported,
 			// we can pseudo-randomly pick based on timestamp or just evenly space them.
 			// Actually, let's evenly space them over the available history for stability,
 			// instead of true random which makes the UI jitter constantly.
@@ -144,7 +144,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			evalHistory := fullHistory[startIdx+72 : startIdx+totalStepsNeeded]
 
 			predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
-			
+
 			if startIdx == recentStartIdx {
 				recentActualBGs = actuals
 				finalScores[mIdx].Predictions = predictions
@@ -153,10 +153,10 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			mae, rmse, correlation := calculateMetrics(predictions, actuals)
 			if rmse > 0 {
 				dtwDist := computeDTW(predictions, actuals)
-				
+
 				// Use purely negative DTW to evaluate phase-shifted models.
 				// A higher (closer to 0) score means a better match in shape.
-				blendedScore := -dtwDist 
+				blendedScore := -dtwDist
 				sumMAE += mae
 				sumRMSE += rmse
 				sumCorr += correlation
@@ -177,22 +177,26 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 	return finalScores, recentActualBGs
 }
 
-func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLSTM bool}, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
+func evaluateSingleWindow(mConfig struct {
+	Name       string
+	ModelType  string
+	EnableLSTM bool
+}, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
 	startingBG := contextHistory[0].BGError
 
 	var physModel solver.Model
 	if mConfig.ModelType == "uva_padova" {
 		basalRate := contextHistory[0].BasalRateUHr
 		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal // FIXED to use the start of the window
-		
+
 		// Anchor to true physiological fasting baseline
 		trueFastingAnchor := 110.0
 		uvaModel := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
-		
+
 		// Gently inject the actual starting Dexcom reading
 		uvaModel.InjectBG(startingBG)
-		
+
 		physModel = uvaModel
 	} else {
 		trueFastingAnchor := 110.0
@@ -206,9 +210,13 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	for _, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG) }
-		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
-		
+		if step.CarbsG > 0 {
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+		}
+		if step.ActiveInsulin > 0 {
+			physModel.AddInsulin(step.ActiveInsulin)
+		}
+
 		// Train Liver (Kalman Filter), no teleportation
 		if step.BGError > 0 {
 			recentBGs = append(recentBGs, step.BGError)
@@ -248,8 +256,12 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		// Apply actual inputs as they happened
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG) }
-		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
+		if step.CarbsG > 0 {
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+		}
+		if step.ActiveInsulin > 0 {
+			physModel.AddInsulin(step.ActiveInsulin)
+		}
 
 		dt := 1.0
 		for t := 0.0; t < 5.0; t += dt {
@@ -267,7 +279,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 		if len(contextHistory) > 24 {
 			lstmContext = contextHistory[len(contextHistory)-24:]
 		}
-		
+
 		residuals := mpc.FetchResiduals(lstmContext, len(evalHistory))
 		if len(residuals) > 0 {
 			lastResidual := 0.0
@@ -292,10 +304,10 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For weight, we should ideally fetch from DB or config. 
-	// We'll use the default 83.91 as used in the UI for now.
-	weight := 83.91
-	
+	// For weight, we should ideally fetch from DB or config.
+	// We'll use the default 81.87 as used in the UI for now.
+	weight := 81.87
+
 	evalHoursStr := r.URL.Query().Get("hours")
 	evalHours := 6
 	if evalHoursStr != "" {
@@ -303,7 +315,7 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 			evalHours = parsed
 		}
 	}
-	
+
 	scores, actualBGs := RunModelCompetition(weight, evalHours)
 
 	w.Header().Set("Content-Type", "application/json")
