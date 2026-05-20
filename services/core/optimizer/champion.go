@@ -1,9 +1,12 @@
 package optimizer
 
 import (
+	"fmt"
 	"log"
 
+	"betadaemon/core/model"
 	"betadaemon/core/mpc"
+	"betadaemon/core/solver"
 )
 
 // RunSystemIdPipeline runs the Champion-Challenger parameter estimation
@@ -15,7 +18,7 @@ func RunSystemIdPipeline(
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 
 	totalSteps := len(fullHistory)
-	
+
 	// Dynamic 80/20 split, capped at 7 days (2016 steps) for evaluation
 	evalSteps := int(float64(totalSteps) * 0.20)
 	maxEvalSteps := 7 * 288
@@ -41,6 +44,11 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Starting Parameter Estimation on Recent History: %d steps", len(trainHistory))
 
+	// Clamp champion params to current bounds (prevents stale saved params from bypassing bound changes)
+	clampedChampion := make([]float64, len(currentChampion))
+	copy(clampedChampion, currentChampion)
+	clampToBounds(clampedChampion)
+
 	// 1. Train Challenger using Nelder-Mead
 	f := func(p []float64) float64 {
 		return EvaluateSystemId(weight, p, trainHistory)
@@ -51,11 +59,10 @@ func RunSystemIdPipeline(
 	opts.Step = 0.2     // Larger initial step size to explore wider bounds
 
 	// Multi-Start Nelder-Mead to escape local minima
-	// Run 1: Start near the current champion
-	challengerParams1, f1 := Optimize(f, currentChampion, opts)
+	// Run 1: Start near the current champion (clamped to current bounds)
+	challengerParams1, f1 := Optimize(f, clampedChampion, opts)
 
-	// Run 2: Start from a "Fast Metabolism" baseline to explore the new physiological space
-	// Both Gastric Emptying (p_ger) and Insulin Action (p_ia) are fast
+	// Run 2: Start from a "Fast Metabolism" baseline
 	baselineFast := []float64{
 		1.0,
 		1.5, // p_ger (Gastric Emptying) - Set to upper bound
@@ -68,7 +75,7 @@ func RunSystemIdPipeline(
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
-	// Run 3: Start from a "Slow Metabolism" baseline to capture older infusion site delays and slow digestion
+	// Run 3: Start from a "Slow Metabolism" baseline
 	baselineSlow := []float64{
 		1.0,
 		0.8, // p_ger (Gastric Emptying) - Set to lower bound
@@ -113,15 +120,16 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f", logMsg, bestF, challengerParams[3], challengerParams[6])
 
+	// --- DIAGNOSTIC TRACE: Run one meal window and print glucose budget ---
+	runDiagnosticTrace(weight, challengerParams, trainHistory)
+
 	// 2. Evaluate both on Eval Set
-	champRmse = EvaluateSystemId(weight, currentChampion, evalHistory)
+	champRmse = EvaluateSystemId(weight, clampedChampion, evalHistory)
 	chalRmse = EvaluateSystemId(weight, challengerParams, evalHistory)
 
 	log.Printf("[SystemID] Eval Set Results - Champion RMSE: %.2f | Challenger RMSE: %.2f", champRmse, chalRmse)
 
 	// 3. Promote if Challenger is at least 0.1% better
-	// 2% is extremely aggressive for a 2-day open loop integration on human metabolism.
-	// 0.1% prevents thrashing while allowing the model to adapt to daily drift.
 	if chalRmse < champRmse*0.999 {
 		log.Printf("[SystemID] PROMOTION! Challenger outperformed champion by a >0.1%% margin.")
 		return true, challengerParams, champRmse, chalRmse
@@ -129,4 +137,101 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Champion retained (Challenger did not pass 0.1%% margin threshold).")
 	return false, currentChampion, champRmse, chalRmse
+}
+
+// runDiagnosticTrace runs the winning params through the first meal case study
+// and prints the glucose/insulin budget at each step to identify peak suppressors.
+func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep) {
+	studies := extractCaseStudies(history)
+
+	// Find first meal study
+	var mealStudy *CaseStudy
+	for i := range studies {
+		if studies[i].Type == "Meal" {
+			mealStudy = &studies[i]
+			break
+		}
+	}
+	if mealStudy == nil {
+		log.Println("[Diagnostic] No meal case studies found")
+		return
+	}
+
+	contextWindow := mealStudy.ContextWindow
+	evalWindow := mealStudy.EvalWindow
+
+	trueFastingAnchor := 110.0
+	basalRate := contextWindow[0].BasalRateUHr
+	initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
+
+	m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+	m.ApplyTuning(params)
+	m.InjectBG(contextWindow[0].BGError)
+
+	// Burn-in
+	var recentBGs []float64
+	for _, step := range contextWindow {
+		m.SetBasalRate(step.BasalRateUHr)
+		m.SetTimeSinceMeal(step.TimeSinceMeal)
+		if step.CarbsG > 0 {
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+		}
+		if step.ActiveInsulin > 0 {
+			m.AddInsulin(step.ActiveInsulin)
+		}
+		if step.BGError > 0 {
+			recentBGs = append(recentBGs, step.BGError)
+			if len(recentBGs) > 6 {
+				recentBGs = recentBGs[1:]
+			}
+			m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+		}
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+			m.SetStateVector(newState)
+		}
+	}
+
+	latestContextBG := contextWindow[len(contextWindow)-1].BGError
+	m.InjectBG(latestContextBG)
+	m.EGPOffset = 0.0
+
+	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET (first 90 min) ===")
+	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | K1Gp  | K2Gt  | NetdGp | X     | Qsto  | Qgut  | Carbs | Bolus")
+
+	maxSteps := 18 // 90 minutes (18 * 5 min)
+	if len(evalWindow) < maxSteps {
+		maxSteps = len(evalWindow)
+	}
+
+	for i := 0; i < maxSteps; i++ {
+		step := evalWindow[i]
+		m.SetBasalRate(step.BasalRateUHr)
+		m.SetTimeSinceMeal(step.TimeSinceMeal)
+		if step.CarbsG > 0 {
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+		}
+		if step.ActiveInsulin > 0 {
+			m.AddInsulin(step.ActiveInsulin)
+		}
+
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+			m.SetStateVector(newState)
+		}
+
+		diag := m.GetDiagnostics()
+		actual := step.BGError
+		log.Printf("[Diagnostic] %3d    | %5.1f  | %5.1f | %5.2f | %5.2f | %5.2f | %5.1f | %5.1f | %6.2f | %5.1f | %5.0f  | %5.0f  | %4.1f  | %4.1f",
+			(i+1)*5, actual, diag.BG, diag.Ra, diag.EGP, diag.Uid,
+			diag.K1Gp, diag.K2Gt, diag.NetdGp, diag.X, diag.Qsto, diag.Qgut,
+			step.CarbsG, step.ActiveInsulin)
+	}
+
+	log.Println("[Diagnostic] === END MEAL WINDOW ===")
+	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, IS_Vmx=%.4f, IS_Kp3=%.4f",
+		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.Vmx, m.Params.Kp3)
+	fmt.Println() // blank line for readability
 }

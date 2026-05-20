@@ -71,6 +71,31 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 	return studies
 }
 
+// clampToBounds ensures parameters are within their valid ranges.
+// Used to correct stale champion params after bounds changes.
+func clampToBounds(params []float64) {
+	bounds := [][2]float64{
+		{0.25, 3.0},  // 0: IS
+		{0.7, 2.0},   // 1: GER
+		{0.7, 1.5},   // 2: EGP
+		{0.5, 2.0},   // 3: IAS
+		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
+		{0.0, 0.2},   // 5: Fasting EGP Decay
+		{0.1, 5.0},   // 6: Fat Delay
+		{0.1, 5.0},   // 7: Protein Delay
+	}
+	for i := range params {
+		if i < len(bounds) {
+			if params[i] < bounds[i][0] {
+				params[i] = bounds[i][0]
+			}
+			if params[i] > bounds[i][1] {
+				params[i] = bounds[i][1]
+			}
+		}
+	}
+}
+
 // EvaluateSystemId calculates the RMSE of the UVA/Padova model over a historical
 // window using the provided scaling parameters: [IS_scalar, GER_scalar, EGP_scalar]
 func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) float64 {
@@ -111,9 +136,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			upperBound = 1.5
 		} else if i == 4 {
 			// Carb Bioavailability — how much glucose actually reaches the blood from food.
-			// Can vary widely based on fiber, GI, individual gut absorption.
-			// Lowered to 0.3 to let optimizer find the right gain without hitting the wall.
-			lowerBound = 0.3
+			// Diagnostic showed F=0.270 (Carb Bio=0.30) produced Ra=1.33 for a 44g meal.
+			// Clinical peak Ra should be 4-8 mg/kg/min. At 0.30, only 27% of carbs absorbed
+			// — that's severe celiac disease territory. Floor at 0.80 gives F=0.72 (72%
+			// absorption), the low end of normal even for very high-fiber meals.
+			lowerBound = 0.8
 			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0

@@ -86,9 +86,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns:                   1.0,
 		Vm0:                    2.5,
-		Vmx:                    0.047, // Restored to Dalla Man 2014 standard
+		Vmx:                    0.034, // Reduced from 0.047 — Dalla Man T2D calibration produces Uid=5.5 for T1D pump boluses (should be ~2-3)
 		Km0:                    225.59,
-		P2U:                    0.0331,
+		P2U:                    0.0150, // Reduced from 0.0331 — slows X response to sharp pump bolus spikes (T2D had gradual pancreatic insulin)
 		Kd:                     0.15,  // Fiasp sc absorption (optimizer converges on effective ~0.30 via IAS)
 		Ka1:                    0.07,  // Fiasp interstitial transit (optimizer converges on effective ~0.15 via IAS)
 		Ka2:                    0.07,  // Matched to Ka1
@@ -556,5 +556,74 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
+	}
+}
+
+// DiagnosticSnapshot holds the instantaneous glucose/insulin budget for debugging
+type DiagnosticSnapshot struct {
+	BG       float64 // Plasma glucose (mg/dL)
+	Ra       float64 // Glucose appearance from gut (mg/kg/min)
+	EGP      float64 // Endogenous glucose production (mg/kg/min)
+	Uid      float64 // Insulin-dependent glucose utilization (mg/kg/min)
+	Uii      float64 // Insulin-independent glucose utilization (mg/kg/min)
+	E        float64 // Renal excretion (mg/kg/min)
+	Rescue   float64 // Glucagon rescue (mg/kg/min)
+	K1Gp     float64 // Glucose flow plasma→tissue (mg/kg/min)
+	K2Gt     float64 // Glucose flow tissue→plasma (mg/kg/min)
+	NetdGp   float64 // Net dGp/dt (mg/kg/min)
+	X        float64 // Insulin action (pmol/L)
+	I        float64 // Plasma insulin (pmol/L)
+	Qsto     float64 // Total stomach contents (mg)
+	Qgut     float64 // Gut contents (mg)
+	Isc1     float64 // Subcutaneous insulin depot 1 (pmol)
+	Isc2     float64 // Subcutaneous insulin depot 2 (pmol)
+}
+
+// GetDiagnostics returns the instantaneous glucose/insulin budget
+func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
+	s := m.State
+	Gp, Gt, Ip, Il := s[0], s[1], s[2], s[3]
+	Qsto1, Qsto2, Qgut := s[4], s[5], s[6]
+	X, Id := s[9], s[11]
+	Isc1, Isc2 := s[7], s[8]
+
+	G := Gp / m.Params.VG
+	I := Ip / m.Params.VI
+
+	// EGP
+	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
+	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	if EGP < 0 {
+		EGP = 0
+	}
+
+	// Utilization
+	Uii := m.Params.Fcns
+	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	// Renal
+	E := 0.0
+	if G > 160.0 {
+		E = 0.003 * (G - 160.0) * m.Params.VG
+	}
+
+	// Rescue
+	rescue := 0.0
+	if G < 70.0 {
+		rescue = 0.05 * (70.0 - G)
+	}
+
+	// Ra
+	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
+
+	K1Gp := m.Params.K1 * Gp
+	K2Gt := m.Params.K2 * Gt
+	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt + rescue
+
+	return DiagnosticSnapshot{
+		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
+		K1Gp: K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
+		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
+		Isc1: Isc1, Isc2: Isc2,
 	}
 }
