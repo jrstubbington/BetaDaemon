@@ -205,9 +205,11 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64) float
 			diff := 90.0 - lowestBg
 			cost += (diff * diff) * 100.0
 		} else if bg > 120.0 {
-			// Hyperglycemia penalty applies to the merged prediction
+			// Hyperglycemia penalty: moderate weight to discourage over-correction.
+			// The 3x multiplier balances against the 100-500x hypo penalties
+			// so the optimizer doesn't recommend dangerously large boluses.
 			diff := bg - 120.0
-			cost += (diff * diff) * 1.0
+			cost += (diff * diff) * 3.0
 		}
 	}
 	return cost

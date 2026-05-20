@@ -78,7 +78,7 @@ func clampToBounds(params []float64) {
 		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
 		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
 		{0.25, 1.5},  // 2: EGP (widened — T1D pump patients often have heavily suppressed hepatic output)
-		{0.5, 3.0},   // 3: IAS (scales P2U receptor binding — abdomen sites can be very fast)
+		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -127,9 +127,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// P2U controls how fast insulin acts on glucose utilization receptors.
-			// Tighter bounds than before since P2U varies less than PK transit.
+			// Capped at 2.0 — higher values cause unrealistic insulin dynamics
+			// that make the MPC over-dose corrections (ISF=45 implies IAS ~1.0-1.5).
 			lowerBound = 0.5
-			upperBound = 3.0
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.
