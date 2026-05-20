@@ -91,8 +91,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kd:                     0.15, // Adjusted for Fiasp (ultra-rapid)
 		Ka1:                    0.07, // Adjusted for Fiasp
 		Ka2:                    0.07,
-		FatDelayMultiplier:     0.015,
-		ProteinDelayMultiplier: 0.005,
+		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
+		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -166,6 +166,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) >= 6 {
 		m.Params.FastingEGPDecay = params[5]
 	}
+
+	// p[6] = Fat Delay Multiplier
+	if len(params) >= 7 {
+		m.Params.FatDelayMultiplier *= params[6]
+	}
+	// p[7] = Protein Delay Multiplier
+	if len(params) >= 8 {
+		m.Params.ProteinDelayMultiplier *= params[7]
+	}
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {
@@ -215,8 +224,8 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		delay := (fat_g * m.Params.FatDelayMultiplier) +
 			(protein_g * m.Params.ProteinDelayMultiplier) +
 			(fiber_g * 0.04) // Apply the viscosity weight!
-		if delay > 0.8 {
-			delay = 0.8
+		if delay > 0.5 {
+			delay = 0.5 // No meal should slow gastric emptying below 50% speed
 		}
 		newFactor := 1.0 - delay
 
