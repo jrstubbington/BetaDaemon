@@ -233,8 +233,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// The optimizer fights this by tanking GER/EGP (reducing glucose input),
 		// which ruins meal dynamics. Periodic nudging prevents drift while
 		// preserving the model's ability to predict 60-minute dynamics.
-		correctionInterval := 12 // Every 12 steps (60 min), nudge model toward reality
-		correctionStrength := 0.5 // 50% pull — strong enough to prevent drift, weak enough to preserve dynamics
+		correctionInterval := 6  // Every 6 steps (30 min) — VG=1.25 amplifies drift, needs tighter leash
+		correctionStrength := 0.7 // 70% pull — contains overnight drift from unseen Omnipod auto-boluses
 
 		for i, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
