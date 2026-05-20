@@ -19,6 +19,7 @@ type ModelScore struct {
 	RMSE         float64   `json:"rmse"`
 	Correlation  float64   `json:"correlation"`
 	BlendedScore float64   `json:"blended_score"`
+	ClarkeZoneA  float64   `json:"clarke_zone_a"`
 	Predictions  []float64 `json:"predictions"`
 }
 
@@ -138,7 +139,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 	// For each model, evaluate over all selected windows and average the scores
 	for mIdx, mConfig := range models {
-		var sumMAE, sumRMSE, sumCorr, sumBlended float64
+		var sumMAE, sumRMSE, sumCorr, sumBlended, sumClarkeA float64
 		validWindows := 0
 
 		for _, startIdx := range startIndices {
@@ -154,15 +155,19 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 			mae, rmse, correlation := calculateMetrics(predictions, actuals)
 			if rmse > 0 {
-				dtwDist := computeDTW(predictions, actuals)
+				// Clarke Error Grid Analysis — the clinical gold standard for
+				// glucose prediction evaluation. Penalizes clinically dangerous
+				// errors (e.g. predicting safe when actually hypo) far more than
+				// benign magnitude errors.
+				zoneAPercent, avgPenalty, _ := ClarkeEGA(predictions, actuals)
 
-				// Use purely negative DTW to evaluate phase-shifted models.
-				// A higher (closer to 0) score means a better match in shape.
-				blendedScore := -dtwDist
+				// Blended score = negative penalty (closer to 0 = better)
+				blendedScore := -avgPenalty
 				sumMAE += mae
 				sumRMSE += rmse
 				sumCorr += correlation
 				sumBlended += blendedScore
+				sumClarkeA += zoneAPercent
 				validWindows++
 			}
 		}
@@ -173,6 +178,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			finalScores[mIdx].RMSE = sumRMSE / n
 			finalScores[mIdx].Correlation = sumCorr / n
 			finalScores[mIdx].BlendedScore = sumBlended / n
+			finalScores[mIdx].ClarkeZoneA = sumClarkeA / n
 		}
 	}
 

@@ -1550,7 +1550,7 @@ function App() {
                         <div style={{ textAlign: 'right' }}>
                           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
                             {leaderboardSortBy === 'blended' ? (
-                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Blended)</span></>
+                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Clarke)</span></>
                             ) : leaderboardSortBy === 'correlation' ? (
                               <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
                             ) : (
@@ -1558,7 +1558,7 @@ function App() {
                             )}
                           </div>
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            RMSE: ±{model.rmse.toFixed(1)} | r = {model.correlation?.toFixed(3)}
+                            RMSE: ±{model.rmse.toFixed(1)} | Zone A: {(model.clarke_zone_a || 0).toFixed(0)}%
                           </span>
                         </div>
                       </div>
