@@ -192,6 +192,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		uvaModel.InjectBG(startingBG)
 
 		physModel = uvaModel
+	} else if req.ModelType == "uva_padova_baseline" {
+		initialTimeSinceMeal := 0.0
+		if len(contextHistory) > 0 {
+			initialTimeSinceMeal = contextHistory[0].TimeSinceMeal
+		} else {
+			initialTimeSinceMeal = history[0].TimeSinceMeal
+		}
+
+		trueFastingAnchor := 110.0
+		baselineModel := model.NewBaselineUvaPadovaModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		baselineModel.InjectBG(startingBG)
+
+		physModel = baselineModel
 	} else {
 		trueFastingAnchor := 110.0
 		physModel = model.NewHovorkaModel(req.Weight, trueFastingAnchor/18.0182, 10.0)

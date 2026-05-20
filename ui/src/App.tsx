@@ -498,7 +498,7 @@ function App() {
     protein_g: 0.0,
     fiber_g: 0.0,
     infusion_site: 'Abdomen',
-    model_type: 'hovorka',
+    model_type: 'uva_padova',
     enable_lstm: true,
     simulate_only: false,
     manual_bolus: 0.0
@@ -1134,8 +1134,9 @@ function App() {
               <div className="input-group">
                 <label>Model Selection</label>
                 <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
+                  <option value="uva_padova">Stubbington-Padova</option>
+                  <option value="uva_padova_baseline">UVA/Padova — Dalla Man (2014)</option>
                   <option value="hovorka">Hovorka (2004)</option>
-                  <option value="uva_padova">UVA/Padova (2014)</option>
                 </select>
               </div>
               <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
