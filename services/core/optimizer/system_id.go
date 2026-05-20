@@ -153,9 +153,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		}
 
 		if p < lowerBound {
-			penalty += (lowerBound - p) * 10000.0
+			// Hard clamp: force the parameter to the bound for evaluation
+			params[i] = lowerBound
+			// Residual penalty: gives optimizer gradient to move back into bounds
+			penalty += (lowerBound - p) * (lowerBound - p) * 1e6
 		} else if p > upperBound {
-			penalty += (p - upperBound) * 10000.0
+			params[i] = upperBound
+			penalty += (p - upperBound) * (p - upperBound) * 1e6
 		}
 	}
 
