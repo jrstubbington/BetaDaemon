@@ -272,7 +272,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				}
 				// Penalty scales with window error so it's proportional to the data range.
 				// (1 - corr) ranges from 0 (perfect tracking) to 2 (inverse tracking).
-				shapePenalty := math.Max(0, 1.0-corr) * (windowError / nPts) * 5.0
+				// Multiplier must be high enough that the optimizer prefers chasing peaks
+				// over staying flat. At 5.0x the penalty was only ~4% of total loss,
+				// making a flat-line prediction optimal. At 50.0x, shape tracking
+				// dominates enough to force the model to produce peaks and valleys.
+				shapePenalty := math.Max(0, 1.0-corr) * (windowError / nPts) * 50.0
 				windowError += shapePenalty * nPts
 			}
 

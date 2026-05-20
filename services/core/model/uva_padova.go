@@ -44,8 +44,9 @@ type UvaPadovaParameters struct {
 	// Dynamic features
 	FastingEGPDecay        float64 // Rate of EGP decay during prolonged fasts
 	PEGPMultiplier         float64 // Stored tuning parameter to maintain steady-state during force match
-	FatDelayMultiplier     float64 // Baseline is 0.015
-	ProteinDelayMultiplier float64 // Baseline is 0.005
+	FatDelayMultiplier     float64 // Baseline is 0.005
+	ProteinDelayMultiplier float64 // Baseline is 0.002
+	InitBasalRatePmolMin   float64 // Basal rate used to pre-load Isc1/Isc2 in InitializeFastingState (pmol/min)
 }
 
 type UvaPadovaModel struct {
@@ -75,7 +76,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:                   0.6,
 		Kmax:                   0.0558,
 		Kmin:                   0.0080,
-		Kabs:                   0.057,
+		Kabs:                   0.12,  // Increased from 0.057 — sharper gut absorption for faster peak formation
 		Kgri:                   0.0558,
 		F:                      0.9,
 		Kp1:                    2.7,
@@ -88,9 +89,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.047, // Restored to Dalla Man 2014 standard
 		Km0:                    225.59,
 		P2U:                    0.0331,
-		Kd:                     0.06,  // Fiasp sc absorption: 4x standard (0.0164). Intermediate — let optimizer tune via IAS
-		Ka1:                    0.03,  // Fiasp interstitial transit: 17x standard (0.0018). Gives ~23 min peak
-		Ka2:                    0.03,  // Matched to Ka1
+		Kd:                     0.15,  // Fiasp sc absorption (optimizer converges on effective ~0.30 via IAS)
+		Ka1:                    0.07,  // Fiasp interstitial transit (optimizer converges on effective ~0.15 via IAS)
+		Ka2:                    0.07,  // Matched to Ka1
 		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
@@ -115,6 +116,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.Ipb = Ip_ss / params.VI
 	params.Gpb = fastingBG_mgdL
 	params.PEGPMultiplier = 1.0
+	// Store the basal rate used for initialization so Equations() can compute delta
+	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:               params,
 		State:                make([]float64, 14),
@@ -434,15 +437,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	G := Gp / m.Params.VG
 
 	if m.BasalRateUHr > 0 {
-		// Use dynamic basal rate from pump data (only if we actually have it)
-		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
-	} else {
-		// Base insulin infusion to maintain steady state
-		Ip_ss := m.Params.Ipb * m.Params.VI
-		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-		RaI_ss := (m.Params.M2+m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
-		InsulinRate += RaI_ss * m.Params.BW
+		// The subcutaneous compartments (Isc1, Isc2) are pre-loaded during InitializeFastingState()
+		// to produce steady-state insulin at the rate used for initialization (safeBasalRate).
+		// Here we only add the DELTA between the current dynamic basal and the initialization rate.
+		// If they're the same, this adds nothing (correct — already at steady state).
+		initBasalPmolMin := m.Params.InitBasalRatePmolMin
+		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0
+		InsulinRate += dynamicBasalPmolMin - initBasalPmolMin
 	}
+	// If BasalRateUHr <= 0, the initialization rate sustains steady state via the pre-loaded compartments.
+	// No additional insulin needed.
 
 	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
 
@@ -528,22 +532,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		rescue = 0.05 * (70.0 - G)
 	}
 
-	// Hepatic First-Pass (Glycogen Replenishment)
-	// If the liver had to dump glycogen to rescue from a crash, it intercepts incoming carbs to refill.
-	glycogenDeficit := state[12]
-	divertedRa := 0.0
-	if glycogenDeficit > 0 {
-		// Liver intercepts up to 30% of Ra to refill the deficit
-		// (reduced from 80% since the rescue force is now much gentler for T1D)
-		divertedRa = 0.3 * Ra
-		// Throttle if deficit is almost full
-		if divertedRa > glycogenDeficit {
-			divertedRa = glycogenDeficit
-		}
-	}
-	// Reduce Ra by the amount the liver extracted
-	effectiveRa := Ra - divertedRa
-	dGlycogenDeficitdt := rescue - divertedRa
+	// Hepatic First-Pass (Glycogen Replenishment) — DISABLED
+	// This mechanism intercepted 30% of meal glucose (Ra) to "refill liver glycogen"
+	// whenever BG had previously dropped below 70. It's not in the published Dalla Man
+	// model and was causing systematic under-prediction of meal peaks by creating a
+	// parasitic drain that compounds over the evaluation window.
+	effectiveRa := Ra
+	dGlycogenDeficitdt := 0.0
 
 	dGpdt := EGP + effectiveRa - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
