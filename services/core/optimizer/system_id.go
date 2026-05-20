@@ -83,6 +83,7 @@ func clampToBounds(params []float64) {
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
 		{0.1, 5.0},   // 7: Protein Delay
+		{1.0, 3.0},   // 8: Auto-Basal (Omnipod 5 delivers 1.0-3.0x programmed basal in auto-mode)
 	}
 	for i := range params {
 		if i < len(bounds) {
@@ -147,6 +148,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// Fat and Protein Delays (Indian food, pizza, etc., can vastly exceed baseline delays)
 			lowerBound = 0.1
 			upperBound = 5.0
+		} else if i == 8 {
+			// Auto-Basal Multiplier — Omnipod 5 auto-mode delivers micro-corrections
+			// and auto-boluses that don't appear in our data. Floor at 1.0 (pump
+			// never delivers less than programmed in auto-mode), cap at 3.0.
+			lowerBound = 1.0
+			upperBound = 3.0
 		}
 
 		if p < lowerBound {
@@ -422,6 +429,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			target = 0.85
 		case 5: // Fasting EGP Decay — naturally near 0
 			target = 0.0
+		case 8: // Auto-Basal — Omnipod 5 typically delivers ~1.5x programmed basal
+			target = 1.5
 		}
 
 		// Apply specific slack based on biological volatility
@@ -439,6 +448,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			localLambda = baseLambda * 0.5 
 		case 6, 7: // Fat / Protein delays - Extremely volatile depending on meal type.
 			localLambda = baseLambda * 0.05
+		case 8: // Auto-Basal — Moderate regularization, let optimizer discover the actual ratio
+			localLambda = baseLambda * 0.5
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)

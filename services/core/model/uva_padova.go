@@ -58,6 +58,7 @@ type UvaPadovaModel struct {
 	MealDelayFactor      float64
 	CurrentTimeSinceMeal float64
 	EGPOffset            float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
+	AutoBasalMultiplier  float64 // Omnipod 5 auto-mode delivers more than programmed basal (default 1.0)
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -124,6 +125,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
+		AutoBasalMultiplier:  1.0,
 	}
 	model.InitializeFastingState()
 	return model
@@ -185,6 +187,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) >= 8 {
 		m.Params.ProteinDelayMultiplier *= params[7]
 	}
+
+	// p[8] = Auto-Basal Multiplier (Omnipod 5 phantom insulin)
+	// The Omnipod 5 in auto-mode delivers micro-corrections and auto-boluses
+	// that don't appear in our bolus data. The actual insulin delivered is
+	// typically 1.2-2.0x the programmed basal rate. This multiplier lets the
+	// optimizer learn the true delivery ratio from the BG data.
+	if len(params) >= 9 {
+		m.AutoBasalMultiplier = params[8]
+	}
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {
@@ -199,6 +210,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		MealDelayFactor:      m.MealDelayFactor,
 		CurrentTimeSinceMeal: m.CurrentTimeSinceMeal,
 		EGPOffset:            m.EGPOffset,
+		AutoBasalMultiplier:  m.AutoBasalMultiplier,
 	}
 }
 
@@ -445,7 +457,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Here we only add the DELTA between the current dynamic basal and the initialization rate.
 		// If they're the same, this adds nothing (correct — already at steady state).
 		initBasalPmolMin := m.Params.InitBasalRatePmolMin
-		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0
+		// AutoBasalMultiplier accounts for Omnipod 5 auto-mode phantom insulin:
+		// micro-corrections and auto-boluses that don't appear in our bolus data.
+		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0 * m.AutoBasalMultiplier
 		InsulinRate += dynamicBasalPmolMin - initBasalPmolMin
 	}
 	// If BasalRateUHr <= 0, the initialization rate sustains steady state via the pre-loaded compartments.
