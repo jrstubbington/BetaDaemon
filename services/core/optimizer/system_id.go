@@ -84,9 +84,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity (p_is). Can fluctuate heavily with exercise/stress.
-			lowerBound = 0.5
-			upperBound = 2.0
+			// Insulin Sensitivity (p_is). With artificial suspension/rescue forces removed,
+			// the optimizer can now find the true physiological value (~0.5x for this patient).
+			lowerBound = 0.25
+			upperBound = 1.5
 		} else if i == 1 {
 			// Gastric Emptying
 			lowerBound = 0.5

@@ -420,23 +420,22 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		InsulinRate = m.InsulinInput(t) * 6000.0 // U/min to pmol/min approx
 	}
 
-	// Add basal
-	// Simulate Omnipod 5 / Closed Loop Basal Suspension
-	// Omnipod 5 proactively suspends when predicting < 80. Since we don't have lookahead here,
-	// we suspend softly as current BG approaches 90 to approximate proactive suspension without
-	// creating a mathematical cliff that destroys the optimizer gradient.
+	// Add basal insulin.
+	// NOTE: No suspension factor. The Omnipod 5's actual delivery decisions (including
+	// suspend/reduce) are already captured in the bolus data from Glooko. Simulating
+	// suspension here would double-count the pump's behavior and create an artificial
+	// floor that prevents the model from reaching real BG lows.
 	G := Gp / m.Params.VG
-	suspensionFactor := 1.0 / (1.0 + math.Exp(-0.3*(G-90.0)))
 
 	if m.BasalRateUHr >= 0 {
-		// Use dynamic basal rate requested by Omnipod/user
-		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 * suspensionFactor // U/hr -> U/min -> pmol/min
+		// Use dynamic basal rate from pump data
+		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	} else {
 		// Base insulin infusion to maintain steady state
 		Ip_ss := m.Params.Ipb * m.Params.VI
 		Il_ss := Ip_ss * m.Params.M2 / (m.Params.M1 + m.Params.M6)
 		RaI_ss := (m.Params.M2+m.Params.M4)*Ip_ss - m.Params.M1*Il_ss
-		InsulinRate += RaI_ss * m.Params.BW * suspensionFactor
+		InsulinRate += RaI_ss * m.Params.BW
 	}
 
 	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
@@ -513,10 +512,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	} // Renal
 
-	// Glucagon rescue: exponential pushback to physically stop a crash
+	// Glucagon rescue: gentle linear pushback for T1D.
+	// In T1D, glucagon counterregulation is severely impaired — that's why lows happen.
+	// The previous exponential (2.0 * exp(0.1*(75-G))) produced ~20 mg/kg/min at BG=52,
+	// which is 7x the baseline liver output and created an impenetrable floor.
+	// This linear ramp produces ~1.0 mg/kg/min at BG=50 (~37% of baseline Kp1).
 	rescue := 0.0
-	if G < 75.0 {
-		rescue = 2.0 * math.Exp(0.1*(75.0-G))
+	if G < 70.0 {
+		rescue = 0.05 * (70.0 - G)
 	}
 
 	// Hepatic First-Pass (Glycogen Replenishment)
@@ -524,8 +527,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	glycogenDeficit := state[12]
 	divertedRa := 0.0
 	if glycogenDeficit > 0 {
-		// Liver intercepts up to 80% of Ra to refill the deficit
-		divertedRa = 0.8 * Ra
+		// Liver intercepts up to 30% of Ra to refill the deficit
+		// (reduced from 80% since the rescue force is now much gentler for T1D)
+		divertedRa = 0.3 * Ra
 		// Throttle if deficit is almost full
 		if divertedRa > glycogenDeficit {
 			divertedRa = glycogenDeficit

@@ -300,7 +300,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 			SugarsG:       0.0,
 			FiberG:        0.0,
 			ActiveInsulin: 0.0,
-			BasalRateUHr:  -1.0, // Default to using physics model's steady state
+			BasalRateUHr:  0.0, // Glooko micro-boluses ARE the basal — don't double-count
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
 			TimeSinceMeal: timeSinceMeal,
@@ -420,7 +420,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 			SugarsG:       0.0,
 			FiberG:        0.0,
 			ActiveInsulin: 0.0,
-			BasalRateUHr:  -1.0,
+			BasalRateUHr:  0.0, // Glooko micro-boluses ARE the basal — don't double-count
 			TimeSin:       timeSin,
 			TimeCos:       timeCos,
 			TimeSinceMeal: timeSinceMeal,
