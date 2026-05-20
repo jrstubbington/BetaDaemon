@@ -75,7 +75,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 3.0},  // 0: IS
+		{0.25, 1.5},  // 0: IS (capped — T1D peripheral IS rarely exceeds 1.5x population mean)
 		{0.7, 2.0},   // 1: GER
 		{0.7, 1.5},   // 2: EGP
 		{0.5, 2.0},   // 3: IAS
@@ -109,10 +109,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity (p_is). The UvaPadova baseline is for a T2D patient.
-			// A T1D on Fiasp can be 2-3x more insulin sensitive than baseline.
+			// Insulin Sensitivity (p_is) — peripheral tissue utilization only.
+			// Capped at 1.5: at IS=2.37, Uid=7.66 overwhelmed Ra=3.55 (diagnostic).
+			// At IS=1.5, Uid≈4.2 which is closer to Ra, allowing peaks to form.
 			lowerBound = 0.25
-			upperBound = 3.0
+			upperBound = 1.5
 		} else if i == 1 {
 			// Gastric Emptying — floor at 0.7 to prevent unrealistically slow absorption.
 			// At 0.50x, meals take 6+ hours to absorb, causing steady glucose drip across

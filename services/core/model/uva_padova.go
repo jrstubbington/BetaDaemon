@@ -134,9 +134,12 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
-	// p[0] = IS (Insulin Sensitivity)
+	// p[0] = IS (Insulin Sensitivity) — peripheral tissue utilization only.
+	// Kp3 (hepatic insulin sensitivity) is NOT scaled by IS because:
+	// 1. Hepatic and peripheral IS are regulated by different pathways
+	// 2. Diagnostic showed IS=2.37 crushed EGP to zero (Kp3*2.37 too strong)
+	// 3. The EGP multiplier (p[2]) already controls liver behavior independently
 	m.Params.Vmx *= params[0]
-	m.Params.Kp3 *= params[0]
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
