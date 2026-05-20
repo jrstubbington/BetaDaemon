@@ -76,9 +76,9 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
 		{0.25, 2.0},  // 0: IS (safe at 2.0 now that Kp3 is decoupled — won't crush liver EGP)
-		{0.50, 2.5},  // 1: GER (widened — was 0.7-2.0, optimizer was pinned at floor)
+		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
 		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
-		{0.5, 1.5},   // 3: IAS (capped — at 2.0, insulin peaks in ~5 min causing crashes/rebounds)
+		{0.5, 2.0},   // 3: IAS (uncapped — sharper insulin helps reach valleys faster)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -116,17 +116,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.25
 			upperBound = 2.0
 		} else if i == 1 {
-			// Gastric Emptying — widened to let optimizer find the right meal dynamics.
-			// Was pinned at 0.70 floor. High-fat/fiber meals CAN be very slow.
-			lowerBound = 0.50
+			// Gastric Emptying — floor at 0.70 to ensure meals peak in <60 min.
+			// At 0.50, food took 90+ min to peak, starving the model of glucose during meals.
+			// Data assimilation now handles drift, so optimizer doesn't need to tank GER.
+			lowerBound = 0.70
 			upperBound = 2.5
 		} else if i == 3 {
-			// Insulin Action Speed (subcutaneous transit only).
-			// At IAS=2.0: Kd=0.30, Ka1=0.14 → insulin peaks in ~5 min (UNPHYSICAL for Fiasp).
-			// At IAS=1.5: Kd=0.225, Ka1=0.105 → insulin peaks in ~9 min (matches Fiasp PK).
-			// The sharp peak at IAS=2.0 caused crashes at ~475m followed by rebounds.
+			// Insulin Action Speed — uncapped at 2.0.
+			// Faster insulin = sharper clearing for valleys + faster dissipation.
+			// The data assimilation prevents compound crashes from sharp boluses.
 			lowerBound = 0.5
-			upperBound = 1.5
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.
