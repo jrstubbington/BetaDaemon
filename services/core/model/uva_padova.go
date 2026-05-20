@@ -88,9 +88,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.047, // Restored to Dalla Man 2014 standard
 		Km0:                    225.59,
 		P2U:                    0.0331,
-		Kd:                     0.03,  // Fiasp sc absorption: ~2x standard (0.0164). Peak at ~55 min vs Humalog ~150 min
-		Ka1:                    0.012, // Fiasp interstitial transit: ~6.5x standard (0.0018). Clinical peak: 60-90 min
-		Ka2:                    0.012, // Matched to Ka1 (Ka2 unused in 2-compartment chain but kept consistent)
+		Kd:                     0.06,  // Fiasp sc absorption: 4x standard (0.0164). Intermediate — let optimizer tune via IAS
+		Ka1:                    0.03,  // Fiasp interstitial transit: 17x standard (0.0018). Gives ~23 min peak
+		Ka2:                    0.03,  // Matched to Ka1
 		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
@@ -135,11 +135,12 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	m.Params.Vmx *= params[0]
 	m.Params.Kp3 *= params[0]
 
-	// p[1] = GER (Gastric Emptying Rate) — stomach emptying only, not intestinal absorption
+	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
 	m.Params.Kmin *= params[1]
+	m.Params.Kgri *= params[1] // Grinding rate must scale with emptying to prevent liquid stomach bottleneck
 	// NOTE: Kabs is NOT scaled by GER. Kabs controls intestinal absorption (peak height),
-	// while Kmax/Kmin control stomach emptying (peak timing). Different organs.
+	// while Kmax/Kmin/Kgri control stomach processing (peak timing). Different organs.
 
 	// p[3] = IA (Insulin Action Speed / Delay)
 	// Only scales SUBCUTANEOUS transit rates (Kd, Ka1, Ka2).

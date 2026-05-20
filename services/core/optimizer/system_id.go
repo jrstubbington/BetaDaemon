@@ -98,7 +98,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// Insulin Action Speed (subcutaneous transit only — P2U/Ki no longer scaled).
 			// Higher values are safe now since only Kd/Ka1/Ka2 are affected.
 			lowerBound = 0.1
-			upperBound = 3.5
+			upperBound = 5.0
 		} else if i == 2 {
 			// EGP (Liver glucose production)
 			lowerBound = 0.7
@@ -106,7 +106,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 4 {
 			// Carb Bioavailability — how much glucose actually reaches the blood from food.
 			// Can vary widely based on fiber, GI, individual gut absorption.
-			lowerBound = 0.5
+			// Lowered to 0.3 to let optimizer find the right gain without hitting the wall.
+			lowerBound = 0.3
 			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
