@@ -221,15 +221,43 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			}
 			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
 
-			// THE FIX: Strip DTW out of the training loop.
-			// Use strict, point-by-point rigid time matching.
+			// Asymmetric, shape-aware cost function.
+			// Two goals: (1) Prioritize accuracy at low BGs, (2) Prevent mean-reversion flatline.
 			var windowError float64
+			var sumP, sumA, sumPA, sumP2, sumA2 float64
+			nPts := float64(len(preds))
+
 			for k := 0; k < len(preds); k++ {
-				// Use the huberLoss function you already wrote!
-				// delta of 15.0 provides a smooth gradient for Nelder-Mead
-				windowError += huberLoss(preds[k], actuals[k], 15.0) 
+				// Asymmetric BG weighting: errors at low BGs count much more heavily.
+				// At BG=60: weight=2.0x. At BG=120: weight=1.0x. At BG=240: weight=0.5x.
+				// The difference between 50 and 70 is life-threatening; 220 vs 240 is noise.
+				bgWeight := 120.0 / math.Max(actuals[k], 40.0)
+				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight
+
+				// Accumulate for Pearson correlation
+				sumP += preds[k]
+				sumA += actuals[k]
+				sumPA += preds[k] * actuals[k]
+				sumP2 += preds[k] * preds[k]
+				sumA2 += actuals[k] * actuals[k]
 			}
-			avgWindowError := windowError / float64(len(preds))
+
+			// Shape correlation penalty: punish flat predictions that don't track the curve.
+			// A flat line at the mean has ~0 correlation with a dynamic signal.
+			// This forces the optimizer to find parameters that produce peaks and valleys.
+			if nPts > 3 {
+				denom := math.Sqrt((nPts*sumP2 - sumP*sumP) * (nPts*sumA2 - sumA*sumA))
+				corr := 0.0
+				if denom > 1e-9 {
+					corr = (nPts*sumPA - sumP*sumA) / denom
+				}
+				// Penalty scales with window error so it's proportional to the data range.
+				// (1 - corr) ranges from 0 (perfect tracking) to 2 (inverse tracking).
+				shapePenalty := math.Max(0, 1.0-corr) * (windowError / nPts) * 5.0
+				windowError += shapePenalty * nPts
+			}
+
+			avgWindowError := windowError / nPts
 
 			sumDTW += avgWindowError * recencyWeight * study.Weight
 			sumWeights += recencyWeight * study.Weight
