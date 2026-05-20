@@ -416,8 +416,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// IS>1.0 or EGP<1.0 to compensate for the changed baseline.
 		target := 1.0
 		switch i {
-		case 0: // IS — with Vmx=0.034 (reduced from 0.047), optimizer needs IS>1 to compensate
-			target = 1.2
+		case 0: // IS — with Vmx=0.047 (restored to published), optimizer should settle near 1.0
+			target = 1.0
 		case 2: // EGP — with Kp3 decoupled, liver runs hotter; optimizer may need EGP<1
 			target = 0.85
 		case 5: // Fasting EGP Decay — naturally near 0

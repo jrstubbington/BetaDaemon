@@ -78,7 +78,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kmin:                   0.0080,
 		Kabs:                   0.12,  // Increased from 0.057 — sharper gut absorption for faster peak formation
 		Kgri:                   0.0558,
-		F:                      0.9,
+		F:                      1.0,   // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
 		Kp2:                    0.0021,
 		Kp3:                    0.009, // Restored to Dalla Man 2014 standard
@@ -86,7 +86,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns:                   1.0,
 		Vm0:                    2.5,
-		Vmx:                    0.034, // T1D pump-adapted from Dalla Man T2D (0.047)
+		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
 		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
 		Kd:                     0.30,  // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
