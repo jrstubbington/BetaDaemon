@@ -75,10 +75,10 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 2.0},  // 0: IS (safe at 2.0 now that Kp3 is decoupled — won't crush liver EGP)
+		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
 		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
 		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
-		{0.5, 2.0},   // 3: IAS (uncapped — sharper insulin helps reach valleys faster)
+		{0.5, 5.0},   // 3: IAS (wide range — let optimizer find the sc transit sweet spot)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -109,12 +109,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity (p_is) — peripheral tissue utilization only.
-			// Safe at 2.0 now that Kp3 is decoupled from IS (liver won't crash).
-			// Model was pinned at IS=1.5 ceiling and running too HIGH — needs
-			// more clearing capacity between meals to reach actual valleys.
+			// Insulin Sensitivity — peripheral tissue utilization only.
+			// Safe at 3.0 with Kp3 decoupled (liver won't crash).
+			// Data assimilation prevents compound errors from high IS.
 			lowerBound = 0.25
-			upperBound = 2.0
+			upperBound = 3.0
 		} else if i == 1 {
 			// Gastric Emptying — floor at 0.70 to ensure meals peak in <60 min.
 			// At 0.50, food took 90+ min to peak, starving the model of glucose during meals.
@@ -122,11 +121,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.70
 			upperBound = 2.5
 		} else if i == 3 {
-			// Insulin Action Speed — uncapped at 2.0.
-			// Faster insulin = sharper clearing for valleys + faster dissipation.
-			// The data assimilation prevents compound crashes from sharp boluses.
+			// Insulin Action Speed — wide range for optimizer exploration.
+			// Data assimilation corrects every 60 min, preventing compound crashes.
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 5.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.
