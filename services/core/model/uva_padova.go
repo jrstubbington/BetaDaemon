@@ -88,9 +88,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.047, // Restored to Dalla Man 2014 standard
 		Km0:                    225.59,
 		P2U:                    0.0331,
-		Kd:                     0.15, // Adjusted for Fiasp (ultra-rapid)
-		Ka1:                    0.07, // Adjusted for Fiasp
-		Ka2:                    0.07,
+		Kd:                     0.03,  // Fiasp sc absorption: ~2x standard (0.0164). Peak at ~55 min vs Humalog ~150 min
+		Ka1:                    0.012, // Fiasp interstitial transit: ~6.5x standard (0.0018). Clinical peak: 60-90 min
+		Ka2:                    0.012, // Matched to Ka1 (Ka2 unused in 2-compartment chain but kept consistent)
 		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
