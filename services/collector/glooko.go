@@ -124,8 +124,12 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	query := fmt.Sprintf("patient=%s&startDate=%s&endDate=%s&locale=en-GB&insulinTooltips=true&filterBgReadings=true&splitByDay=false",
 		c.PatientID, yesterday.Format("2006-01-02T15:04:05.000Z"), now.Format("2006-01-02T15:04:05.000Z"))
 	
-	// Use literal brackets
-	series := "&series[]=cgmHigh&series[]=cgmLow&series[]=cgmNormal&series[]=deliveredBolus"
+	// Request series that Glooko actually has for Omnipod 5 (discovered via probes).
+	// NOTE: Auto-correction/auto-bolus data is NOT available through Glooko — Insulet
+	// doesn't share it. The phantom basal parameter (p_autobasal) compensates for this.
+	series := "&series[]=cgmHigh&series[]=cgmLow&series[]=cgmNormal" +
+		"&series[]=deliveredBolus" +   // User-triggered boluses (meal, manual correction)
+		"&series[]=scheduledBasal"     // Programmed basal schedule from Omnipod 5
 	
 	reqURL := fmt.Sprintf("%s/api/v3/graph/data?%s%s", c.APIBase, query, series)
 
@@ -160,74 +164,137 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 		return fmt.Errorf("no series data found in response")
 	}
 
-	boluses, ok := seriesMap["deliveredBolus"].([]interface{})
-	if !ok {
-		log.Printf("[Glooko] No delivered boluses found in this period")
-		return nil
-	}
-
+	// ---- Parse Delivered Boluses (user-triggered) ----
 	insertedBoluses := 0
-	for _, bRaw := range boluses {
-		b, ok := bRaw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-
-		timestampStr, _ := b["timestamp"].(string)
-		if timestampStr == "" {
-			continue
-		}
-
-		// Glooko often returns local time but incorrectly appends a 'Z' to it.
-		// Strip the Z and parse it as the machine's local time, then convert to UTC.
-		if strings.HasSuffix(timestampStr, "Z") {
-			timestampStr = strings.TrimSuffix(timestampStr, "Z")
-		}
-
-		loc := time.FixedZone("America/Chicago", -5*60*60)
-		parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05.000", timestampStr, loc)
-		if err != nil {
-			parsedTime, err = time.ParseInLocation("2006-01-02T15:04:05", timestampStr, loc)
-			if err != nil {
-				continue
+	if boluses, ok := seriesMap["deliveredBolus"].([]interface{}); ok {
+		for _, bRaw := range boluses {
+			inserted := c.parseAndInsertBolus(db, bRaw, "deliveredBolus")
+			if inserted {
+				insertedBoluses++
 			}
 		}
-		
-		parsedTime = parsedTime.UTC()
+	}
 
-		units, _ := b["insulinDelivered"].(float64)
-		if units <= 0 {
-			continue
-		}
-		
-		bolusType := "micro_bolus"
-		if isManual, ok := b["isManual"].(bool); ok && isManual {
-			bolusType = "manual"
-		}
+	// ---- Parse Scheduled Basal (programmed basal schedule from Omnipod 5) ----
+	// NOTE: This is the PROGRAMMED rate, not the actual delivered rate.
+	// The Omnipod 5 auto-mode adjusts delivery above this, but Insulet doesn't
+	// share that data with Glooko. The p_autobasal parameter compensates.
+	insertedBasal := 0
+	if scheduledBasal, ok := seriesMap["scheduledBasal"].([]interface{}); ok {
+		for _, bRaw := range scheduledBasal {
+			b, ok := bRaw.(map[string]interface{})
+			if !ok {
+				continue
+			}
 
-		// Deduplication check: Is there a dose within 5 minutes (300s) and 0.2U?
-		var exists int
-		err = db.QueryRow(`
-			SELECT 1 FROM insulin_doses 
-			WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
-			AND abs(units - ?) <= 0.2
-			LIMIT 1
-		`, parsedTime.Unix(), units).Scan(&exists)
+			timestampStr, _ := b["timestamp"].(string)
+			if timestampStr == "" {
+				continue
+			}
 
-		if err == nil {
-			// Found a matching dose! Skip inserting this duplicate.
-			continue
-		}
+			parsedTime := c.parseGlookoTimestamp(timestampStr)
+			if parsedTime.IsZero() {
+				continue
+			}
 
-		_, err = db.Exec(
-			"INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-			parsedTime, units, bolusType,
-		)
-		if err == nil {
-			insertedBoluses++
+			// Try different field names for the rate value
+			rate := 0.0
+			for _, field := range []string{"basalRate", "rate", "value", "y", "scheduledBasalRate"} {
+				if v, ok := b[field].(float64); ok && v > 0 {
+					rate = v
+					break
+				}
+			}
+			if rate <= 0 {
+				continue
+			}
+
+			// Insert into basal_rates table (dedup by timestamp proximity — 2.5 min window)
+			var exists int
+			err := db.QueryRow(`
+				SELECT 1 FROM basal_rates 
+				WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 150
+				LIMIT 1
+			`, parsedTime.Unix()).Scan(&exists)
+
+			if err != nil { // No match found — insert
+				_, insertErr := db.Exec(
+					"INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)",
+					parsedTime, rate,
+				)
+				if insertErr == nil {
+					insertedBasal++
+				}
+			}
 		}
 	}
 
-	log.Printf("[Glooko] Successfully synced %d bolus events", insertedBoluses)
+	log.Printf("[Glooko] Synced: %d boluses, %d basal rate entries", insertedBoluses, insertedBasal)
 	return nil
+}
+
+// parseGlookoTimestamp handles Glooko's inconsistent timestamp format.
+// Glooko often returns local time but incorrectly appends a 'Z' to it.
+func (c *GlookoClient) parseGlookoTimestamp(timestampStr string) time.Time {
+	if strings.HasSuffix(timestampStr, "Z") {
+		timestampStr = strings.TrimSuffix(timestampStr, "Z")
+	}
+
+	loc := time.FixedZone("America/Chicago", -5*60*60)
+	parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05.000", timestampStr, loc)
+	if err != nil {
+		parsedTime, err = time.ParseInLocation("2006-01-02T15:04:05", timestampStr, loc)
+		if err != nil {
+			return time.Time{}
+		}
+	}
+	return parsedTime.UTC()
+}
+
+// parseAndInsertBolus parses a single bolus entry from Glooko and inserts it into the DB.
+func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, defaultType string) bool {
+	b, ok := bRaw.(map[string]interface{})
+	if !ok {
+		return false
+	}
+
+	timestampStr, _ := b["timestamp"].(string)
+	if timestampStr == "" {
+		return false
+	}
+
+	parsedTime := c.parseGlookoTimestamp(timestampStr)
+	if parsedTime.IsZero() {
+		return false
+	}
+
+	units, _ := b["insulinDelivered"].(float64)
+	if units <= 0 {
+		return false
+	}
+	
+	bolusType := defaultType
+	if isManual, ok := b["isManual"].(bool); ok && isManual {
+		bolusType = "manual"
+	}
+
+	// Deduplication check: Is there a dose within 5 minutes (300s) and 0.2U?
+	var exists int
+	err := db.QueryRow(`
+		SELECT 1 FROM insulin_doses 
+		WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
+		AND abs(units - ?) <= 0.2
+		LIMIT 1
+	`, parsedTime.Unix(), units).Scan(&exists)
+
+	if err == nil {
+		// Found a matching dose — skip
+		return false
+	}
+
+	_, err = db.Exec(
+		"INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+		parsedTime, units, bolusType,
+	)
+	return err == nil
 }
