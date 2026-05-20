@@ -239,9 +239,16 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 }
 
 func (m *UvaPadovaModel) AddInsulin(units float64) {
-	// Add directly to Isc1 compartment (pmol)
-	// 1 U = 6000 pmol
-	m.State[7] += units * 6000.0
+	// Standard Padova uses 6000 pmol/U. 
+	// We adjust this based on the current tuning of Insulin Action (Kd)
+	// If Insulin Action Speed is < 1.0, we are 'losing' insulin to the depot
+	// so we must increase the effective mass to compensate.
+	
+	// Gain-scheduled mass transfer
+	efficiency := 1.0 / math.Max(0.5, m.Params.Kd / 0.15) 
+	
+	// 1 U = 6000 pmol, adjusted by our pharmacokinetic efficiency
+	m.State[7] += units * 6000.0 * efficiency
 }
 
 func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
