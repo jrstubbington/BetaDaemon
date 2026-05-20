@@ -85,6 +85,8 @@ func clampToBounds(params []float64) {
 		{0.1, 5.0},   // 7: Protein Delay
 		{1.0, 3.0},   // 8: Auto-Basal (Omnipod 5 delivers 1.0-3.0x programmed basal in auto-mode)
 		{0.66, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [1.24, 1.88])
+		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
+		{0.0, 0.1},   // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
 	}
 	for i := range params {
 		if i < len(bounds) {
@@ -161,6 +163,16 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// Effective VG = 1.88 × p[9]. Range: 1.24 to 1.88 L/kg.
 			lowerBound = 0.66
 			upperBound = 1.0
+		} else if i == 10 {
+			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
+			// Controls liver glucose output when BG drops below threshold.
+			lowerBound = 0.001
+			upperBound = 0.05
+		} else if i == 11 {
+			// Glucagon Rate Response (Kg2) — counter-regulatory rate response.
+			// Controls liver glucose output proportional to BG drop rate.
+			lowerBound = 0.0
+			upperBound = 0.1
 		}
 
 		if p < lowerBound {
@@ -430,6 +442,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			target = 1.5
 		case 9: // VG Multiplier — regularize toward 0.90 (VG=1.69, conservative reduction)
 			target = 0.90
+		case 10: // Glucagon Sensitivity (Kg1) — default 0.01
+			target = 0.01
+		case 11: // Glucagon Rate Response (Kg2) — default 0.02
+			target = 0.02
 		}
 
 		// Apply specific slack based on biological volatility
@@ -450,6 +466,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		case 8: // Auto-Basal — Moderate regularization, let optimizer discover the actual ratio
 			localLambda = baseLambda * 0.5
 		case 9: // VG — Moderate regularization, let data determine glucose volume
+			localLambda = baseLambda * 1.0
+		case 10, 11: // Glucagon — novel extension, moderate regularization
 			localLambda = baseLambda * 1.0
 		}
 

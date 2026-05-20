@@ -107,6 +107,8 @@ The SystemID pipeline optimizes 9 multiplicative parameters using Nelder-Mead si
 | p[7] | Protein Delay Multiplier | PD | [0.1, 5.0] | 1.0 | L2: target=1.0, λ=0.5 |
 | p[8] | Auto-Basal Multiplier | AB | [1.0, 3.0] | 1.5 | L2: target=1.5, λ=0.5 |
 | p[9] | VG Multiplier | VGM | [0.66, 1.0] | 0.90 | L2: target=0.90, λ=1.0 |
+| p[10] | Glucagon Sensitivity | Kg1 | [0.001, 0.05] | 0.01 | L2: target=0.01, λ=1.0 |
+| p[11] | Glucagon Rate Response | Kg2 | [0.0, 0.1] | 0.02 | L2: target=0.02, λ=1.0 |
 
 ### Parameter Application
 
@@ -118,7 +120,43 @@ P2U_effective  = P2U_base × IAS
 F_effective    = F_base × CB
 BasalRate_eff  = BasalRate_programmed × AB
 VG_effective   = 1.88 × VGM  (effective range: 1.24–1.88 L/kg)
+Kg1_effective  = p[10]  (direct assignment, not multiplicative)
+Kg2_effective  = p[11]  (direct assignment, not multiplicative)
 ```
+
+---
+
+## 4a. Glucagon Counter-Regulatory Response (Stubbington Extension)
+
+### Background
+
+The Dalla Man 2014 model has no glucagon dynamics. When insulin drives BG down, there is no counter-regulatory mechanism to prevent the model from crashing to hypoglycemia. In real T1D physiology, alpha cells (which remain functional) secrete glucagon when BG drops, stimulating hepatic glucose production.
+
+### New State Variable
+
+**State[14]**: `SR_glucagon` — glucagon-driven hepatic glucose stimulation (mg/kg/min)
+
+### New ODE
+
+```
+dSR/dt = Kg1 × max(0, BG_threshold - BG)
+       + Kg2 × max(0, -dBG/dt)
+       - Kg3 × SR
+```
+
+Where:
+- `Kg1` = static response gain (depth below threshold)
+- `Kg2` = rate response gain (BG drop rate)
+- `Kg3` = 0.1 (fixed; glucagon clearance, t½ ≈ 7 min)
+- `BG_threshold` = 120 mg/dL (fixed)
+
+### Modified EGP Equation
+
+```
+EGP = max(EGP_min, Kp1 - Kp2·Gp - Kp3·Id - Kp4·Il + SR_glucagon)
+```
+
+Where `EGP_min = 0.5 mg/kg/min` prevents complete liver shutdown even at maximum insulin suppression.
 
 ---
 

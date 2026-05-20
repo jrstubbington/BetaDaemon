@@ -47,18 +47,26 @@ type UvaPadovaParameters struct {
 	FatDelayMultiplier     float64 // Baseline is 0.005
 	ProteinDelayMultiplier float64 // Baseline is 0.002
 	InitBasalRatePmolMin   float64 // Basal rate used to pre-load Isc1/Isc2 in InitializeFastingState (pmol/min)
+
+	// Counter-regulatory glucagon response (Stubbington extension)
+	Kg1                  float64 // Static glucagon sensitivity: response proportional to (threshold - BG)
+	Kg2                  float64 // Rate glucagon sensitivity: response proportional to BG drop rate
+	Kg3                  float64 // Glucagon clearance rate (1/min), fixed at ~0.1 (t½ ≈ 7 min)
+	EGPMin               float64 // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
+	BGThresholdGlucagon  float64 // BG threshold below which glucagon secretion begins (mg/dL)
 }
 
 type UvaPadovaModel struct {
-	Params               UvaPadovaParameters
-	State                []float64
-	MealInput            func(t float64) float64
-	InsulinInput         func(t float64) float64
-	BasalRateUHr         float64
-	MealDelayFactor      float64
-	CurrentTimeSinceMeal float64
-	EGPOffset            float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
-	AutoBasalMultiplier  float64 // Omnipod 5 auto-mode delivers more than programmed basal (default 1.0)
+	Params                 UvaPadovaParameters
+	State                  []float64
+	MealInput              func(t float64) float64
+	InsulinInput           func(t float64) float64
+	BasalRateUHr           float64
+	MealDelayFactor        float64
+	CurrentTimeSinceMeal   float64
+	EGPOffset              float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
+	AutoBasalMultiplier    float64 // Omnipod 5 auto-mode delivers more than programmed basal (default 1.0)
+	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -95,6 +103,13 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Ka2:                    0.14,   // Matched to Ka1 for Fiasp
 		FatDelayMultiplier:     0.005,  // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
+
+		// Counter-regulatory glucagon response (Stubbington extension)
+		Kg1:                    0.01,   // Static glucagon sensitivity (optimizable as p[10])
+		Kg2:                    0.02,   // Rate glucagon sensitivity (optimizable as p[11])
+		Kg3:                    0.1,    // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
+		EGPMin:                 0.5,    // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
+		BGThresholdGlucagon:    120.0,  // Glucagon secretion begins when BG < 120 mg/dL
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -120,12 +135,13 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	// Store the basal rate used for initialization so Equations() can compute delta
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
-		Params:               params,
-		State:                make([]float64, 14),
-		BasalRateUHr:         basalRateUHr,
-		MealDelayFactor:      1.0,
-		CurrentTimeSinceMeal: initialTimeSinceMeal,
-		AutoBasalMultiplier:  1.0,
+		Params:                 params,
+		State:                  make([]float64, 15),
+		BasalRateUHr:           basalRateUHr,
+		MealDelayFactor:        1.0,
+		CurrentTimeSinceMeal:   initialTimeSinceMeal,
+		AutoBasalMultiplier:    1.0,
+		EnableGlucagonResponse: true, // Stubbington extension enabled
 	}
 	model.InitializeFastingState()
 	return model
@@ -189,7 +205,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 
 	baselineModel := &UvaPadovaModel{
 		Params:               params,
-		State:                make([]float64, 14),
+		State:                make([]float64, 15),
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
@@ -278,27 +294,42 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) >= 10 {
 		m.Params.VG *= params[9]
 	}
+
+	// p[10] = Glucagon Sensitivity (Kg1)
+	// Controls how strongly the counter-regulatory glucagon response fires
+	// when BG drops below the threshold. Higher = more liver glucose output.
+	if len(params) >= 11 {
+		m.Params.Kg1 = params[10]
+	}
+
+	// p[11] = Glucagon Rate Response (Kg2)
+	// Controls glucagon secretion proportional to the BG drop rate.
+	// The body responds to FALLING BG, not just LOW BG.
+	if len(params) >= 12 {
+		m.Params.Kg2 = params[11]
+	}
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {
 	newState := make([]float64, len(m.State))
 	copy(newState, m.State)
 	return &UvaPadovaModel{
-		Params:               m.Params,
-		State:                newState,
-		MealInput:            m.MealInput,
-		InsulinInput:         m.InsulinInput,
-		BasalRateUHr:         m.BasalRateUHr,
-		MealDelayFactor:      m.MealDelayFactor,
-		CurrentTimeSinceMeal: m.CurrentTimeSinceMeal,
-		EGPOffset:            m.EGPOffset,
-		AutoBasalMultiplier:  m.AutoBasalMultiplier,
+		Params:                 m.Params,
+		State:                  newState,
+		MealInput:              m.MealInput,
+		InsulinInput:           m.InsulinInput,
+		BasalRateUHr:           m.BasalRateUHr,
+		MealDelayFactor:        m.MealDelayFactor,
+		CurrentTimeSinceMeal:   m.CurrentTimeSinceMeal,
+		EGPOffset:              m.EGPOffset,
+		AutoBasalMultiplier:    m.AutoBasalMultiplier,
+		EnableGlucagonResponse: m.EnableGlucagonResponse,
 	}
 }
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(s []float64) {
-	if len(s) == 14 {
+	if len(s) == 15 {
 		m.State = s
 	}
 }
@@ -501,6 +532,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		m.Params.Ipb,     // 11: Id
 		0.0,              // 12: GlycogenDeficit
 		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
+		0.0,              // 14: SR_glucagon (counter-regulatory response starts at zero)
 	}
 }
 
@@ -608,9 +640,44 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dynamicKp1 *= decayFactor
 	}
 
-	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
-	if EGP < 0 {
-		EGP = 0
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+
+	// Counter-regulatory glucagon response (Stubbington extension only)
+	// The Dalla Man 2014 model has no glucagon dynamics — EGP simply clamps to ≥ 0.
+	// The Stubbington extension adds State[14] as a glucagon-driven hepatic stimulation
+	// ODE, with an EGP minimum floor of 0.5 mg/kg/min.
+	var EGP float64
+	var dSR_glucagondt float64
+
+	if m.EnableGlucagonResponse {
+		SR_glucagon := state[14]
+
+		// Static component: proportional to depth below threshold
+		staticGlucagon := 0.0
+		if G < m.Params.BGThresholdGlucagon {
+			staticGlucagon = m.Params.Kg1 * (m.Params.BGThresholdGlucagon - G)
+		}
+
+		// Rate component: proportional to BG drop rate
+		netGlucoseFlux := EGP_raw + Ra - m.Params.Fcns - m.Params.K1*Gp + m.Params.K2*Gt
+		bgRateApprox := netGlucoseFlux / m.Params.VG
+		rateGlucagon := 0.0
+		if bgRateApprox < 0 {
+			rateGlucagon = m.Params.Kg2 * (-bgRateApprox)
+		}
+
+		// Glucagon ODE: first-order dynamics with clearance
+		dSR_glucagondt = staticGlucagon + rateGlucagon - m.Params.Kg3*SR_glucagon
+
+		// Apply EGP with glucagon boost and minimum floor
+		EGP = EGP_raw + SR_glucagon
+		if EGP < m.Params.EGPMin {
+			EGP = m.Params.EGPMin
+		}
+	} else {
+		// Original Dalla Man 2014: EGP ≥ 0, no glucagon dynamics
+		EGP = math.Max(0.0, EGP_raw)
+		dSR_glucagondt = 0.0
 	}
 
 	Uii := m.Params.Fcns
@@ -621,15 +688,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	} // Renal
 
-	// Glucagon rescue: gentle linear pushback for T1D.
-	// In T1D, glucagon counterregulation is severely impaired — that's why lows happen.
-	// The previous exponential (2.0 * exp(0.1*(75-G))) produced ~20 mg/kg/min at BG=52,
-	// which is 7x the baseline liver output and created an impenetrable floor.
-	// This linear ramp produces ~1.0 mg/kg/min at BG=50 (~37% of baseline Kp1).
+	// Legacy rescue ramp replaced by proper glucagon ODE above
 	rescue := 0.0
-	if G < 70.0 {
-		rescue = 0.05 * (70.0 - G)
-	}
 
 	// Hepatic First-Pass (Glycogen Replenishment) — DISABLED
 	// This mechanism intercepted 30% of meal glucose (Ra) to "refill liver glycogen"
@@ -655,27 +715,29 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
+		dSR_glucagondt,
 	}
 }
 
 // DiagnosticSnapshot holds the instantaneous glucose/insulin budget for debugging
 type DiagnosticSnapshot struct {
-	BG     float64 // Plasma glucose (mg/dL)
-	Ra     float64 // Glucose appearance from gut (mg/kg/min)
-	EGP    float64 // Endogenous glucose production (mg/kg/min)
-	Uid    float64 // Insulin-dependent glucose utilization (mg/kg/min)
-	Uii    float64 // Insulin-independent glucose utilization (mg/kg/min)
-	E      float64 // Renal excretion (mg/kg/min)
-	Rescue float64 // Glucagon rescue (mg/kg/min)
-	K1Gp   float64 // Glucose flow plasma→tissue (mg/kg/min)
-	K2Gt   float64 // Glucose flow tissue→plasma (mg/kg/min)
-	NetdGp float64 // Net dGp/dt (mg/kg/min)
-	X      float64 // Insulin action (pmol/L)
-	I      float64 // Plasma insulin (pmol/L)
-	Qsto   float64 // Total stomach contents (mg)
-	Qgut   float64 // Gut contents (mg)
-	Isc1   float64 // Subcutaneous insulin depot 1 (pmol)
-	Isc2   float64 // Subcutaneous insulin depot 2 (pmol)
+	BG          float64 // Plasma glucose (mg/dL)
+	Ra          float64 // Glucose appearance from gut (mg/kg/min)
+	EGP         float64 // Endogenous glucose production (mg/kg/min)
+	Uid         float64 // Insulin-dependent glucose utilization (mg/kg/min)
+	Uii         float64 // Insulin-independent glucose utilization (mg/kg/min)
+	E           float64 // Renal excretion (mg/kg/min)
+	Rescue      float64 // Legacy rescue (mg/kg/min) — now always 0.0
+	SRGlucagon  float64 // Glucagon-driven hepatic stimulation (mg/kg/min)
+	K1Gp        float64 // Glucose flow plasma→tissue (mg/kg/min)
+	K2Gt        float64 // Glucose flow tissue→plasma (mg/kg/min)
+	NetdGp      float64 // Net dGp/dt (mg/kg/min)
+	X           float64 // Insulin action (pmol/L)
+	I           float64 // Plasma insulin (pmol/L)
+	Qsto        float64 // Total stomach contents (mg)
+	Qgut        float64 // Gut contents (mg)
+	Isc1        float64 // Subcutaneous insulin depot 1 (pmol)
+	Isc2        float64 // Subcutaneous insulin depot 2 (pmol)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -685,15 +747,16 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Qsto1, Qsto2, Qgut := s[4], s[5], s[6]
 	X, Id := s[9], s[11]
 	Isc1, Isc2 := s[7], s[8]
+	SR_glucagon := s[14]
 
 	G := Gp / m.Params.VG
 	I := Ip / m.Params.VI
 
-	// EGP
+	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
-	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
-	if EGP < 0 {
-		EGP = 0
+	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il + SR_glucagon
+	if EGP < m.Params.EGPMin {
+		EGP = m.Params.EGPMin
 	}
 
 	// Utilization
@@ -706,21 +769,18 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	}
 
-	// Rescue
-	rescue := 0.0
-	if G < 70.0 {
-		rescue = 0.05 * (70.0 - G)
-	}
+	rescue := 0.0 // Legacy — replaced by glucagon ODE
 
 	// Ra
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 
 	K1Gp := m.Params.K1 * Gp
 	K2Gt := m.Params.K2 * Gt
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt + rescue
+	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
 
 	return DiagnosticSnapshot{
 		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
+		SRGlucagon: SR_glucagon,
 		K1Gp: K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		Isc1: Isc1, Isc2: Isc2,
