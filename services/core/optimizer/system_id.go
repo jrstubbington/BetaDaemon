@@ -23,7 +23,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 
 	mealContextSize := 24 // 2 hours
 	fastContextSize := 24 // 2 hours
-	evalSize := 36        // 3 hours — covers the active dynamic period plus early tail to catch drift.
+	evalSize := 72        // 6 hours — matches the leaderboard display for consistent optimization.
 
 	if n < mealContextSize+evalSize {
 		return studies
@@ -231,12 +231,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			nPts := float64(len(preds))
 
 			for k := 0; k < len(preds); k++ {
-				// Gentle asymmetric weighting: boost accuracy for clinically dangerous lows.
-				// Below 70 mg/dL is hypoglycemia — errors there are life-threatening.
-				// Above 70, all errors are weighted equally.
+				// Asymmetric weighting: errors at clinically dangerous lows are
+				// life-threatening and must be weighted heavily. The model can't
+				// simulate Omnipod 5 basal suspension, so we need the optimizer
+				// to find parameters that naturally produce deep BG drops.
 				bgWeight := 1.0
 				if actuals[k] < 70.0 {
-					bgWeight = 1.5 // 50% boost for hypo events
+					bgWeight = 3.0 // 3x boost for hypo events — highest clinical priority
+				} else if actuals[k] < 90.0 {
+					bgWeight = 1.5 // Moderate boost for near-hypo range
 				}
 				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight
 
