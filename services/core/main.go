@@ -240,6 +240,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 			physModel.SetStateVector(newState)
 		}
+		if step.BGError > 0 {
+			physModel.InjectBG(step.BGError)
+		}
 	}
 
 	// Force match to actual BG at the start of evaluation window

@@ -12,6 +12,7 @@ interface FoodItem {
   fat_g: number;
   protein_g: number;
   sugar_g: number;
+  fiber_g: number;
 }
 
 interface MealComponent {
@@ -38,7 +39,7 @@ interface TrajectoryState {
 interface HistoricalData {
   start_time: string;
   bg_readings: { timestamp: string; value: number }[];
-  meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number }[];
+  meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number; fiber_g?: number }[];
   insulin: { timestamp: string; units: number; type: string }[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
@@ -57,6 +58,7 @@ interface ResultsData {
     carbs_g: number;
     fat_g: number;
     protein_g: number;
+    fiber_g: number;
     active_insulin: number;
     time_sin: number;
     time_cos: number;
@@ -494,6 +496,7 @@ function App() {
     sugar_g: 0.0,
     fat_g: 0.0,
     protein_g: 0.0,
+    fiber_g: 0.0,
     infusion_site: 'Abdomen',
     model_type: 'hovorka',
     enable_lstm: true,
@@ -507,7 +510,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology'>('optimize');
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
-    name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0,
+    name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
     units: 0, type: 'rapid'
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
@@ -527,7 +530,7 @@ function App() {
   const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
   const [newFoodForm, setNewFoodForm] = useState({
-    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0
+    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0
   });
 
   // Leaderboard State
@@ -636,11 +639,12 @@ function App() {
           fat_g: parseFloat(newFoodForm.fat_g.toString()) || 0,
           protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
           sugar_g: parseFloat(newFoodForm.sugar_g.toString()) || 0,
+          fiber_g: parseFloat(newFoodForm.fiber_g.toString()) || 0,
         })
       });
       if (res.ok) {
         showNotification(editingFoodId ? "Food updated" : "Food added to library", "success");
-        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0 });
+        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
         setEditingFoodId(null);
         loadFoods();
       }
@@ -746,9 +750,10 @@ function App() {
         let finalFat = logFormData.fat_g;
         let finalProtein = logFormData.protein_g;
         let finalSugar = logFormData.sugar_g;
+        let finalFiber = logFormData.fiber_g;
 
         if (mealComponents.length > 0) {
-          finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0;
+          finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
           mealComponents.forEach(mc => {
             const f = foods.find(x => x.id === mc.foodId);
             if (f) {
@@ -756,10 +761,11 @@ function App() {
               finalFat += f.fat_g * mc.servings;
               finalProtein += f.protein_g * mc.servings;
               finalSugar += f.sugar_g * mc.servings;
+              finalFiber += f.fiber_g * mc.servings;
             }
           });
         }
-        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar };
+        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber };
       } else {
         body = { units: logFormData.units, type: logFormData.type };
       }
@@ -772,7 +778,7 @@ function App() {
 
       if (res.ok) {
         showNotification(`${logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
-        setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, units: 0, type: 'rapid' });
+        setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid' });
         setMealComponents([]);
         if (results) {
           handleSimulate(new Event('submit') as any);
@@ -848,9 +854,10 @@ function App() {
       let finalFat = formData.fat_g;
       let finalProtein = formData.protein_g;
       let finalSugar = formData.sugar_g;
+      let finalFiber = formData.fiber_g;
 
       if (optimizeMealComponents.length > 0) {
-        finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0;
+        finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
         optimizeMealComponents.forEach(mc => {
           const f = foods.find(x => x.id === mc.foodId);
           if (f) {
@@ -858,11 +865,12 @@ function App() {
             finalFat += f.fat_g * mc.servings;
             finalProtein += f.protein_g * mc.servings;
             finalSugar += f.sugar_g * mc.servings;
+            finalFiber += f.fiber_g * mc.servings;
           }
         });
       }
 
-      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar };
+      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber };
 
       const response = await fetch('http://localhost:8080/api/optimize', {
         method: 'POST',
@@ -1111,6 +1119,7 @@ function App() {
                   <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
                   <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
                   <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                  <div className="input-group"><label>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
                 </div>
               </div>
 
@@ -1249,6 +1258,7 @@ function App() {
                         <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
                         <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
                         <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                        <div className="input-group"><label>Fiber (g)</label><input type="number" name="fiber_g" value={logFormData.fiber_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
                       </div>
                     </div>
                   </>
@@ -1995,13 +2005,13 @@ function App() {
                     <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
                       <div>
                         <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br/>
-                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g</span>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g | Fib: {f.fiber_g}g</span>
                       </div>
                       <div style={{ display: 'flex', gap: '0.5rem' }}>
                         <button onClick={() => {
                           setEditingFoodId(f.id);
                           setNewFoodForm({
-                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g
+                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g
                           });
                         }} style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
                         <button onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
@@ -2027,13 +2037,14 @@ function App() {
                 <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({...newFoodForm, sugar_g: parseFloat(e.target.value) || 0})} /></div>
                 <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({...newFoodForm, fat_g: parseFloat(e.target.value) || 0})} /></div>
                 <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({...newFoodForm, protein_g: parseFloat(e.target.value) || 0})} /></div>
+                <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({...newFoodForm, fiber_g: parseFloat(e.target.value) || 0})} /></div>
               </div>
               <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
                 <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
                 {editingFoodId && (
                   <button type="button" onClick={() => {
                     setEditingFoodId(null);
-                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0 });
+                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
                   }} style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
                 )}
               </div>
@@ -2114,6 +2125,7 @@ function App() {
                           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', fontSize: '0.8rem', width: '100%', justifyContent: 'space-between' }}>
                             <span style={{ color: 'var(--accent-secondary)' }}>C: {f.carbs_g}g</span>
                             <span style={{ color: 'var(--text-muted)' }}>P: {f.protein_g}g</span>
+                            <span style={{ color: 'var(--text-muted)' }}>Fib: {f.fiber_g}g</span>
                             <span style={{ color: 'var(--text-muted)' }}>F: {f.fat_g}g</span>
                           </div>
                         </button>

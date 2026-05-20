@@ -154,6 +154,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
 			}
+			if step.BGError > 0 {
+				m.InjectBG(step.BGError)
+			}
 		}
 
 		// Apply state shock override for prediction to match the start of the evaluation window exactly
