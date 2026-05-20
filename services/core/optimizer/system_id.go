@@ -280,6 +280,36 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				windowError += shapePenalty * nPts
 			}
 
+			// Peak/Valley Amplitude Penalty: correlation is scale-invariant —
+			// a model predicting 120→140→130 gets perfect correlation with
+			// actual 120→220→130 despite missing the peak by 80 mg/dL.
+			// This penalty explicitly forces peak/valley AMPLITUDE to match.
+			if nPts > 6 {
+				maxPred, minPred := preds[0], preds[0]
+				maxActual, minActual := actuals[0], actuals[0]
+				for k := 1; k < len(preds); k++ {
+					if preds[k] > maxPred { maxPred = preds[k] }
+					if preds[k] < minPred { minPred = preds[k] }
+					if actuals[k] > maxActual { maxActual = actuals[k] }
+					if actuals[k] < minActual { minActual = actuals[k] }
+				}
+				// Penalize peak undershoot and valley overshoot with squared error
+				// so large misses (>50 mg/dL) are heavily punished
+				peakError := maxActual - maxPred // positive = model undershot peak
+				valleyError := minPred - minActual // positive = model overshot valley
+				
+				peakPenalty := 0.0
+				if peakError > 0 {
+					peakPenalty = peakError * peakError * 0.5 // squared penalty for undershooting peaks
+				}
+				valleyPenalty := 0.0
+				if valleyError > 0 {
+					valleyPenalty = valleyError * valleyError * 0.5 // squared penalty for overshooting valleys
+				}
+				// Spread the penalty across all points in the window
+				windowError += (peakPenalty + valleyPenalty)
+			}
+
 			avgWindowError := windowError / nPts
 
 			sumDTW += avgWindowError * recencyWeight * study.Weight
