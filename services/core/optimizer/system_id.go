@@ -181,6 +181,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
 		m.InjectBG(latestContextBG)
 
+		// Reset EGP offset from burn-in to prevent systematic drift in the eval window
+		m.EGPOffset = 0.0
+
 		// 2. Evaluation Phase — pure open-loop (EGP frozen from burn-in)
 		for i, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)

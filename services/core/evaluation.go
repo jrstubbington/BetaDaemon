@@ -231,6 +231,13 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	latestContextBG := contextHistory[len(contextHistory)-1].BGError
 	physModel.InjectBG(latestContextBG)
 
+	// Reset the EGP offset from burn-in. The liver adaptation during context may have
+	// set a positive or negative offset (e.g., dawn phenomenon trend), and that bias
+	// would carry into the entire eval window causing systematic drift.
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		uva.EGPOffset = 0.0
+	}
+
 	// 3. Run evaluation window — pure open-loop physics.
 	// EGP adaptation is intentionally NOT used here. During eval, live EGP adaptation
 	// was acting as a smoothing filter (reading reality and adjusting the liver to match),
