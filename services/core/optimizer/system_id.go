@@ -78,7 +78,7 @@ func clampToBounds(params []float64) {
 		{0.25, 2.0},  // 0: IS (safe at 2.0 now that Kp3 is decoupled — won't crush liver EGP)
 		{0.50, 2.5},  // 1: GER (widened — was 0.7-2.0, optimizer was pinned at floor)
 		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
-		{0.5, 2.0},   // 3: IAS
+		{0.5, 1.5},   // 3: IAS (capped — at 2.0, insulin peaks in ~5 min causing crashes/rebounds)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -121,16 +121,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.50
 			upperBound = 2.5
 		} else if i == 3 {
-			// Insulin Action Speed (subcutaneous transit only — P2U/Ki no longer scaled).
-			// CRITICAL: With baseline Kd=0.15, Ka1=0.07, the insulin peak time is:
-			//   IAS=1.0 → 9.5 min peak (already 2x faster than standard insulin)
-			//   IAS=2.0 → 4.8 min peak (4x faster — absolute physical limit for Fiasp)
-			//   IAS=5.0 → 1.9 min peak (UNPHYSICAL — insulin arrives before it's injected)
-			// Fiasp clinical PK: onset 2.5 min, peak 15-20 min.
-			// Capping at 2.0 prevents the optimizer from suppressing meal peaks
-			// by making insulin arrive 30+ minutes before glucose from food.
+			// Insulin Action Speed (subcutaneous transit only).
+			// At IAS=2.0: Kd=0.30, Ka1=0.14 → insulin peaks in ~5 min (UNPHYSICAL for Fiasp).
+			// At IAS=1.5: Kd=0.225, Ka1=0.105 → insulin peaks in ~9 min (matches Fiasp PK).
+			// The sharp peak at IAS=2.0 caused crashes at ~475m followed by rebounds.
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 1.5
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.
