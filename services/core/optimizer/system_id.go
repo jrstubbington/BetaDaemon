@@ -96,9 +96,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			upperBound = 2.0
 		} else if i == 3 {
 			// Insulin Action Speed (subcutaneous transit only — P2U/Ki no longer scaled).
-			// Higher values are safe now since only Kd/Ka1/Ka2 are affected.
-			lowerBound = 0.1
-			upperBound = 5.0
+			// CRITICAL: With baseline Kd=0.15, Ka1=0.07, the insulin peak time is:
+			//   IAS=1.0 → 9.5 min peak (already 2x faster than standard insulin)
+			//   IAS=2.0 → 4.8 min peak (4x faster — absolute physical limit for Fiasp)
+			//   IAS=5.0 → 1.9 min peak (UNPHYSICAL — insulin arrives before it's injected)
+			// Fiasp clinical PK: onset 2.5 min, peak 15-20 min.
+			// Capping at 2.0 prevents the optimizer from suppressing meal peaks
+			// by making insulin arrive 30+ minutes before glucose from food.
+			lowerBound = 0.5
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production)
 			lowerBound = 0.7
