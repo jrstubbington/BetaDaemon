@@ -231,7 +231,10 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	latestContextBG := contextHistory[len(contextHistory)-1].BGError
 	physModel.InjectBG(latestContextBG)
 
-	// 3. Run evaluation window open-loop
+	// 3. Run evaluation window — pure open-loop physics.
+	// EGP adaptation is intentionally NOT used here. During eval, live EGP adaptation
+	// was acting as a smoothing filter (reading reality and adjusting the liver to match),
+	// which suppressed peaks and valleys. The liver state from burn-in is sufficient.
 	var predictions []float64
 	var actuals []float64
 	for _, step := range evalHistory {

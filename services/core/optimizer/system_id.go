@@ -181,7 +181,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
 		m.InjectBG(latestContextBG)
 
-		// 2. Evaluation Phase
+		// 2. Evaluation Phase — pure open-loop (EGP frozen from burn-in)
 		for i, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -228,10 +228,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			nPts := float64(len(preds))
 
 			for k := 0; k < len(preds); k++ {
-				// Asymmetric BG weighting: errors at low BGs count much more heavily.
-				// At BG=60: weight=2.0x. At BG=120: weight=1.0x. At BG=240: weight=0.5x.
-				// The difference between 50 and 70 is life-threatening; 220 vs 240 is noise.
-				bgWeight := 120.0 / math.Max(actuals[k], 40.0)
+				// Gentle asymmetric weighting: boost accuracy for clinically dangerous lows.
+				// Below 70 mg/dL is hypoglycemia — errors there are life-threatening.
+				// Above 70, all errors are weighted equally.
+				bgWeight := 1.0
+				if actuals[k] < 70.0 {
+					bgWeight = 1.5 // 50% boost for hypo events
+				}
 				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight
 
 				// Accumulate for Pearson correlation
