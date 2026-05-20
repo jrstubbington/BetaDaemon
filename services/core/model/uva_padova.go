@@ -64,7 +64,7 @@ type UvaPadovaModel struct {
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:                     weight,
-		VG:                     1.69,  // 10% reduction from 1.88 — sharper dynamics without error amplification
+		VG:                     1.25, // 15% reduction from 1.88 — amplifies peaks AND valleys ~5.6% vs 1.69
 		K1:                     0.065,
 		K2:                     0.079,
 		VI:                     0.05,
@@ -76,9 +76,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:                   0.6,
 		Kmax:                   0.0558,
 		Kmin:                   0.0080,
-		Kabs:                   0.12,  // Increased from 0.057 — sharper gut absorption for faster peak formation
+		Kabs:                   0.12, // Increased from 0.057 — sharper gut absorption for faster peak formation
 		Kgri:                   0.0558,
-		F:                      1.0,   // 100% base bioavailability — Carb Bio multiplier fine-tunes down
+		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
 		Kp2:                    0.0021,
 		Kp3:                    0.009, // Restored to Dalla Man 2014 standard
@@ -89,11 +89,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
 		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
-		Kd:                     0.30,  // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
-		Ka1:                    0.14,  // Fiasp interstitial transit (was 0.07 for regular insulin)
-		Ka2:                    0.14,  // Matched to Ka1 for Fiasp
-		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
-		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
+		Kd:                     0.30,   // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
+		Ka1:                    0.14,   // Fiasp interstitial transit (was 0.07 for regular insulin)
+		Ka2:                    0.14,   // Matched to Ka1 for Fiasp
+		FatDelayMultiplier:     0.005,  // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
+		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -564,22 +564,22 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 // DiagnosticSnapshot holds the instantaneous glucose/insulin budget for debugging
 type DiagnosticSnapshot struct {
-	BG       float64 // Plasma glucose (mg/dL)
-	Ra       float64 // Glucose appearance from gut (mg/kg/min)
-	EGP      float64 // Endogenous glucose production (mg/kg/min)
-	Uid      float64 // Insulin-dependent glucose utilization (mg/kg/min)
-	Uii      float64 // Insulin-independent glucose utilization (mg/kg/min)
-	E        float64 // Renal excretion (mg/kg/min)
-	Rescue   float64 // Glucagon rescue (mg/kg/min)
-	K1Gp     float64 // Glucose flow plasma→tissue (mg/kg/min)
-	K2Gt     float64 // Glucose flow tissue→plasma (mg/kg/min)
-	NetdGp   float64 // Net dGp/dt (mg/kg/min)
-	X        float64 // Insulin action (pmol/L)
-	I        float64 // Plasma insulin (pmol/L)
-	Qsto     float64 // Total stomach contents (mg)
-	Qgut     float64 // Gut contents (mg)
-	Isc1     float64 // Subcutaneous insulin depot 1 (pmol)
-	Isc2     float64 // Subcutaneous insulin depot 2 (pmol)
+	BG     float64 // Plasma glucose (mg/dL)
+	Ra     float64 // Glucose appearance from gut (mg/kg/min)
+	EGP    float64 // Endogenous glucose production (mg/kg/min)
+	Uid    float64 // Insulin-dependent glucose utilization (mg/kg/min)
+	Uii    float64 // Insulin-independent glucose utilization (mg/kg/min)
+	E      float64 // Renal excretion (mg/kg/min)
+	Rescue float64 // Glucagon rescue (mg/kg/min)
+	K1Gp   float64 // Glucose flow plasma→tissue (mg/kg/min)
+	K2Gt   float64 // Glucose flow tissue→plasma (mg/kg/min)
+	NetdGp float64 // Net dGp/dt (mg/kg/min)
+	X      float64 // Insulin action (pmol/L)
+	I      float64 // Plasma insulin (pmol/L)
+	Qsto   float64 // Total stomach contents (mg)
+	Qgut   float64 // Gut contents (mg)
+	Isc1   float64 // Subcutaneous insulin depot 1 (pmol)
+	Isc2   float64 // Subcutaneous insulin depot 2 (pmol)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
