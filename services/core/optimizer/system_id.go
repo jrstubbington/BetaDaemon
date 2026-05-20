@@ -94,7 +94,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 3 {
 			// Insulin Action Speed. It shouldn't be allowed to hit 4.7x because
 			// that makes insulin instantly vanish, bypassing physiological reality.
-			lowerBound = 0.5
+			// However, the floor must be very low (0.1) to account for sluggish
+			// absorption in older infusion sites.
+			lowerBound = 0.1
 			upperBound = 2.5
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0

@@ -56,6 +56,7 @@ type UvaPadovaModel struct {
 	BasalRateUHr         float64
 	MealDelayFactor      float64
 	CurrentTimeSinceMeal float64
+	EGPOffset            float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -179,6 +180,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		BasalRateUHr:         m.BasalRateUHr,
 		MealDelayFactor:      m.MealDelayFactor,
 		CurrentTimeSinceMeal: m.CurrentTimeSinceMeal,
+		EGPOffset:            m.EGPOffset,
 	}
 }
 
@@ -295,6 +297,9 @@ func (m *UvaPadovaModel) AdaptEGP(contextHistory []interface{}) {
 }
 
 // AdaptEGPFromBGs dynamically tunes the EGP based on the recent CGM drift.
+// CRITICAL: We do NOT multiply Kp1 cumulatively. That causes exponential compounding
+// across 72+ burn-in steps. Instead, we set an additive EGPOffset that is recalculated
+// from scratch each call based on the current slope. Kp1 stays anchored.
 func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal float64) {
 	if len(recentBGs) < 6 {
 		return
@@ -302,6 +307,7 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 
 	// Only adapt EGP if fasting (e.g. > 3 hours since meal to capture late-stage basal drift)
 	if timeSinceMeal < 180.0 {
+		m.EGPOffset = 0.0 // Reset offset when eating — let the carb physics drive everything
 		return
 	}
 
@@ -322,21 +328,23 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 	// If slope is significant (e.g. > 0.1 mg/dL/min which is 6 mg/dL per hour)
 	if math.Abs(slope) > 0.1 {
 		// Convert slope (mg/dL/min) to EGP units (mg/kg/min)
-		egpAdjustment := slope * m.Params.VG
+		// This is an ADDITIVE offset, not a multiplier. It represents the liver's
+		// real-time velocity response to fasting drift (dawn phenomenon, stress, etc.)
+		egpAdjustment := slope * m.Params.VG * 2.0
 
-		// Kp1 is already the active baseline, no need to multiply it by the storage variable
-		currentEGP := m.Params.Kp1
-		if currentEGP > 0 {
-			multiplier := (currentEGP + egpAdjustment) / currentEGP
-			// Clamp the multiplier to prevent extreme divergence (e.g. max 2.0x, min 0.5x)
-			if multiplier > 2.0 {
-				multiplier = 2.0
-			} else if multiplier < 0.5 {
-				multiplier = 0.5
-			}
-			m.Params.Kp1 *= multiplier
-			m.Params.PEGPMultiplier *= multiplier
+		// Clamp the offset to prevent extreme divergence
+		// Max offset of ±2.0 mg/kg/min is roughly ±60% of baseline Kp1 (~2.7)
+		if egpAdjustment > 2.0 {
+			egpAdjustment = 2.0
+		} else if egpAdjustment < -2.0 {
+			egpAdjustment = -2.0
 		}
+
+		// Smooth transition: blend toward the new offset (don't snap instantly)
+		m.EGPOffset = m.EGPOffset*0.7 + egpAdjustment*0.3
+	} else {
+		// Slope is insignificant — decay the offset back toward zero
+		m.EGPOffset *= 0.9
 	}
 }
 
@@ -483,7 +491,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Calculate Dynamic EGP
 	// EGP = Kp1 - Kp2*Gp - Kp3*Id - Kp4*Il
 	// We apply a decay to Kp1 if the time since meal is very large (e.g. > 4 hours / 240 mins)
-	dynamicKp1 := m.Params.Kp1
+	dynamicKp1 := m.Params.Kp1 + m.EGPOffset // Add the slope-tracking offset (non-cumulative)
 	// The current time since meal increases by `t` (offset from the 5-min step)
 	currentTimeSinceMeal := m.CurrentTimeSinceMeal + t
 	if m.Params.FastingEGPDecay > 0 && currentTimeSinceMeal > 240.0 {
