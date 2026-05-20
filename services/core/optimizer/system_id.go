@@ -78,7 +78,7 @@ func clampToBounds(params []float64) {
 		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
 		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
 		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
-		{0.5, 5.0},   // 3: IAS (wide range — let optimizer find the sc transit sweet spot)
+		{0.5, 10.0},  // 3: IAS (Fiasp ultra-rapid — base Kd/Ka1 were for regular insulin)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -121,10 +121,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.70
 			upperBound = 2.5
 		} else if i == 3 {
-			// Insulin Action Speed — wide range for optimizer exploration.
-			// Data assimilation corrects every 60 min, preventing compound crashes.
+			// Insulin Action Speed — very wide range for Fiasp ultra-rapid.
+			// Base Kd=0.15, Ka1=0.07 were for regular insulin analogs.
+			// Fiasp has genuinely faster sc transit. Optimizer pinned at 5.0.
 			lowerBound = 0.5
-			upperBound = 5.0
+			upperBound = 10.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.
@@ -306,6 +307,35 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				sumPA += preds[k] * actuals[k]
 				sumP2 += preds[k] * preds[k]
 				sumA2 += actuals[k] * actuals[k]
+			}
+
+			// Directional (Derivative) Matching Penalty:
+			// The optimizer rewards flat predictions because a flat line at the mean
+			// minimizes L2/Huber loss. But flat = clinically useless.
+			// This penalty checks: "is the model going the SAME DIRECTION as reality?"
+			// If actual rose +20 and model fell -10, that's a 30 mg/dL directional error.
+			// Weight by the magnitude of the actual change — big swings matter more.
+			if len(preds) > 2 {
+				var dirPenalty float64
+				for k := 1; k < len(preds); k++ {
+					actualDelta := actuals[k] - actuals[k-1]
+					predDelta := preds[k] - preds[k-1]
+
+					// Only penalize when model goes wrong direction or has wrong magnitude
+					if actualDelta*predDelta < 0 {
+						// WRONG DIRECTION: model rising when actual falling (or vice versa)
+						// Full magnitude of disagreement is penalized
+						dirPenalty += math.Abs(actualDelta-predDelta) * math.Abs(actualDelta)
+					} else {
+						// Right direction but wrong magnitude — mild penalty
+						dirPenalty += math.Abs(actualDelta-predDelta) * math.Abs(actualDelta) * 0.25
+					}
+				}
+				// Scale to be ~20% of the base window error — significant but not overwhelming
+				dirScale := 0.2
+				if nPts > 1 {
+					windowError += dirPenalty * dirScale / (nPts - 1)
+				}
 			}
 
 			// Shape correlation penalty: punish flat predictions that don't track the curve.
