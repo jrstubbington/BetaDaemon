@@ -235,7 +235,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	}
 
 	log.Println("[Diagnostic] === END MEAL WINDOW ===")
-	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, IS_Vmx=%.4f, IS_Kp3=%.4f",
-		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.Vmx, m.Params.Kp3)
+	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, P2U=%.4f, IS_Vmx=%.4f, IS_Kp3=%.4f, VG=%.3f",
+		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.P2U, m.Params.Vmx, m.Params.Kp3, m.Params.VG)
 	fmt.Println() // blank line for readability
 }

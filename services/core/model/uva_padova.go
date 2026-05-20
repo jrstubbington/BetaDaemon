@@ -217,15 +217,21 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// NOTE: Kabs is NOT scaled by GER. Kabs controls intestinal absorption (peak height),
 	// while Kmax/Kmin/Kgri control stomach processing (peak timing). Different organs.
 
-	// p[3] = IA (Insulin Action Speed / Delay)
-	// Only scales SUBCUTANEOUS transit rates (Kd, Ka1, Ka2).
-	// P2U (receptor binding) and Ki (liver insulin signal) are NOT scaled —
-	// Fiasp speeds up absorption from the injection site, but once insulin
-	// reaches the bloodstream, it binds to receptors at the same rate.
+	// p[3] = IA (Insulin Action Speed)
+	// Scales P2U — the rate at which insulin acts on glucose utilization receptors.
+	// This is a patient-specific pharmacodynamic parameter that genuinely varies.
+	//
+	// IMPORTANT: Kd, Ka1, Ka2 are NO LONGER scaled by IAS. These are pharmacokinetic
+	// constants determined by the Fiasp formulation (niacinamide-accelerated aspart).
+	// The Fiasp base values (Kd=0.30, Ka1=0.14, Ka2=0.14) are already calibrated
+	// for ultra-rapid subcutaneous transit. Scaling them by IAS=3.0 produced
+	// 54× published values, causing insulin to overwhelm carb absorption during meals.
+	//
+	// By scaling P2U instead, we decouple:
+	//   - Insulin DELIVERY speed (Kd/Ka — fixed by drug formulation)
+	//   - Insulin ACTION speed (P2U — varies by patient receptor sensitivity)
 	if len(params) >= 4 {
-		m.Params.Kd *= params[3]
-		m.Params.Ka1 *= params[3]
-		m.Params.Ka2 *= params[3]
+		m.Params.P2U *= params[3]
 	}
 
 	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)
