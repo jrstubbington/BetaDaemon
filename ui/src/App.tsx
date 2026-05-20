@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen } from 'lucide-react';
 import './index.css';
 
 interface FoodItem {
@@ -507,7 +507,11 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology'>('optimize');
+  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology' | 'logbook'>('optimize');
+  const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
+  const [logbookSaving, setLogbookSaving] = useState(false);
+  const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
+  const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '' });
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
@@ -1013,6 +1017,9 @@ function App() {
             <button className={`tab-btn ${activeTab === 'physiology' ? 'active' : ''}`} onClick={() => { setActiveTab('physiology'); loadPhysiology(); }}>
               <Activity size={18} /> <span>Profile</span>
             </button>
+            <button className={`tab-btn ${activeTab === 'logbook' ? 'active' : ''}`} onClick={() => { setActiveTab('logbook'); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries).catch(() => {}); }}>
+              <BookOpen size={18} /> <span>Logbook</span>
+            </button>
           </div>
 
           {activeTab === 'history' ? (
@@ -1371,6 +1378,10 @@ function App() {
                 </div>
               )}
             </div>
+          ) : activeTab === 'logbook' ? (
+            <div className="controls-form">
+              <p style={{ color: 'var(--text-muted)' }}>Track what the model recommended vs what you actually took. Add notes to build insight over time.</p>
+            </div>
           ) : null}
         </aside>
 
@@ -1591,6 +1602,114 @@ function App() {
                 </div>
               )}
             </div>
+          ) : activeTab === 'logbook' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                <div>
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Recommendation Logbook</h2>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Tracking model recommendations vs actual decisions</span>
+                </div>
+                <button className="action-btn primary" onClick={() => fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries)}>
+                  Refresh
+                </button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {logbookEntries.length === 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
+                    <BookOpen size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                    <h3 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)' }}>No Entries Yet</h3>
+                    <p>Save a recommendation from the Optimize tab to start building your logbook.</p>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    {logbookEntries.map((entry: any) => (
+                      <div key={entry.id} className="glass-panel" style={{ padding: '1.25rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
+                          <div>
+                            <span style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)', fontWeight: 600 }}>
+                              {new Date(entry.created_at + 'Z').toLocaleString()}
+                            </span>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                              {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} • BG: {entry.starting_bg} mg/dL
+                            </div>
+                          </div>
+                          <button 
+                            style={{ background: 'none', border: '1px solid var(--border-color)', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem' }}
+                            onClick={() => { setLogbookEditId(logbookEditId === entry.id ? null : entry.id); setLogbookEditData({ actual_dose: entry.actual_dose?.toString() || '', user_notes: entry.user_notes || '', outcome_notes: entry.outcome_notes || '' }); }}
+                          >
+                            {logbookEditId === entry.id ? 'Cancel' : 'Edit'}
+                          </button>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(0,255,200,0.05)', border: '1px solid rgba(0,255,200,0.15)', textAlign: 'center' }}>
+                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Recommended</div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--accent-cyan)' }}>{entry.recommended_immediate.toFixed(1)}U</div>
+                            {entry.recommended_delayed > 0 && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>+{entry.recommended_delayed.toFixed(1)}U @ {entry.recommended_delay_min}m</div>}
+                          </div>
+                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,200,0,0.05)', border: '1px solid rgba(255,200,0,0.15)', textAlign: 'center' }}>
+                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Actual Dose</div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: entry.actual_dose != null ? 'rgb(250,204,21)' : 'var(--text-muted)' }}>{entry.actual_dose != null ? `${entry.actual_dose.toFixed(1)}U` : '—'}</div>
+                          </div>
+                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', textAlign: 'center' }}>
+                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Meal</div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-main)' }}>{entry.meal_carbs_g > 0 ? `${entry.meal_carbs_g}g` : 'None'}</div>
+                            {entry.meal_fat_g > 0 && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>F:{entry.meal_fat_g}g P:{entry.meal_protein_g}g</div>}
+                          </div>
+                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', textAlign: 'center' }}>
+                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Model Params</div>
+                            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                              ISM:{entry.p_is.toFixed(2)} IAS:{entry.p_ia.toFixed(2)}<br/>ABG:{entry.p_abg.toFixed(2)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {entry.user_notes && !logbookEditId && (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', marginBottom: '0.5rem' }}>
+                            📝 {entry.user_notes}
+                          </div>
+                        )}
+
+                        {entry.outcome_notes && !logbookEditId && (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem', background: 'rgba(0,255,200,0.03)', borderRadius: '6px' }}>
+                            📊 {entry.outcome_notes}
+                          </div>
+                        )}
+
+                        {entry.predicted_trajectory && entry.predicted_trajectory.length > 0 && (
+                          <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                            📈 Prediction stored ({entry.predicted_trajectory.length} points)
+                          </div>
+                        )}
+
+                        {logbookEditId === entry.id && (
+                          <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '0.5rem', alignItems: 'center' }}>
+                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Actual Dose (U)</label>
+                              <input type="number" step="0.1" value={logbookEditData.actual_dose} onChange={e => setLogbookEditData({...logbookEditData, actual_dose: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
+                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Notes</label>
+                              <input type="text" placeholder="Why did you follow/deviate?" value={logbookEditData.user_notes} onChange={e => setLogbookEditData({...logbookEditData, user_notes: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
+                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Outcome</label>
+                              <input type="text" placeholder="How did it go?" value={logbookEditData.outcome_notes} onChange={e => setLogbookEditData({...logbookEditData, outcome_notes: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
+                            </div>
+                            <button className="action-btn primary" style={{ marginTop: '0.5rem', fontSize: '0.75rem', padding: '0.35rem 1rem' }} onClick={() => {
+                              const body: any = { id: entry.id };
+                              if (logbookEditData.actual_dose) body.actual_dose = parseFloat(logbookEditData.actual_dose);
+                              if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
+                              if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
+                              fetch('http://localhost:8080/api/logbook', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
+                                .then(() => { setLogbookEditId(null); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries); });
+                            }}>
+                              Save Changes
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (
@@ -1683,6 +1802,66 @@ function App() {
                       </div>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Save to Logbook */}
+              {results && (
+                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    placeholder="Add a note (optional)..."
+                    id="logbook-note-input"
+                    style={{
+                      flex: 1, padding: '0.6rem 0.75rem', borderRadius: '10px',
+                      border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
+                      color: 'var(--text-main)', fontSize: '0.85rem'
+                    }}
+                  />
+                  <button
+                    className="action-btn primary"
+                    disabled={logbookSaving}
+                    style={{ whiteSpace: 'nowrap', padding: '0.6rem 1.25rem' }}
+                    onClick={async () => {
+                      setLogbookSaving(true);
+                      const noteEl = document.getElementById('logbook-note-input') as HTMLInputElement;
+                      const note = noteEl?.value || null;
+                      const modelNames: Record<string, string> = {
+                        'uva_padova': 'Stubbington-Padova',
+                        'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
+                        'hovorka': 'Hovorka'
+                      };
+                      const entry = {
+                        starting_bg: results.bg_curve[0],
+                        model_name: modelNames[formData.model_type] || formData.model_type,
+                        lstm_enabled: formData.enable_lstm,
+                        meal_carbs_g: formData.carbs_g,
+                        meal_fat_g: formData.fat_g,
+                        meal_protein_g: formData.protein_g,
+                        recommended_immediate: results.bolus_plan.ImmediateUnits,
+                        recommended_delayed: results.bolus_plan.DelayedUnits,
+                        recommended_delay_min: results.bolus_plan.DelayMin,
+                        recommended_prebolus_min: results.bolus_plan.PreBolusMin,
+                        user_notes: note,
+                        predicted_trajectory: results.bg_curve,
+                      };
+                      try {
+                        await fetch('http://localhost:8080/api/logbook', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify(entry)
+                        });
+                        if (noteEl) noteEl.value = '';
+                        alert('Saved to logbook!');
+                      } catch (e) {
+                        alert('Failed to save');
+                      }
+                      setLogbookSaving(false);
+                    }}
+                  >
+                    <BookOpen size={16} style={{ marginRight: '0.25rem' }} />
+                    {logbookSaving ? 'Saving...' : 'Save to Logbook'}
+                  </button>
                 </div>
               )}
 

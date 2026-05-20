@@ -680,6 +680,50 @@ func main() {
 		}
 	})
 
+	// Recommendation Logbook API
+	mux.HandleFunc("/api/logbook", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case "GET":
+			entries := FetchRecommendationLog(50)
+			if entries == nil {
+				entries = []RecommendationLogEntry{}
+			}
+			json.NewEncoder(w).Encode(entries)
+		case "POST":
+			var entry RecommendationLogEntry
+			if err := json.NewDecoder(r.Body).Decode(&entry); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			id, err := SaveRecommendationLog(entry)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]int64{"id": id})
+		case "PUT":
+			var req struct {
+				ID           int      `json:"id"`
+				ActualDose   *float64 `json:"actual_dose"`
+				UserNotes    *string  `json:"user_notes"`
+				Outcome2hrBG *float64 `json:"outcome_2hr_bg"`
+				OutcomeNotes *string  `json:"outcome_notes"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := UpdateRecommendationLog(req.ID, req.ActualDose, req.UserNotes, req.Outcome2hrBG, req.OutcomeNotes); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("healthy"))

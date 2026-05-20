@@ -162,6 +162,147 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+
+	// Recommendation logbook — tracks what the model suggested vs what the user did
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS recommendation_log (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at DATETIME NOT NULL,
+		starting_bg REAL NOT NULL,
+		model_name TEXT NOT NULL DEFAULT 'Stubbington-Padova',
+		lstm_enabled BOOLEAN NOT NULL DEFAULT 0,
+		meal_carbs_g REAL NOT NULL DEFAULT 0,
+		meal_fat_g REAL NOT NULL DEFAULT 0,
+		meal_protein_g REAL NOT NULL DEFAULT 0,
+		recommended_immediate REAL NOT NULL DEFAULT 0,
+		recommended_delayed REAL NOT NULL DEFAULT 0,
+		recommended_delay_min INTEGER NOT NULL DEFAULT 0,
+		recommended_prebolus_min INTEGER NOT NULL DEFAULT 0,
+		actual_dose REAL,
+		user_notes TEXT,
+		p_is REAL NOT NULL DEFAULT 1.0,
+		p_ia REAL NOT NULL DEFAULT 1.0,
+		p_abg REAL NOT NULL DEFAULT 1.0,
+		outcome_2hr_bg REAL,
+		outcome_notes TEXT,
+		predicted_trajectory TEXT
+	)`)
+	if err != nil {
+		log.Printf("Failed to create recommendation_log table: %v", err)
+	}
+	// Migration for predicted_trajectory if table already existed
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN predicted_trajectory TEXT`)
+}
+
+// RecommendationLogEntry represents a single logbook entry
+type RecommendationLogEntry struct {
+	ID                   int     `json:"id"`
+	CreatedAt            string  `json:"created_at"`
+	StartingBG           float64 `json:"starting_bg"`
+	ModelName            string  `json:"model_name"`
+	LSTMEnabled          bool    `json:"lstm_enabled"`
+	MealCarbsG           float64 `json:"meal_carbs_g"`
+	MealFatG             float64 `json:"meal_fat_g"`
+	MealProteinG         float64 `json:"meal_protein_g"`
+	RecommendedImmediate float64 `json:"recommended_immediate"`
+	RecommendedDelayed   float64 `json:"recommended_delayed"`
+	RecommendedDelayMin  int     `json:"recommended_delay_min"`
+	RecommendedPrebolus  int     `json:"recommended_prebolus_min"`
+	ActualDose           *float64 `json:"actual_dose"`
+	UserNotes            *string  `json:"user_notes"`
+	PIS                  float64  `json:"p_is"`
+	PIA                  float64  `json:"p_ia"`
+	PABG                 float64  `json:"p_abg"`
+	Outcome2hrBG         *float64  `json:"outcome_2hr_bg"`
+	OutcomeNotes         *string   `json:"outcome_notes"`
+	PredictedTrajectory  []float64 `json:"predicted_trajectory"`
+}
+
+// SaveRecommendationLog inserts a new logbook entry
+func SaveRecommendationLog(entry RecommendationLogEntry) (int64, error) {
+	if db == nil {
+		return 0, nil
+	}
+	champParams := FetchChampionParameters()
+	pIS, pIA, pABG := champParams[0], champParams[3], champParams[8]
+
+	// Serialize the predicted trajectory as JSON
+	var trajJSON *string
+	if len(entry.PredictedTrajectory) > 0 {
+		b, _ := json.Marshal(entry.PredictedTrajectory)
+		s := string(b)
+		trajJSON = &s
+	}
+
+	result, err := db.Exec(`INSERT INTO recommendation_log 
+		(created_at, starting_bg, model_name, lstm_enabled, meal_carbs_g, meal_fat_g, meal_protein_g,
+		 recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
+		 actual_dose, user_notes, p_is, p_ia, p_abg, predicted_trajectory)
+		VALUES (datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.StartingBG, entry.ModelName, entry.LSTMEnabled,
+		entry.MealCarbsG, entry.MealFatG, entry.MealProteinG,
+		entry.RecommendedImmediate, entry.RecommendedDelayed,
+		entry.RecommendedDelayMin, entry.RecommendedPrebolus,
+		entry.ActualDose, entry.UserNotes,
+		pIS, pIA, pABG, trajJSON,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
+// FetchRecommendationLog retrieves recent logbook entries (newest first)
+func FetchRecommendationLog(limit int) []RecommendationLogEntry {
+	if db == nil {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := db.Query(`SELECT id, created_at, starting_bg, model_name, lstm_enabled,
+		meal_carbs_g, meal_fat_g, meal_protein_g,
+		recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
+		actual_dose, user_notes, p_is, p_ia, p_abg, outcome_2hr_bg, outcome_notes, predicted_trajectory
+		FROM recommendation_log ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		log.Printf("Failed to fetch recommendation log: %v", err)
+		return nil
+	}
+	defer rows.Close()
+
+	var entries []RecommendationLogEntry
+	for rows.Next() {
+		var e RecommendationLogEntry
+		var trajJSON *string
+		err := rows.Scan(&e.ID, &e.CreatedAt, &e.StartingBG, &e.ModelName, &e.LSTMEnabled,
+			&e.MealCarbsG, &e.MealFatG, &e.MealProteinG,
+			&e.RecommendedImmediate, &e.RecommendedDelayed, &e.RecommendedDelayMin, &e.RecommendedPrebolus,
+			&e.ActualDose, &e.UserNotes, &e.PIS, &e.PIA, &e.PABG, &e.Outcome2hrBG, &e.OutcomeNotes, &trajJSON)
+		if err != nil {
+			log.Printf("Failed to scan recommendation log row: %v", err)
+			continue
+		}
+		if trajJSON != nil {
+			json.Unmarshal([]byte(*trajJSON), &e.PredictedTrajectory)
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+// UpdateRecommendationLog updates outcome fields on an existing entry
+func UpdateRecommendationLog(id int, actualDose *float64, userNotes *string, outcome2hr *float64, outcomeNotes *string) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`UPDATE recommendation_log 
+		SET actual_dose = COALESCE(?, actual_dose),
+			user_notes = COALESCE(?, user_notes),
+			outcome_2hr_bg = COALESCE(?, outcome_2hr_bg),
+			outcome_notes = COALESCE(?, outcome_notes)
+		WHERE id = ?`,
+		actualDose, userNotes, outcome2hr, outcomeNotes, id)
+	return err
 }
 
 // reconnectDB closes the existing handle and opens a fresh one.
