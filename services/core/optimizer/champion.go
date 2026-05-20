@@ -47,7 +47,7 @@ func RunSystemIdPipeline(
 	}
 
 	opts := DefaultNelderMeadOptions()
-	opts.MaxIter = 1000 // Allow full exploration of the 4D space
+	opts.MaxIter = 2000 // Deep exploration — parameter space is cleaner after removing gain scheduling
 	opts.Step = 0.2     // Larger initial step size to explore wider bounds
 
 	// Multi-Start Nelder-Mead to escape local minima
