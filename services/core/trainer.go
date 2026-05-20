@@ -56,6 +56,8 @@ func StartAutonomousTrainer() {
 					uvaModel.ApplyTuning(FetchChampionParameters())
 					var physModel solver.Model = uvaModel
 					// 1. Charge compartments using context
+					var recentBGs []float64
+
 					for _, step := range contextHistory {
 						if step.CarbsG > 0 {
 							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
@@ -66,13 +68,21 @@ func StartAutonomousTrainer() {
 						physModel.SetBasalRate(step.BasalRateUHr)
 						physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
+						// Train Liver (Kalman Filter), no teleportation
+						if step.BGError > 0 {
+							recentBGs = append(recentBGs, step.BGError)
+							if len(recentBGs) > 6 {
+								recentBGs = recentBGs[1:]
+							}
+							if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+								uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+							}
+						}
+
 						dt := 1.0
 						for t := 0.0; t < 5.0; t += dt {
 							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 							physModel.SetStateVector(newState)
-						}
-						if step.BGError > 0 {
-							physModel.InjectBG(step.BGError)
 						}
 					}
 

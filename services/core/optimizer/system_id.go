@@ -139,6 +139,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		m.ApplyTuning(params)
 
 		// 1. Burn-in Phase (charge compartments)
+		var recentBGs []float64
+
 		for _, step := range contextWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -149,13 +151,20 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				m.AddInsulin(step.ActiveInsulin)
 			}
 
+			// Train the Liver (Kalman Filter), do NOT teleport the blood!
+			if step.BGError > 0 {
+				recentBGs = append(recentBGs, step.BGError)
+				if len(recentBGs) > 6 {
+					recentBGs = recentBGs[1:]
+				}
+				// Let the engine organically learn the velocity
+				m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			}
+
 			dt := 1.0
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
-			}
-			if step.BGError > 0 {
-				m.InjectBG(step.BGError)
 			}
 		}
 
