@@ -84,6 +84,18 @@ func configureDB(conn *sql.DB) {
 		// This will commonly error if the column already exists, which is fine
 	}
 
+	// Add migration for "fiber_g" column in meals if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE meals ADD COLUMN fiber_g REAL NOT NULL DEFAULT 0.0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
+	// Add migration for "fiber_g" column in foods if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE foods ADD COLUMN fiber_g REAL NOT NULL DEFAULT 0.0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		created_at DATETIME NOT NULL,
@@ -201,6 +213,7 @@ type Meal struct {
 	FatG      float64   `json:"fat_g"`
 	ProteinG  float64   `json:"protein_g"`
 	SugarG    float64   `json:"sugar_g"`
+	FiberG    float64   `json:"fiber_g"`
 }
 
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
@@ -243,8 +256,8 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein, sumSugars sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars)
+		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`
@@ -284,6 +297,8 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 			CarbsG:        0.0,
 			FatG:          0.0,
 			ProteinG:      0.0,
+			SugarsG:       0.0,
+			FiberG:        0.0,
 			ActiveInsulin: 0.0,
 			BasalRateUHr:  -1.0, // Default to using physics model's steady state
 			TimeSin:       timeSin,
@@ -302,6 +317,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		}
 		if sumSugars.Valid {
 			history[i].SugarsG = sumSugars.Float64
+		}
+		if sumFiber.Valid {
+			history[i].FiberG = sumFiber.Float64
 		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
@@ -359,8 +377,8 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein, sumSugars sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars)
+		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`
@@ -399,6 +417,8 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 			CarbsG:        0.0,
 			FatG:          0.0,
 			ProteinG:      0.0,
+			SugarsG:       0.0,
+			FiberG:        0.0,
 			ActiveInsulin: 0.0,
 			BasalRateUHr:  -1.0,
 			TimeSin:       timeSin,
@@ -418,6 +438,9 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		if sumSugars.Valid {
 			history[i].SugarsG = sumSugars.Float64
 		}
+		if sumFiber.Valid {
+			history[i].FiberG = sumFiber.Float64
+		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
 		}
@@ -429,7 +452,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	return history
 }
 
-func LogMeal(name string, carbs, fat, protein, sugar float64) error {
+func LogMeal(name string, carbs, fat, protein, sugar, fiber float64) error {
 	conn := getDB()
 	if conn == nil {
 		return fmt.Errorf("database unavailable")
@@ -437,8 +460,8 @@ func LogMeal(name string, carbs, fat, protein, sugar float64) error {
 
 	ts := time.Now().UTC()
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g) VALUES (?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar)
+		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber)
 		if err != nil {
 			log.Printf("[LogMeal] FAILED to insert %s (%.0fg carbs): %v", name, carbs, err)
 			if attempt == 0 {
@@ -480,7 +503,7 @@ func GetMeals() ([]Meal, error) {
 		return nil, nil
 	}
 
-	rows, err := db.Query(`SELECT id, timestamp, name, carbs_g, fat_g, protein_g, sugar_g FROM meals ORDER BY timestamp DESC LIMIT 100`)
+	rows, err := db.Query(`SELECT id, timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g FROM meals ORDER BY timestamp DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +512,7 @@ func GetMeals() ([]Meal, error) {
 	var meals []Meal
 	for rows.Next() {
 		var m Meal
-		if err := rows.Scan(&m.ID, &m.Timestamp, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG); err != nil {
+		if err := rows.Scan(&m.ID, &m.Timestamp, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG); err != nil {
 			return nil, err
 		}
 		meals = append(meals, m)
@@ -497,12 +520,12 @@ func GetMeals() ([]Meal, error) {
 	return meals, nil
 }
 
-func UpdateMeal(id int, timestamp time.Time, name string, carbs, fat, protein, sugar float64) error {
+func UpdateMeal(id int, timestamp time.Time, name string, carbs, fat, protein, sugar, fiber float64) error {
 	if db == nil {
 		return nil
 	}
-	_, err := db.Exec(`UPDATE meals SET timestamp=?, name=?, carbs_g=?, fat_g=?, protein_g=?, sugar_g=? WHERE id=?`,
-		timestamp.UTC(), name, carbs, fat, protein, sugar, id)
+	_, err := db.Exec(`UPDATE meals SET timestamp=?, name=?, carbs_g=?, fat_g=?, protein_g=?, sugar_g=?, fiber_g=? WHERE id=?`,
+		timestamp.UTC(), name, carbs, fat, protein, sugar, fiber, id)
 	return err
 }
 

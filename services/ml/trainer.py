@@ -33,6 +33,8 @@ def train_batch(model, optimizer, samples):
                 step.get('carbs_g', 0.0),
                 step.get('fat_g', 0.0),
                 step.get('protein_g', 0.0),
+                step.get('sugars_g', 0.0),
+                step.get('fiber_g', 0.0),
                 step.get('active_insulin', 0.0),
                 step.get('time_sin', 0.0),
                 step.get('time_cos', 0.0),

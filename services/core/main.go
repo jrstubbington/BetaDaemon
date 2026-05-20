@@ -26,6 +26,7 @@ type OptimizeRequest struct {
 	SugarG       float64 `json:"sugar_g"`
 	FatG         float64 `json:"fat_g"`
 	ProteinG     float64 `json:"protein_g"`
+	FiberG       float64 `json:"fiber_g"`
 	InfusionSite string  `json:"infusion_site"`
 	ModelType    string  `json:"model_type"`
 	EnableLSTM   bool    `json:"enable_lstm"`
@@ -228,7 +229,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -252,7 +253,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -308,15 +309,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			ImmediateUnits: req.ManualBolus,
 		}
 		physModelForSim := physModel.Clone()
-		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG)
+		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
 		// No confidence metrics for manual simulation
 	} else {
-		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.EnableLSTM)
+		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.EnableLSTM)
 	}
 
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
-	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG)
+	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
 
 	for i, s := range futureStates {
 		if i == 0 {
@@ -393,6 +394,7 @@ type LogMealRequest struct {
 	FatG     float64 `json:"fat_g"`
 	ProteinG float64 `json:"protein_g"`
 	SugarG   float64 `json:"sugar_g"`
+	FiberG   float64 `json:"fiber_g"`
 }
 
 func handleLogMeal(w http.ResponseWriter, r *http.Request) {
@@ -406,7 +408,7 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG); err != nil {
+	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -618,7 +620,7 @@ func main() {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if err := UpdateMeal(m.ID, m.Timestamp, m.Name, m.CarbsG, m.FatG, m.ProteinG, m.SugarG); err != nil {
+			if err := UpdateMeal(m.ID, m.Timestamp, m.Name, m.CarbsG, m.FatG, m.ProteinG, m.SugarG, m.FiberG); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

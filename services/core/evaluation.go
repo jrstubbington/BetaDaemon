@@ -195,7 +195,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 	for _, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG) }
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG) }
 		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 		
 		dt := 1.0
@@ -216,7 +216,7 @@ func evaluateSingleWindow(mConfig struct{Name string; ModelType string; EnableLS
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 		// Apply actual inputs as they happened
-		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG) }
+		if step.CarbsG > 0 { physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG) }
 		if step.ActiveInsulin > 0 { physModel.AddInsulin(step.ActiveInsulin) }
 
 		dt := 1.0

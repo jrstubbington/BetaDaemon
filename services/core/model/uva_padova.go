@@ -114,7 +114,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.PEGPMultiplier = 1.0
 	model := &UvaPadovaModel{
 		Params:               params,
-		State:                make([]float64, 13),
+		State:                make([]float64, 14),
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
@@ -184,19 +184,19 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(s []float64) {
-	if len(s) == 13 {
+	if len(s) == 14 {
 		m.State = s
 	}
 }
 func (m *UvaPadovaModel) GetBG() float64 {
-	// Gp in mg/kg. Divide by VG to get mg/dL.
-	return m.State[0] / m.Params.VG
+	// Gcgm is at index 13.
+	return m.State[13]
 }
 
-// Update signature to include sugars
-func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g float64) {
+// Update signature to include sugars and fiber
+func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fiber_g float64) {
 	// 1. Partition the carbohydrates
-	complex_carbs_g := total_carbs_g - sugars_g
+	complex_carbs_g := total_carbs_g - sugars_g - fiber_g
 	if complex_carbs_g < 0 {
 		complex_carbs_g = 0
 	}
@@ -365,7 +365,8 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		0.0,          // 9: X
 		m.Params.Ipb, // 10: I1
 		m.Params.Ipb, // 11: Id
-		0.0,          // 12: I_delay
+		0.0,          // 12: GlycogenDeficit
+		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
 	}
 }
 
@@ -382,7 +383,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	X := state[9]
 	I1 := state[10]
 	Id := state[11]
-	// state[12] unused for now, just padding
 
 	var CHO, InsulinRate float64
 	if m.MealInput != nil {
@@ -510,10 +510,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	dGpdt := EGP + effectiveRa - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
 
+	// CGM Sensor Kinetics (First-order filter with a 15-minute time constant)
+	tau_cgm := 15.0
+	currentPlasmaBG := Gp / m.Params.VG
+	currentSensorBG := state[13]
+
+	// The sensor slowly catches up to the blood
+	dGcgm_dt := (currentPlasmaBG - currentSensorBG) / tau_cgm
+
 	return []float64{
 		dGpdt, dGtdt, dIpdt, dIldt,
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
-		dI1dt, dIddt, dGlycogenDeficitdt,
+		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
 	}
 }

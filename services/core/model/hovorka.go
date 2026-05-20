@@ -105,7 +105,7 @@ func (m *HovorkaModel) GetBG() float64 {
 	return bg_mmolL * 18.0182
 }
 
-func (m *HovorkaModel) AddMeal(carbs_g, sugars_g, fat_g, protein_g float64) {
+func (m *HovorkaModel) AddMeal(carbs_g, sugars_g, fat_g, protein_g, fiber_g float64) {
 	// Add directly to D1 compartment (mmol)
 	// 1g carbs approx 5.55 mmol. Hovorka natively treats all carbs identically in D1.
 	m.State[8] += carbs_g * 5.55

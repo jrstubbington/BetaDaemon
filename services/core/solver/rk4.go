@@ -16,8 +16,8 @@ type Model interface {
 	// GetBG returns the current blood glucose concentration in mg/dL.
 	GetBG() float64
 	
-	// AddMeal adds a meal with carbs, sugars, fat, and protein in grams
-	AddMeal(carbs_g, sugars_g, fat_g, protein_g float64)
+	// AddMeal adds a meal with carbs, sugars, fat, protein, and fiber in grams
+	AddMeal(carbs_g, sugars_g, fat_g, protein_g, fiber_g float64)
 
 	// AddInsulin adds an instantaneous insulin bolus (in units)
 	AddInsulin(units float64)
