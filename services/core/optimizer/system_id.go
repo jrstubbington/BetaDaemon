@@ -75,7 +75,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 1.5},  // 0: IS (capped — T1D peripheral IS rarely exceeds 1.5x population mean)
+		{0.25, 2.0},  // 0: IS (safe at 2.0 now that Kp3 is decoupled — won't crush liver EGP)
 		{0.7, 2.0},   // 1: GER
 		{0.7, 1.5},   // 2: EGP
 		{0.5, 2.0},   // 3: IAS
@@ -110,10 +110,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity (p_is) — peripheral tissue utilization only.
-			// Capped at 1.5: at IS=2.37, Uid=7.66 overwhelmed Ra=3.55 (diagnostic).
-			// At IS=1.5, Uid≈4.2 which is closer to Ra, allowing peaks to form.
+			// Safe at 2.0 now that Kp3 is decoupled from IS (liver won't crash).
+			// Model was pinned at IS=1.5 ceiling and running too HIGH — needs
+			// more clearing capacity between meals to reach actual valleys.
 			lowerBound = 0.25
-			upperBound = 1.5
+			upperBound = 2.0
 		} else if i == 1 {
 			// Gastric Emptying — floor at 0.7 to prevent unrealistically slow absorption.
 			// At 0.50x, meals take 6+ hours to absorb, causing steady glucose drip across
@@ -371,9 +372,18 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 	baseLambda := 0.05 
 	
 	for i, p := range params {
+		// L2 targets reflect the EXPECTED center of the parameter space after
+		// our physics changes (Vmx reduction, Kp3 decoupling). Previously all
+		// targets were 1.0, which actively fought the optimizer when it needed
+		// IS>1.0 or EGP<1.0 to compensate for the changed baseline.
 		target := 1.0
-		if i == 5 {
-			target = 0.0 // Fasting EGP Decay baseline
+		switch i {
+		case 0: // IS — with Vmx=0.034 (reduced from 0.047), optimizer needs IS>1 to compensate
+			target = 1.2
+		case 2: // EGP — with Kp3 decoupled, liver runs hotter; optimizer may need EGP<1
+			target = 0.85
+		case 5: // Fasting EGP Decay — naturally near 0
+			target = 0.0
 		}
 
 		// Apply specific slack based on biological volatility
@@ -383,8 +393,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			localLambda = baseLambda * 0.5 
 		case 1: // GER (Gastric Emptying) - Highly volatile based on meal composition. Loosen the band.
 			localLambda = baseLambda * 0.1 
-		case 2: // EGP (Liver) - Highly stable baseline. Keep the band tight.
-			localLambda = baseLambda * 5.0 
+		case 2: // EGP (Liver) - More stable but not as rigid since Kp3 is decoupled now
+			localLambda = baseLambda * 1.0 
 		case 3: // IA (Insulin Action) - Pharmacokinetics are stable. Keep the band tight.
 			localLambda = baseLambda * 2.0 
 		case 4: // Carb Bioavailability - Moderately volatile based on fiber.

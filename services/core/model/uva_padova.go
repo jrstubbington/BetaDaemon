@@ -86,9 +86,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns:                   1.0,
 		Vm0:                    2.5,
-		Vmx:                    0.034, // Reduced from 0.047 — Dalla Man T2D calibration produces Uid=5.5 for T1D pump boluses (should be ~2-3)
+		Vmx:                    0.034, // T1D pump-adapted from Dalla Man T2D (0.047)
 		Km0:                    225.59,
-		P2U:                    0.0150, // Reduced from 0.0331 — slows X response to sharp pump bolus spikes (T2D had gradual pancreatic insulin)
+		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
 		Kd:                     0.15,  // Fiasp sc absorption (optimizer converges on effective ~0.30 via IAS)
 		Ka1:                    0.07,  // Fiasp interstitial transit (optimizer converges on effective ~0.15 via IAS)
 		Ka2:                    0.07,  // Matched to Ka1
