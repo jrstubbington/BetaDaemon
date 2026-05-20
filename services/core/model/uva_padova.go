@@ -139,15 +139,14 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	m.Params.Kabs *= params[1] // Scale Kabs to ensure digestion speed aligns with gastric emptying
 
 	// p[3] = IA (Insulin Action Speed / Delay)
+	// Only scales SUBCUTANEOUS transit rates (Kd, Ka1, Ka2).
+	// P2U (receptor binding) and Ki (liver insulin signal) are NOT scaled —
+	// Fiasp speeds up absorption from the injection site, but once insulin
+	// reaches the bloodstream, it binds to receptors at the same rate.
 	if len(params) >= 4 {
 		m.Params.Kd *= params[3]
 		m.Params.Ka1 *= params[3]
 		m.Params.Ka2 *= params[3]
-
-		// THE FIX: Also scale the cellular and liver reaction speeds!
-		// If it enters the blood faster, it binds to the receptors faster.
-		m.Params.P2U *= params[3]
-		m.Params.Ki *= params[3]
 	}
 
 	// p[4] = Carb Bioavailability (Meal Impact / Carb Ratio)

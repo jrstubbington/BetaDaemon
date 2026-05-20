@@ -89,16 +89,16 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.25
 			upperBound = 1.5
 		} else if i == 1 {
-			// Gastric Emptying
-			lowerBound = 0.5
+			// Gastric Emptying — floor at 0.7 to prevent unrealistically slow absorption.
+			// At 0.50x, meals take 6+ hours to absorb, causing steady glucose drip across
+			// the entire eval window. The user's CGM shows rapid meal spikes.
+			lowerBound = 0.7
 			upperBound = 2.0
 		} else if i == 3 {
-			// Insulin Action Speed. It shouldn't be allowed to hit 4.7x because
-			// that makes insulin instantly vanish, bypassing physiological reality.
-			// However, the floor must be very low (0.1) to account for sluggish
-			// absorption in older infusion sites.
+			// Insulin Action Speed (subcutaneous transit only — P2U/Ki no longer scaled).
+			// Higher values are safe now since only Kd/Ka1/Ka2 are affected.
 			lowerBound = 0.1
-			upperBound = 2.5
+			upperBound = 3.5
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
