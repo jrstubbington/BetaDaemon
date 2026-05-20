@@ -78,7 +78,7 @@ func clampToBounds(params []float64) {
 		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
 		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
 		{0.50, 1.5},  // 2: EGP (widened — was 0.7-1.5, optimizer was pinned at floor)
-		{0.5, 10.0},  // 3: IAS (Fiasp ultra-rapid — base Kd/Ka1 were for regular insulin)
+		{0.5, 3.0},   // 3: IAS (Fiasp baseline already 2x — IAS=1.0 here = old IAS=2.0)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -121,11 +121,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.70
 			upperBound = 2.5
 		} else if i == 3 {
-			// Insulin Action Speed — very wide range for Fiasp ultra-rapid.
-			// Base Kd=0.15, Ka1=0.07 were for regular insulin analogs.
-			// Fiasp has genuinely faster sc transit. Optimizer pinned at 5.0.
+			// Insulin Action Speed — Fiasp baseline (Kd=0.30, Ka1=0.14) already
+			// has 2x faster transit built in. IAS=1.0 here = old IAS=2.0.
+			// Cap at 3.0 so basal insulin maintains proper steady-state effect.
 			lowerBound = 0.5
-			upperBound = 10.0
+			upperBound = 3.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
 			// T1D patients on pump therapy often have suppressed hepatic output.

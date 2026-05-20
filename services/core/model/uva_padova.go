@@ -89,9 +89,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.034, // T1D pump-adapted from Dalla Man T2D (0.047)
 		Km0:                    225.59,
 		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
-		Kd:                     0.15,  // Fiasp sc absorption (optimizer converges on effective ~0.30 via IAS)
-		Ka1:                    0.07,  // Fiasp interstitial transit (optimizer converges on effective ~0.15 via IAS)
-		Ka2:                    0.07,  // Matched to Ka1
+		Kd:                     0.30,  // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
+		Ka1:                    0.14,  // Fiasp interstitial transit (was 0.07 for regular insulin)
+		Ka2:                    0.14,  // Matched to Ka1 for Fiasp
 		FatDelayMultiplier:     0.005, // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002, // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 	}
