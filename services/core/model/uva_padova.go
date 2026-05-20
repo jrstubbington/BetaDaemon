@@ -61,36 +61,36 @@ type UvaPadovaModel struct {
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
-		BW:   weight,
-		VG:   1.88,
-		K1:   0.065,
-		K2:   0.079,
-		VI:   0.05,
-		M1:   0.190,
-		M2:   0.284,
-		M4:   0.214,
-		M5:   0.0304,
-		M6:   0.6471,
-		HEeq: 0.6,
-		Kmax: 0.0558,
-		Kmin: 0.0080,
-		Kabs: 0.057,
-		Kgri: 0.0558,
-		F:    0.9,
-		Kp1:  2.7,
-		Kp2:  0.0021,
-		Kp3:  0.009, // Restored to Dalla Man 2014 standard
-		Kp4:  0.0618,
-		Ki:   0.0079, // Reverted to standard to prevent over-suppression of liver EGP
-		Fcns: 1.0,
-		Vm0:  2.5,
-		Vmx:  0.047, // Restored to Dalla Man 2014 standard
-		Km0:  225.59,
-		P2U:  0.0331,
-		Kd:   0.15, // Adjusted for Fiasp (ultra-rapid)
-		Ka1:  0.07, // Adjusted for Fiasp
-		Ka2:  0.07,
-		FatDelayMultiplier: 0.015,
+		BW:                     weight,
+		VG:                     1.88,
+		K1:                     0.065,
+		K2:                     0.079,
+		VI:                     0.05,
+		M1:                     0.190,
+		M2:                     0.284,
+		M4:                     0.214,
+		M5:                     0.0304,
+		M6:                     0.6471,
+		HEeq:                   0.6,
+		Kmax:                   0.0558,
+		Kmin:                   0.0080,
+		Kabs:                   0.057,
+		Kgri:                   0.0558,
+		F:                      0.9,
+		Kp1:                    2.7,
+		Kp2:                    0.0021,
+		Kp3:                    0.009, // Restored to Dalla Man 2014 standard
+		Kp4:                    0.0618,
+		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
+		Fcns:                   1.0,
+		Vm0:                    2.5,
+		Vmx:                    0.047, // Restored to Dalla Man 2014 standard
+		Km0:                    225.59,
+		P2U:                    0.0331,
+		Kd:                     0.15, // Adjusted for Fiasp (ultra-rapid)
+		Ka1:                    0.07, // Adjusted for Fiasp
+		Ka2:                    0.07,
+		FatDelayMultiplier:     0.015,
 		ProteinDelayMultiplier: 0.005,
 	}
 
@@ -142,7 +142,7 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 		m.Params.Kd *= params[3]
 		m.Params.Ka1 *= params[3]
 		m.Params.Ka2 *= params[3]
-		
+
 		// THE FIX: Also scale the cellular and liver reaction speeds!
 		// If it enters the blood faster, it binds to the receptors faster.
 		m.Params.P2U *= params[3]
@@ -211,12 +211,14 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	// Dynamic Gastric Emptying Delay
 	// Fat and protein delay SHOULD ONLY apply to the complex carbs in the solid stomach
 	if complex_carbs_g > 0 {
-		delay := (fat_g * m.Params.FatDelayMultiplier) + (protein_g * m.Params.ProteinDelayMultiplier)
+		delay := (fat_g * m.Params.FatDelayMultiplier) +
+			(protein_g * m.Params.ProteinDelayMultiplier) +
+			(fiber_g * 0.04) // Apply the viscosity weight!
 		if delay > 0.8 {
 			delay = 0.8
 		}
 		newFactor := 1.0 - delay
-		
+
 		// If there is already a delay factor applied to existing solid carbs,
 		// calculate a mass-weighted average so we don't accidentally speed up or slow down old food inappropriately.
 		existing_carbs := m.State[4] / 1000.0
@@ -226,7 +228,7 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 			m.MealDelayFactor = newFactor
 		}
 	} else {
-		// Pure sugar rescue (no complex carbs). 
+		// Pure sugar rescue (no complex carbs).
 		// CRITICAL BUGFIX: Do NOT reset m.MealDelayFactor to 1.0 here!
 		// Doing so causes all the slowly-digesting complex carbs already in the stomach to suddenly dump at 5x speed!
 	}
@@ -252,15 +254,15 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	newGp := bgMgDl * m.Params.VG
 	m.State[0] = newGp
 
-	// Recalculate Gt (tissue glucose) to perfectly match the new Gp
-	// so diffusion equations don't immediately snap back
 	a := m.Params.K2
 	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*newGp
 	c := -m.Params.K1 * newGp * m.Params.Km0
 	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
-	// Notice we do NOT touch m.Params.Kp1 here.
-	// We let the burn-in momentum dictate the liver output.
+	// Instantly calibrate the simulated sensor to the new reality
+	if len(m.State) > 13 {
+		m.State[13] = bgMgDl
+	}
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -353,19 +355,19 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
 
 	m.State = []float64{
-		Gp,           // 0: Gp
-		Gt,           // 1: Gt
-		Ip,           // 2: Ip
-		Il,           // 3: Il
-		0.0,          // 4: Qsto1
-		0.0,          // 5: Qsto2
-		0.0,          // 6: Qgut
-		Isc1,         // 7: Isc1
-		Isc2,         // 8: Isc2
-		0.0,          // 9: X
-		m.Params.Ipb, // 10: I1
-		m.Params.Ipb, // 11: Id
-		0.0,          // 12: GlycogenDeficit
+		Gp,               // 0: Gp
+		Gt,               // 1: Gt
+		Ip,               // 2: Ip
+		Il,               // 3: Il
+		0.0,              // 4: Qsto1
+		0.0,              // 5: Qsto2
+		0.0,              // 6: Qgut
+		Isc1,             // 7: Isc1
+		Isc2,             // 8: Isc2
+		0.0,              // 9: X
+		m.Params.Ipb,     // 10: I1
+		m.Params.Ipb,     // 11: Id
+		0.0,              // 12: GlycogenDeficit
 		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
 	}
 }
@@ -412,12 +414,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
-	
+
 	// Step A: Apply fat/protein delay proportionally to ALL gastric parameters
 	effectiveKmax := m.Params.Kmax
 	effectiveKmin := m.Params.Kmin
 	effectiveKgri := m.Params.Kgri
-	
+
 	if m.MealDelayFactor > 0 {
 		effectiveKmax *= m.MealDelayFactor
 		effectiveKmin *= m.MealDelayFactor
@@ -428,12 +430,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Qsto := Qsto1 + Qsto2
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
 	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
-	
+
 	// Step C: Execute single-bottleneck mass transfer
 	// Solids grind at Kgri. Liquids empty at kempt.
 	dQsto1dt := -effectiveKgri*Qsto1 + CHO
 	dQsto2dt := effectiveKgri*Qsto1 - kempt*Qsto2
-	
+
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 
