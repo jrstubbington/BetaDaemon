@@ -23,7 +23,8 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 
 	mealContextSize := 24 // 2 hours
 	fastContextSize := 24 // 2 hours
-	evalSize := 72        // 6 hours
+	evalSize := 24        // 2 hours — matches the dynamic period where insulin and meals are active.
+	                      // The previous 6-hour window rewarded equilibrium-seeking (flat) predictions.
 
 	if n < mealContextSize+evalSize {
 		return studies
