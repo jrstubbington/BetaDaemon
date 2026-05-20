@@ -229,7 +229,14 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Reset EGP offset from burn-in to prevent systematic drift in the eval window
 		m.EGPOffset = 0.0
 
-		// 2. Evaluation Phase — pure open-loop (EGP frozen from burn-in)
+		// 2. Evaluation Phase — with periodic data assimilation
+		// Without corrections, any tiny bias compounds over 24h into massive drift.
+		// The optimizer fights this by tanking GER/EGP (reducing glucose input),
+		// which ruins meal dynamics. Periodic nudging prevents drift while
+		// preserving the model's ability to predict 60-minute dynamics.
+		correctionInterval := 12 // Every 12 steps (60 min), nudge model toward reality
+		correctionStrength := 0.5 // 50% pull — strong enough to prevent drift, weak enough to preserve dynamics
+
 		for i, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -248,13 +255,20 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				m.SetStateVector(newState)
 			}
 
-			// BUGFIX: We were comparing pred at i with actual at i+1. Let's use i for both to align correctly with evaluation
 			nextActual := evalWindow[i].BGError
 			if nextActual > 0 { // Ignore gaps if BG is 0
 				pred := m.GetBG()
 				preds = append(preds, pred)
 				actuals = append(actuals, nextActual)
 				validSteps++
+
+				// Data Assimilation: periodically nudge model toward actual BG
+				// to prevent compound drift without destroying dynamic prediction.
+				// Score the error BEFORE correcting — we still penalize the drift.
+				if i > 0 && i%correctionInterval == 0 {
+					correctedBG := pred + correctionStrength*(nextActual-pred)
+					m.InjectBG(correctedBG)
+				}
 			}
 		}
 
