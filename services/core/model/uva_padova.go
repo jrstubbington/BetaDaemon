@@ -222,7 +222,7 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		// If there is already a delay factor applied to existing solid carbs,
 		// calculate a mass-weighted average so we don't accidentally speed up or slow down old food inappropriately.
 		existing_carbs := m.State[4] / 1000.0
-		if existing_carbs > 0 {
+		if existing_carbs > 1.0 {
 			m.MealDelayFactor = ((m.MealDelayFactor * existing_carbs) + (newFactor * complex_carbs_g)) / (existing_carbs + complex_carbs_g)
 		} else {
 			m.MealDelayFactor = newFactor
@@ -231,6 +231,10 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		// Pure sugar rescue (no complex carbs).
 		// CRITICAL BUGFIX: Do NOT reset m.MealDelayFactor to 1.0 here!
 		// Doing so causes all the slowly-digesting complex carbs already in the stomach to suddenly dump at 5x speed!
+		existing_carbs := m.State[4] / 1000.0
+		if existing_carbs < 1.0 {
+			m.MealDelayFactor = 1.0
+		}
 	}
 }
 
@@ -307,8 +311,8 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 		// Convert slope (mg/dL/min) to EGP units (mg/kg/min)
 		egpAdjustment := slope * m.Params.VG
 
-		// Adjust the PEGPMultiplier to reflect this trend
-		currentEGP := m.Params.Kp1 * m.Params.PEGPMultiplier
+		// Kp1 is already the active baseline, no need to multiply it by the storage variable
+		currentEGP := m.Params.Kp1
 		if currentEGP > 0 {
 			multiplier := (currentEGP + egpAdjustment) / currentEGP
 			// Clamp the multiplier to prevent extreme divergence (e.g. max 2.0x, min 0.5x)
@@ -317,6 +321,7 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 			} else if multiplier < 0.5 {
 				multiplier = 0.5
 			}
+			m.Params.Kp1 *= multiplier
 			m.Params.PEGPMultiplier *= multiplier
 		}
 	}
