@@ -420,8 +420,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// floor that prevents the model from reaching real BG lows.
 	G := Gp / m.Params.VG
 
-	if m.BasalRateUHr >= 0 {
-		// Use dynamic basal rate from pump data
+	if m.BasalRateUHr > 0 {
+		// Use dynamic basal rate from pump data (only if we actually have it)
 		InsulinRate += (m.BasalRateUHr / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	} else {
 		// Base insulin infusion to maintain steady state
