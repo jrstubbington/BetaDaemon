@@ -253,14 +253,20 @@ func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 }
 
 // InjectBG gently aligns the simulation to the actual CGM reading
-// without recalculating the basal EGP (Kp1) steady-state.
+// and dynamically balances the tissue compartment using active insulin.
 func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	newGp := bgMgDl * m.Params.VG
 	m.State[0] = newGp
 
+	// Retrieve active insulin (X) from the state vector
+	X := m.State[9]
+
+	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
 	a := m.Params.K2
-	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*newGp
+	// THE FIX: Add (Vmx * X) to the b-term calculation!
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx*X) - m.Params.K1*newGp
 	c := -m.Params.K1 * newGp * m.Params.Km0
+	
 	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	// Instantly calibrate the simulated sensor to the new reality
