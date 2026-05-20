@@ -84,10 +84,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity (p_is). With artificial suspension/rescue forces removed,
-			// the optimizer can now find the true physiological value (~0.5x for this patient).
+			// Insulin Sensitivity (p_is). The UvaPadova baseline is for a T2D patient.
+			// A T1D on Fiasp can be 2-3x more insulin sensitive than baseline.
 			lowerBound = 0.25
-			upperBound = 1.5
+			upperBound = 3.0
 		} else if i == 1 {
 			// Gastric Emptying — floor at 0.7 to prevent unrealistically slow absorption.
 			// At 0.50x, meals take 6+ hours to absorb, causing steady glucose drip across
@@ -99,6 +99,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// Higher values are safe now since only Kd/Ka1/Ka2 are affected.
 			lowerBound = 0.1
 			upperBound = 3.5
+		} else if i == 2 {
+			// EGP (Liver glucose production)
+			lowerBound = 0.7
+			upperBound = 1.5
+		} else if i == 4 {
+			// Carb Bioavailability — how much glucose actually reaches the blood from food.
+			// Can vary widely based on fiber, GI, individual gut absorption.
+			lowerBound = 0.5
+			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
