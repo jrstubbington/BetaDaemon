@@ -1831,13 +1831,28 @@ function App() {
                         'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
                         'hovorka': 'Hovorka'
                       };
+                      // Compute actual macros same way the optimizer does
+                      let logCarbs = formData.carbs_g;
+                      let logFat = formData.fat_g;
+                      let logProtein = formData.protein_g;
+                      if (optimizeMealComponents.length > 0) {
+                        logCarbs = 0; logFat = 0; logProtein = 0;
+                        optimizeMealComponents.forEach((mc: any) => {
+                          const f = foods.find((x: any) => x.id === mc.foodId);
+                          if (f) {
+                            logCarbs += f.carbs_g * mc.servings;
+                            logFat += f.fat_g * mc.servings;
+                            logProtein += f.protein_g * mc.servings;
+                          }
+                        });
+                      }
                       const entry = {
                         starting_bg: results.bg_curve[0],
                         model_name: modelNames[formData.model_type] || formData.model_type,
                         lstm_enabled: formData.enable_lstm,
-                        meal_carbs_g: formData.carbs_g,
-                        meal_fat_g: formData.fat_g,
-                        meal_protein_g: formData.protein_g,
+                        meal_carbs_g: logCarbs,
+                        meal_fat_g: logFat,
+                        meal_protein_g: logProtein,
                         recommended_immediate: results.bolus_plan.ImmediateUnits,
                         recommended_delayed: results.bolus_plan.DelayedUnits,
                         recommended_delay_min: results.bolus_plan.DelayMin,
