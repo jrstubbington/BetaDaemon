@@ -74,7 +74,7 @@ State[13] = (reserved for EGP tracking)
 
 | Symbol | Published | Stubbington | Unit | Rationale |
 |--------|-----------|-------------|------|-----------|
-| **VG** | 1.88 | **1.25** | L/kg | Amplified glucose dynamics — produces sharper peaks and valleys that better match Dexcom CGM observations |
+| **VG** | 1.88 | **1.88 × p[9]** | L/kg | Now optimizer-controlled via p[9] (VG Multiplier). Effective range: 1.24–1.88 L/kg. Lower VG amplifies glucose dynamics for sharper CGM-matching peaks/valleys |
 | **Kabs** | 0.057 | **0.12** | 1/min | Faster gut absorption — matches observed post-prandial glucose peaks (τ ≈ 8 min vs 18 min) |
 | **F** | 0.90 | **1.0** | — | Bioavailability set to 100% base; the optimizer's Carb Bio multiplier fine-tunes downward |
 | **P2U** | 0.0331 | **0.0150** | 1/min | Slower insulin action (τ ≈ 67 min vs 30 min) — better captures delayed correction bolus effects |
@@ -106,6 +106,7 @@ The SystemID pipeline optimizes 9 multiplicative parameters using Nelder-Mead si
 | p[6] | Fat Delay Multiplier | FD | [0.1, 5.0] | 1.0 | L2: target=1.0, λ=0.5 |
 | p[7] | Protein Delay Multiplier | PD | [0.1, 5.0] | 1.0 | L2: target=1.0, λ=0.5 |
 | p[8] | Auto-Basal Multiplier | AB | [1.0, 3.0] | 1.5 | L2: target=1.5, λ=0.5 |
+| p[9] | VG Multiplier | VGM | [0.66, 1.0] | 0.90 | L2: target=0.90, λ=1.0 |
 
 ### Parameter Application
 
@@ -116,6 +117,7 @@ Kp1_effective  = Kp1_base × EGP  (only when EGP > 1.0)
 P2U_effective  = P2U_base × IAS
 F_effective    = F_base × CB
 BasalRate_eff  = BasalRate_programmed × AB
+VG_effective   = 1.88 × VGM  (effective range: 1.24–1.88 L/kg)
 ```
 
 ---

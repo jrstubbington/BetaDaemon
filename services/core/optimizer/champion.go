@@ -70,9 +70,10 @@ func RunSystemIdPipeline(
 		2.0, // p_ia (Insulin Action) - Set to upper bound
 		1.0,
 		0.0,
-		1.0, // p_fat
-		1.0, // p_protein
-		1.5, // p_autobasal (Omnipod 5 phantom insulin)
+		1.0,  // p_fat
+		1.0,  // p_protein
+		1.5,  // p_autobasal (Omnipod 5 phantom insulin)
+		0.85, // p_vg (moderate reduction from published)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
@@ -84,20 +85,21 @@ func RunSystemIdPipeline(
 		0.5, // p_ia (Insulin Action) - Set to lower bound
 		1.0,
 		0.0,
-		1.0, // p_fat
-		1.0, // p_protein
-		2.0, // p_autobasal (try higher phantom insulin)
+		1.0,  // p_fat
+		1.0,  // p_protein
+		2.0,  // p_autobasal (try higher phantom insulin)
+		0.75, // p_vg (stronger reduction — sharper dynamics)
 	}
 	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.90}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
-	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8])
-	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8])
-	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8])
-	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8])
+	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f | p_vg: %.3f (VG=%.2f)", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8], challengerParams1[9], 1.88*challengerParams1[9])
+	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f | p_vg: %.3f (VG=%.2f)", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8], challengerParams2[9], 1.88*challengerParams2[9])
+	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f | p_vg: %.3f (VG=%.2f)", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8], challengerParams3[9], 1.88*challengerParams3[9])
+	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_ab: %.2f | p_vg: %.3f (VG=%.2f)", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8], challengerParams4[9], 1.88*challengerParams4[9])
 
 	var challengerParams []float64
 	bestF := f1
@@ -120,7 +122,7 @@ func RunSystemIdPipeline(
 		logMsg = "Reset Baseline"
 	}
 
-	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_ab: %.2f", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8])
+	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_ab: %.2f | final p_vg: %.3f (VG=%.2f)", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9])
 
 	// --- DIAGNOSTIC TRACE: Run one meal window and print glucose budget ---
 	runDiagnosticTrace(weight, challengerParams, trainHistory)

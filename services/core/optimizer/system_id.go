@@ -84,6 +84,7 @@ func clampToBounds(params []float64) {
 		{0.1, 5.0},   // 6: Fat Delay
 		{0.1, 5.0},   // 7: Protein Delay
 		{1.0, 3.0},   // 8: Auto-Basal (Omnipod 5 delivers 1.0-3.0x programmed basal in auto-mode)
+		{0.66, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [1.24, 1.88])
 	}
 	for i := range params {
 		if i < len(bounds) {
@@ -154,6 +155,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// never delivers less than programmed in auto-mode), cap at 3.0.
 			lowerBound = 1.0
 			upperBound = 3.0
+		} else if i == 9 {
+			// VG Multiplier — Volume of Distribution of Glucose.
+			// Controls amplitude of glucose swings. Lower = sharper dynamics.
+			// Effective VG = 1.88 × p[9]. Range: 1.24 to 1.88 L/kg.
+			lowerBound = 0.66
+			upperBound = 1.0
 		}
 
 		if p < lowerBound {
@@ -431,6 +438,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			target = 0.0
 		case 8: // Auto-Basal — Omnipod 5 typically delivers ~1.5x programmed basal
 			target = 1.5
+		case 9: // VG Multiplier — regularize toward 0.90 (VG=1.69, conservative reduction)
+			target = 0.90
 		}
 
 		// Apply specific slack based on biological volatility
@@ -450,6 +459,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			localLambda = baseLambda * 0.05
 		case 8: // Auto-Basal — Moderate regularization, let optimizer discover the actual ratio
 			localLambda = baseLambda * 0.5
+		case 9: // VG — Moderate regularization, let data determine glucose volume
+			localLambda = baseLambda * 1.0
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)

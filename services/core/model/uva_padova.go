@@ -65,7 +65,7 @@ type UvaPadovaModel struct {
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
 		BW:                     weight,
-		VG:                     1.69, // Stubbington variant — 33% reduction from published 1.88; trained champion matches this
+		VG:                     1.88, // Published Dalla Man 2014 — optimizer scales via p[9] (VG Multiplier)
 		K1:                     0.065,
 		K2:                     0.079,
 		VI:                     0.05,
@@ -262,6 +262,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// optimizer learn the true delivery ratio from the BG data.
 	if len(params) >= 9 {
 		m.AutoBasalMultiplier = params[8]
+	}
+
+	// p[9] = VG Multiplier (Volume of Distribution of Glucose)
+	// VG controls the amplitude of glucose swings — lower VG = sharper peaks/valleys.
+	// Published Dalla Man 2014: VG = 1.88 L/kg. Rather than hand-tuning this constant,
+	// the optimizer learns the patient-specific scaling factor from CGM data.
+	// Effective VG = 1.88 × p[9], so p[9] ∈ [0.66, 1.0] → VG ∈ [1.24, 1.88]
+	if len(params) >= 10 {
+		m.Params.VG *= params[9]
 	}
 }
 
