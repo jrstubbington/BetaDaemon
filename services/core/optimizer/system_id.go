@@ -77,7 +77,7 @@ func clampToBounds(params []float64) {
 	bounds := [][2]float64{
 		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
 		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
-		{0.25, 1.5},  // 2: EGP (widened — T1D pump patients often have heavily suppressed hepatic output)
+		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
@@ -133,9 +133,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.5
 			upperBound = 2.0
 		} else if i == 2 {
-			// EGP (Liver glucose production) — widened floor from 0.7 to 0.5.
-			// T1D patients on pump therapy often have suppressed hepatic output.
-			lowerBound = 0.25
+			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
+			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
+			// T1D livers don't produce 75% less glucose — they lack portal insulin
+			// for effective suppression. Floor at 0.60 gives Kp1=1.62.
+			lowerBound = 0.60
 			upperBound = 1.5
 		} else if i == 4 {
 			// Carb Bioavailability — how much glucose actually reaches the blood from food.
