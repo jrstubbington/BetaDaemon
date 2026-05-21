@@ -709,12 +709,13 @@ func main() {
 				UserNotes    *string  `json:"user_notes"`
 				Outcome2hrBG *float64 `json:"outcome_2hr_bg"`
 				OutcomeNotes *string  `json:"outcome_notes"`
+				UserAction   *string  `json:"user_action"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if err := UpdateRecommendationLog(req.ID, req.ActualDose, req.UserNotes, req.Outcome2hrBG, req.OutcomeNotes); err != nil {
+			if err := UpdateRecommendationLog(req.ID, req.ActualDose, req.UserNotes, req.Outcome2hrBG, req.OutcomeNotes, req.UserAction); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

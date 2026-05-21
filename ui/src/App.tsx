@@ -560,7 +560,7 @@ function App() {
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
-  const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '' });
+  const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
   const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
@@ -1678,13 +1678,22 @@ function App() {
                             <span style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)', fontWeight: 600 }}>
                               {new Date(entry.created_at.includes('T') ? entry.created_at : entry.created_at.replace(' ', 'T') + 'Z').toLocaleString()}
                             </span>
+                            {entry.user_action && (
+                              <span style={{
+                                fontSize: '0.6rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em',
+                                padding: '0.15rem 0.4rem', borderRadius: '4px', marginLeft: '0.5rem',
+                                background: entry.user_action === 'followed' ? 'rgba(34,197,94,0.15)' : entry.user_action === 'deviated' ? 'rgba(250,204,21,0.15)' : 'rgba(239,68,68,0.15)',
+                                color: entry.user_action === 'followed' ? 'rgb(34,197,94)' : entry.user_action === 'deviated' ? 'rgb(250,204,21)' : 'rgb(239,68,68)',
+                                border: `1px solid ${entry.user_action === 'followed' ? 'rgba(34,197,94,0.3)' : entry.user_action === 'deviated' ? 'rgba(250,204,21,0.3)' : 'rgba(239,68,68,0.3)'}`
+                              }}>{entry.user_action}</span>
+                            )}
                             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
                               {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} • BG: {entry.starting_bg} mg/dL
                             </div>
                           </div>
                           <button 
                             style={{ background: 'none', border: '1px solid var(--border-color)', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem' }}
-                            onClick={() => { setLogbookEditId(logbookEditId === entry.id ? null : entry.id); setLogbookEditData({ actual_dose: entry.actual_dose?.toString() || '', user_notes: entry.user_notes || '', outcome_notes: entry.outcome_notes || '' }); }}
+                            onClick={() => { setLogbookEditId(logbookEditId === entry.id ? null : entry.id); setLogbookEditData({ actual_dose: entry.actual_dose?.toString() || '', user_notes: entry.user_notes || '', outcome_notes: entry.outcome_notes || '', user_action: entry.user_action || '' }); }}
                           >
                             {logbookEditId === entry.id ? 'Cancel' : 'Edit'}
                           </button>
@@ -1756,11 +1765,25 @@ function App() {
                               <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Outcome</label>
                               <input type="text" placeholder="How did it go?" value={logbookEditData.outcome_notes} onChange={e => setLogbookEditData({...logbookEditData, outcome_notes: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
                             </div>
+                            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', alignItems: 'center' }}>
+                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginRight: '0.25rem' }}>Action:</label>
+                              {(['followed', 'deviated', 'ignored'] as const).map(action => (
+                                <button key={action} onClick={() => setLogbookEditData({...logbookEditData, user_action: logbookEditData.user_action === action ? '' : action})} style={{
+                                  padding: '0.25rem 0.6rem', borderRadius: '6px', fontSize: '0.7rem', fontWeight: 600, cursor: 'pointer', textTransform: 'uppercase',
+                                  background: logbookEditData.user_action === action 
+                                    ? (action === 'followed' ? 'rgba(34,197,94,0.2)' : action === 'deviated' ? 'rgba(250,204,21,0.2)' : 'rgba(239,68,68,0.2)')
+                                    : 'transparent',
+                                  color: action === 'followed' ? 'rgb(34,197,94)' : action === 'deviated' ? 'rgb(250,204,21)' : 'rgb(239,68,68)',
+                                  border: `1px solid ${action === 'followed' ? 'rgba(34,197,94,0.4)' : action === 'deviated' ? 'rgba(250,204,21,0.4)' : 'rgba(239,68,68,0.4)'}`
+                                }}>{action}</button>
+                              ))}
+                            </div>
                             <button className="action-btn primary" style={{ marginTop: '0.5rem', fontSize: '0.75rem', padding: '0.35rem 1rem' }} onClick={() => {
                               const body: any = { id: entry.id };
                               if (logbookEditData.actual_dose) body.actual_dose = parseFloat(logbookEditData.actual_dose);
                               if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
                               if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
+                              if (logbookEditData.user_action) body.user_action = logbookEditData.user_action;
                               fetch('http://localhost:8080/api/logbook', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
                                 .then(() => { setLogbookEditId(null); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries); });
                             }}>

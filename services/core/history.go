@@ -191,6 +191,8 @@ func configureDB(conn *sql.DB) {
 	}
 	// Migration for predicted_trajectory if table already existed
 	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN predicted_trajectory TEXT`)
+	// Migration for user_action label
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN user_action TEXT`)
 }
 
 // RecommendationLogEntry represents a single logbook entry
@@ -215,6 +217,7 @@ type RecommendationLogEntry struct {
 	Outcome2hrBG         *float64  `json:"outcome_2hr_bg"`
 	OutcomeNotes         *string   `json:"outcome_notes"`
 	PredictedTrajectory  []float64 `json:"predicted_trajectory"`
+	UserAction           *string   `json:"user_action"`
 }
 
 // SaveRecommendationLog inserts a new logbook entry
@@ -262,7 +265,7 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 	rows, err := db.Query(`SELECT id, created_at, starting_bg, model_name, lstm_enabled,
 		meal_carbs_g, meal_fat_g, meal_protein_g,
 		recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
-		actual_dose, user_notes, p_is, p_ia, p_abg, outcome_2hr_bg, outcome_notes, predicted_trajectory
+		actual_dose, user_notes, p_is, p_ia, p_abg, outcome_2hr_bg, outcome_notes, predicted_trajectory, user_action
 		FROM recommendation_log ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		log.Printf("Failed to fetch recommendation log: %v", err)
@@ -277,7 +280,7 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 		err := rows.Scan(&e.ID, &e.CreatedAt, &e.StartingBG, &e.ModelName, &e.LSTMEnabled,
 			&e.MealCarbsG, &e.MealFatG, &e.MealProteinG,
 			&e.RecommendedImmediate, &e.RecommendedDelayed, &e.RecommendedDelayMin, &e.RecommendedPrebolus,
-			&e.ActualDose, &e.UserNotes, &e.PIS, &e.PIA, &e.PABG, &e.Outcome2hrBG, &e.OutcomeNotes, &trajJSON)
+			&e.ActualDose, &e.UserNotes, &e.PIS, &e.PIA, &e.PABG, &e.Outcome2hrBG, &e.OutcomeNotes, &trajJSON, &e.UserAction)
 		if err != nil {
 			log.Printf("Failed to scan recommendation log row: %v", err)
 			continue
@@ -291,7 +294,7 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 }
 
 // UpdateRecommendationLog updates outcome fields on an existing entry
-func UpdateRecommendationLog(id int, actualDose *float64, userNotes *string, outcome2hr *float64, outcomeNotes *string) error {
+func UpdateRecommendationLog(id int, actualDose *float64, userNotes *string, outcome2hr *float64, outcomeNotes *string, userAction *string) error {
 	if db == nil {
 		return nil
 	}
@@ -299,9 +302,10 @@ func UpdateRecommendationLog(id int, actualDose *float64, userNotes *string, out
 		SET actual_dose = COALESCE(?, actual_dose),
 			user_notes = COALESCE(?, user_notes),
 			outcome_2hr_bg = COALESCE(?, outcome_2hr_bg),
-			outcome_notes = COALESCE(?, outcome_notes)
+			outcome_notes = COALESCE(?, outcome_notes),
+			user_action = COALESCE(?, user_action)
 		WHERE id = ?`,
-		actualDose, userNotes, outcome2hr, outcomeNotes, id)
+		actualDose, userNotes, outcome2hr, outcomeNotes, userAction, id)
 	return err
 }
 
