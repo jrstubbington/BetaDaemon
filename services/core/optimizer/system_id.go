@@ -75,7 +75,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
+		{0.25, 2.0},  // 0: IS (capped at 2.0 — at 3.0 insulin overwhelms meal absorption, producing flat predictions)
 		{0.50, 2.5},  // 1: GER (amylin deficiency in T1D allows slower gastric emptying)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
@@ -115,10 +115,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity — peripheral tissue utilization only.
-			// Safe at 3.0 with Kp3 decoupled (liver won't crash).
-			// Data assimilation prevents compound errors from high IS.
+			// Capped at 2.0: at 3.0 Uid overwhelms Ra by 4x, making postprandial
+			// predictions flat even for 100g+ meals. ISF=45 implies IS~1.5.
 			lowerBound = 0.25
-			upperBound = 3.0
+			upperBound = 2.0
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin (co-secreted with insulin
 			// by destroyed beta cells). Without amylin, gastric emptying regulation
@@ -331,11 +331,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 					minutesSinceMeal += 5.0 // each step = 5 minutes
 				}
 
-				// Postprandial weight: 3x at meal time, decaying to 1x over ~120 min
-				// tau=40 min gives: t=0 -> 3.0, t=40 -> 1.74, t=80 -> 1.27, t=120 -> 1.10
+				// Postprandial weight: 5x at meal time, decaying to 1x over ~120 min
+				// tau=40 min gives: t=0 -> 5.0, t=40 -> 2.47, t=80 -> 1.54, t=120 -> 1.20
 				postprandialWeight := 1.0
 				if minutesSinceMeal <= 120.0 {
-					postprandialWeight = 1.0 + 2.0*math.Exp(-minutesSinceMeal/40.0)
+					postprandialWeight = 1.0 + 4.0*math.Exp(-minutesSinceMeal/40.0)
 				}
 
 				// Asymmetric weighting: errors at clinically dangerous lows are
