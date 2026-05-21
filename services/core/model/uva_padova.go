@@ -951,15 +951,31 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// proportional to insulin action X (as correction bolus kicks in, insulin
 	// eventually suppresses the liver — just 20-30 minutes too late).
 	// BG-Gating Factor for spike-sharpening mechanisms (FPIA and MITL).
-	// These mechanisms model the T1D-specific spike amplification that occurs
-	// when eating at NORMAL BG. When BG is already elevated (>150), the glucose
-	// gradient across capillary walls is already large, GLUT transporters are
-	// already active, and the liver is already producing elevated glucose.
-	// Applying spike-sharpening on top of existing hyperglycemia causes the
-	// model to overshoot (e.g., predicting 313 when actual is 268).
-	// Ramps from 1.0 (full effect) at BG≤130 to 0.0 (no effect) at BG≥200.
+	// Controls the intensity of T1D-specific spike amplification based on current BG.
+	//
+	// HIGH BG (>130): Spike mechanisms ramp DOWN because glucose gradients are
+	// already established, GLUT transporters are active, and the liver is producing
+	// elevated glucose. Applying full spike-sharpening causes overshoot.
+	//
+	// LOW BG (<100): Spike mechanisms ramp UP to model "reactive hyperglycemia"
+	// (Cryer 2006). When BG has been low, counter-regulatory hormones (glucagon,
+	// epinephrine, cortisol, GH) are already elevated, interstitial fluid is
+	// glucose-depleted, and insulin resistance is high. Eating during this state
+	// produces 50-100% larger spikes than expected because:
+	//   - Liver is already dumping glycogen (EGP maxed)
+	//   - Cortisol suppresses insulin action for 1-4 hours
+	//   - Depleted tissue creates steeper plasma→tissue gradient
+	//   - Sympathetic activation enhances gut motility
+	//
+	// Scale: BG≤70 → 1.5 | BG=100 → 1.0 | BG=130 → 1.0 | BG=200 → 0.0
 	bgGating := 1.0
-	if G > 130.0 {
+	if G < 100.0 {
+		// Reactive hyperglycemia boost: ramp from 1.0 at BG=100 to 1.5 at BG≤70
+		bgGating = 1.0 + 0.5*(100.0-G)/30.0
+		if bgGating > 1.5 {
+			bgGating = 1.5
+		}
+	} else if G > 130.0 {
 		bgGating = 1.0 - (G-130.0)/70.0 // Linear ramp: 130→200
 		if bgGating < 0.0 {
 			bgGating = 0.0
