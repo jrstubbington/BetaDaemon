@@ -834,11 +834,17 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// (needs high IS) and meal coverage (needs low IS), causing the optimizer to choose
 	// high IS that flattens all postprandial predictions.
 	//
-	// Michaelis-Menten with half-saturation at Ra=0.5 mg/kg/min:
-	//   Ra=0 → factor=1.0, Ra=1 → 0.43, Ra=3 → 0.27, Ra=8 → 0.20
+	// Michaelis-Menten with shifted threshold at Ra=1.0 mg/kg/min:
+	//   Ra<1.0 → no effect (residual tail from prior meal)
+	//   Ra=2.0 → factor=0.72, Ra=4.0 → 0.49, Ra=8.0 → 0.34
+	//
+	// Previous threshold of Ra=0.1 with half-sat=0.5 caused 31% Uid suppression
+	// at Ra=0.29 (barely residual absorption), killing fasting corrections and
+	// driving IS to compensate at 2.0x.
 	mealResistanceFactor := 1.0
-	if Ra > 0.1 {
-		resistance := 0.85 * Ra / (Ra + 0.5) // Fast onset, 85% max during peak absorption
+	if Ra > 1.0 {
+		excessRa := Ra - 1.0
+		resistance := 0.85 * excessRa / (excessRa + 2.0) // Peaks at 85%, half-sat at Ra=3
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor
@@ -955,8 +961,9 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// Meal-Induced Insulin Resistance (matching Equations())
 	mealResistanceFactor := 1.0
-	if Ra > 0.1 {
-		resistance := 0.85 * Ra / (Ra + 0.5)
+	if Ra > 1.0 {
+		excessRa := Ra - 1.0
+		resistance := 0.85 * excessRa / (excessRa + 2.0)
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor
