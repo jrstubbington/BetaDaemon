@@ -142,7 +142,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
-		AutoBasalGain:          2.0, // Default reactive gain (optimizable as p[8])
+		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 	}
 	model.InitializeFastingState()
@@ -410,16 +410,17 @@ func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 // behavior since Insulet doesn't share actual delivery data via Glooko.
 //
 // Algorithm:
-//   BG > 110 mg/dL: Proportional increase — multiplier = 1.0 + gain × (BG-110)/110
-//                   Capped at 5.0× to prevent runaway insulin in extreme highs.
-//   BG 80–110:      Normal delivery (1.0×) — pump is near target, no adjustment.
-//   BG < 80:        Linear ramp-down toward suspension — multiplier → 0 at BG=50.
-//                   The Omnipod 5 reduces/suspends basal to prevent hypoglycemia.
+//
+//	BG > 110 mg/dL: Proportional increase — multiplier = 1.0 + gain × (BG-110)/110
+//	                Capped at 5.0× to prevent runaway insulin in extreme highs.
+//	BG 80–110:      Normal delivery (1.0×) — pump is near target, no adjustment.
+//	BG < 80:        Linear ramp-down toward suspension — multiplier → 0 at BG=50.
+//	                The Omnipod 5 reduces/suspends basal to prevent hypoglycemia.
 func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
-	const target = 110.0    // Omnipod 5 default target
-	const suspendBG = 50.0  // Full suspension threshold
-	const rampStart = 80.0  // Start reducing basal below this
-	const maxMult = 5.0     // Hard cap on multiplier
+	const target = 110.0   // Omnipod 5 default target
+	const suspendBG = 50.0 // Full suspension threshold
+	const rampStart = 80.0 // Start reducing basal below this
+	const maxMult = 5.0    // Hard cap on multiplier
 
 	if bgMgDl > target {
 		// Proportional increase: more insulin the higher BG is
