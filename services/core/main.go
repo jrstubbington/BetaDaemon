@@ -358,9 +358,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.EnableLSTM)
 	}
 
-	log.Printf("[MPC-DEBUG] Result: Immediate=%.1fU Delayed=%.1fU Delay=%dmin PreBolus=%dmin",
-		bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.DelayMin, bestPlan.PreBolusMin)
-
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
 	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
