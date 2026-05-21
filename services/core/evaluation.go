@@ -29,15 +29,27 @@ type LeaderboardResponse struct {
 }
 
 type CaseStudyWindow struct {
-	WindowIndex  int       `json:"windowIndex"`
-	Label        string    `json:"label"`
-	ContextBGs   []float64 `json:"contextBGs"`
-	ActualBGs    []float64 `json:"actualBGs"`
-	Predictions  []float64 `json:"predictions"`
-	RMSE         float64   `json:"rmse"`
-	ClarkeZoneA  float64   `json:"clarkeZoneA"`
-	HasMeal      bool      `json:"hasMeal"`
-	HasCorrection bool     `json:"hasCorrection"`
+	WindowIndex   int                    `json:"windowIndex"`
+	Label         string                 `json:"label"`
+	ContextBGs    []float64              `json:"contextBGs"`
+	ActualBGs     []float64              `json:"actualBGs"`
+	Predictions   []float64              `json:"predictions"`
+	RMSE          float64                `json:"rmse"`
+	ClarkeZoneA   float64                `json:"clarkeZoneA"`
+	HasMeal       bool                   `json:"hasMeal"`
+	HasCorrection bool                   `json:"hasCorrection"`
+	MealEvents    []CaseStudyMealEvent   `json:"mealEvents"`
+	BolusEvents   []CaseStudyBolusEvent  `json:"bolusEvents"`
+}
+
+type CaseStudyMealEvent struct {
+	StepIndex int     `json:"stepIndex"` // index into eval window (0 = start of prediction)
+	CarbsG    float64 `json:"carbsG"`
+}
+
+type CaseStudyBolusEvent struct {
+	StepIndex int     `json:"stepIndex"`
+	Units     float64 `json:"units"`
 }
 
 type CaseStudyResponse struct {
@@ -421,15 +433,19 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 			contextBGs = append(contextBGs, step.BGError)
 		}
 
-		// Detect if this window contains a meal or correction
+		// Extract individual events with their timestep index
 		hasMeal := false
 		hasCorrection := false
-		for _, step := range evalHistory {
+		var mealEvents []CaseStudyMealEvent
+		var bolusEvents []CaseStudyBolusEvent
+		for stepIdx, step := range evalHistory {
 			if step.CarbsG > 0 {
 				hasMeal = true
+				mealEvents = append(mealEvents, CaseStudyMealEvent{StepIndex: stepIdx, CarbsG: step.CarbsG})
 			}
-			if step.ActiveInsulin > 0.5 && step.CarbsG == 0 {
+			if step.ActiveInsulin > 0.5 {
 				hasCorrection = true
+				bolusEvents = append(bolusEvents, CaseStudyBolusEvent{StepIndex: stepIdx, Units: step.ActiveInsulin})
 			}
 		}
 
@@ -456,6 +472,8 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 			ClarkeZoneA:   zoneA,
 			HasMeal:       hasMeal,
 			HasCorrection: hasCorrection,
+			MealEvents:    mealEvents,
+			BolusEvents:   bolusEvents,
 		})
 	}
 
