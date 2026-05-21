@@ -420,7 +420,7 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 	const target = 110.0   // Omnipod 5 default target
 	const suspendBG = 50.0 // Full suspension threshold
 	const rampStart = 80.0 // Start reducing basal below this
-	const maxMult = 5.0    // Hard cap on multiplier
+	const maxMult = 4.0    // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
 
 	if bgMgDl > target {
 		// Proportional increase: more insulin the higher BG is
