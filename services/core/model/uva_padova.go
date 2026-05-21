@@ -113,7 +113,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg2:                 0.02,  // Rate glucagon sensitivity (optimizable as p[11])
 		Kg3:                 0.1,   // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
 		Kg4:                 0.02,  // T1D paradoxical alpha cell meal glucagon (optimizable as p[12])
-		EGPMin:              0.5,   // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
+		EGPMin:              1.0,   // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
+		                            // because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
 		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
 	}
 
