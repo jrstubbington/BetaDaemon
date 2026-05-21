@@ -1194,6 +1194,7 @@ type FoodItem struct {
 	FatG        float64 `json:"fat_g"`
 	ProteinG    float64 `json:"protein_g"`
 	SugarG      float64 `json:"sugar_g"`
+	FiberG      float64 `json:"fiber_g"`
 }
 
 func FetchFoods() ([]FoodItem, error) {
@@ -1203,7 +1204,7 @@ func FetchFoods() ([]FoodItem, error) {
 		return nil, fmt.Errorf("database not initialized")
 	}
 
-	rows, err := db.Query(`SELECT id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g FROM foods ORDER BY category ASC, name ASC`)
+	rows, err := db.Query(`SELECT id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g FROM foods ORDER BY category ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1212,7 +1213,7 @@ func FetchFoods() ([]FoodItem, error) {
 	var foods []FoodItem
 	for rows.Next() {
 		var f FoodItem
-		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.ServingDesc, &f.CarbsG, &f.FatG, &f.ProteinG, &f.SugarG); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.ServingDesc, &f.CarbsG, &f.FatG, &f.ProteinG, &f.SugarG, &f.FiberG); err != nil {
 			log.Printf("[DB] Error scanning food row: %v", err)
 			continue
 		}
@@ -1233,9 +1234,9 @@ func AddFood(f FoodItem) error {
 	}
 
 	_, err := db.Exec(`
-		INSERT INTO foods (name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG)
+		INSERT INTO foods (name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG)
 	return err
 }
 
@@ -1263,8 +1264,8 @@ func EditFood(id int, f FoodItem) error {
 
 	_, err := db.Exec(`
 		UPDATE foods
-		SET name = ?, category = ?, serving_desc = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?
+		SET name = ?, category = ?, serving_desc = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?
 		WHERE id = ?
-	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, id)
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG, id)
 	return err
 }

@@ -1347,6 +1347,15 @@ function App() {
                               <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({ ...editMealData, carbs_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
                               <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({ ...editMealData, fat_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
                               <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({ ...editMealData, protein_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
+                              <input type="number" value={editMealData.sugar_g || 0} onChange={e => setEditMealData({ ...editMealData, sugar_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Sugar" />
+                              <input type="number" value={editMealData.fiber_g || 0} onChange={e => setEditMealData({ ...editMealData, fiber_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fiber" />
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.25rem', fontSize: '0.65rem', color: 'var(--text-muted)', paddingLeft: '0.25rem' }}>
+                              <span style={{ width: '60px' }}>Carbs</span>
+                              <span style={{ width: '60px' }}>Fat</span>
+                              <span style={{ width: '60px' }}>Protein</span>
+                              <span style={{ width: '60px' }}>Sugar</span>
+                              <span style={{ width: '60px' }}>Fiber</span>
                             </div>
                             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
                               <button onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
@@ -1360,7 +1369,7 @@ function App() {
                               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                             </div>
                             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P
+                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
                             </div>
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
                               <button onClick={() => { setEditingMealId(meal.id); setEditMealData({ ...meal }); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
