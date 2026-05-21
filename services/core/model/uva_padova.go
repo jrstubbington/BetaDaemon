@@ -68,6 +68,7 @@ type UvaPadovaModel struct {
 	EGPOffset              float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
 	AutoBasalGain          float64 // Reactive auto-basal gain: controls how aggressively the virtual pump responds to BG (default 2.0)
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
+	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -335,6 +336,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		EGPOffset:              m.EGPOffset,
 		AutoBasalGain:          m.AutoBasalGain,
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
+		TimeAboveThreshold:     m.TimeAboveThreshold,
 	}
 }
 
@@ -342,6 +344,21 @@ func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(s []float64) {
 	if len(s) == 15 {
 		m.State = s
+
+		// Update glucose toxicity accumulator (hyperglycemia-induced insulin resistance)
+		// Called after each RK4 sub-step (dt=1 min). Track time above 180 mg/dL.
+		if m.EnableGlucagonResponse {
+			currentBG := s[0] / m.Params.VG // Gp / VG = plasma BG in mg/dL
+			if currentBG > 180.0 {
+				// Accumulate: each minute above threshold adds 1.0 minute
+				m.TimeAboveThreshold += 1.0
+			} else {
+				// Decay: recovery is faster than buildup (τ_recovery=30 min)
+				// After 30 min below threshold, impairment drops to ~37% of its peak
+				recoveryTau := 30.0
+				m.TimeAboveThreshold *= math.Exp(-1.0 / recoveryTau)
+			}
+		}
 	}
 }
 func (m *UvaPadovaModel) GetBG() float64 {
@@ -741,6 +758,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
+	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance
+	// Sustained BG > 180 mg/dL inhibits GLUT4 translocation to muscle cell surfaces,
+	// creating temporary insulin resistance. This is a positive feedback loop:
+	// high BG → less clearance → BG stays high longer ("sticky highs").
+	// The impairment builds exponentially with time above threshold (τ=60 min)
+	// and caps at 30% reduction in Uid. Recovery is faster (τ=30 min) once BG drops.
+	// References: OUP Endocrine Reviews 2024, NIH glucose toxicity literature.
+	if m.EnableGlucagonResponse { // Only apply in Stubbington extension
+		glucoseToxicityThreshold := 180.0 // mg/dL
+		maxImpairment := 0.30             // Up to 30% reduction in insulin-dependent disposal
+		buildupTau := 60.0                // Minutes to reach ~63% of max impairment
+		if G > glucoseToxicityThreshold {
+			// Impairment = maxImpairment × (1 - e^(-timeAbove/τ))
+			impairment := maxImpairment * (1.0 - math.Exp(-m.TimeAboveThreshold/buildupTau))
+			Uid *= (1.0 - impairment)
+		}
+		// Note: TimeAboveThreshold is updated in Step(), not here in Equations(),
+		// because Equations() is called multiple times per RK4 step.
+	}
+
 	// Muscle GLUT4 saturation — peripheral tissue can't clear glucose faster than
 	// transporter density allows, regardless of insulin action magnitude.
 	// At high insulin states (p_is=1.50, p_ia=2.00), the Michaelis-Menten equation
@@ -797,6 +834,7 @@ type DiagnosticSnapshot struct {
 	E          float64 // Renal excretion (mg/kg/min)
 	Rescue     float64 // Legacy rescue (mg/kg/min) — now always 0.0
 	SRGlucagon float64 // Glucagon-driven hepatic stimulation (mg/kg/min)
+	GlucTox    float64 // Glucose toxicity factor (1.0 = no impairment, 0.7 = 30% reduction)
 	K1Gp       float64 // Glucose flow plasma→tissue (mg/kg/min)
 	K2Gt       float64 // Glucose flow tissue→plasma (mg/kg/min)
 	NetdGp     float64 // Net dGp/dt (mg/kg/min)
@@ -831,6 +869,21 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
+	// Apply glucose toxicity (matching Equations())
+	glucToxFactor := 1.0
+	if m.EnableGlucagonResponse && G > 180.0 {
+		maxImpairment := 0.30
+		buildupTau := 60.0
+		impairment := maxImpairment * (1.0 - math.Exp(-m.TimeAboveThreshold/buildupTau))
+		glucToxFactor = 1.0 - impairment
+		Uid *= glucToxFactor
+	}
+
+	// Apply GLUT4 cap (matching Equations())
+	if Uid > 5.5 {
+		Uid = 5.5
+	}
+
 	// Renal
 	E := 0.0
 	if G > 160.0 {
@@ -849,6 +902,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	return DiagnosticSnapshot{
 		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
 		SRGlucagon: SR_glucagon,
+		GlucTox:    glucToxFactor,
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		Isc1: Isc1, Isc2: Isc2,

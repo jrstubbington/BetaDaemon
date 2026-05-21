@@ -76,7 +76,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
 		{0.25, 3.0},  // 0: IS (safe with Kp3 decoupled — only scales Vmx, not liver)
-		{0.70, 2.5},  // 1: GER (floor at 0.70 — 44g carb meals can't take 90+ min to peak)
+		{0.50, 2.5},  // 1: GER (amylin deficiency in T1D allows slower gastric emptying)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
@@ -120,10 +120,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.25
 			upperBound = 3.0
 		} else if i == 1 {
-			// Gastric Emptying — floor at 0.70 to ensure meals peak in <60 min.
-			// At 0.50, food took 90+ min to peak, starving the model of glucose during meals.
-			// Data assimilation now handles drift, so optimizer doesn't need to tank GER.
-			lowerBound = 0.70
+			// Gastric Emptying — T1D patients lack amylin (co-secreted with insulin
+			// by destroyed beta cells). Without amylin, gastric emptying regulation
+			// is impaired and can be slower than modeled. Floor at 0.50 allows the
+			// optimizer to explore slower gastric transit if needed.
+			lowerBound = 0.50
 			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
