@@ -52,6 +52,7 @@ type UvaPadovaParameters struct {
 	Kg1                 float64 // Static glucagon sensitivity: response proportional to (threshold - BG)
 	Kg2                 float64 // Rate glucagon sensitivity: response proportional to BG drop rate
 	Kg3                 float64 // Glucagon clearance rate (1/min), fixed at ~0.1 (t½ ≈ 7 min)
+	Kg4                 float64 // T1D paradoxical alpha cell response: meal-stimulated glucagon (Cryer 2012)
 	EGPMin              float64 // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
 	BGThresholdGlucagon float64 // BG threshold below which glucagon secretion begins (mg/dL)
 }
@@ -108,6 +109,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg1:                 0.01,  // Static glucagon sensitivity (optimizable as p[10])
 		Kg2:                 0.02,  // Rate glucagon sensitivity (optimizable as p[11])
 		Kg3:                 0.1,   // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
+		Kg4:                 0.02,  // T1D paradoxical alpha cell meal glucagon (optimizable as p[12])
 		EGPMin:              0.5,   // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
 		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
 	}
@@ -307,6 +309,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// The body responds to FALLING BG, not just LOW BG.
 	if len(params) >= 12 {
 		m.Params.Kg2 = params[11]
+	}
+
+	// p[12] = T1D Paradoxical Alpha Cell Glucagon (Kg4)
+	// In T1D, beta cells are dead → alpha cells lack paracrine inhibition →
+	// glucagon stays elevated during meals → liver keeps producing glucose.
+	// This is the single biggest T1D-specific deviation from the Dalla Man model
+	// (which was parameterized on healthy/T2D subjects with intact beta cells).
+	if len(params) >= 13 {
+		m.Params.Kg4 = params[12]
 	}
 }
 
@@ -699,8 +710,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			rateGlucagon = m.Params.Kg2 * (-bgRateApprox)
 		}
 
+		// T1D Paradoxical Alpha Cell Response (Cryer 2012):
+		// In healthy subjects, rising BG suppresses glucagon via intact beta cell paracrine signaling.
+		// In T1D, beta cells are destroyed → alpha cells receive no inhibition → glucagon stays
+		// elevated during meals → liver keeps producing glucose even when BG is already high.
+		// This meal-stimulated component is proportional to gut carb transit (Qgut),
+		// using a saturating function so it doesn't grow unboundedly with large meals.
+		mealGlucagon := 0.0
+		if Qgut > 100.0 && m.Params.Kg4 > 0 {
+			mealGlucagon = m.Params.Kg4 * Qgut / (Qgut + 50000.0)
+		}
+
 		// Glucagon ODE: first-order dynamics with clearance
-		dSR_glucagondt = staticGlucagon + rateGlucagon - m.Params.Kg3*SR_glucagon
+		dSR_glucagondt = staticGlucagon + rateGlucagon + mealGlucagon - m.Params.Kg3*SR_glucagon
 
 		// Apply EGP with glucagon boost and minimum floor
 		EGP = EGP_raw + SR_glucagon
@@ -715,6 +737,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	// Muscle GLUT4 saturation — peripheral tissue can't clear glucose faster than
+	// transporter density allows, regardless of insulin action magnitude.
+	// At high insulin states (p_is=1.50, p_ia=2.00), the Michaelis-Menten equation
+	// produces Uid of 9-11 mg/kg/min, but real GLUT4 maxes at ~5-6 mg/kg/min.
+	// Published max tissue utilization: Dalla Man 2007, Table 1.
+	maxUid := 5.5 // mg/kg/min — physiological GLUT4 ceiling
+	if Uid > maxUid {
+		Uid = maxUid
+	}
 
 	E := 0.0
 	if G > 160.0 {

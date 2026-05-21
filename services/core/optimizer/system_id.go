@@ -87,6 +87,7 @@ func clampToBounds(params []float64) {
 		{0.66, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [1.24, 1.88])
 		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
 		{0.0, 0.1},   // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
+		{0.0, 0.1},   // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
 	}
 	for i := range params {
 		if i < len(bounds) {
@@ -173,6 +174,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 11 {
 			// Glucagon Rate Response (Kg2) — counter-regulatory rate response.
 			// Controls liver glucose output proportional to BG drop rate.
+			lowerBound = 0.0
+			upperBound = 0.1
+		} else if i == 12 {
+			// T1D Paradoxical Glucagon (Kg4) — meal-stimulated alpha cell response.
+			// In T1D, dead beta cells can't suppress alpha cells during meals.
 			lowerBound = 0.0
 			upperBound = 0.1
 		}
