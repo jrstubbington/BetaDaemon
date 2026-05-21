@@ -58,23 +58,29 @@ func OptimizeBolus(
 	delays := []int{15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225, 240, 255, 270, 285, 300}
 	
 	// Clinically safe pre-bolus limits based on starting blood glucose.
+	// At low BG, even a short pre-bolus risks hypoglycemia before carbs absorb.
+	// At moderate BG, a 5-10 min head start meaningfully blunts the postprandial spike.
+	// Fiasp PK reference: ~2-4 min onset, peak at ~15-20 min.
 	currentBG := physModel.GetBG()
 	var maxPreBolus int
-	if currentBG < 100.0 {
-		maxPreBolus = 0
+	if currentBG < 80.0 {
+		maxPreBolus = 0   // genuinely risky — no pre-bolus
+	} else if currentBG < 90.0 {
+		maxPreBolus = 5   // minimal headroom — only ultra-short pre-bolus
+	} else if currentBG < 100.0 {
+		maxPreBolus = 10  // moderate headroom — short pre-bolus safe
 	} else if currentBG < 130.0 {
-		maxPreBolus = 15
+		maxPreBolus = 20  // comfortable range — standard pre-bolus
 	} else if currentBG < 180.0 {
-		maxPreBolus = 30
+		maxPreBolus = 30  // elevated — full pre-bolus beneficial
 	} else if currentBG < 220.0 {
-		maxPreBolus = 40
+		maxPreBolus = 40  // high — extended pre-bolus
 	} else {
-		maxPreBolus = 45
+		maxPreBolus = 45  // very high — max pre-bolus to counteract inertia
 	}
 
-
 	var preBoluses []int
-	for _, pb := range []int{0, 5, 10, 15, 20, 25, 30, 35, 40, 45} {
+	for _, pb := range []int{0, 2, 3, 5, 7, 10, 15, 20, 25, 30, 35, 40, 45} {
 		if pb <= maxPreBolus {
 			preBoluses = append(preBoluses, pb)
 		}
