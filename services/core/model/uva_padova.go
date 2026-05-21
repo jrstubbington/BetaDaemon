@@ -375,19 +375,21 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	// pancreatic amylase hydrolysis (30-60 min delay). Fiber creates a viscous gel matrix
 	// that physically slows diffusion to the brush border.
 	//
-	// Examples: glucose tablet (100% sugar) → 2.0× Kabs, granola bar (38% sugar) → 1.16×,
-	//           brown rice pasta (5% sugar, 15% fiber) → 0.60×
+	// Examples: glucose tablet (100% sugar) → 2.5× Kabs, granola bar (33% sugar) → 1.54×,
+	//           brown rice pasta (5% sugar, 15% fiber) → 0.52×
 	if total_carbs_g > 0 {
 		sugarRatio := sugars_g / total_carbs_g
 		fiberRatio := fiber_g / total_carbs_g
 
-		// Center at 1.0 for a typical meal (~30% sugar). Higher sugar → faster, more fiber → slower.
-		glycemicSpeed := 1.0 + (sugarRatio-0.30)*2.0 - fiberRatio*1.0
-		if glycemicSpeed < 0.6 {
-			glycemicSpeed = 0.6
+		// Center at 1.0 for a typical complex meal (~15% sugar, e.g. pasta/rice).
+		// At 33% sugar (granola bar): 1.54×, at 100% sugar (glucose tablet): 2.5×
+		// Fiber slows absorption by creating viscous gel in the small intestine.
+		glycemicSpeed := 1.0 + (sugarRatio-0.15)*3.0 - fiberRatio*1.5
+		if glycemicSpeed < 0.5 {
+			glycemicSpeed = 0.5
 		}
-		if glycemicSpeed > 2.0 {
-			glycemicSpeed = 2.0
+		if glycemicSpeed > 2.5 {
+			glycemicSpeed = 2.5
 		}
 
 		newKabs := m.Params.BaseKabs * glycemicSpeed
@@ -718,6 +720,30 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveKmax *= m.MealDelayFactor
 		effectiveKmin *= m.MealDelayFactor
 		effectiveKgri *= m.MealDelayFactor
+	}
+
+	// Fasting Gastric Acceleration (Migrating Motor Complex)
+	// After 3+ hours fasting, the MMC phase III sweeps the stomach clean and
+	// the pyloric sphincter relaxes. When the next meal arrives, gastric emptying
+	// is 50-100% faster than in the fed state. This produces sharper BG spikes
+	// "coming out of a fast" — exactly what T1D patients observe clinically.
+	// The acceleration tapers as the stomach fills (decays over 30 min of eating).
+	if m.CurrentTimeSinceMeal > 180.0 && (state[4]+state[5]) > 100.0 {
+		// How long have we been fasting? More fasting = more acceleration
+		fastingHours := m.CurrentTimeSinceMeal / 60.0
+		// Cap at 6 hours — beyond that, acceleration plateaus
+		if fastingHours > 6.0 {
+			fastingHours = 6.0
+		}
+		// 50% boost at 3h fasting, scaling to 100% at 6h
+		fastingBoost := 0.5 + 0.5*(fastingHours-3.0)/3.0
+		if fastingBoost > 1.0 {
+			fastingBoost = 1.0
+		}
+		// Apply: empty stomach empties up to 2× faster
+		effectiveKmax *= (1.0 + fastingBoost)
+		effectiveKmin *= (1.0 + fastingBoost)
+		effectiveKgri *= (1.0 + fastingBoost)
 	}
 
 	// Step B: Calculate non-linear emptying rate for liquid stomach
