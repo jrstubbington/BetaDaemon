@@ -28,6 +28,23 @@ type LeaderboardResponse struct {
 	Scores    []ModelScore `json:"scores"`
 }
 
+type CaseStudyWindow struct {
+	WindowIndex  int       `json:"windowIndex"`
+	Label        string    `json:"label"`
+	ContextBGs   []float64 `json:"contextBGs"`
+	ActualBGs    []float64 `json:"actualBGs"`
+	Predictions  []float64 `json:"predictions"`
+	RMSE         float64   `json:"rmse"`
+	ClarkeZoneA  float64   `json:"clarkeZoneA"`
+	HasMeal      bool      `json:"hasMeal"`
+	HasCorrection bool     `json:"hasCorrection"`
+}
+
+type CaseStudyResponse struct {
+	ModelName string            `json:"modelName"`
+	Windows   []CaseStudyWindow `json:"windows"`
+}
+
 func calculateMetrics(predictions []float64, actuals []float64) (float64, float64, float64) {
 	if len(predictions) != len(actuals) || len(predictions) == 0 {
 		return 0.0, 0.0, 0.0
@@ -341,5 +358,110 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(LeaderboardResponse{
 		ActualBGs: actualBGs,
 		Scores:    scores,
+	})
+}
+
+func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	weight := 81.87
+	evalHours := 6
+	contextSteps := 72 // 6 hours context (charging)
+	evalSteps := evalHours * 12
+	totalStepsNeeded := contextSteps + evalSteps
+
+	fullHistory := FetchExtendedHistoryFromDB(48)
+	if len(fullHistory) < totalStepsNeeded {
+		http.Error(w, "Not enough history for case studies", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Build window start indices — same strategy as RunModelCompetition
+	var startIndices []int
+	recentStartIdx := len(fullHistory) - totalStepsNeeded
+	startIndices = append(startIndices, recentStartIdx)
+
+	maxStartIdx := len(fullHistory) - totalStepsNeeded
+	if maxStartIdx > 0 {
+		stepSize := maxStartIdx / 4
+		if stepSize > 0 {
+			for i := 0; i < 4; i++ {
+				startIndices = append(startIndices, i*stepSize)
+			}
+		}
+	}
+
+	mConfig := struct {
+		Name       string
+		ModelType  string
+		EnableLSTM bool
+		IsBaseline bool
+	}{"Stubbington-Padova", "uva_padova", false, false}
+
+	var windows []CaseStudyWindow
+	for wIdx, startIdx := range startIndices {
+		contextHistory := fullHistory[startIdx : startIdx+contextSteps]
+		evalHistory := fullHistory[startIdx+contextSteps : startIdx+totalStepsNeeded]
+
+		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
+		mae, rmse, _ := calculateMetrics(predictions, actuals)
+		_ = mae
+
+		zoneA := 0.0
+		if rmse > 0 {
+			zoneA, _, _ = ClarkeEGA(predictions, actuals)
+		}
+
+		// Extract context BGs for plotting the charge-up phase
+		var contextBGs []float64
+		for _, step := range contextHistory {
+			contextBGs = append(contextBGs, step.BGError)
+		}
+
+		// Detect if this window contains a meal or correction
+		hasMeal := false
+		hasCorrection := false
+		for _, step := range evalHistory {
+			if step.CarbsG > 0 {
+				hasMeal = true
+			}
+			if step.ActiveInsulin > 0.5 && step.CarbsG == 0 {
+				hasCorrection = true
+			}
+		}
+
+		label := "Fasting"
+		if hasMeal && hasCorrection {
+			label = "Meal + Correction"
+		} else if hasMeal {
+			label = "Postprandial"
+		} else if hasCorrection {
+			label = "Correction Bolus"
+		}
+
+		if wIdx == 0 {
+			label += " (Most Recent)"
+		}
+
+		windows = append(windows, CaseStudyWindow{
+			WindowIndex:   wIdx,
+			Label:         label,
+			ContextBGs:    contextBGs,
+			ActualBGs:     actuals,
+			Predictions:   predictions,
+			RMSE:          rmse,
+			ClarkeZoneA:   zoneA,
+			HasMeal:       hasMeal,
+			HasCorrection: hasCorrection,
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(CaseStudyResponse{
+		ModelName: "Stubbington-Padova",
+		Windows:   windows,
 	})
 }

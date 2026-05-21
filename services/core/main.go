@@ -620,6 +620,7 @@ func main() {
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/leaderboard", handleLeaderboard)
+	mux.HandleFunc("/api/casestudies", handleCaseStudies)
 	mux.HandleFunc("/api/foods", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case "GET":
