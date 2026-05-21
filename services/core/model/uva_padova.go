@@ -66,6 +66,7 @@ type UvaPadovaModel struct {
 	BasalRateUHr           float64
 	MealDelayFactor        float64
 	CurrentTimeSinceMeal   float64
+	FastingDurationAtMeal  float64 // Minutes fasted before most recent meal (persists across steps for gastric acceleration)
 	EGPOffset              float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
 	AutoBasalGain          float64 // Reactive auto-basal gain: controls how aggressively the virtual pump responds to BG (default 2.0)
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
@@ -356,6 +357,11 @@ func (m *UvaPadovaModel) GetBG() float64 {
 
 // Update signature to include sugars and fiber
 func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fiber_g float64) {
+	// 0. Capture fasting state at moment of meal intake for gastric acceleration
+	if m.CurrentTimeSinceMeal > 180.0 {
+		m.FastingDurationAtMeal = m.CurrentTimeSinceMeal
+	}
+
 	// 1. Partition the carbohydrates
 	complex_carbs_g := total_carbs_g - sugars_g - fiber_g
 	if complex_carbs_g < 0 {
@@ -727,11 +733,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// the pyloric sphincter relaxes. When the next meal arrives, gastric emptying
 	// is 50-100% faster than in the fed state. This produces sharper BG spikes
 	// "coming out of a fast" — exactly what T1D patients observe clinically.
-	// The acceleration tapers as the stomach fills (decays over 30 min of eating).
-	if m.CurrentTimeSinceMeal > 180.0 && (state[4]+state[5]) > 100.0 {
-		// How long have we been fasting? More fasting = more acceleration
-		fastingHours := m.CurrentTimeSinceMeal / 60.0
-		// Cap at 6 hours — beyond that, acceleration plateaus
+	//
+	// Uses FastingDurationAtMeal (captured in AddMeal) so the boost persists
+	// across multiple ODE steps, decaying over 30 minutes as the stomach fills.
+	if m.FastingDurationAtMeal > 180.0 && (state[4]+state[5]) > 100.0 {
+		// How long were we fasting before this meal?
+		fastingHours := m.FastingDurationAtMeal / 60.0
 		if fastingHours > 6.0 {
 			fastingHours = 6.0
 		}
@@ -740,10 +747,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		if fastingBoost > 1.0 {
 			fastingBoost = 1.0
 		}
-		// Apply: empty stomach empties up to 2× faster
-		effectiveKmax *= (1.0 + fastingBoost)
-		effectiveKmin *= (1.0 + fastingBoost)
-		effectiveKgri *= (1.0 + fastingBoost)
+		// Decay: the acceleration fades over 30 minutes as stomach fills
+		// timeSinceMeal is small after a meal (5, 10, 15...) — use it for decay
+		decay := 1.0
+		if m.CurrentTimeSinceMeal < 180.0 { // We've started eating (TSM reset)
+			decay = math.Max(0.0, 1.0-m.CurrentTimeSinceMeal/30.0)
+		}
+		boost := fastingBoost * decay
+		if boost > 0.01 {
+			effectiveKmax *= (1.0 + boost)
+			effectiveKmin *= (1.0 + boost)
+			effectiveKgri *= (1.0 + boost)
+		}
 	}
 
 	// Step B: Calculate non-linear emptying rate for liquid stomach
@@ -785,7 +800,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	effectiveP2U := m.Params.P2U
 	if Ra > 0.5 {
 		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 1.5)
+		resistance := 0.85 * excessRa / (excessRa + 0.75)
 		effectiveP2U *= (1.0 - resistance)
 	}
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
@@ -882,7 +897,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	mealResistanceFactor := 1.0
 	if Ra > 0.5 {
 		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 1.5) // Peaks at 85%, half-sat at Ra=2.0
+		resistance := 0.85 * excessRa / (excessRa + 0.75) // Peaks at 85%, half-sat at Ra=2.0
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor
@@ -1001,7 +1016,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	mealResistanceFactor := 1.0
 	if Ra > 0.5 {
 		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 1.5)
+		resistance := 0.85 * excessRa / (excessRa + 0.75)
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor
