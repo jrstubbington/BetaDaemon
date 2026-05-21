@@ -46,6 +46,7 @@ type UvaPadovaParameters struct {
 	PEGPMultiplier         float64 // Stored tuning parameter to maintain steady-state during force match
 	FatDelayMultiplier     float64 // Baseline is 0.005
 	ProteinDelayMultiplier float64 // Baseline is 0.002
+	BaseKabs               float64 // Stored base Kabs for dynamic per-meal-type absorption adjustment
 	InitBasalRatePmolMin   float64 // Basal rate used to pre-load Isc1/Isc2 in InitializeFastingState (pmol/min)
 
 	// Counter-regulatory glucagon response (Stubbington extension)
@@ -87,7 +88,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:                   0.6,
 		Kmax:                   0.0558,
 		Kmin:                   0.0080,
-		Kabs:                   0.12, // Increased from 0.057 — sharper gut absorption for faster peak formation
+		Kabs:                   0.12,   // Increased from 0.057 — sharper gut absorption for faster peak formation
+		BaseKabs:               0.12,   // Stored base value for dynamic per-meal Kabs adjustment
 		Kgri:                   0.0558,
 		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
@@ -366,7 +368,40 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	// They will immediately begin flowing into the gut and blood.
 	m.State[5] += sugars_g * 1000.0
 
-	// Dynamic Gastric Emptying Delay
+	// 4. Dynamic Kabs: adjust intestinal absorption rate based on meal composition.
+	// Simple sugars (glucose, fructose, sucrose) are absorbed rapidly in the jejunum via
+	// SGLT1/GLUT2 transporters without needing enzymatic breakdown. Complex starches require
+	// pancreatic amylase hydrolysis (30-60 min delay). Fiber creates a viscous gel matrix
+	// that physically slows diffusion to the brush border.
+	//
+	// Examples: glucose tablet (100% sugar) → 2.0× Kabs, granola bar (38% sugar) → 1.16×,
+	//           brown rice pasta (5% sugar, 15% fiber) → 0.60×
+	if total_carbs_g > 0 {
+		sugarRatio := sugars_g / total_carbs_g
+		fiberRatio := fiber_g / total_carbs_g
+
+		// Center at 1.0 for a typical meal (~30% sugar). Higher sugar → faster, more fiber → slower.
+		glycemicSpeed := 1.0 + (sugarRatio-0.30)*2.0 - fiberRatio*1.0
+		if glycemicSpeed < 0.6 {
+			glycemicSpeed = 0.6
+		}
+		if glycemicSpeed > 2.0 {
+			glycemicSpeed = 2.0
+		}
+
+		newKabs := m.Params.BaseKabs * glycemicSpeed
+
+		// Mass-weighted average with any carbs already being absorbed in the gut,
+		// so a fast-carb rescue doesn't suddenly slow down ongoing complex carb absorption.
+		existingGut := m.State[6] / 1000.0 // Qgut in grams
+		if existingGut > 1.0 {
+			m.Params.Kabs = (m.Params.Kabs*existingGut + newKabs*total_carbs_g) / (existingGut + total_carbs_g)
+		} else {
+			m.Params.Kabs = newKabs
+		}
+	}
+
+	// 5. Dynamic Gastric Emptying Delay
 	// Fat and protein delay SHOULD ONLY apply to the complex carbs in the solid stomach
 	if complex_carbs_g > 0 {
 		delay := (fat_g * m.Params.FatDelayMultiplier) +
@@ -801,7 +836,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//
 	// References: OUP Endocrine Reviews 2024, NIH glucose toxicity literature.
 	if m.EnableGlucagonResponse && G > 180.0 {
-		maxImpairment := 0.30 // Up to 30% reduction in Uid
+		maxImpairment := 0.50 // Up to 50% reduction in Uid at BG≥300
+		// GLUT4 translocation studies show 40-60% reduced insulin-mediated glucose
+		// disposal at sustained hyperglycemia (OUP Endocrine Reviews 2024).
+		// Previous 30% cap was too conservative — at BG=240 it only provided 15%
+		// resistance, allowing Uid to overwhelm Ra by 4× and flatten predictions.
 		excess := (G - 180.0) / 120.0 // Normalized: 0 at 180, 1.0 at 300
 		if excess > 1.0 {
 			excess = 1.0
@@ -894,7 +933,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// Apply glucose toxicity (matching Equations() — stateless, concentration-dependent)
 	glucToxFactor := 1.0
 	if m.EnableGlucagonResponse && G > 180.0 {
-		maxImpairment := 0.30
+		maxImpairment := 0.50 // Must match Equations() — 50% max at BG≥300
 		excess := (G - 180.0) / 120.0
 		if excess > 1.0 {
 			excess = 1.0

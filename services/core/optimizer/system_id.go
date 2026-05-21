@@ -76,7 +76,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
 		{0.25, 2.0},  // 0: IS (capped at 2.0 — at 3.0 insulin overwhelms meal absorption, producing flat predictions)
-		{0.50, 2.5},  // 1: GER (amylin deficiency in T1D allows slower gastric emptying)
+		{0.80, 2.5},  // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
@@ -120,11 +120,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			lowerBound = 0.25
 			upperBound = 2.0
 		} else if i == 1 {
-			// Gastric Emptying — T1D patients lack amylin (co-secreted with insulin
-			// by destroyed beta cells). Without amylin, gastric emptying regulation
-			// is impaired and can be slower than modeled. Floor at 0.50 allows the
-			// optimizer to explore slower gastric transit if needed.
-			lowerBound = 0.50
+			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
+			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
+			// 2.86 mg/kg/min (vs clinical 4-8). Floor of 0.80 gives realistic 15.5min
+			// half-life while still allowing slower-than-normal emptying.
+			lowerBound = 0.80
 			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
