@@ -91,7 +91,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
 		Kp2:                    0.0021,
-		Kp3:                    0.009, // Restored to Dalla Man 2014 standard
+		Kp3:                    0.003, // T1D subcutaneous correction: Dalla Man=0.009 assumes portal insulin (3× systemic). Pump insulin arrives at liver at systemic levels only.
 		Kp4:                    0.0618,
 		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns:                   1.0,
