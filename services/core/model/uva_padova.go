@@ -936,12 +936,33 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Legacy rescue ramp replaced by proper glucagon ODE above
 	rescue := 0.0
 
-	// Hepatic First-Pass (Glycogen Replenishment) — DISABLED
-	// This mechanism intercepted 30% of meal glucose (Ra) to "refill liver glycogen"
-	// whenever BG had previously dropped below 70. It's not in the published Dalla Man
-	// model and was causing systematic under-prediction of meal peaks by creating a
-	// parasitic drain that compounds over the evaluation window.
-	effectiveRa := Ra
+	// T1D First-Phase Insulin Absence (FPIA) — Hepatic Glucose Surge
+	// In healthy subjects, meal ingestion triggers first-phase insulin within 2-5 min,
+	// which suppresses hepatic glucose output (HGO) before food glucose arrives.
+	// In T1D, this mechanism is completely absent — the liver continues producing
+	// glucose at full basal rate (or higher, via meal-stimulated glucagon) throughout
+	// the early postprandial window. This creates a "double hit":
+	//   1. Ra from gut absorption (meal carbs → blood)
+	//   2. Unsuppressed HGO (liver glycogen → blood)
+	// Together, these explain why T1D patients see 30-50% larger spikes than models
+	// calibrated on healthy subjects predict (Basu 2009, Kramer 2014).
+	//
+	// This boost is proportional to Ra (gut-liver axis signaling) and inversely
+	// proportional to insulin action X (as correction bolus kicks in, insulin
+	// eventually suppresses the liver — just 20-30 minutes too late).
+	fpiaBoost := 0.0
+	if Ra > 0.5 && m.EnableGlucagonResponse {
+		// The liver adds glucose proportional to meal absorption rate.
+		// Saturates at Ra=8 to prevent runaway at very large meals.
+		liverResponse := 0.40 * Ra / (Ra + 2.0)
+
+		// Insulin suppression: as X rises (bolus insulin acts), the liver
+		// gradually shuts down. Half-suppression at X=50 (typical 30min post-bolus).
+		insulinSuppression := 50.0 / (X + 50.0)
+
+		fpiaBoost = liverResponse * insulinSuppression
+	}
+	effectiveRa := Ra + fpiaBoost
 	dGlycogenDeficitdt := 0.0
 
 	dGpdt := EGP + effectiveRa - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue

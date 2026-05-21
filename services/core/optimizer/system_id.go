@@ -84,7 +84,7 @@ func clampToBounds(params []float64) {
 		{0.1, 5.0},   // 6: Fat Delay
 		{0.1, 5.0},   // 7: Protein Delay
 		{0.5, 2.5},   // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.66, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [1.24, 1.88])
+		{0.50, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.88])
 		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
 		{0.0, 0.1},   // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
 		{0.0, 0.1},   // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
@@ -167,8 +167,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 9 {
 			// VG Multiplier — Volume of Distribution of Glucose.
 			// Controls amplitude of glucose swings. Lower = sharper dynamics.
-			// Effective VG = 1.88 × p[9]. Range: 1.24 to 1.88 L/kg.
-			lowerBound = 0.66
+			// Effective VG = 1.88 × p[9]. Range: 0.94 to 1.88 L/kg.
+			lowerBound = 0.50
 			upperBound = 1.0
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
