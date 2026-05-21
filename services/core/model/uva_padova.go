@@ -504,6 +504,17 @@ func (m *UvaPadovaModel) ResetToSteadyState() {
 	if len(m.State) > 14 {
 		m.State[14] = 0.0
 	}
+
+	// Reset glycogen deficit
+	m.State[12] = 0.0
+
+	// CRITICAL: Reset EGP offset from Kalman filter adaptation.
+	// During history replay, AdaptEGPFromBGs pushes EGPOffset up to +2.0 mg/kg/min
+	// because the model underpredicts high BGs (model:200 vs actual:260).
+	// This inflated offset carries into MPC, making dynamicKp1 = Kp1 + 2.0,
+	// which is ~70% above fasting baseline — the model predicts BG rising from
+	// 130 to 260 with no food, so MPC recommends 12U to compensate.
+	m.EGPOffset = 0.0
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
