@@ -183,10 +183,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			initialTimeSinceMeal = history[0].TimeSinceMeal
 		}
 
-		// Anchor to true physiological fasting baseline
 		trueFastingAnchor := 110.0
 		uvaModel := model.NewUvaPadovaModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-		uvaModel.ApplyTuning(FetchChampionParameters())
+		champParams := FetchChampionParameters()
+		uvaModel.ApplyTuning(champParams)
 
 		// Gently inject the actual starting Dexcom reading
 		uvaModel.InjectBG(startingBG)
@@ -334,6 +334,22 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// food and insulin are on board, so the MPC should start from equilibrium.
 	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
 		uva.ResetToSteadyState()
+
+		// Run a quick 0U/0carb prediction to see what the model does
+		debugModel := physModel.Clone()
+		zeroPlan := mpc.BolusPlan{}
+		debugBGs, _ := mpc.PredictTrajectory(debugModel, zeroPlan, 360, 0, 0, 0, 0, 0)
+		if len(debugBGs) > 0 {
+			last := debugBGs[len(debugBGs)-1]
+			log.Printf("[MPC-DEBUG] 0U/0carb prediction: t=0: %.1f t=60: %.1f t=120: %.1f t=180: %.1f t=240: %.1f t=300: %.1f t=360: %.1f",
+				debugBGs[0],
+				debugBGs[min(12, len(debugBGs)-1)],
+				debugBGs[min(24, len(debugBGs)-1)],
+				debugBGs[min(36, len(debugBGs)-1)],
+				debugBGs[min(48, len(debugBGs)-1)],
+				debugBGs[min(60, len(debugBGs)-1)],
+				last)
+		}
 	}
 
 	// Add t=0 state
@@ -357,6 +373,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	} else {
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.EnableLSTM)
 	}
+
+	log.Printf("[MPC-DEBUG] Result: Immediate=%.1fU Delayed=%.1fU Delay=%dmin PreBolus=%dmin",
+		bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.DelayMin, bestPlan.PreBolusMin)
 
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()

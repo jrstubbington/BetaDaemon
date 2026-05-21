@@ -661,17 +661,21 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	G := Gp / m.Params.VG
 
 	if m.BasalRateUHr > 0 {
-		// The subcutaneous compartments (Isc1, Isc2) are pre-loaded during InitializeFastingState()
-		// to produce steady-state insulin at the rate used for initialization (safeBasalRate).
-		// Here we only add the DELTA between the current dynamic basal and the initialization rate.
-		initBasalPmolMin := m.Params.InitBasalRatePmolMin
-		// Reactive auto-basal: compute dynamic multiplier from current BG
+		// Continuous basal infusion: the pump ALWAYS delivers insulin.
+		// The subcutaneous compartments (Isc1, Isc2) are pre-loaded in InitializeFastingState
+		// to match the steady state of this continuous infusion. Without the infusion term
+		// in the ODE, the compartments drain exponentially (dIsc1dt = -Kd*Isc1) and
+		// the model runs out of insulin within ~60 minutes.
+		//
+		// Reactive auto-basal (Virtual Omnipod 5): at BG > 180, the pump increases
+		// delivery via micro-boluses. Below 80, it reduces/suspends.
 		multiplier := m.reactiveBasalMultiplier(G)
 		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0 * multiplier
-		InsulinRate += dynamicBasalPmolMin - initBasalPmolMin
+		InsulinRate += dynamicBasalPmolMin
+	} else {
+		// BasalRateUHr <= 0: deliver the initialization rate to sustain steady state.
+		InsulinRate += m.Params.InitBasalRatePmolMin
 	}
-	// If BasalRateUHr <= 0, the initialization rate sustains steady state via the pre-loaded compartments.
-	// No additional insulin needed.
 
 	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
 
