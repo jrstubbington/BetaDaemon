@@ -35,7 +35,7 @@ func TestSystemIdPipeline(t *testing.T) {
 	}
 
 	weight := 80.0
-	currentChampion := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0} // Baseline adult
+	currentChampion := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.90, 0.01, 0.02, 0.0} // Baseline 13-param adult
 
 	// Run Pipeline
 	promoted, newParams, champRMSE, chalRMSE := RunSystemIdPipeline(weight, history, currentChampion)

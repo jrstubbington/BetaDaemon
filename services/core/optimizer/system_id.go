@@ -316,7 +316,28 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			var sumP, sumA, sumPA, sumP2, sumA2 float64
 			nPts := float64(len(preds))
 
+			// Postprandial weighting: track time since last meal to boost
+			// the importance of postprandial steps in the loss function.
+			// Without this, the optimizer sacrifices spike accuracy to minimize
+			// error during the ~80% of steps that are relatively flat,
+			// producing parameters (high VG, slow GER) that flatten predictions.
+			minutesSinceMeal := 999.0 // start high = no recent meal
+
 			for k := 0; k < len(preds); k++ {
+				// Update meal tracker from the eval window
+				if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
+					minutesSinceMeal = 0.0
+				} else {
+					minutesSinceMeal += 5.0 // each step = 5 minutes
+				}
+
+				// Postprandial weight: 3x at meal time, decaying to 1x over ~120 min
+				// tau=40 min gives: t=0 -> 3.0, t=40 -> 1.74, t=80 -> 1.27, t=120 -> 1.10
+				postprandialWeight := 1.0
+				if minutesSinceMeal <= 120.0 {
+					postprandialWeight = 1.0 + 2.0*math.Exp(-minutesSinceMeal/40.0)
+				}
+
 				// Asymmetric weighting: errors at clinically dangerous lows are
 				// life-threatening and must be weighted heavily. The model can't
 				// simulate Omnipod 5 basal suspension, so we need the optimizer
@@ -327,7 +348,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				} else if actuals[k] < 90.0 {
 					bgWeight = 1.5 // Moderate boost for near-hypo range
 				}
-				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight
+				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight * postprandialWeight
 
 				// Accumulate for Pearson correlation
 				sumP += preds[k]
