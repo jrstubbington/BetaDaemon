@@ -424,20 +424,57 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 					if actuals[k] < minActual { minActual = actuals[k] }
 				}
 				// Penalize peak undershoot and valley overshoot with squared error
-				// so large misses (>50 mg/dL) are heavily punished
+				// so large misses (>50 mg/dL) are heavily punished.
+				// At 0.5x, an 80 mg/dL peak miss was only ~3% of total loss. At 10x, ~60%.
 				peakError := maxActual - maxPred // positive = model undershot peak
 				valleyError := minPred - minActual // positive = model overshot valley
 				
 				peakPenalty := 0.0
 				if peakError > 0 {
-					peakPenalty = peakError * peakError * 0.5 // squared penalty for undershooting peaks
+					peakPenalty = peakError * peakError * 10.0
 				}
 				valleyPenalty := 0.0
 				if valleyError > 0 {
-					valleyPenalty = valleyError * valleyError * 0.5 // squared penalty for overshooting valleys
+					valleyPenalty = valleyError * valleyError * 5.0
 				}
-				// Spread the penalty across all points in the window
 				windowError += (peakPenalty + valleyPenalty)
+			}
+
+			// Postprandial Peak Penalty: the global peak may occur during fasting.
+			// This penalty targets the max BG within 90 min of each meal specifically.
+			if nPts > 6 {
+				ppMinutesSinceMeal := 999.0
+				ppMaxPred := 0.0
+				ppMaxActual := 0.0
+				ppPeakCount := 0
+				var ppPeakPenalty float64
+				for k := 0; k < len(preds); k++ {
+					if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
+						if ppPeakCount > 0 && ppMaxActual > 0 {
+							ppErr := ppMaxActual - ppMaxPred
+							if ppErr > 0 {
+								ppPeakPenalty += ppErr * ppErr * 15.0
+							}
+						}
+						ppMinutesSinceMeal = 0.0
+						ppMaxPred = preds[k]
+						ppMaxActual = actuals[k]
+						ppPeakCount++
+					} else {
+						ppMinutesSinceMeal += 5.0
+					}
+					if ppMinutesSinceMeal <= 90.0 {
+						if preds[k] > ppMaxPred { ppMaxPred = preds[k] }
+						if actuals[k] > ppMaxActual { ppMaxActual = actuals[k] }
+					}
+				}
+				if ppPeakCount > 0 && ppMaxActual > 0 {
+					ppErr := ppMaxActual - ppMaxPred
+					if ppErr > 0 {
+						ppPeakPenalty += ppErr * ppErr * 15.0
+					}
+				}
+				windowError += ppPeakPenalty
 			}
 
 			// Clarke Zone A Clinical Penalty:
