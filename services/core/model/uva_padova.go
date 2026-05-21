@@ -362,8 +362,12 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		m.FastingDurationAtMeal = m.CurrentTimeSinceMeal
 	}
 
-	// 1. Partition the carbohydrates
-	complex_carbs_g := total_carbs_g - sugars_g - fiber_g
+	// 1. Partition the carbohydrates into complex (solid) and simple (liquid).
+	// Note: fiber is NOT subtracted from total carbs here. Nutrition labels report
+	// total carbs inclusive of fiber, and the user's entered carbs_g is the bioavailable
+	// amount. Fiber's effect is modeled downstream as absorption slowing (Kabs reduction)
+	// and gastric emptying delay — it should not reduce the glucose appearance pool.
+	complex_carbs_g := total_carbs_g - sugars_g
 	if complex_carbs_g < 0 {
 		complex_carbs_g = 0
 	}
