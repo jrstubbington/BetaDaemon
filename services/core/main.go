@@ -328,6 +328,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
 	physModel.InjectBG(latestBG)
 
+	// Reset insulin compartments to steady-state before MPC prediction.
+	// During history replay, auto-basal injected phantom insulin (up to 4× basal at high BGs)
+	// that doesn't correspond to real Omnipod 5 delivery (micro-boluses aren't in Glooko data).
+	// Without this reset, the MPC inherits massive phantom IOB and makes dangerous recommendations.
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		uva.ResetInsulinToSteadyState()
+	}
+
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 

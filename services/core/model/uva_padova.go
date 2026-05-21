@@ -344,21 +344,6 @@ func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(s []float64) {
 	if len(s) == 15 {
 		m.State = s
-
-		// Update glucose toxicity accumulator (hyperglycemia-induced insulin resistance)
-		// Called after each RK4 sub-step (dt=1 min). Track time above 180 mg/dL.
-		if m.EnableGlucagonResponse {
-			currentBG := s[0] / m.Params.VG // Gp / VG = plasma BG in mg/dL
-			if currentBG > 180.0 {
-				// Accumulate: each minute above threshold adds 1.0 minute
-				m.TimeAboveThreshold += 1.0
-			} else {
-				// Decay: recovery is faster than buildup (τ_recovery=30 min)
-				// After 30 min below threshold, impairment drops to ~37% of its peak
-				recoveryTau := 30.0
-				m.TimeAboveThreshold *= math.Exp(-1.0 / recoveryTau)
-			}
-		}
 	}
 }
 func (m *UvaPadovaModel) GetBG() float64 {
@@ -473,7 +458,6 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
 	a := m.Params.K2
-	// THE FIX: Add (Vmx * X) to the b-term calculation!
 	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
 	c := -m.Params.K1 * newGp * m.Params.Km0
 
@@ -482,6 +466,36 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	// Instantly calibrate the simulated sensor to the new reality
 	if len(m.State) > 13 {
 		m.State[13] = bgMgDl
+	}
+}
+
+// ResetInsulinToSteadyState resets ALL insulin compartments to fasting steady-state
+// for the current basal rate. Use this ONLY before MPC prediction to prevent phantom
+// IOB from auto-basal history replay from corrupting forward predictions.
+//
+// During history replay, the auto-basal injects up to 4× basal at high BG levels.
+// This phantom insulin accumulates in Isc1/Isc2/Ip/Il/X and doesn't correspond to
+// real pump delivery (Omnipod 5 micro-boluses aren't in the Glooko data).
+// Without resetting, the MPC inherits this phantom IOB and makes insane recommendations
+// (e.g., 12U correction at BG=130 with no food).
+func (m *UvaPadovaModel) ResetInsulinToSteadyState() {
+	Ip := m.Params.Ipb * m.Params.VI
+	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
+	Isc2 := RaI_ss * m.Params.BW / m.Params.Ka1
+	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
+
+	m.State[2] = Ip   // Plasma insulin
+	m.State[3] = Il   // Liver insulin
+	m.State[7] = Isc1 // Subcutaneous depot 1
+	m.State[8] = Isc2 // Subcutaneous depot 2
+	m.State[9] = 0.0  // X (insulin action) — reset to zero
+	m.State[10] = m.Params.Ipb // I1 (delayed insulin signal)
+	m.State[11] = m.Params.Ipb // Id (delayed insulin for EGP)
+
+	// Reset glucagon to zero
+	if len(m.State) > 14 {
+		m.State[14] = 0.0
 	}
 }
 
@@ -758,24 +772,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
-	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance
-	// Sustained BG > 180 mg/dL inhibits GLUT4 translocation to muscle cell surfaces,
-	// creating temporary insulin resistance. This is a positive feedback loop:
-	// high BG → less clearance → BG stays high longer ("sticky highs").
-	// The impairment builds exponentially with time above threshold (τ=60 min)
-	// and caps at 30% reduction in Uid. Recovery is faster (τ=30 min) once BG drops.
+	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance (Stateless)
+	// At elevated BG, GLUT4 translocation to muscle cell surfaces is impaired,
+	// reducing insulin-dependent glucose clearance. The impairment scales linearly
+	// with BG elevation above 180 mg/dL, reaching 30% at BG=300.
+	//
+	// IMPORTANT: This is STATELESS (no time accumulation). A time-dependent version
+	// caused parameter estimation / MPC inconsistency — the optimizer calibrated IS
+	// assuming 28% reduced clearance during historical replay, but MPC predicted at
+	// full clearance when current BG was <180, causing 38% overshoot and dangerous
+	// bolus recommendations (12U at BG=130 with no food).
+	//
 	// References: OUP Endocrine Reviews 2024, NIH glucose toxicity literature.
-	if m.EnableGlucagonResponse { // Only apply in Stubbington extension
-		glucoseToxicityThreshold := 180.0 // mg/dL
-		maxImpairment := 0.30             // Up to 30% reduction in insulin-dependent disposal
-		buildupTau := 60.0                // Minutes to reach ~63% of max impairment
-		if G > glucoseToxicityThreshold {
-			// Impairment = maxImpairment × (1 - e^(-timeAbove/τ))
-			impairment := maxImpairment * (1.0 - math.Exp(-m.TimeAboveThreshold/buildupTau))
-			Uid *= (1.0 - impairment)
+	if m.EnableGlucagonResponse && G > 180.0 {
+		maxImpairment := 0.30 // Up to 30% reduction in Uid
+		excess := (G - 180.0) / 120.0 // Normalized: 0 at 180, 1.0 at 300
+		if excess > 1.0 {
+			excess = 1.0
 		}
-		// Note: TimeAboveThreshold is updated in Step(), not here in Equations(),
-		// because Equations() is called multiple times per RK4 step.
+		impairment := maxImpairment * excess
+		Uid *= (1.0 - impairment)
 	}
 
 	// Muscle GLUT4 saturation — peripheral tissue can't clear glucose faster than
@@ -869,12 +885,15 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Uii := m.Params.Fcns
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
-	// Apply glucose toxicity (matching Equations())
+	// Apply glucose toxicity (matching Equations() — stateless, concentration-dependent)
 	glucToxFactor := 1.0
 	if m.EnableGlucagonResponse && G > 180.0 {
 		maxImpairment := 0.30
-		buildupTau := 60.0
-		impairment := maxImpairment * (1.0 - math.Exp(-m.TimeAboveThreshold/buildupTau))
+		excess := (G - 180.0) / 120.0
+		if excess > 1.0 {
+			excess = 1.0
+		}
+		impairment := maxImpairment * excess
 		glucToxFactor = 1.0 - impairment
 		Uid *= glucToxFactor
 	}
