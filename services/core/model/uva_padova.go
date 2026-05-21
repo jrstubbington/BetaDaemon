@@ -89,8 +89,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:                   0.6,
 		Kmax:                   0.0558,
 		Kmin:                   0.0080,
-		Kabs:                   0.12,   // Increased from 0.057 — sharper gut absorption for faster peak formation
-		BaseKabs:               0.12,   // Stored base value for dynamic per-meal Kabs adjustment
+		Kabs:                   0.12, // Increased from 0.057 — sharper gut absorption for faster peak formation
+		BaseKabs:               0.12, // Stored base value for dynamic per-meal Kabs adjustment
 		Kgri:                   0.0558,
 		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
@@ -110,12 +110,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 
 		// Counter-regulatory glucagon response (Stubbington extension)
-		Kg1:                 0.01,  // Static glucagon sensitivity (optimizable as p[10])
-		Kg2:                 0.02,  // Rate glucagon sensitivity (optimizable as p[11])
-		Kg3:                 0.1,   // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
-		Kg4:                 0.02,  // T1D paradoxical alpha cell meal glucagon (optimizable as p[12])
-		EGPMin:              1.0,   // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
-		                            // because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
+		Kg1:    0.01, // Static glucagon sensitivity (optimizable as p[10])
+		Kg2:    0.02, // Rate glucagon sensitivity (optimizable as p[11])
+		Kg3:    0.1,  // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
+		Kg4:    0.02, // T1D paradoxical alpha cell meal glucagon (optimizable as p[12])
+		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
+		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
 		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
 	}
 
@@ -463,11 +463,11 @@ func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 //	BG < 80:        Linear ramp-down toward suspension — multiplier → 0 at BG=50.
 //	                The Omnipod 5 reduces/suspends basal to prevent hypoglycemia.
 func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
-	const target = 110.0       // Omnipod 5 default target
-	const suspendBG = 50.0     // Full suspension threshold
-	const rampStart = 80.0     // Start reducing basal below this
+	const target = 110.0         // Omnipod 5 default target
+	const suspendBG = 50.0       // Full suspension threshold
+	const rampStart = 80.0       // Start reducing basal below this
 	const boostThreshold = 180.0 // Omnipod 5 only delivers micro-boluses above ~180 mg/dL
-	const maxMult = 4.0        // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
+	const maxMult = 4.0          // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
 
 	if bgMgDl > boostThreshold {
 		// Proportional increase: more insulin the higher BG is above 180
@@ -534,9 +534,9 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 //     correctly track actual insulin delivery during history replay.
 func (m *UvaPadovaModel) ResetToSteadyState() {
 	// Food compartments → zero (residual food is already reflected in current BG)
-	m.State[4] = 0.0  // Qsto1 (solid stomach)
-	m.State[5] = 0.0  // Qsto2 (liquid stomach)
-	m.State[6] = 0.0  // Qgut
+	m.State[4] = 0.0 // Qsto1 (solid stomach)
+	m.State[5] = 0.0 // Qsto2 (liquid stomach)
+	m.State[6] = 0.0 // Qgut
 
 	// Reset glucagon
 	if len(m.State) > 14 {
