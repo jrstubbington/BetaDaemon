@@ -824,22 +824,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	// Meal-Induced Insulin Resistance (MIIR)
-	// During active carb absorption, counter-regulatory hormones (glucagon, cortisol,
-	// catecholamines) and substrate competition (FFAs from co-ingested fats) reduce
-	// insulin's effectiveness at driving peripheral glucose uptake. This mechanism
-	// differentiates meal-coverage insulin from correction insulin:
-	//   - During meals (Ra>0): Uid is reduced, allowing carbs to produce visible spikes
-	//   - During fasting (Ra=0): Uid at full strength, corrections work as expected
-	//
-	// The reduction uses a Michaelis-Menten curve centered at Ra=2 mg/kg/min:
-	//   Ra=0 → factor=1.0 (no reduction), Ra=2 → 0.75, Ra=4 → 0.67, Ra=8 → 0.60
+	// During active carb absorption, ~80% of bolused insulin is functionally "covering"
+	// the meal (per the patient's I:C ratio), meaning only ~20% acts as net BG correction.
+	// Counter-regulatory hormones (glucagon, cortisol, catecholamines) and substrate
+	// competition (FFAs from co-ingested fats) further reduce insulin effectiveness.
 	//
 	// Without this, the single IS parameter cannot simultaneously model fast corrections
 	// (needs high IS) and meal coverage (needs low IS), causing the optimizer to choose
 	// high IS that flattens all postprandial predictions.
+	//
+	// Michaelis-Menten with half-saturation at Ra=0.5 mg/kg/min:
+	//   Ra=0 → factor=1.0, Ra=1 → 0.43, Ra=3 → 0.27, Ra=8 → 0.20
 	mealResistanceFactor := 1.0
 	if Ra > 0.1 {
-		resistance := 0.5 * Ra / (Ra + 2.0) // Smooth: 0→0, 2→0.25, 4→0.33, 8→0.40
+		resistance := 0.85 * Ra / (Ra + 0.5) // Fast onset, 85% max during peak absorption
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor
@@ -957,7 +955,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// Meal-Induced Insulin Resistance (matching Equations())
 	mealResistanceFactor := 1.0
 	if Ra > 0.1 {
-		resistance := 0.5 * Ra / (Ra + 2.0)
+		resistance := 0.85 * Ra / (Ra + 0.5)
 		mealResistanceFactor = 1.0 - resistance
 	}
 	Uid *= mealResistanceFactor

@@ -75,7 +75,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 2.0},  // 0: IS (capped at 2.0 — at 3.0 insulin overwhelms meal absorption, producing flat predictions)
+		{0.25, 1.5},  // 0: IS (capped at 1.5 — MIIR provides meal-time reduction, so IS only needs to handle corrections)
 		{0.80, 2.5},  // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},   // 3: IAS (scales P2U receptor binding — capped at 2.0 to prevent MPC over-dosing)
@@ -115,10 +115,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity — peripheral tissue utilization only.
-			// Capped at 2.0: at 3.0 Uid overwhelms Ra by 4x, making postprandial
-			// predictions flat even for 100g+ meals. ISF=45 implies IS~1.5.
+			// Capped at 1.5: MIIR now handles meal-time Uid reduction (73% at Ra=3),
+			// so IS only needs enough headroom for fasting corrections.
+			// IS=1.5 gives ISF≈45 mg/dL/U matching the patient's pump settings.
 			lowerBound = 0.25
-			upperBound = 2.0
+			upperBound = 1.5
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
