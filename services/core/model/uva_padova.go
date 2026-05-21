@@ -904,11 +904,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		Uid *= glucToxFactor
 	}
 
-	// Apply GLUT4 cap (matching Equations())
-	if Uid > 5.5 {
-		Uid = 5.5
-	}
-
 	// Renal
 	E := 0.0
 	if G > 160.0 {
