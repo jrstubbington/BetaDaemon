@@ -175,17 +175,19 @@ func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residu
 	predictedTrajectory := MergePredictions(physicsTrajectory, residuals)
 
 	// Evaluate the clinical safety and target accuracy cost
-	cost := EvaluateCost(physicsTrajectory, predictedTrajectory)
+	totalDose := plan.ImmediateUnits + plan.DelayedUnits
+	cost := EvaluateCost(physicsTrajectory, predictedTrajectory, totalDose)
 	return cost, predictedTrajectory
 }
 
-// EvaluateCost computes a penalty for a given glucose trajectory.
+// EvaluateCost computes a penalty for a given glucose trajectory and insulin dose.
 // Cost parameters:
 // - Target range: 90-120 mg/dL
-// - Lows (< 90) are heavily penalized (multiplier: 20x).
-// - Highs (> 120) are moderately penalized (multiplier: 1x).
+// - Lows (< 90) are heavily penalized (multiplier: 100-500x).
+// - Highs (> 120) are moderately penalized (multiplier: 3x).
+// - Insulin dose is penalized quadratically (R-term) to prefer minimum effective dosing.
 // Safety rule: Hypoglycemia is penalized if it occurs in EITHER the physics or merged trajectory.
-func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64) float64 {
+func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, totalDoseUnits float64) float64 {
 	cost := 0.0
 	for i := 0; i < len(mergedTrajectory); i++ {
 		bg := mergedTrajectory[i]
@@ -213,5 +215,16 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64) float
 			cost += (diff * diff) * 3.0
 		}
 	}
+
+	// R-term: Insulin dose penalty (control effort regularization).
+	// Without this, the optimizer has no cost for using insulin — it will always
+	// prefer more insulin to shave marginal time above 120, even when BG is
+	// already heading toward target. This quadratic penalty ensures the optimizer
+	// chooses the MINIMUM dose needed for good glycemic control.
+	// Scaling: 200 × dose² means 1U costs 200, 5U costs 5000, 15U costs 45000.
+	// This makes a 1U correction "cheap" but a 15U correction very expensive
+	// unless the glucose trajectory justifies it.
+	cost += 200.0 * totalDoseUnits * totalDoseUnits
+
 	return cost
 }

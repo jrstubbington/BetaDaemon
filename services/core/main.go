@@ -334,6 +334,30 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// food and insulin are on board, so the MPC should start from equilibrium.
 	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
 		uva.ResetToSteadyState()
+
+		// Diagnostic: compare 0U vs 5U to verify insulin has an effect
+		debugModel0 := physModel.Clone()
+		zeroPlan := mpc.BolusPlan{}
+		debugBGs0, _ := mpc.PredictTrajectory(debugModel0, zeroPlan, 360, 0, 0, 0, 0, 0)
+
+		debugModel5 := physModel.Clone()
+		fivePlan := mpc.BolusPlan{ImmediateUnits: 5.0}
+		debugBGs5, _ := mpc.PredictTrajectory(debugModel5, fivePlan, 360, 0, 0, 0, 0, 0)
+
+		if len(debugBGs0) > 0 && len(debugBGs5) > 0 {
+			log.Printf("[MPC-DEBUG] 0U pred: t=0:%.0f t=60:%.0f t=120:%.0f t=180:%.0f t=240:%.0f t=360:%.0f",
+				debugBGs0[0], debugBGs0[min(12, len(debugBGs0)-1)], debugBGs0[min(24, len(debugBGs0)-1)],
+				debugBGs0[min(36, len(debugBGs0)-1)], debugBGs0[min(48, len(debugBGs0)-1)], debugBGs0[len(debugBGs0)-1])
+			log.Printf("[MPC-DEBUG] 5U pred: t=0:%.0f t=60:%.0f t=120:%.0f t=180:%.0f t=240:%.0f t=360:%.0f",
+				debugBGs5[0], debugBGs5[min(12, len(debugBGs5)-1)], debugBGs5[min(24, len(debugBGs5)-1)],
+				debugBGs5[min(36, len(debugBGs5)-1)], debugBGs5[min(48, len(debugBGs5)-1)], debugBGs5[len(debugBGs5)-1])
+			log.Printf("[MPC-DEBUG] Delta(5U-0U): t=60:%.1f t=120:%.1f t=180:%.1f t=240:%.1f t=360:%.1f",
+				debugBGs5[min(12, len(debugBGs5)-1)]-debugBGs0[min(12, len(debugBGs0)-1)],
+				debugBGs5[min(24, len(debugBGs5)-1)]-debugBGs0[min(24, len(debugBGs0)-1)],
+				debugBGs5[min(36, len(debugBGs5)-1)]-debugBGs0[min(36, len(debugBGs0)-1)],
+				debugBGs5[min(48, len(debugBGs5)-1)]-debugBGs0[min(48, len(debugBGs0)-1)],
+				debugBGs5[len(debugBGs5)-1]-debugBGs0[len(debugBGs0)-1])
+		}
 	}
 
 	// Add t=0 state
