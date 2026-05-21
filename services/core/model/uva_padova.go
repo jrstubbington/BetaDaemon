@@ -750,7 +750,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	I := Ip / m.Params.VI
 
 	// 4. Insulin Action
-	dXdt := -m.Params.P2U*X + m.Params.P2U*(I-m.Params.Ipb)
+	// During active carb absorption, counter-regulatory hormones (GIP, GLP-1,
+	// glucagon) slow insulin receptor activation. Without this, bolus insulin
+	// front-runs carb absorption: Ka1=0.140 absorbs insulin in ~5 min, but
+	// carbs take 20-40 min (Kgri→Kabs). The bolus builds X before Ra arrives,
+	// canceling the postprandial spike. By reducing effective P2U during meals,
+	// insulin action ramps up slower, giving carbs time to produce a visible spike.
+	effectiveP2U := m.Params.P2U
+	if Ra > 0.5 {
+		excessRa := Ra - 0.5
+		resistance := 0.85 * excessRa / (excessRa + 1.5)
+		effectiveP2U *= (1.0 - resistance)
+	}
+	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
 	dI1dt := -m.Params.Ki * (I1 - I)
 	dIddt := -m.Params.Ki * (Id - I1)
 
