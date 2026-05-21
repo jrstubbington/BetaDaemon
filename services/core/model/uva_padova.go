@@ -472,35 +472,29 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 
 // ResetToSteadyState resets ALL metabolic compartments (insulin, gut, glucagon)
 // to fasting steady-state for the current basal rate and BG level.
-// Use this ONLY before MPC prediction to give the optimizer a clean starting point.
+// ResetForMPC prepares the model for MPC forward prediction by clearing artifacts
+// from history replay while PRESERVING insulin on board (IOB).
 //
-// Why: During history replay, the model accumulates residual food in stomach/gut
-// AND phantom insulin from auto-basal. InjectBG only resets glucose compartments.
-// If we leave food but reset insulin, the MPC sees food absorption with no bolus
-// coverage → predicts phantom BG spike → recommends 12U at BG=130 with no new food.
-// If we leave insulin but reset food, the MPC sees bolus insulin with no food →
-// predicts crash. The current BG ALREADY reflects whatever food and insulin are
-// on board, so the MPC should start from equilibrium.
+// What we CLEAR:
+//   - Food compartments (Qsto1, Qsto2, Qgut): residual food from history causes phantom
+//     BG spikes. The current BG (via InjectBG) already reflects food being absorbed.
+//   - EGP offset: the Kalman filter adapts EGP to match historical drift, but for
+//     forward prediction we want the calibrated baseline, not a biased offset.
+//   - Glycogen deficit, glucagon: minor state artifacts from history.
+//
+// What we PRESERVE:
+//   - Insulin compartments (Isc1, Isc2, Ip, Il, X, I1, Id): these contain REAL
+//     insulin that has been delivered — including recent boluses the user just logged.
+//     Resetting them makes the MPC "forget" recent doses and recommend duplicates.
+//     With the continuous basal infusion fix in Equations(), these compartments
+//     correctly track actual insulin delivery during history replay.
 func (m *UvaPadovaModel) ResetToSteadyState() {
-	// Insulin compartments → fasting steady-state
-	Ip := m.Params.Ipb * m.Params.VI
-	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
-	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
-	Isc2 := RaI_ss * m.Params.BW / m.Params.Ka1
-	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
+	// Food compartments → zero (residual food is already reflected in current BG)
+	m.State[4] = 0.0  // Qsto1 (solid stomach)
+	m.State[5] = 0.0  // Qsto2 (liquid stomach)
+	m.State[6] = 0.0  // Qgut
 
-	m.State[2] = Ip   // Plasma insulin
-	m.State[3] = Il   // Liver insulin
-	m.State[4] = 0.0  // Qsto1 (solid stomach) — no residual food
-	m.State[5] = 0.0  // Qsto2 (liquid stomach) — no residual food
-	m.State[6] = 0.0  // Qgut — no residual food
-	m.State[7] = Isc1 // Subcutaneous depot 1
-	m.State[8] = Isc2 // Subcutaneous depot 2
-	m.State[9] = 0.0  // X (insulin action) — reset to zero
-	m.State[10] = m.Params.Ipb // I1 (delayed insulin signal)
-	m.State[11] = m.Params.Ipb // Id (delayed insulin for EGP)
-
-	// Reset glucagon to zero
+	// Reset glucagon
 	if len(m.State) > 14 {
 		m.State[14] = 0.0
 	}
