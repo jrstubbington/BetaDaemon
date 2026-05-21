@@ -334,22 +334,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// food and insulin are on board, so the MPC should start from equilibrium.
 	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
 		uva.ResetToSteadyState()
-
-		// Run a quick 0U/0carb prediction to see what the model does
-		debugModel := physModel.Clone()
-		zeroPlan := mpc.BolusPlan{}
-		debugBGs, _ := mpc.PredictTrajectory(debugModel, zeroPlan, 360, 0, 0, 0, 0, 0)
-		if len(debugBGs) > 0 {
-			last := debugBGs[len(debugBGs)-1]
-			log.Printf("[MPC-DEBUG] 0U/0carb prediction: t=0: %.1f t=60: %.1f t=120: %.1f t=180: %.1f t=240: %.1f t=300: %.1f t=360: %.1f",
-				debugBGs[0],
-				debugBGs[min(12, len(debugBGs)-1)],
-				debugBGs[min(24, len(debugBGs)-1)],
-				debugBGs[min(36, len(debugBGs)-1)],
-				debugBGs[min(48, len(debugBGs)-1)],
-				debugBGs[min(60, len(debugBGs)-1)],
-				last)
-		}
 	}
 
 	// Add t=0 state

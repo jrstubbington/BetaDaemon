@@ -75,18 +75,17 @@ func OptimizeBolus(
 	// SAFETY CLAMP: For correction-only boluses (no food), cap the max bolus
 	// to an ISF-based correction dose. Every real pump does this.
 	// ISF ≈ 1800 / TDD. For a typical T1D on ~30U/day, ISF ≈ 60 mg/dL per unit.
-	// Conservative ISF of 30 mg/dL per unit still limits correction at BG=138 to ~0.9U.
-	// We use a generous ISF floor of 20 mg/dL per unit and add a 2U safety margin.
+	// We use a conservative ISF floor of 30 mg/dL per unit (very insulin-resistant end)
+	// with a 1.5× safety margin to allow the optimizer some room.
 	if mealCarbsG == 0 {
 		target := 110.0
-		isfFloor := 20.0 // Most aggressive reasonable ISF (mg/dL per unit)
+		isfFloor := 30.0 // Conservative ISF floor (mg/dL per unit)
 		correctionDose := 0.0
 		if currentBG > target {
 			correctionDose = (currentBG - target) / isfFloor
 		}
-		// Allow up to 2× the ISF-based correction (generous margin for model uncertainty)
-		// but NEVER more than 5U for a correction-only bolus
-		correctionMax := math.Min(correctionDose*2.0, 5.0)
+		// Allow up to 1.5× the ISF-based correction, capped at 5U absolute max
+		correctionMax := math.Min(correctionDose*1.5, 5.0)
 		if correctionMax < maxBolus {
 			maxBolus = correctionMax
 		}
