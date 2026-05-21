@@ -965,8 +965,35 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	effectiveRa := Ra + fpiaBoost
 	dGlycogenDeficitdt := 0.0
 
-	dGpdt := EGP + effectiveRa - Uii - E - m.Params.K1*Gp + m.Params.K2*Gt + rescue
-	dGtdt := -Uid + m.Params.K1*Gp - m.Params.K2*Gt
+	// Meal-Induced Transport Limitation (MITL)
+	// The Dalla Man two-compartment model assumes instantaneous plasma↔tissue
+	// equilibration via K1*Gp. During fasting, this is fine — glucose changes
+	// slowly and tissue has time to equilibrate. But during a rapid meal spike,
+	// K1*Gp becomes a massive glucose sink: at BG=150, K1*Gp ≈ 18 mg/kg/min,
+	// which is 3× the Ra from a 21g granola bar. The tissue compartment absorbs
+	// glucose faster than the meal can deliver it, dampening the spike.
+	//
+	// In reality, tissue glucose uptake is transport-limited during rapid changes:
+	// - Capillary blood flow is fixed (~5 L/min total, not meal-responsive)
+	// - GLUT1/GLUT4 transporters have saturation kinetics
+	// - Interstitial mixing has a ~10-15 min time constant
+	//
+	// This reduces effective K1 by up to 50% during active absorption,
+	// keeping glucose concentrated in plasma (sharper spike) while preserving
+	// full K1 during fasting (correct 6-hour dynamics).
+	effectiveK1 := m.Params.K1
+	if Ra > 0.5 {
+		// Reduce K1 proportionally to absorption rate.
+		// At Ra=3 (21g granola bar): reduction = 0.50 * 2.5/3.25 = 38%
+		// At Ra=7 (60g meal): reduction = 0.50 * 6.5/7.25 = 45%
+		// Saturates at 50% — tissue uptake never fully stops.
+		excessRa := Ra - 0.5
+		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
+		effectiveK1 *= (1.0 - transportLimit)
+	}
+
+	dGpdt := EGP + effectiveRa - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
+	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a 15-minute time constant)
 	tau_cgm := 15.0
