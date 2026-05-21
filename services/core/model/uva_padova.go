@@ -950,8 +950,24 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// This boost is proportional to Ra (gut-liver axis signaling) and inversely
 	// proportional to insulin action X (as correction bolus kicks in, insulin
 	// eventually suppresses the liver — just 20-30 minutes too late).
+	// BG-Gating Factor for spike-sharpening mechanisms (FPIA and MITL).
+	// These mechanisms model the T1D-specific spike amplification that occurs
+	// when eating at NORMAL BG. When BG is already elevated (>150), the glucose
+	// gradient across capillary walls is already large, GLUT transporters are
+	// already active, and the liver is already producing elevated glucose.
+	// Applying spike-sharpening on top of existing hyperglycemia causes the
+	// model to overshoot (e.g., predicting 313 when actual is 268).
+	// Ramps from 1.0 (full effect) at BG≤130 to 0.0 (no effect) at BG≥200.
+	bgGating := 1.0
+	if G > 130.0 {
+		bgGating = 1.0 - (G-130.0)/70.0 // Linear ramp: 130→200
+		if bgGating < 0.0 {
+			bgGating = 0.0
+		}
+	}
+
 	fpiaBoost := 0.0
-	if Ra > 0.5 && m.EnableGlucagonResponse {
+	if Ra > 0.5 && m.EnableGlucagonResponse && bgGating > 0 {
 		// The liver adds glucose proportional to meal absorption rate.
 		// Saturates at Ra=8 to prevent runaway at very large meals.
 		liverResponse := 0.40 * Ra / (Ra + 2.0)
@@ -960,7 +976,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// gradually shuts down. Half-suppression at X=50 (typical 30min post-bolus).
 		insulinSuppression := 50.0 / (X + 50.0)
 
-		fpiaBoost = liverResponse * insulinSuppression
+		fpiaBoost = liverResponse * insulinSuppression * bgGating
 	}
 	effectiveRa := Ra + fpiaBoost
 	dGlycogenDeficitdt := 0.0
@@ -982,13 +998,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// keeping glucose concentrated in plasma (sharper spike) while preserving
 	// full K1 during fasting (correct 6-hour dynamics).
 	effectiveK1 := m.Params.K1
-	if Ra > 0.5 {
-		// Reduce K1 proportionally to absorption rate.
-		// At Ra=3 (21g granola bar): reduction = 0.50 * 2.5/3.25 = 38%
-		// At Ra=7 (60g meal): reduction = 0.50 * 6.5/7.25 = 45%
-		// Saturates at 50% — tissue uptake never fully stops.
+	if Ra > 0.5 && bgGating > 0 {
+		// Reduce K1 proportionally to absorption rate, gated by BG.
+		// At normal BG + Ra=3: reduction = 0.50 * 2.5/3.25 = 38%
+		// At high BG (>200): no reduction — tissue uptake proceeds normally.
 		excessRa := Ra - 0.5
-		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
+		transportLimit := 0.50 * excessRa / (excessRa + 0.75) * bgGating
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
