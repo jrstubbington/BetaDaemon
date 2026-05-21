@@ -419,14 +419,15 @@ func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
 //	BG < 80:        Linear ramp-down toward suspension — multiplier → 0 at BG=50.
 //	                The Omnipod 5 reduces/suspends basal to prevent hypoglycemia.
 func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
-	const target = 110.0   // Omnipod 5 default target
-	const suspendBG = 50.0 // Full suspension threshold
-	const rampStart = 80.0 // Start reducing basal below this
-	const maxMult = 4.0    // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
+	const target = 110.0       // Omnipod 5 default target
+	const suspendBG = 50.0     // Full suspension threshold
+	const rampStart = 80.0     // Start reducing basal below this
+	const boostThreshold = 180.0 // Omnipod 5 only delivers micro-boluses above ~180 mg/dL
+	const maxMult = 4.0        // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
 
-	if bgMgDl > target {
-		// Proportional increase: more insulin the higher BG is
-		excess := (bgMgDl - target) / target // normalized distance from target
+	if bgMgDl > boostThreshold {
+		// Proportional increase: more insulin the higher BG is above 180
+		excess := (bgMgDl - boostThreshold) / target // normalized distance
 		mult := 1.0 + m.AutoBasalGain*excess
 		if mult > maxMult {
 			mult = maxMult
@@ -439,7 +440,7 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 		}
 		return (bgMgDl - suspendBG) / (rampStart - suspendBG)
 	}
-	// Near target (80–110): deliver programmed basal
+	// Normal range (80–180): deliver programmed basal (1.0×)
 	return 1.0
 }
 
@@ -469,16 +470,19 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 	}
 }
 
-// ResetInsulinToSteadyState resets ALL insulin compartments to fasting steady-state
-// for the current basal rate. Use this ONLY before MPC prediction to prevent phantom
-// IOB from auto-basal history replay from corrupting forward predictions.
+// ResetToSteadyState resets ALL metabolic compartments (insulin, gut, glucagon)
+// to fasting steady-state for the current basal rate and BG level.
+// Use this ONLY before MPC prediction to give the optimizer a clean starting point.
 //
-// During history replay, the auto-basal injects up to 4× basal at high BG levels.
-// This phantom insulin accumulates in Isc1/Isc2/Ip/Il/X and doesn't correspond to
-// real pump delivery (Omnipod 5 micro-boluses aren't in the Glooko data).
-// Without resetting, the MPC inherits this phantom IOB and makes insane recommendations
-// (e.g., 12U correction at BG=130 with no food).
-func (m *UvaPadovaModel) ResetInsulinToSteadyState() {
+// Why: During history replay, the model accumulates residual food in stomach/gut
+// AND phantom insulin from auto-basal. InjectBG only resets glucose compartments.
+// If we leave food but reset insulin, the MPC sees food absorption with no bolus
+// coverage → predicts phantom BG spike → recommends 12U at BG=130 with no new food.
+// If we leave insulin but reset food, the MPC sees bolus insulin with no food →
+// predicts crash. The current BG ALREADY reflects whatever food and insulin are
+// on board, so the MPC should start from equilibrium.
+func (m *UvaPadovaModel) ResetToSteadyState() {
+	// Insulin compartments → fasting steady-state
 	Ip := m.Params.Ipb * m.Params.VI
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
@@ -487,6 +491,9 @@ func (m *UvaPadovaModel) ResetInsulinToSteadyState() {
 
 	m.State[2] = Ip   // Plasma insulin
 	m.State[3] = Il   // Liver insulin
+	m.State[4] = 0.0  // Qsto1 (solid stomach) — no residual food
+	m.State[5] = 0.0  // Qsto2 (liquid stomach) — no residual food
+	m.State[6] = 0.0  // Qgut — no residual food
 	m.State[7] = Isc1 // Subcutaneous depot 1
 	m.State[8] = Isc2 // Subcutaneous depot 2
 	m.State[9] = 0.0  // X (insulin action) — reset to zero
