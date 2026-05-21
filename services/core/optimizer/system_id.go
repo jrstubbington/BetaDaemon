@@ -405,6 +405,38 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				windowError += (peakPenalty + valleyPenalty)
 			}
 
+			// Clarke Zone A Clinical Penalty:
+			// RMSE can be low with a consistent bias (e.g. always 25% below actual),
+			// but this puts predictions outside the ±20% clinical corridor.
+			// The base Padova model beats SP on Zone A because it doesn't have this
+			// systematic offset. This penalty directly incentivizes the optimizer to
+			// keep predictions within the Clarke Zone A band.
+			if nPts > 3 {
+				zoneAMisses := 0.0
+				for k := 0; k < len(preds); k++ {
+					// Clarke Zone A: both < 70, or within 20% when actual >= 70
+					inZoneA := false
+					if actuals[k] < 70 && preds[k] < 70 {
+						inZoneA = true
+					} else if actuals[k] >= 70 && math.Abs(preds[k]-actuals[k]) <= 0.20*actuals[k] {
+						inZoneA = true
+					}
+					if !inZoneA {
+						// Proportional penalty: how far outside the ±20% band
+						var margin float64
+						if actuals[k] >= 70 {
+							margin = math.Abs(preds[k]-actuals[k]) - 0.20*actuals[k]
+						} else {
+							margin = math.Max(preds[k]-70, 0)
+						}
+						zoneAMisses += 1.0 + margin*0.1 // base miss + proportional overshoot
+					}
+				}
+				// Scale so that 50% Zone A miss rate adds ~30% to base window error
+				clarkePenalty := (zoneAMisses / nPts) * (windowError / nPts) * 15.0
+				windowError += clarkePenalty * nPts
+			}
+
 			avgWindowError := windowError / nPts
 
 			sumDTW += avgWindowError * recencyWeight * study.Weight
