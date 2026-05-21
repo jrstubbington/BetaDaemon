@@ -716,9 +716,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// elevated during meals → liver keeps producing glucose even when BG is already high.
 		// This meal-stimulated component is proportional to gut carb transit (Qgut),
 		// using a saturating function so it doesn't grow unboundedly with large meals.
+		// Half-saturation at 5000 mg — a 44g meal (Qgut ~3400) gives ~40% of max response.
+		// Previous value of 50000 gave only 6%, making the entire mechanism invisible.
 		mealGlucagon := 0.0
 		if Qgut > 100.0 && m.Params.Kg4 > 0 {
-			mealGlucagon = m.Params.Kg4 * Qgut / (Qgut + 50000.0)
+			mealGlucagon = m.Params.Kg4 * Qgut / (Qgut + 5000.0)
 		}
 
 		// Glucagon ODE: first-order dynamics with clearance
