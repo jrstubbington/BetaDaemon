@@ -810,16 +810,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Uid *= (1.0 - impairment)
 	}
 
-	// Muscle GLUT4 saturation — peripheral tissue can't clear glucose faster than
-	// transporter density allows, regardless of insulin action magnitude.
-	// At high insulin states (p_is=1.50, p_ia=2.00), the Michaelis-Menten equation
-	// produces Uid of 9-11 mg/kg/min, but real GLUT4 maxes at ~5-6 mg/kg/min.
-	// Published max tissue utilization: Dalla Man 2007, Table 1.
-	maxUid := 5.5 // mg/kg/min — physiological GLUT4 ceiling
-	if Uid > maxUid {
-		Uid = maxUid
-	}
-
 	E := 0.0
 	if G > 160.0 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
