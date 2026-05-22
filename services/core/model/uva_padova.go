@@ -56,6 +56,9 @@ type UvaPadovaParameters struct {
 	Kg4                 float64 // T1D paradoxical alpha cell response: meal-stimulated glucagon (Cryer 2012)
 	EGPMin              float64 // Minimum EGP floor (mg/kg/min) — liver never fully shuts down
 	BGThresholdGlucagon float64 // BG threshold below which glucagon secretion begins (mg/dL)
+
+	// Sensor Kinetics
+	TauCGM float64 // CGM sensor lag time constant (minutes)
 }
 
 type UvaPadovaModel struct {
@@ -117,6 +120,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
 		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
 		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
+
+		// Sensor Kinetics
+		TauCGM: 15.0, // Standard literature lag is 15.0 mins (optimizable as p[13])
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -193,6 +199,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		Ka2:                    0.0182, // Published regular insulin: fast absorption
 		FatDelayMultiplier:     0.005,  // Standard macronutrient delay
 		ProteinDelayMultiplier: 0.002,  // Standard macronutrient delay
+		TauCGM:                 15.0,   // Standard literature lag
 	}
 
 	// Same steady-state initialization as the Stubbington variant
@@ -323,6 +330,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// (which was parameterized on healthy/T2D subjects with intact beta cells).
 	if len(params) >= 13 {
 		m.Params.Kg4 = params[12]
+	}
+
+	// p[13] = TauCGM Multiplier (Sensor lag time)
+	// Time constant for the first-order filter between plasma and sensor (ISF) glucose.
+	// Default is 15.0 mins, optimizer scales this to find true location-specific lag.
+	if len(params) >= 14 {
+		m.Params.TauCGM *= params[13]
 	}
 }
 
@@ -1030,8 +1044,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	dGpdt := EGP + effectiveRa - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
-	// CGM Sensor Kinetics (First-order filter with a 15-minute time constant)
-	tau_cgm := 15.0
+	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
+	tau_cgm := m.Params.TauCGM
 	currentPlasmaBG := Gp / m.Params.VG
 	currentSensorBG := state[13]
 

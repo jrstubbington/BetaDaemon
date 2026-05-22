@@ -77,6 +77,7 @@ func RunSystemIdPipeline(
 		0.03, // p_glucagon_sens (explore stronger counter-regulation)
 		0.05, // p_glucagon_rate (explore stronger rate response)
 		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
+		1.0,  // p_tau_cgm (sensor lag)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
@@ -95,11 +96,12 @@ func RunSystemIdPipeline(
 		0.005, // p_glucagon_sens (explore weaker counter-regulation)
 		0.01,  // p_glucagon_rate
 		0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
+		1.0,   // p_tau_cgm (sensor lag)
 	}
 	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
 	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }

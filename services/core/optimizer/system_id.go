@@ -185,6 +185,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// In T1D, dead beta cells can't suppress alpha cells during meals.
 			lowerBound = 0.0
 			upperBound = 0.1
+		} else if i == 13 {
+			// Sensor Lag (TauCGM) — physiological delay between plasma and ISF glucose.
+			// Default is 15.0 mins. Range 0.2 to 2.0 -> 3.0 mins to 30.0 mins.
+			lowerBound = 0.2
+			upperBound = 2.0
 		}
 
 		if p < lowerBound {

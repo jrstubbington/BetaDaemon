@@ -367,10 +367,13 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	scores, actualBGs := RunModelCompetition(weight, evalHours)
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(LeaderboardResponse{
+	err := json.NewEncoder(w).Encode(LeaderboardResponse{
 		ActualBGs: actualBGs,
 		Scores:    scores,
 	})
+	if err != nil {
+		log.Printf("Error encoding leaderboard response: %v", err)
+	}
 }
 
 func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
