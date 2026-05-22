@@ -2,6 +2,7 @@ package model
 
 import (
 	"betadaemon/core/solver"
+	"log"
 	"math"
 )
 
@@ -36,6 +37,7 @@ type UvaPadovaParameters struct {
 	Kd   float64 // Subcutaneous insulin absorption rate (1/min)
 	Ka1  float64 // Subcutaneous insulin absorption rate 1 (1/min)
 	Ka2  float64 // Subcutaneous insulin absorption rate 2 (1/min)
+	Kn   float64 // Subcutaneous Niacinamide (Vasodilator) clearance rate (1/min)
 
 	// Basal steady state targets
 	Gpb float64 // Basal plasma glucose (mg/dL)
@@ -109,6 +111,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kd:                     0.30,   // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
 		Ka1:                    0.14,   // Fiasp interstitial transit (was 0.07 for regular insulin)
 		Ka2:                    0.14,   // Matched to Ka1 for Fiasp
+		Kn:                     0.05,   // Niacinamide clearance (t½ ~14 mins)
 		FatDelayMultiplier:     0.005,  // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
 
@@ -149,7 +152,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
-		State:                  make([]float64, 16),
+		State:                  make([]float64, 17),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -359,11 +362,14 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 }
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
-func (m *UvaPadovaModel) SetStateVector(s []float64) {
-	if len(s) == 16 {
-		m.State = s
+func (m *UvaPadovaModel) SetStateVector(state []float64) {
+	if len(state) != 17 {
+		log.Printf("Warning: Expected state vector of length 17, got %d. State not updated.", len(state))
+		return
 	}
+	m.State = state
 }
+
 func (m *UvaPadovaModel) GetBG() float64 {
 	// Gcgm is at index 13.
 	return m.State[13]
@@ -463,6 +469,12 @@ func (m *UvaPadovaModel) AddInsulin(units float64) {
 	// No gain scheduling — let the optimizer find the right p_ia and p_is
 	// without interference from compensatory mass adjustments.
 	m.State[7] += units * 6000.0
+
+	if len(m.State) == 17 {
+		// Fiasp Niacinamide (vasodilator) is injected with the bolus
+		// It shares the same pmol mathematical scaling for simplicity.
+		m.State[16] += units * 6000.0
+	}
 }
 
 func (m *UvaPadovaModel) SetBasalRate(rateUHr float64) {
@@ -692,6 +704,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
 		0.0,              // 14: SR_glucagon (counter-regulatory response starts at zero)
 		initialRup,       // 15: Rup (Fasting-Induced Receptor Up-Regulation multiplier)
+		0.0,              // 16: Nia_sc (Subcutaneous Niacinamide)
 	}
 }
 
@@ -803,16 +816,23 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Non-linear absorption: Square-Cube Law for large insulin depots.
 	// 1U of insulin = 6000 pmol. We normalize to ~0.8U (5000 pmol).
 	// If the depot is massive, the surface-area-to-volume ratio drops.
-	// The UVA/Padova model splits the depot into two mathematical compartments
-	// (Isc1 and Isc2) to create a delay, but physically they represent the same pool.
 	totalDepot := Isc1 + Isc2
 	depotPenalty := 1.0
 	if totalDepot > 5000.0 {
 		depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
 	}
+
+	// Dynamic Niacinamide (Fiasp Vasodilation)
+	// Niacinamide absorbs much faster than insulin (e.g., time constant Kn ~ 20 mins)
+	// While present, it massively increases capillary blood flow, negating the depot penalty
+	Nia_sc := state[16]
+	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
+
+	// VasoFactor peaks at 3.0 (300% blood flow increase) and decays as Nia_sc absorbs
+	VasoFactor := 1.0 + 2.0*(Nia_sc/(Nia_sc+10000.0))
 	
-	effectiveKd := m.Params.Kd * depotPenalty
-	effectiveKa1 := m.Params.Ka1 * depotPenalty
+	effectiveKd := m.Params.Kd * depotPenalty * VasoFactor
+	effectiveKa1 := m.Params.Ka1 * depotPenalty * VasoFactor
 
 	dIsc1dt := InsulinRate - effectiveKd*Isc1
 	dIsc2dt := effectiveKd*Isc1 - effectiveKa1*Isc2
@@ -1098,7 +1118,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
-		dSR_glucagondt, dRup_dt,
+		dSR_glucagondt, dRup_dt, dNia_sc_dt,
 	}
 }
 
@@ -1123,6 +1143,7 @@ type DiagnosticSnapshot struct {
 	Isc1       float64 // Subcutaneous insulin depot 1 (pmol)
 	Isc2       float64 // Subcutaneous insulin depot 2 (pmol)
 	Rup        float64 // Receptor up-regulation multiplier (1.0 to 2.0)
+	Nia        float64 // Niacinamide pool
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -1133,6 +1154,14 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	X, Id := s[9], s[11]
 	Isc1, Isc2 := s[7], s[8]
 	SR_glucagon := s[14]
+	var Rup float64 = 1.0
+	var Nia float64 = 0.0
+	if len(s) == 17 {
+		Rup = s[15]
+		Nia = s[16]
+	} else if len(s) == 16 {
+		Rup = s[15]
+	}
 
 	G := Gp / m.Params.VG
 	I := Ip / m.Params.VI
@@ -1152,10 +1181,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// Utilization
 	Uii := m.Params.Fcns
-	Rup := 1.0
-	if m.EnableGlucagonResponse {
-		Rup = s[15]
-	}
+
 	effectiveVmx := m.Params.Vmx * Rup
 	Uid := (m.Params.Vm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
 
@@ -1191,9 +1217,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	rescue := 0.0 // Legacy — replaced by glucagon ODE
-
-	// Ra already computed above for MIIR
-
 	K1Gp := m.Params.K1 * Gp
 	K2Gt := m.Params.K2 * Gt
 	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
@@ -1204,6 +1227,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		GlucTox:    glucToxFactor,
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
-		Isc1: Isc1, Isc2: Isc2, Rup: Rup,
+		Isc1: Isc1, Isc2: Isc2, Rup: Rup, Nia: Nia,
 	}
 }
