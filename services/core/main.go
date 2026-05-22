@@ -99,11 +99,24 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		// The baseline subcutaneous insulin pool is determined by the continuous basal rate.
 		// We calculate the exact steady state mass to subtract it from total IOB.
 		I_in := uva.Params.InitBasalRatePmolMin
-		basalIsc1 := I_in / (uva.Params.Ka1 + uva.Params.Kd)
-		basalIsc2 := (uva.Params.Kd / uva.Params.Ka2) * basalIsc1
-		basalIOB := (basalIsc1 + basalIsc2) / 6000.0
 
-		reportedIOB := ((state[7] + state[8]) / 6000.0) - basalIOB
+		var totalDepot float64
+		var basalIOB float64
+		if uva.EnableGlucagonResponse && len(state) >= 20 {
+			// Transit chain: 5 compartments (state[7,8,17,18,19])
+			totalDepot = state[7] + state[8] + state[17] + state[18] + state[19]
+			baseKtr := 0.073 // conventional aspart rate (no niacinamide at steady state)
+			T_ss := I_in / baseKtr
+			basalIOB = (5 * T_ss) / 6000.0 // 5 compartments, each at T_ss
+		} else {
+			// Legacy 2-compartment
+			totalDepot = state[7] + state[8]
+			basalIsc1 := I_in / (uva.Params.Ka1 + uva.Params.Kd)
+			basalIsc2 := (uva.Params.Kd / uva.Params.Ka2) * basalIsc1
+			basalIOB = (basalIsc1 + basalIsc2) / 6000.0
+		}
+
+		reportedIOB := (totalDepot / 6000.0) - basalIOB
 		if reportedIOB < 0 {
 			reportedIOB = 0
 		}
@@ -115,7 +128,7 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			GutStomach:    state[4] / 1000.0,
 			GutIntestine:  state[6] / 1000.0,
 			Subq1:         state[7] / 6000.0,
-			Subq2:         state[8] / 6000.0,
+			Subq2:         totalDepot / 6000.0, // Total depot in U
 			PlasmaInsulin: state[2],
 			X1:            state[9],
 			X2:            0,

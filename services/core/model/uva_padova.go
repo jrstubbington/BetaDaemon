@@ -176,7 +176,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
-		State:                  make([]float64, 17),
+		State:                  make([]float64, 20),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -389,8 +389,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 17 {
-		log.Printf("Warning: Expected state vector of length 17, got %d. State not updated.", len(state))
+	if len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 20 (or 17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -510,11 +510,10 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 
 func (m *UvaPadovaModel) AddInsulin(units float64) {
 	// Standard UvaPadova: 1 U insulin = 6000 pmol.
-	// No gain scheduling — let the optimizer find the right p_ia and p_is
-	// without interference from compensatory mass adjustments.
+	// Insulin enters Transit Compartment 1 (state[7]).
 	m.State[7] += units * 6000.0
 
-	if len(m.State) == 17 {
+	if len(m.State) >= 17 {
 		// Fiasp Niacinamide (vasodilator) is injected with the bolus
 		// It shares the same pmol mathematical scaling for simplicity.
 		m.State[16] += units * 6000.0
@@ -605,7 +604,7 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 //   - Glycogen deficit, glucagon: minor state artifacts from history.
 //
 // What we PRESERVE:
-//   - Insulin compartments (Isc1, Isc2, Ip, Il, X, I1, Id): these contain REAL
+//   - Insulin compartments (T1-T5 transit chain, Ip, Il, X, I1, Id): these contain REAL
 //     insulin that has been delivered — including recent boluses the user just logged.
 //     Resetting them makes the MPC "forget" recent doses and recommend duplicates.
 //     With the continuous basal infusion fix in Equations(), these compartments
@@ -732,30 +731,66 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 
-	// Steady state subcutaneous insulin based on the corrected Dalla Man 2014 ODEs
-	// At fasting, Nia_sc = 0, so BypassFraction = 0
+	// Steady state subcutaneous insulin: 5-compartment transit chain (Extension 26)
+	// At fasting, Nia_sc = 0, so Ktr = baseKtr (conventional aspart rate).
+	// In steady state, each transit compartment satisfies: Ktr*T[i] = Ktr*T[i-1] = I_in
+	// Therefore T[0] = T[1] = ... = T[4] = I_in / Ktr (uniform fill).
 	I_in := RaI_ss * m.Params.BW
-	Isc1 := I_in / (m.Params.Ka1 + m.Params.Kd)
-	Isc2 := (m.Params.Kd / m.Params.Ka2) * Isc1
+	var T_ss float64
+	if m.EnableGlucagonResponse {
+		// Transit chain: baseKtr is the conventional (no-niacinamide) rate
+		baseKtr := 0.073 // conventional aspart: Tmax ≈ 55 min
+		T_ss = I_in / baseKtr
+	} else {
+		// Legacy 2-compartment: use old Ka1+Kd steady state
+		T_ss = I_in / (m.Params.Ka1 + m.Params.Kd)
+	}
 
-	m.State = []float64{
-		Gp,               // 0: Gp
-		Gt,               // 1: Gt
-		Ip,               // 2: Ip
-		Il,               // 3: Il
-		0.0,              // 4: Qsto1
-		0.0,              // 5: Qsto2
-		0.0,              // 6: Qgut
-		Isc1,             // 7: Isc1
-		Isc2,             // 8: Isc2
-		0.0,              // 9: X
-		m.Params.Ipb,     // 10: I1
-		m.Params.Ipb,     // 11: Id
-		0.0,              // 12: GlycogenDeficit
-		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
-		0.0,              // 14: SR_glucagon (counter-regulatory response starts at zero)
-		initialRup,       // 15: Rup (Fasting-Induced Receptor Up-Regulation multiplier)
-		0.0,              // 16: Nia_sc (Subcutaneous Niacinamide)
+	if m.EnableGlucagonResponse {
+		// Stubbington-Padova: 20-state vector with 5-compartment transit chain
+		m.State = []float64{
+			Gp,               // 0: Gp
+			Gt,               // 1: Gt
+			Ip,               // 2: Ip
+			Il,               // 3: Il
+			0.0,              // 4: Qsto1
+			0.0,              // 5: Qsto2
+			0.0,              // 6: Qgut
+			T_ss,             // 7: T1 (transit compartment 1 — injection site)
+			T_ss,             // 8: T2 (transit compartment 2)
+			0.0,              // 9: X
+			m.Params.Ipb,     // 10: I1
+			m.Params.Ipb,     // 11: Id
+			0.0,              // 12: GlycogenDeficit
+			Gp / m.Params.VG, // 13: Gcgm
+			0.0,              // 14: SR_glucagon
+			initialRup,       // 15: Rup
+			0.0,              // 16: Nia_sc
+			T_ss,             // 17: T3 (transit compartment 3)
+			T_ss,             // 18: T4 (transit compartment 4)
+			T_ss,             // 19: T5 (transit compartment 5 — exits to plasma)
+		}
+	} else {
+		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
+		Isc2 := (m.Params.Kd / m.Params.Ka2) * T_ss
+		m.State = []float64{
+			Gp,               // 0: Gp
+			Gt,               // 1: Gt
+			Ip,               // 2: Ip
+			Il,               // 3: Il
+			0.0,              // 4: Qsto1
+			0.0,              // 5: Qsto2
+			0.0,              // 6: Qgut
+			T_ss,             // 7: Isc1
+			Isc2,             // 8: Isc2
+			0.0,              // 9: X
+			m.Params.Ipb,     // 10: I1
+			m.Params.Ipb,     // 11: Id
+			0.0,              // 12: GlycogenDeficit
+			Gp / m.Params.VG, // 13: Gcgm
+			0.0,              // 14: SR_glucagon
+			initialRup,       // 15: Rup
+		}
 	}
 }
 
@@ -775,8 +810,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Qsto1 := state[4]
 	Qsto2 := state[5]
 	Qgut := state[6]
-	Isc1 := state[7]
-	Isc2 := state[8]
+	T1 := state[7]  // Transit compartment 1 (injection site) / Isc1 (legacy)
+	T2 := state[8]  // Transit compartment 2 / Isc2 (legacy)
 	X := state[9]
 	I1 := state[10]
 	Id := state[11]
@@ -940,69 +975,106 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 
-	// 2. Subcutaneous Insulin
-	// Non-linear absorption: Square-Cube Law for large insulin depots.
-	// 1U of insulin = 6000 pmol. We normalize to ~0.8U (5000 pmol).
-	// If the depot is massive, the surface-area-to-volume ratio drops.
-	totalDepot := Isc1 + Isc2
-	depotPenalty := 1.0
-	if totalDepot > 5000.0 {
-		depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
+	// 2. Subcutaneous Insulin Absorption
+	// Dynamic Niacinamide (Fiasp Vasodilation) — only present in Stubbington model (state[16])
+	Nia_sc := 0.0
+	dNia_sc_dt := 0.0
+	if len(state) >= 17 {
+		Nia_sc = state[16]
+		dNia_sc_dt = InsulinRate - m.Params.Kn*Nia_sc
 	}
 
-	// Dynamic Niacinamide (Fiasp Vasodilation)
-	// Niacinamide absorbs much faster than insulin (e.g., time constant Kn ~ 20 mins)
-	// While present, it massively increases capillary blood flow at the injection site.
-	Nia_sc := state[16]
-	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
+	// Declare derivatives that will be set by the chosen absorption model
+	var dT1dt, dT2dt float64
+	var dT3dt, dT4dt, dT5dt float64
+	var RaI float64
 
-	// Niacinamide Vasodilation Negation of Depot Penalty
-	// The square-cube law depot penalty assumes static capillary perfusion. But
-	// niacinamide doubles local blood flow (Heise 2015), which partially compensates
-	// for the reduced surface-area-to-volume ratio of large depots.
-	// Without this, a 13.8U bolus (82,800 pmol) gets depotPenalty = 0.39, slashing
-	// Kd from 0.016 to 0.0062 — the insulin barely exits the depot for 40+ minutes.
-	// The vasodilation restores up to 80% of the penalty loss, so the effective
-	// penalty becomes ~0.88 instead of 0.39 at peak niacinamide concentration.
-	vasoNegate := 0.8 * Nia_sc / (Nia_sc + 5000.0)
-	adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
+	if m.EnableGlucagonResponse {
+		// =========================================================================
+		// Extension 26: Transit Compartment Chain (Erlang/Gamma Model)
+		// =========================================================================
+		// Replaces the 2-compartment model (Isc1→Isc2→plasma) with a 5-compartment
+		// transit chain (T1→T2→T3→T4→T5→plasma). This produces a bell-shaped
+		// (Gamma-distributed) insulin appearance profile that peaks at Tpeak=(N-1)/Ktr,
+		// matching clinical Fiasp pharmacokinetics (Haahr 2017, Heise 2017).
+		//
+		// The 2-compartment model produces exponential decay (max flux at t=0),
+		// which structurally cannot reproduce the bell-shaped insulin pulse that
+		// peaks at ~20 minutes. No amount of Kd/Ka tuning can fix this.
+		//
+		// With N=5 and niacinamide-modulated Ktr:
+		//   baseKtr = 0.073 min⁻¹ (conventional aspart, Tpeak = 55 min)
+		//   fiaspKtr = 0.20 min⁻¹ (Fiasp with niacinamide, Tpeak = 20 min)
+		// Niacinamide concentration smoothly interpolates between these rates.
+		T3 := state[17]
+		T4 := state[18]
+		T5 := state[19]
 
-	// Extension 25: Niacinamide-Enhanced Monomer Dissociation
-	// Fiasp's niacinamide causes insulin hexamers to dissociate into monomers
-	// ~35% faster at the injection site (Kildegaard 2019). Monomers (5.8 kDa)
-	// cross capillary walls much faster than hexamers (36 kDa).
-	// This effectively increases the rate of insulin exit from the primary
-	// subcutaneous depot (Kd) when niacinamide is present. The vasodilation
-	// (already modeled above) handles capillary perfusion; this handles the
-	// molecular size effect on transcapillary transport.
-	// At peak bolus Nia_sc: Kd increases by up to 150% (0.016 → 0.040)
-	// Kildegaard 2019: 35% more monomers × ~4× faster transcapillary transport
-	// for monomers (5.8 kDa) vs hexamers (36 kDa) = ~140% net Kd increase
-	// Km=10000: basal Nia_sc (~2800) gets only 33% boost while
-	// large boluses (Nia_sc ~80000) get the full 133% boost
-	monomerBoost := 1.5 * Nia_sc / (Nia_sc + 10000.0)
-	effectiveKd := m.Params.Kd * adjustedPenalty * (1.0 + monomerBoost)
-	effectiveKa1 := m.Params.Ka1 * adjustedPenalty * (1.0 + monomerBoost)
-	effectiveKa2 := m.Params.Ka2 * depotPenalty // Ka2 (Isc2 exit) unaffected by local vasodilation
+		// Total depot for square-cube law penalty
+		totalDepot := T1 + T2 + T3 + T4 + T5
+		depotPenalty := 1.0
+		if totalDepot > 5000.0 {
+			depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
+		}
 
-	// Base model fluxes from primary depot
-	fluxSlowToBlood := effectiveKa1 * Isc1
-	fluxToIsc2 := effectiveKd * Isc1
+		// Niacinamide vasodilation negation of depot penalty (preserved from Extension 1)
+		vasoNegate := 0.8 * Nia_sc / (Nia_sc + 2000.0)
+		adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
 
-	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin
-	// to bypass the secondary interstitial compartment (Isc2) and enter the blood directly.
-	// Km set to 1000.0 Nia_sc (equivalent to 1U) so typical boluses get the benefit.
-	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 5000.0))
+		// Transit rate: niacinamide interpolates between conventional and Fiasp rates
+		// baseKtr: conventional aspart hexamer dissociation + diffusion + capillary crossing
+		//   Tpeak = (N-1)/Ktr = 4/0.073 = 55 min (matches IAsp Tmax literature)
+		// fiaspKtr: niacinamide-accelerated monomer dissociation + vasodilation
+		//   Tpeak = 4/0.35 = 11 min (pre-penalty). After depot penalty (~0.88) and
+		//   5-compartment dispersion, effective glucose-lowering onset matches
+		//   clinical Fiasp Tmax of ~20 min (Haahr 2017).
+		baseKtr := 0.073
+		fiaspKtr := 0.50
+		niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
+		kFast := baseKtr + niaMix*(fiaspKtr-baseKtr)
 
-	// The bypassed insulin skips Isc2 completely
-	directVasoToBlood := fluxToIsc2 * BypassFraction
-	actualFluxToIsc2 := fluxToIsc2 * (1.0 - BypassFraction)
+		// Apply depot penalty to fast transit rate
+		kFast *= adjustedPenalty
 
-	dIsc1dt := InsulinRate - (fluxToIsc2 + fluxSlowToBlood)
-	dIsc2dt := actualFluxToIsc2 - effectiveKa2*Isc2
+		// Capillary crossing rate: fixed, represents endothelial transport
+		// This is not niacinamide-dependent (capillary pore size is constant)
+		kCap := 0.25 // ~4 min time constant for capillary crossing
 
-	// Appearance in plasma (RaI) combines all three absorption pathways
-	RaI := (fluxSlowToBlood + directVasoToBlood + effectiveKa2*Isc2) / m.Params.BW
+		// Two-phase transit chain ODEs:
+		// Phase 1 (T1→T2→T3): Niacinamide-modulated monomer dissociation + diffusion
+		// Phase 2 (T4→T5): Capillary crossing + lymphatic absorption (fixed rate)
+		dT1dt = InsulinRate - kFast*T1
+		dT2dt = kFast*T1 - kFast*T2
+		dT3dt = kFast*T2 - kFast*T3
+		dT4dt = kFast*T3 - kCap*T4
+		dT5dt = kCap*T4 - kCap*T5
+
+		// Insulin appears in plasma from the last transit compartment
+		RaI = kCap * T5 / m.Params.BW
+
+	} else {
+		// =========================================================================
+		// Legacy 2-Compartment Absorption (Dalla Man 2014)
+		// =========================================================================
+		Isc1, Isc2 := T1, T2
+		totalDepot := Isc1 + Isc2
+		depotPenalty := 1.0
+		if totalDepot > 5000.0 {
+			depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
+		}
+
+		effectiveKd := m.Params.Kd * depotPenalty
+		effectiveKa1 := m.Params.Ka1 * depotPenalty
+		effectiveKa2 := m.Params.Ka2 * depotPenalty
+
+		fluxSlowToBlood := effectiveKa1 * Isc1
+		fluxToIsc2 := effectiveKd * Isc1
+
+		dT1dt = InsulinRate - (fluxToIsc2 + fluxSlowToBlood) // dIsc1dt
+		dT2dt = fluxToIsc2 - effectiveKa2*Isc2                // dIsc2dt
+
+		RaI = (fluxSlowToBlood + effectiveKa2*Isc2) / m.Params.BW
+	}
 
 	// 3. Insulin Kinetics
 	HE := m.Params.M5 * Il
@@ -1416,12 +1488,24 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dRup_dt = (targetRup - state[15]) / tauRup
 	}
 
+	if m.EnableGlucagonResponse {
+		// 20-state Stubbington-Padova with transit chain
+		return []float64{
+			dGpdt, dGtdt, dIpdt, dIldt,
+			dQsto1dt, dQsto2dt, dQgutdt,
+			dT1dt, dT2dt, dXdt,
+			dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
+			dSR_glucagondt, dRup_dt, dNia_sc_dt,
+			dT3dt, dT4dt, dT5dt,
+		}
+	}
+	// 16-state baseline Dalla Man 2014
 	return []float64{
 		dGpdt, dGtdt, dIpdt, dIldt,
 		dQsto1dt, dQsto2dt, dQgutdt,
-		dIsc1dt, dIsc2dt, dXdt,
+		dT1dt, dT2dt, dXdt,
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
-		dSR_glucagondt, dRup_dt, dNia_sc_dt,
+		dSR_glucagondt, dRup_dt,
 	}
 }
 
@@ -1443,8 +1527,7 @@ type DiagnosticSnapshot struct {
 	I          float64 // Plasma insulin (pmol/L)
 	Qsto       float64 // Total stomach contents (mg)
 	Qgut       float64 // Gut contents (mg)
-	Isc1       float64 // Subcutaneous insulin depot 1 (pmol)
-	Isc2       float64 // Subcutaneous insulin depot 2 (pmol)
+	TotalDepot float64 // Total subcutaneous insulin across all transit compartments (pmol)
 	Rup        float64 // Receptor up-regulation multiplier (1.0 to 2.0)
 	Nia        float64 // Niacinamide pool
 }
@@ -1455,14 +1538,19 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Gp, Gt, Ip, Il := s[0], s[1], s[2], s[3]
 	Qsto1, Qsto2, Qgut := s[4], s[5], s[6]
 	X, Id := s[9], s[11]
-	Isc1, Isc2 := s[7], s[8]
+	T1, T2 := s[7], s[8]
 	SR_glucagon := s[14]
 	var Rup float64 = 1.0
 	var Nia float64 = 0.0
-	if len(s) == 17 {
+	totalDepot := T1 + T2
+	if len(s) >= 20 {
 		Rup = s[15]
 		Nia = s[16]
-	} else if len(s) == 16 {
+		totalDepot += s[17] + s[18] + s[19]
+	} else if len(s) >= 17 {
+		Rup = s[15]
+		Nia = s[16]
+	} else if len(s) >= 16 {
 		Rup = s[15]
 	}
 
@@ -1554,6 +1642,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		GlucTox:    glucToxFactor,
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
-		Isc1: Isc1, Isc2: Isc2, Rup: Rup, Nia: Nia,
+		TotalDepot: totalDepot, Rup: Rup, Nia: Nia,
 	}
 }
