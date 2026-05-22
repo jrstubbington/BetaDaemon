@@ -1037,11 +1037,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// baseKtr: conventional aspart hexamer dissociation + diffusion + capillary crossing
 		//   Tpeak = (N-1)/Ktr = 4/0.073 = 55 min (matches IAsp Tmax literature)
 		// fiaspKtr: niacinamide-accelerated monomer dissociation + vasodilation
-		//   Tpeak = 4/0.35 = 11 min (pre-penalty). After depot penalty (~0.88) and
-		//   5-compartment dispersion, effective glucose-lowering onset matches
-		//   clinical Fiasp Tmax of ~20 min (Haahr 2017).
+		//   Tpeak = 4/0.20 = 20 min. After depot penalty (~0.88 for large boluses),
+		//   effective Tpeak ≈ 22-25 min, matching clinical Fiasp Tmax of ~20-26 min
+		//   (Haahr 2017, Heise 2017). Duration of action: 3-5 hours.
+		//
+		//   Previously 0.50 (Tpeak=8min) — caused IOB to clear in <30 minutes,
+		//   making the model "forget" recent boluses during MPC forward prediction.
 		baseKtr := 0.073
-		fiaspKtr := 0.50
+		fiaspKtr := 0.20
 		niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
 		kFast := baseKtr + niaMix*(fiaspKtr-baseKtr)
 

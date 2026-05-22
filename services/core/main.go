@@ -116,10 +116,36 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			basalIOB = (basalIsc1 + basalIsc2) / 6000.0
 		}
 
-		reportedIOB := (totalDepot / 6000.0) - basalIOB
-		if reportedIOB < 0 {
-			reportedIOB = 0
+		// IOB = subcutaneous depot above basal + plasma/liver insulin above basal + action chain above zero
+		// The subcutaneous depot only tracks insulin at the injection site. Once it clears
+		// into plasma (Ip, Il) and the action chain (X, I1, Id), it's still actively working
+		// for 2-4 hours. Without counting these compartments, IOB reads 0.00U within
+		// 30-60 minutes of a Fiasp bolus despite significant ongoing insulin action.
+		subcutaneousIOB := (totalDepot / 6000.0) - basalIOB
+		if subcutaneousIOB < 0 {
+			subcutaneousIOB = 0
 		}
+
+		// Plasma + liver insulin above basal steady state
+		Ip_ss := uva.Params.Ipb * uva.Params.VI
+		Il_ss := Ip_ss * uva.Params.M2 / (uva.Params.M1 + uva.Params.M6)
+		plasmaExcess := (state[2] - Ip_ss) + (state[3] - Il_ss) // Ip + Il above SS
+		if plasmaExcess < 0 {
+			plasmaExcess = 0
+		}
+		plasmaIOB := plasmaExcess / 6000.0
+
+		// Insulin action chain (X, I1, Id) — these are in concentration units (pmol/L).
+		// At steady state X=0, I1=Ipb, Id=Ipb. Excess above SS drives glucose lowering.
+		actionExcess := state[9] + (state[10] - uva.Params.Ipb) + (state[11] - uva.Params.Ipb)
+		if actionExcess < 0 {
+			actionExcess = 0
+		}
+		// Scale action chain contribution: these are concentrations (pmol/L),
+		// convert to equivalent units using VI * BW for rough equivalence
+		actionIOB := actionExcess * uva.Params.VI / 6000.0
+
+		reportedIOB := subcutaneousIOB + plasmaIOB + actionIOB
 
 		return TrajectoryState{
 			TimeMin:       timeMin,
@@ -372,7 +398,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
 	physModel.InjectBG(latestBG)
-
 
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
