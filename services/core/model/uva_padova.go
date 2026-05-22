@@ -878,14 +878,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// with 44g carbs + 40g fat + 30g protein has 656 kcal but the stomach only
 	// "sees" 44g — it empties in ~2 hours instead of the physiological 4-6 hours.
 	//
-	// Michaelis-Menten half-saturation at 400 kcal (moderate mixed meal):
-	//   200 kcal snack:  brake = 0.67 (mild)
-	//   400 kcal lunch:  brake = 0.50
-	//   800 kcal dinner: brake = 0.33 (strong)
-	//   1200 kcal feast: brake = 0.25 (very strong)
+	// Michaelis-Menten half-saturation at 700 kcal (tuned for spike fidelity):
+	//   200 kcal snack:  brake = 0.78 (mild)
+	//   400 kcal lunch:  brake = 0.64
+	//   800 kcal dinner: brake = 0.47 (moderate)
+	//   1200 kcal feast: brake = 0.37 (strong)
 	Qsto := Qsto1 + Qsto2
 	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
-		caloricBrake := 400.0 / (400.0 + m.CurrentMealKcal)
+		caloricBrake := 800.0 / (800.0 + m.CurrentMealKcal)
 		effectiveKmax *= caloricBrake
 		effectiveKmin *= caloricBrake
 		effectiveKgri *= caloricBrake
@@ -929,7 +929,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	fluxSlowToBlood := effectiveKa1 * Isc1
 	fluxToIsc2 := effectiveKd * Isc1
 
-	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin 
+	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin
 	// to bypass the secondary interstitial compartment (Isc2) and enter the blood directly.
 	// Km set to 1000.0 Nia_sc (equivalent to 1U) so typical boluses get the benefit.
 	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 5000.0))
@@ -939,8 +939,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	actualFluxToIsc2 := fluxToIsc2 * (1.0 - BypassFraction)
 
 	dIsc1dt := InsulinRate - (fluxToIsc2 + fluxSlowToBlood)
-	dIsc2dt := actualFluxToIsc2 - effectiveKa2 * Isc2
-	
+	dIsc2dt := actualFluxToIsc2 - effectiveKa2*Isc2
+
 	// Appearance in plasma (RaI) combines all three absorption pathways
 	RaI := (fluxSlowToBlood + directVasoToBlood + effectiveKa2*Isc2) / m.Params.BW
 
@@ -1040,7 +1040,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	Uii := m.Params.Fcns
-	
+
 	// Fasting-Induced Insulin Sensitivity (FIIS) / Receptor Up-Regulation
 	Rup := 1.0
 	if m.EnableGlucagonResponse {
@@ -1228,7 +1228,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.EnableGlucagonResponse {
 		targetRup := 1.0
 		tauRup := 30.0 // Fast down-regulation (30 min)
-		if Ra < 0.1 && Ip < (m.Params.Ipb + 20.0) {
+		if Ra < 0.1 && Ip < (m.Params.Ipb+20.0) {
 			targetRup = 2.0 // Up-regulate to 200% sensitivity
 			tauRup = 180.0  // Slow up-regulation (3 hours)
 		}
