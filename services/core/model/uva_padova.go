@@ -119,10 +119,10 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg1:    0.01, // Static glucagon sensitivity (optimizable as p[10])
 		Kg2:    0.02, // Rate glucagon sensitivity (optimizable as p[11])
 		Kg3:    0.1,  // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
-		Kg4:    0.2,  // Paradoxical meal-induced alpha-cell response (optimizable as p[12])
+		Kg4:    0.02, // Paradoxical meal-induced alpha-cell response (optimizable as p[12])
 		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
 		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
-		BGThresholdGlucagon: 65.0, // T1D Glucagon secretion typically blunted, only triggers at clinical hypo (< 65 mg/dL)
+		BGThresholdGlucagon: 120.0, // Combined counter-regulatory envelope (glucagon + epinephrine)
 
 		// Sensor Kinetics
 		TauCGM: 15.0, // Standard literature lag is 15.0 mins (optimizable as p[13])
@@ -496,7 +496,7 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 	const target = 110.0         // Omnipod 5 default target
 	const suspendBG = 50.0       // Full suspension threshold
 	const rampStart = 80.0       // Start reducing basal below this
-	const boostThreshold = 120.0 // Omnipod 5 starts delivering micro-boluses proactively above target
+	const boostThreshold = 180.0 // Omnipod 5 delivers micro-boluses above ~180 mg/dL
 	const maxMult = 4.0          // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
 
 	if bgMgDl > boostThreshold {
@@ -852,7 +852,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin 
 	// to bypass the secondary interstitial compartment (Isc2) and enter the blood directly.
 	// Km set to 1000.0 Nia_sc (equivalent to 1U) so typical boluses get the benefit.
-	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 1000.0))
+	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 5000.0))
 
 	// The bypassed insulin skips Isc2 completely
 	directVasoToBlood := fluxToIsc2 * BypassFraction
