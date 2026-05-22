@@ -3,6 +3,7 @@ package mpc
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"time"
 
@@ -66,9 +67,16 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 			statePredictions = append(statePredictions, stateCopy)
 		}
 
-		// Inject the meal when the pre-bolus wait time is over
-		if int(t) == plan.PreBolusMin && mealCarbsG > 0 {
-			physModel.AddMeal(mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+		// Inject the meal gradually over the calculated meal duration.
+		// Heuristic: Estimate food volume by summing macros. Average eating speed of ~22g of macros per minute.
+		// A granola bar (~22g macros) takes 1 min. A large pizza (~220g macros) takes 10 mins.
+		totalMacroMass := mealCarbsG + mealFatG + mealProteinG + mealFiberG
+		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
+		mealEndMin := plan.PreBolusMin + mealDurationMin
+		
+		if int(t) >= plan.PreBolusMin && int(t) < mealEndMin && mealCarbsG > 0 {
+			fraction := 1.0 / float64(mealDurationMin)
+			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute
