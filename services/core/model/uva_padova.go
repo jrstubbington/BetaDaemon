@@ -1016,6 +1016,21 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		resistance := 0.85 * excessRa / (excessRa + 0.75)
 		effectiveP2U *= (1.0 - resistance)
 	}
+
+	// Fasting-Enhanced Insulin Action Speed
+	// When insulin receptors are upregulated (Rup > 1), GLUT4 transporters
+	// are already pre-positioned near the cell membrane. This means insulin
+	// action onset is FASTER, not just stronger — the translocation step
+	// that normally takes 15-20 min is partially pre-completed.
+	// Rup of 2.0 → 50% faster P2U → τ drops from 27 min to 18 min.
+	if m.EnableGlucagonResponse {
+		Rup := state[15]
+		if Rup > 1.0 {
+			p2uBoost := 1.0 + 0.5*(Rup-1.0) // 50% faster per unit of Rup above 1
+			effectiveP2U *= p2uBoost
+		}
+	}
+
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
 	dI1dt := -m.Params.Ki * (I1 - I)
 	dIddt := -m.Params.Ki * (Id - I1)
@@ -1340,8 +1355,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	dRup_dt := 0.0
 	if m.EnableGlucagonResponse {
 		targetRup := 1.0
-		tauRup := 30.0 // Fast down-regulation (30 min)
-		if Ra < 0.1 && Ip < (m.Params.Ipb+20.0) {
+		tauRup := 60.0 // Down-regulation when fed (60 min — receptors internalize slowly)
+		// Rup triggers on Ra (nutrient absorption), NOT on Ip (insulin level).
+		// Insulin receptors in the cell membrane don't internalize in response to
+		// circulating insulin — they internalize in response to sustained nutrient
+		// exposure and post-prandial signaling (AMPK, mTOR pathways).
+		// This allows Rup to STAY ELEVATED during a fasting pre-bolus, where
+		// insulin arrives but food hasn't yet. Previously, Rup would crash the
+		// moment Ip rose above Ipb+20, killing the fasting sensitivity boost.
+		if Ra < 0.1 {
 			targetRup = 2.0 // Up-regulate to 200% sensitivity
 			tauRup = 180.0  // Slow up-regulation (3 hours)
 		}
