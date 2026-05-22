@@ -1023,7 +1023,29 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dynamicKp1 *= decayFactor
 	}
 
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	// Extension 18: Direct (Fast) Insulin-EGP Suppression (Cherrington 1999)
+	// Insulin suppresses hepatic glucose production through TWO pathways:
+	//   FAST: Direct hepatic receptor binding → glycogenolysis inhibition (~5-10 min)
+	//   SLOW: FFA/gluconeogenesis suppression via delayed insulin signal Id (~30+ min)
+	//
+	// The original UVA/Padova model only has the SLOW pathway (Kp3 * Id).
+	// With Ki=0.0079, Id lags Ip by ~250 min to 63% — so a 13.8U pre-bolus on
+	// an empty stomach barely suppresses EGP for the first 30 minutes, causing
+	// the model to under-predict glucose drops during fasting pre-bolus events.
+	//
+	// The fast pathway uses plasma insulin directly (I = Ip/VI) with a standalone
+	// coefficient of 0.005 mg/kg/min per pmol/L. This is NOT derived from Kp3
+	// because Kp3 is designed for the accumulated delayed signal Id (which builds
+	// over hours) while the fast pathway acts on instantaneous insulin (which
+	// spikes in minutes). At I-Ipb = 200 pmol/L (typical 13.8U bolus):
+	//   Fast suppression = 0.005 × 200 = 1.0 mg/kg/min (~40% of baseline EGP)
+	//   Matching Edgerton 2006: portal insulin suppresses EGP by 50% in 15 min.
+	fastEGPSuppression := 0.005 * (I - m.Params.Ipb)
+	if fastEGPSuppression < 0 {
+		fastEGPSuppression = 0 // Only suppress when insulin is above basal
+	}
+
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 
 	// Counter-regulatory glucagon response (Stubbington extension only)
 	// The Dalla Man 2014 model has no glucagon dynamics — EGP simply clamps to ≥ 0.
@@ -1327,7 +1349,12 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	// Fast insulin-EGP suppression (Extension 18, matching Equations())
+	fastEGPSuppression := 0.005 * (I - m.Params.Ipb)
+	if fastEGPSuppression < 0 {
+		fastEGPSuppression = 0
+	}
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 	var EGP float64
 	if m.EnableGlucagonResponse {
 		EGP = EGP_raw + SR_glucagon
