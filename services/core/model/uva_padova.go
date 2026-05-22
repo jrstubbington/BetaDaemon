@@ -144,9 +144,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		CircadianNadir:     3.0,  // 3am = deep sleep nadir (peak parasympathetic, lowest motility)
 
 		// Hepatic First-Pass Glucose Extraction
-		// Cherrington 1999: liver captures ~1/3 of oral glucose load via portal signal
-		// DeFronzo & Ferrannini 1987: splanchnic uptake accounts for ~30% disposal
-		SplanchnicExtraction: 0.30, // 30% of gut-absorbed glucose captured by liver
+		// Healthy subjects: 25-35% (Cherrington 1999, DeFronzo & Ferrannini 1987)
+		// T1D with SC pump: portal insulin signal is blunted (1× systemic vs 3× portal
+		// in healthy subjects), impairing hepatic glucokinase activation (Basu 2009).
+		// Conservative T1D estimate: ~20% (reduced portal signal capacity)
+		SplanchnicExtraction: 0.20, // 20% of gut-absorbed glucose captured by liver (T1D-adjusted)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
