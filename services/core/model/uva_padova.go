@@ -149,7 +149,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
-		State:                  make([]float64, 15),
+		State:                  make([]float64, 16),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -219,7 +219,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 
 	baselineModel := &UvaPadovaModel{
 		Params:               params,
-		State:                make([]float64, 15),
+		State:                make([]float64, 16),
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
@@ -360,7 +360,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(s []float64) {
-	if len(s) == 15 {
+	if len(s) == 16 {
 		m.State = s
 	}
 }
@@ -662,6 +662,12 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		decayFactor = math.Max(0.5, decayFactor)
 	}
 
+	initialRup := 1.0
+	if m.EnableGlucagonResponse && m.CurrentTimeSinceMeal > 0 {
+		// Assuming tauRup = 180.0 for up-regulation
+		initialRup = 2.0 - 1.0*math.Exp(-m.CurrentTimeSinceMeal/180.0)
+	}
+
 	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
@@ -685,6 +691,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		0.0,              // 12: GlycogenDeficit
 		Gp / m.Params.VG, // 13: Gcgm (simulated sensor starts perfectly calibrated at fasting)
 		0.0,              // 14: SR_glucagon (counter-regulatory response starts at zero)
+		initialRup,       // 15: Rup (Fasting-Induced Receptor Up-Regulation multiplier)
 	}
 }
 
@@ -907,7 +914,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	Uii := m.Params.Fcns
-	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
+	
+	// Fasting-Induced Insulin Sensitivity (FIIS) / Receptor Up-Regulation
+	Rup := 1.0
+	if m.EnableGlucagonResponse {
+		Rup = state[15]
+	}
+	effectiveVmx := m.Params.Vmx * Rup
+	Uid := (m.Params.Vm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	// Meal-Induced Insulin Resistance (MIIR)
 	// During active carb absorption, ~80% of bolused insulin is functionally "covering"
@@ -1066,12 +1080,25 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// The sensor slowly catches up to the blood
 	dGcgm_dt := (currentPlasmaBG - currentSensorBG) / tau_cgm
 
+	// Fasting-Induced Insulin Sensitivity (FIIS) Kinetics
+	// Receptors up-regulate when fasting (low Ra, low Ip) and down-regulate quickly when fed/bolused.
+	dRup_dt := 0.0
+	if m.EnableGlucagonResponse {
+		targetRup := 1.0
+		tauRup := 30.0 // Fast down-regulation (30 min)
+		if Ra < 0.1 && Ip < (m.Params.Ipb + 20.0) {
+			targetRup = 2.0 // Up-regulate to 200% sensitivity
+			tauRup = 180.0  // Slow up-regulation (3 hours)
+		}
+		dRup_dt = (targetRup - state[15]) / tauRup
+	}
+
 	return []float64{
 		dGpdt, dGtdt, dIpdt, dIldt,
 		dQsto1dt, dQsto2dt, dQgutdt,
 		dIsc1dt, dIsc2dt, dXdt,
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
-		dSR_glucagondt,
+		dSR_glucagondt, dRup_dt,
 	}
 }
 
@@ -1095,6 +1122,7 @@ type DiagnosticSnapshot struct {
 	Qgut       float64 // Gut contents (mg)
 	Isc1       float64 // Subcutaneous insulin depot 1 (pmol)
 	Isc2       float64 // Subcutaneous insulin depot 2 (pmol)
+	Rup        float64 // Receptor up-regulation multiplier (1.0 to 2.0)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -1111,14 +1139,25 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
-	EGP := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il + SR_glucagon
-	if EGP < m.Params.EGPMin {
-		EGP = m.Params.EGPMin
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il
+	var EGP float64
+	if m.EnableGlucagonResponse {
+		EGP = EGP_raw + SR_glucagon
+		if EGP < m.Params.EGPMin {
+			EGP = m.Params.EGPMin
+		}
+	} else {
+		EGP = math.Max(0, EGP_raw)
 	}
 
 	// Utilization
 	Uii := m.Params.Fcns
-	Uid := (m.Params.Vm0 + m.Params.Vmx*X) * Gt / (m.Params.Km0 + Gt)
+	Rup := 1.0
+	if m.EnableGlucagonResponse {
+		Rup = s[15]
+	}
+	effectiveVmx := m.Params.Vmx * Rup
+	Uid := (m.Params.Vm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	// Ra needed for MIIR below (also returned in snapshot)
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
@@ -1165,6 +1204,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		GlucTox:    glucToxFactor,
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
-		Isc1: Isc1, Isc2: Isc2,
+		Isc1: Isc1, Isc2: Isc2, Rup: Rup,
 	}
 }
