@@ -54,8 +54,11 @@ func OptimizeBolus(
 	var allPlans []EvaluatedPlan
 
 	// Granular delay times (in minutes) for the second wave of the bolus
-	// Checking every 15 minutes up to 5 hours (300 minutes)
-	delays := []int{15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225, 240, 255, 270, 285, 300}
+	// Search delay times in 5-minute intervals for precise alignment with meal absorption
+	var delays []int
+	for d := 5; d <= 240; d += 5 {
+		delays = append(delays, d)
+	}
 	
 	// Clinically safe pre-bolus limits based on starting blood glucose.
 	// At low BG, even a short pre-bolus risks hypoglycemia before carbs absorb.
@@ -80,7 +83,7 @@ func OptimizeBolus(
 	}
 
 	var preBoluses []int
-	for _, pb := range []int{0, 2, 3, 5, 7, 10, 15, 20, 25, 30, 35, 40, 45} {
+	for pb := 0; pb <= 45; pb++ {
 		if pb <= maxPreBolus {
 			preBoluses = append(preBoluses, pb)
 		}
