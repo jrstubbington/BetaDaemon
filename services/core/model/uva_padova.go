@@ -119,10 +119,10 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg1:    0.01, // Static glucagon sensitivity (optimizable as p[10])
 		Kg2:    0.02, // Rate glucagon sensitivity (optimizable as p[11])
 		Kg3:    0.1,  // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
-		Kg4:    0.02, // T1D paradoxical alpha cell meal glucagon (optimizable as p[12])
+		Kg4:    0.2,  // Paradoxical meal-induced alpha-cell response (optimizable as p[12])
 		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
 		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
-		BGThresholdGlucagon: 120.0, // Glucagon secretion begins when BG < 120 mg/dL
+		BGThresholdGlucagon: 65.0, // T1D Glucagon secretion typically blunted, only triggers at clinical hypo (< 65 mg/dL)
 
 		// Sensor Kinetics
 		TauCGM: 15.0, // Standard literature lag is 15.0 mins (optimizable as p[13])
@@ -709,6 +709,14 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 }
 
 func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
+	// Clamp states to >= 0 to prevent Euler integration instability
+	// (e.g. if Gt falls below 0, it can cause division by zero in Uid)
+	for i := 0; i < len(state); i++ {
+		if state[i] < 0 {
+			state[i] = 0
+		}
+	}
+
 	Gp := state[0]
 	Gt := state[1]
 	Ip := state[2]
@@ -828,9 +836,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Nia_sc := state[16]
 	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
 
-	// Fiasp Bypass Fraction: The vasodilation allows up to 50% of the insulin 
+	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin 
 	// to bypass the slow interstitial compartment (Isc2) and enter the blood directly.
-	BypassFraction := 0.5 * (Nia_sc / (Nia_sc + 10000.0))
+	// (Increased to 0.8 for maximum "oomph" on rapid onset)
+	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 10000.0))
 
 	// The Kd parameter governs exit from Isc1. We apply the geometric depot penalty
 	// to Kd because pooling still restricts total capillary surface area.
