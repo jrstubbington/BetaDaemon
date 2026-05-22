@@ -334,7 +334,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// 4. Run MPC Optimizer
 	horizonMin := 360 // 6 hours
-	maxBolus := 15.0
+	maxBolus := 30.0
 
 	var bestPlan mpc.BolusPlan
 	var trajectory []float64
