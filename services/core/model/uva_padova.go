@@ -72,6 +72,13 @@ type UvaPadovaParameters struct {
 	// DeFronzo & Ferrannini 1987: splanchnic bed disposes ~30% of oral load.
 	// Moore et al. 2012: portal signal (glucose gradient) drives glycogen synthase.
 	SplanchnicExtraction float64 // Fraction of Ra extracted by liver (0.0 = none, 0.30 = 30%)
+
+	// Protein Gluconeogenesis (Stubbington extension)
+	// Dietary amino acids undergo hepatic gluconeogenesis (GNG), producing a slow,
+	// delayed glucose appearance peaking at 3-4 hours post-meal.
+	// Conn & Newburgh 1936, Nuttall et al. 1984, Fromentin et al. 2013.
+	ProteinGNGFraction float64 // Fraction of protein converted to glucose (0.50 = 50%)
+	KprotGNG           float64 // Transit rate for protein GNG chain (1/min)
 }
 
 type UvaPadovaModel struct {
@@ -151,6 +158,13 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// in healthy subjects), impairing hepatic glucokinase activation (Basu 2009).
 		// Conservative T1D estimate: ~20% (reduced portal signal capacity)
 		SplanchnicExtraction: 0.20, // 20% of gut-absorbed glucose captured by liver (T1D-adjusted)
+
+		// Protein Gluconeogenesis
+		// ~50% of dietary amino acids undergo hepatic GNG (Conn & Newburgh 1936).
+		// Tpeak = (N-1)/K = 2/0.011 = 182 min ≈ 3 hours (matches clinical data:
+		// Fromentin 2013 showed protein-derived glucose peaks at 3-4h post-meal).
+		ProteinGNGFraction: 0.50,  // 50% of protein mass converts to glucose
+		KprotGNG:           0.011, // Transit rate → 3-hour peak (3-compartment Erlang)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -177,7 +191,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
-		State:                  make([]float64, 20),
+		State:                  make([]float64, 23),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -391,8 +405,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 20 && len(state) != 17 && len(state) != 16 {
-		log.Printf("Warning: Expected state vector of length 20 (or 17/16 for legacy), got %d. State not updated.", len(state))
+	if len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 23 (or 20/17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -507,6 +521,19 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		if existing_carbs < 1.0 {
 			m.MealDelayFactor = 1.0
 		}
+	}
+
+	// 6. Protein Gluconeogenesis Input
+	// Amino acids from dietary protein enter the GNG transit chain.
+	// ~50% of ingested amino acids undergo hepatic gluconeogenesis,
+	// producing glucose that appears in plasma 3-5 hours later.
+	// The mass is in mg (protein_g * 1000 * GNG_fraction) to match
+	// the carbohydrate compartment units.
+	if protein_g > 0 && m.Params.ProteinGNGFraction > 0 && len(m.State) >= 23 {
+		// Glucose equivalent: protein → amino acids → glucose
+		// 1g protein → ~0.5g glucose (Conn & Newburgh 1936)
+		glucoseMg := protein_g * 1000.0 * m.Params.ProteinGNGFraction
+		m.State[20] += glucoseMg
 	}
 }
 
@@ -642,6 +669,13 @@ func (m *UvaPadovaModel) ResetToSteadyState() {
 	// which is ~70% above fasting baseline — the model predicts BG rising from
 	// 130 to 260 with no food, so MPC recommends 12U to compensate.
 	m.EGPOffset = 0.0
+
+	// Protein GNG compartments → zero (residual protein glucose is already reflected in current BG)
+	if len(m.State) >= 23 {
+		m.State[20] = 0.0 // P1 (amino acid pool)
+		m.State[21] = 0.0 // P2 (hepatic processing)
+		m.State[22] = 0.0 // P3 (glucose release)
+	}
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -759,7 +793,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	}
 
 	if m.EnableGlucagonResponse {
-		// Stubbington-Padova: 20-state vector with 5-compartment transit chain
+		// Stubbington-Padova: 23-state vector with 5-compartment insulin transit + 3-compartment protein GNG
 		m.State = []float64{
 			Gp,               // 0: Gp
 			Gt,               // 1: Gt
@@ -781,6 +815,9 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			T_ss,             // 17: T3 (transit compartment 3)
 			T_ss,             // 18: T4 (transit compartment 4)
 			T_ss,             // 19: T5 (transit compartment 5 — exits to plasma)
+			0.0,              // 20: P1 (amino acid absorption pool)
+			0.0,              // 21: P2 (hepatic GNG processing)
+			0.0,              // 22: P3 (glucose release from GNG)
 		}
 	} else {
 		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
@@ -986,6 +1023,38 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
+
+	// 1b. Protein Gluconeogenesis Transit Chain (Stubbington Extension)
+	// Dietary amino acids undergo hepatic gluconeogenesis (GNG), producing glucose
+	// that appears in plasma 3-5 hours after a protein-containing meal.
+	//   P1 (amino acid absorption pool) → P2 (hepatic processing) → P3 (glucose release)
+	// Each compartment transitions at rate KprotGNG, producing an Erlang-distributed
+	// glucose appearance curve: Tpeak = (N-1)/K = 2/0.011 = 182 min ≈ 3 hours.
+	//
+	// Unlike carb absorption, protein GNG is NOT subject to gastric emptying dynamics
+	// (amino acids are absorbed in the small intestine independently of carb mechanics)
+	// and is NOT subject to splanchnic extraction (the glucose is PRODUCED by the liver,
+	// not passing through it from the portal vein).
+	//
+	// References:
+	//   Conn & Newburgh 1936: ~50-58% of protein converts to glucose
+	//   Nuttall et al. 1984: protein augments insulin but also raises glucose
+	//   Fromentin et al. 2013: amino acid-derived glucose peaks at 3-4 hours
+	var dP1dt, dP2dt, dP3dt float64
+	Ra_protein := 0.0
+	if m.EnableGlucagonResponse && len(state) >= 23 {
+		P1, P2, P3 := state[20], state[21], state[22]
+		Kpgng := m.Params.KprotGNG
+
+		dP1dt = -Kpgng * P1 // Amino acid pool → hepatic processing
+		dP2dt = Kpgng*P1 - Kpgng*P2  // Hepatic processing → glucose release
+		dP3dt = Kpgng*P2 - Kpgng*P3  // Glucose release → plasma
+
+		// Glucose appearance from protein GNG (mg/kg/min)
+		// No bioavailability factor needed — ProteinGNGFraction was already applied in AddMeal()
+		// No splanchnic extraction — this glucose is PRODUCED by the liver
+		Ra_protein = Kpgng * P3 / m.Params.BW
+	}
 
 	// 2. Subcutaneous Insulin Absorption
 	// Dynamic Niacinamide (Fiasp Vasodilation) — only present in Stubbington model (state[16])
@@ -1503,7 +1572,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
-	dGpdt := EGP + effectiveRa - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
+	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
 	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
@@ -1535,7 +1604,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	if m.EnableGlucagonResponse {
-		// 20-state Stubbington-Padova with transit chain
+		// 23-state Stubbington-Padova with insulin transit chain + protein GNG chain
 		return []float64{
 			dGpdt, dGtdt, dIpdt, dIldt,
 			dQsto1dt, dQsto2dt, dQgutdt,
@@ -1543,6 +1612,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
 			dSR_glucagondt, dRup_dt, dNia_sc_dt,
 			dT3dt, dT4dt, dT5dt,
+			dP1dt, dP2dt, dP3dt,
 		}
 	}
 	// 16-state baseline Dalla Man 2014
