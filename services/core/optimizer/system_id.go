@@ -75,10 +75,10 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
 	bounds := [][2]float64{
-		{0.25, 5.0},  // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
+		{0.25, 2.0},  // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
 		{0.80, 2.5},  // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 5.0},   // 3: IAS (scales P2U receptor binding)
+		{0.5, 2.5},   // 3: IAS (scales P2U receptor binding)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -115,9 +115,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity — peripheral tissue utilization only.
-			// Capped at 5.0 to allow for extreme sensitivity (e.g. post-exercise or rapid bolus crash).
+			// Capped at 2.0: MIIR (85% Uid reduction during meals) now decouples
+			// meal coverage from fasting corrections, so IS=2.0 gives full
+			// correction power without flattening postprandial predictions.
 			lowerBound = 0.25
-			upperBound = 5.0
+			upperBound = 2.0
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
@@ -127,9 +129,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
-			// Raised from 2.5 to 5.0 to capture extremely rapid Fiasp pharmacodynamics.
 			lowerBound = 0.5
-			upperBound = 5.0
+			upperBound = 2.5
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.

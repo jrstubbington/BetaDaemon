@@ -796,16 +796,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Non-linear absorption: Square-Cube Law for large insulin depots.
 	// 1U of insulin = 6000 pmol. We normalize to ~0.8U (5000 pmol).
 	// If the depot is massive, the surface-area-to-volume ratio drops.
+	// The UVA/Padova model splits the depot into two mathematical compartments
+	// (Isc1 and Isc2) to create a delay, but physically they represent the same pool.
+	totalDepot := Isc1 + Isc2
 	depotPenalty := 1.0
-	if Isc1 > 5000.0 {
-		depotPenalty = math.Pow(Isc1/5000.0, -0.33)
+	if totalDepot > 5000.0 {
+		depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
 	}
 	
 	effectiveKd := m.Params.Kd * depotPenalty
+	effectiveKa1 := m.Params.Ka1 * depotPenalty
 
 	dIsc1dt := InsulinRate - effectiveKd*Isc1
-	dIsc2dt := effectiveKd*Isc1 - m.Params.Ka1*Isc2
-	RaI := m.Params.Ka1 * Isc2 / m.Params.BW
+	dIsc2dt := effectiveKd*Isc1 - effectiveKa1*Isc2
+	RaI := effectiveKa1 * Isc2 / m.Params.BW
 
 	// 3. Insulin Kinetics
 	HE := m.Params.M5 * Il
