@@ -309,6 +309,14 @@ func evaluateSingleWindow(mConfig struct {
 			physModel.SetWallClockHour(wallHour)
 		}
 
+		// Propagate exercise intensity from step count
+		// Normalization: 120 steps/min = brisk walking = 1.0 activity level
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+		physModel.SetActivityLevel(activityLevel)
+
 		if step.CarbsG > 0 {
 			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 		}
@@ -360,6 +368,13 @@ func evaluateSingleWindow(mConfig struct {
 			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
+
+		// Propagate exercise intensity from step count
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+		physModel.SetActivityLevel(activityLevel)
 
 		// Apply actual inputs as they happened
 		if step.CarbsG > 0 {

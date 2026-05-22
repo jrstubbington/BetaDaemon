@@ -35,6 +35,9 @@ type Model interface {
 	// SetWallClockHour updates the model's wall-clock hour (0.0-24.0) for circadian modifiers
 	SetWallClockHour(hour float64)
 
+	// SetActivityLevel updates the model's exercise intensity (0.0-1.0) for metabolic modifiers
+	SetActivityLevel(level float64)
+
 	// Clone returns a deep copy of the model to allow safe branching
 	// during the MPC grid search.
 	Clone() Model

@@ -89,6 +89,7 @@ type UvaPadovaModel struct {
 	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
 	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
 	CurrentMealKcal        float64 // Total caloric load of current meal(s) being processed (kcal) for duodenal brake
+	ActivityLevel          float64 // Normalized exercise intensity [0.0 = rest, 1.0 = max], from step count or HR
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -384,6 +385,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
 		TimeAboveThreshold:     m.TimeAboveThreshold,
 		WallClockHour:          m.WallClockHour,
+		ActivityLevel:          m.ActivityLevel,
 	}
 }
 
@@ -567,6 +569,16 @@ func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 
 func (m *UvaPadovaModel) SetWallClockHour(hour float64) {
 	m.WallClockHour = hour
+}
+
+func (m *UvaPadovaModel) SetActivityLevel(level float64) {
+	if level < 0 {
+		level = 0
+	}
+	if level > 1.0 {
+		level = 1.0
+	}
+	m.ActivityLevel = level
 }
 
 // InjectBG gently aligns the simulation to the actual CGM reading
@@ -1033,6 +1045,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
 		kFast := baseKtr + niaMix*(fiaspKtr-baseKtr)
 
+		// Extension 27: Exercise-Induced SC Blood Flow Acceleration
+		// Walking increases subcutaneous perfusion by 50-200% (Henriksen 1993).
+		// This directly accelerates insulin transit through the compartment chain.
+		if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+			exerciseKtrBoost := 1.0 + 1.0*m.ActivityLevel // Up to 2× at max exercise
+			kFast *= exerciseKtrBoost
+		}
+
 		// Apply depot penalty to fast transit rate
 		kFast *= adjustedPenalty
 
@@ -1129,6 +1149,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			p2uConcBoost := 0.5 * insulinExcess / (insulinExcess + 3.0)
 			effectiveP2U *= (1.0 + p2uConcBoost)
 		}
+	}
+
+	// Extension 27: Exercise-Induced Insulin Sensitivity Amplification
+	// Muscle contraction activates AMPK → AS160/TBC1D4 phosphorylation,
+	// priming GLUT4 vesicles for faster translocation on insulin binding.
+	// Effect persists 2-24h post-exercise (Richter & Hargreaves 2013).
+	// At moderate walking (ActivityLevel ≈ 0.4): P2U boosted ~16%.
+	if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+		exerciseP2UBoost := 0.4 * m.ActivityLevel // Up to 40% at max exercise
+		effectiveP2U *= (1.0 + exerciseP2UBoost)
 	}
 
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
@@ -1294,6 +1324,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
+	// Skeletal muscle contraction activates AMPK independently of insulin,
+	// driving GLUT4 translocation to the sarcolemma. This pathway disposes
+	// 2-4 mg/kg/min of glucose at moderate exercise intensity (Richter 2013).
+	// This is ADDITIVE to insulin-mediated Uid — muscles eat glucose with
+	// or without insulin present, explaining exercise-induced hypoglycemia.
+	if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+		Vm_exercise := 2.5   // mg/kg/min at max activity (literature: 2-4)
+		Km_exercise := 200.0 // Half-saturation (mg/dL) — Michaelis-Menten
+		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (Km_exercise + Gt)
+		Uid += Uid_exercise
+	}
 
 	// Meal-Induced Insulin Resistance (MIIR)
 	// During active carb absorption, ~80% of bolused insulin is functionally "covering"

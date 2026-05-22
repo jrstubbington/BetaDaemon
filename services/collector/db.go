@@ -62,6 +62,14 @@ func InitDB(filepath string) *sql.DB {
 		sugar_g REAL NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS activity_data (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		steps INTEGER NOT NULL DEFAULT 0,
+		heart_rate_bpm REAL,
+		UNIQUE(timestamp)
+	);
+
 	CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		created_at DATETIME NOT NULL,

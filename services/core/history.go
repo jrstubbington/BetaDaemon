@@ -439,6 +439,10 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		var activeBasalRate sql.NullFloat64
 		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
 
+		// Fetch activity data (steps in this 5-min bucket)
+		var sumSteps sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumSteps)
+
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
 			bg = avgBg.Float64
@@ -493,6 +497,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		}
 		if activeBasalRate.Valid {
 			history[i].BasalRateUHr = activeBasalRate.Float64
+		}
+		if sumSteps.Valid && sumSteps.Float64 > 0 {
+			history[i].StepRate = sumSteps.Float64 / 5.0 // steps/min
 		}
 	}
 
@@ -554,6 +561,10 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		var activeBasalRate sql.NullFloat64
 		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
 
+		// Fetch activity data (steps in this 5-min bucket)
+		var sumStepsExt sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumStepsExt)
+
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
 			bg = avgBg.Float64
@@ -607,6 +618,9 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		}
 		if activeBasalRate.Valid {
 			history[i].BasalRateUHr = activeBasalRate.Float64
+		}
+		if sumStepsExt.Valid && sumStepsExt.Float64 > 0 {
+			history[i].StepRate = sumStepsExt.Float64 / 5.0 // steps/min
 		}
 	}
 

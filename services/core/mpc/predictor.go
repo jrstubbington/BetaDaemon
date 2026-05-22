@@ -33,6 +33,7 @@ type TimeStep struct {
 	TimeSin       float64 `json:"time_sin"`
 	TimeCos       float64 `json:"time_cos"`
 	TimeSinceMeal float64 `json:"time_since_meal"`
+	StepRate      float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
 }
 
 type PredictRequest struct {
