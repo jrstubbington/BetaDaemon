@@ -3,3 +3,5 @@ betadaemon
 **/__pycache__/
 services/core/core
 betadaemon.db*
+credentials.json
+client_secret_*.json

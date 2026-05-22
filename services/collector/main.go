@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -43,17 +44,25 @@ func main() {
 	db = InitDB(dbPath)
 	defer db.Close()
 
-	// Start background worker
+	// Start background workers
 	StartDexcomPolling()
 	StartGlookoPolling()
+	StartGoogleHealthPolling()
 
-	http.HandleFunc("/api/ingest/bg", handleIngestBG)
-	http.HandleFunc("/api/ingest/insulin", handleIngestInsulin)
-	http.HandleFunc("/api/ingest/meal", handleIngestMeal)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ingest/bg", handleIngestBG)
+	mux.HandleFunc("/api/ingest/insulin", handleIngestInsulin)
+	mux.HandleFunc("/api/ingest/meal", handleIngestMeal)
+
+	// Register Google Health OAuth2 routes
+	RegisterGoogleAuthRoutes(mux)
+
+	// Manual backfill trigger
+	mux.HandleFunc("/api/google-health/backfill", handleGoogleHealthBackfill)
 
 	port := ":8081"
 	fmt.Printf("Collector Service starting on port %s\n", port)
-	log.Fatal(http.ListenAndServe(port, nil))
+	log.Fatal(http.ListenAndServe(port, mux))
 }
 
 func handleIngestBG(w http.ResponseWriter, r *http.Request) {
@@ -123,4 +132,37 @@ func handleIngestMeal(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"status": "success"})
+}
+
+func handleGoogleHealthBackfill(w http.ResponseWriter, r *http.Request) {
+	client, err := NewGoogleHealthClient(db)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Not authenticated: %v", err), http.StatusUnauthorized)
+		return
+	}
+
+	// If ?debug=true, just probe the API and return raw response
+	if r.URL.Query().Get("debug") == "true" {
+		httpClient, _ := GetGoogleHTTPClient()
+		resp, err := httpClient.Get("https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints?pageSize=5")
+		if err != nil {
+			http.Error(w, fmt.Sprintf("API error: %v", err), http.StatusInternalServerError)
+			return
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		w.Write(body)
+		return
+	}
+
+	go func() {
+		if err := client.Backfill(7); err != nil {
+			log.Printf("[GoogleHealth] Manual backfill failed: %v", err)
+		}
+	}()
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "backfill_started"})
 }

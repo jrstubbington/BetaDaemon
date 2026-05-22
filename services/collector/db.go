@@ -79,6 +79,14 @@ func InitDB(filepath string) *sql.DB {
 		p_egp REAL NOT NULL DEFAULT 1.0,
 		eval_rmse REAL NOT NULL DEFAULT 0.0
 	);
+
+	CREATE TABLE IF NOT EXISTS oauth_tokens (
+		provider TEXT PRIMARY KEY,
+		access_token TEXT NOT NULL,
+		refresh_token TEXT NOT NULL,
+		token_type TEXT NOT NULL DEFAULT 'Bearer',
+		expiry DATETIME NOT NULL
+	);
 	`
 
 	_, err = db.Exec(createTablesSQL)
