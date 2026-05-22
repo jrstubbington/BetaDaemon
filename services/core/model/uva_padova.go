@@ -408,11 +408,14 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		m.FastingDurationAtMeal = m.CurrentTimeSinceMeal
 	}
 
-	// 0b. Compute total caloric load for duodenal brake (Hunt & Stubbs 1975)
+	// 0b. Compute caloric load for duodenal brake (Hunt & Stubbs 1975)
 	// The duodenum regulates gastric emptying to maintain ~2 kcal/min delivery.
-	// Higher caloric loads → stronger CCK/GLP-1 feedback → slower pyloric opening.
-	// Fat contributes 9 kcal/g (vs 4 for carbs/protein), so high-fat meals slow
-	// emptying disproportionately — exactly what patients observe clinically.
+	// CCK is released by I-cells in response to FATTY ACIDS and AMINO ACIDS,
+	// not glucose (Liddle 1985). Therefore only fat and protein calories
+	// contribute to the brake signal. This means:
+	//   - Pure carb rescue meals (juice, glucose tabs) bypass the brake entirely
+	//   - High-fat dinners get properly braked (fat is the dominant CCK trigger)
+	//   - Stacking rescue carbs on a dinner doesn't inflate the brake further
 	//
 	// If the stomach has emptied since the last meal, reset the caloric counter
 	// so new meals start fresh. If stacking on an existing meal (e.g., dessert
@@ -420,7 +423,7 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	if (m.State[4] + m.State[5]) < 100.0 {
 		m.CurrentMealKcal = 0.0
 	}
-	mealKcal := total_carbs_g*4.0 + fat_g*9.0 + protein_g*4.0
+	mealKcal := fat_g*9.0 + protein_g*4.0 // Carbs excluded: CCK-independent
 	m.CurrentMealKcal += mealKcal
 
 	// 1. Partition the carbohydrates into complex (solid) and simple (liquid).
@@ -878,11 +881,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// with 44g carbs + 40g fat + 30g protein has 656 kcal but the stomach only
 	// "sees" 44g — it empties in ~2 hours instead of the physiological 4-6 hours.
 	//
-	// Michaelis-Menten half-saturation at 700 kcal (tuned for spike fidelity):
-	//   200 kcal snack:  brake = 0.78 (mild)
-	//   400 kcal lunch:  brake = 0.64
-	//   800 kcal dinner: brake = 0.47 (moderate)
-	//   1200 kcal feast: brake = 0.37 (strong)
+	// Michaelis-Menten half-saturation at 800 kcal (fat+protein only):
+	//   Rescue carbs (0 fat, 0 protein):      0 kcal → NO BRAKE (full speed)
+	//   Light lunch (10g fat, 15g protein): 150 kcal → brake = 0.84 (mild)
+	//   Dinner (40g fat, 30g protein):      480 kcal → brake = 0.63 (moderate)
+	//   Feast (80g fat, 50g protein):       920 kcal → brake = 0.47 (strong)
 	Qsto := Qsto1 + Qsto2
 	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
 		caloricBrake := 800.0 / (800.0 + m.CurrentMealKcal)
