@@ -53,56 +53,101 @@ func OptimizeBolus(
 
 	var allPlans []EvaluatedPlan
 
-	// Granular delay times (in minutes) for the second wave of the bolus
-	// Search delay times in 5-minute intervals for precise alignment with meal absorption
-	var delays []int
-	for d := 5; d <= 240; d += 5 {
-		delays = append(delays, d)
-	}
-	
 	// Clinically safe pre-bolus limits based on starting blood glucose.
-	// At low BG, even a short pre-bolus risks hypoglycemia before carbs absorb.
-	// At moderate BG, a 5-10 min head start meaningfully blunts the postprandial spike.
-	// Fiasp PK reference: ~2-4 min onset, peak at ~15-20 min.
 	currentBG := physModel.GetBG()
 	var maxPreBolus int
 	if currentBG < 80.0 {
-		maxPreBolus = 0   // genuinely risky — no pre-bolus
+		maxPreBolus = 0   
 	} else if currentBG < 90.0 {
-		maxPreBolus = 5   // minimal headroom — only ultra-short pre-bolus
+		maxPreBolus = 5   
 	} else if currentBG < 100.0 {
-		maxPreBolus = 10  // moderate headroom — short pre-bolus safe
+		maxPreBolus = 10  
 	} else if currentBG < 130.0 {
-		maxPreBolus = 20  // comfortable range — standard pre-bolus
+		maxPreBolus = 20  
 	} else if currentBG < 180.0 {
-		maxPreBolus = 30  // elevated — full pre-bolus beneficial
+		maxPreBolus = 30  
 	} else if currentBG < 220.0 {
-		maxPreBolus = 40  // high — extended pre-bolus
+		maxPreBolus = 40  
 	} else {
-		maxPreBolus = 45  // very high — max pre-bolus to counteract inertia
+		maxPreBolus = 45  
 	}
 
-	var preBoluses []int
-	for pb := 0; pb <= 45; pb++ {
-		if pb <= maxPreBolus {
-			preBoluses = append(preBoluses, pb)
+	// PASS 1: Coarse Search
+	var coarseBestPlan BolusPlan
+	coarseMinCost := math.MaxFloat64
+
+	for b := 0.0; b <= maxBolus; b += 1.0 {
+		for r := 0.0; r <= 1.0; r += 0.25 {
+			immediate := b * r
+			delayed := b - immediate
+
+			for pb := 0; pb <= maxPreBolus; pb += 5 {
+				if r == 1.0 {
+					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
+					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					if cost < coarseMinCost {
+						coarseMinCost = cost
+						coarseBestPlan = plan
+					}
+					continue
+				}
+
+				for delay := 15; delay <= 240; delay += 15 {
+					if delay <= pb {
+						continue
+					}
+					if delay > horizonMin-180 {
+						continue
+					}
+					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
+					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					if cost < coarseMinCost {
+						coarseMinCost = cost
+						coarseBestPlan = plan
+					}
+				}
+			}
 		}
 	}
 
-	// Search Total Bolus from 0.0 to maxBolus in 0.1U increments
-	maxBolusSteps := int(maxBolus * 10.0)
-	for bIdx := 0; bIdx <= maxBolusSteps; bIdx++ {
+	// PASS 2: Fine Refinement
+	coarseTotal := coarseBestPlan.ImmediateUnits + coarseBestPlan.DelayedUnits
+	minB := math.Max(0.0, coarseTotal - 2.0)
+	maxB := math.Min(maxBolus, coarseTotal + 2.0)
+
+	var coarseRatio float64
+	if coarseTotal > 0 {
+		coarseRatio = coarseBestPlan.ImmediateUnits / coarseTotal
+	} else {
+		coarseRatio = 1.0
+	}
+	minR := math.Max(0.0, coarseRatio - 0.2)
+	maxR := math.Min(1.0, coarseRatio + 0.2)
+
+	minPb := coarseBestPlan.PreBolusMin - 5
+	if minPb < 0 { minPb = 0 }
+	maxPb := coarseBestPlan.PreBolusMin + 5
+	if maxPb > maxPreBolus { maxPb = maxPreBolus }
+
+	minDelay := coarseBestPlan.DelayMin - 15
+	if minDelay < 5 { minDelay = 5 } // Minimum possible delay
+	maxDelay := coarseBestPlan.DelayMin + 15
+	if maxDelay > 240 { maxDelay = 240 }
+
+	for bIdx := int(math.Round(minB * 10)); bIdx <= int(math.Round(maxB * 10)); bIdx++ {
 		totalBolus := float64(bIdx) / 10.0
 		
-		for rIdx := 0; rIdx <= 10; rIdx++ {
+		rStart := int(math.Round(minR * 10))
+		rEnd := int(math.Round(maxR * 10))
+		for rIdx := rStart; rIdx <= rEnd; rIdx++ {
 			ratio := float64(rIdx) / 10.0
 
 			immediate := totalBolus * ratio
 			delayed := totalBolus - immediate
 
-			for _, preBolus := range preBoluses {
-				if rIdx == 10 {
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: preBolus}
+			for pb := minPb; pb <= maxPb; pb++ {
+				if rIdx >= 10 { // ratio == 1.0
+					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
 					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
 					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
 					if cost < minCost {
@@ -113,14 +158,14 @@ func OptimizeBolus(
 					continue
 				}
 
-				for _, delay := range delays {
-					if delay <= preBolus {
+				for delay := minDelay; delay <= maxDelay; delay += 5 {
+					if delay <= pb {
 						continue
 					}
 					if delay > horizonMin-180 {
 						continue
 					}
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: preBolus}
+					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
 					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
 					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
 					if cost < minCost {
