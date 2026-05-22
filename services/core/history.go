@@ -610,7 +610,46 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		}
 	}
 
-	return history
+	// Second pass: Spread out macros to mirror real-world eating duration
+	// This ensures historical evaluation and SystemID do not teleport massive meals instantly.
+	historyWithSpread := make([]mpc.TimeStep, numSteps)
+	copy(historyWithSpread, history)
+
+	// Clear macros in the target array so we can re-distribute them
+	for i := 0; i < numSteps; i++ {
+		historyWithSpread[i].CarbsG = 0.0
+		historyWithSpread[i].FatG = 0.0
+		historyWithSpread[i].ProteinG = 0.0
+		historyWithSpread[i].SugarsG = 0.0
+		historyWithSpread[i].FiberG = 0.0
+	}
+
+	for i := 0; i < numSteps; i++ {
+		totalMacroMass := history[i].CarbsG + history[i].FatG + history[i].ProteinG + history[i].FiberG
+		if totalMacroMass > 0 {
+			mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
+			steps := int(math.Ceil(float64(mealDurationMin) / 5.0))
+			if steps < 1 {
+				steps = 1
+			}
+
+			carbPerStep := history[i].CarbsG / float64(steps)
+			fatPerStep := history[i].FatG / float64(steps)
+			proteinPerStep := history[i].ProteinG / float64(steps)
+			sugarPerStep := history[i].SugarsG / float64(steps)
+			fiberPerStep := history[i].FiberG / float64(steps)
+
+			for j := 0; j < steps && (i+j) < numSteps; j++ {
+				historyWithSpread[i+j].CarbsG += carbPerStep
+				historyWithSpread[i+j].FatG += fatPerStep
+				historyWithSpread[i+j].ProteinG += proteinPerStep
+				historyWithSpread[i+j].SugarsG += sugarPerStep
+				historyWithSpread[i+j].FiberG += fiberPerStep
+			}
+		}
+	}
+
+	return historyWithSpread
 }
 
 func LogMeal(name string, carbs, fat, protein, sugar, fiber float64) error {
