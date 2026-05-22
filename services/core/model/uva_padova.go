@@ -88,6 +88,7 @@ type UvaPadovaModel struct {
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
 	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
 	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
+	CurrentMealKcal        float64 // Total caloric load of current meal(s) being processed (kcal) for duodenal brake
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -406,6 +407,21 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	if m.CurrentTimeSinceMeal > 180.0 {
 		m.FastingDurationAtMeal = m.CurrentTimeSinceMeal
 	}
+
+	// 0b. Compute total caloric load for duodenal brake (Hunt & Stubbs 1975)
+	// The duodenum regulates gastric emptying to maintain ~2 kcal/min delivery.
+	// Higher caloric loads → stronger CCK/GLP-1 feedback → slower pyloric opening.
+	// Fat contributes 9 kcal/g (vs 4 for carbs/protein), so high-fat meals slow
+	// emptying disproportionately — exactly what patients observe clinically.
+	//
+	// If the stomach has emptied since the last meal, reset the caloric counter
+	// so new meals start fresh. If stacking on an existing meal (e.g., dessert
+	// 30 min after dinner), calories accumulate.
+	if (m.State[4] + m.State[5]) < 100.0 {
+		m.CurrentMealKcal = 0.0
+	}
+	mealKcal := total_carbs_g*4.0 + fat_g*9.0 + protein_g*4.0
+	m.CurrentMealKcal += mealKcal
 
 	// 1. Partition the carbohydrates into complex (solid) and simple (liquid).
 	// Note: fiber is NOT subtracted from total carbs here. Nutrition labels report
@@ -851,8 +867,31 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
-	// Step B: Calculate non-linear emptying rate for liquid stomach
+	// Step A3: Caloric Load-Dependent Duodenal Brake (Hunt & Stubbs 1975)
+	// The duodenum maintains a roughly constant caloric delivery rate of ~2 kcal/min
+	// regardless of meal size. Larger/denser meals trigger CCK and GLP-1 release
+	// from duodenal I- and L-cells, which slow pyloric sphincter opening.
+	// Horowitz et al. 1993: caloric content is the primary determinant of gastric
+	// emptying rate; hyperglycemia further delays emptying in diabetes.
+	//
+	// Without this, the model only sees CARB mass in the stomach (Qsto). A meal
+	// with 44g carbs + 40g fat + 30g protein has 656 kcal but the stomach only
+	// "sees" 44g — it empties in ~2 hours instead of the physiological 4-6 hours.
+	//
+	// Michaelis-Menten half-saturation at 400 kcal (moderate mixed meal):
+	//   200 kcal snack:  brake = 0.67 (mild)
+	//   400 kcal lunch:  brake = 0.50
+	//   800 kcal dinner: brake = 0.33 (strong)
+	//   1200 kcal feast: brake = 0.25 (very strong)
 	Qsto := Qsto1 + Qsto2
+	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
+		caloricBrake := 400.0 / (400.0 + m.CurrentMealKcal)
+		effectiveKmax *= caloricBrake
+		effectiveKmin *= caloricBrake
+		effectiveKgri *= caloricBrake
+	}
+
+	// Step B: Calculate non-linear emptying rate for liquid stomach
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
 	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
 
