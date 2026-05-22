@@ -886,9 +886,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Qsto := Qsto1 + Qsto2
 	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
 		caloricBrake := 800.0 / (800.0 + m.CurrentMealKcal)
-		effectiveKmax *= caloricBrake
-		effectiveKmin *= caloricBrake
-		effectiveKgri *= caloricBrake
+
+		// Duodenal brake onset delay: CCK/GLP-1 secretion takes ~15-20 minutes
+		// to reach effective levels after nutrients first arrive at the duodenum.
+		// During the first 20 minutes, the pyloric sphincter is open — food flows
+		// freely, producing the sharp initial post-prandial glucose spike.
+		// After 20 min, the brake ramps to full strength (smooth sigmoid transition).
+		brakeOnset := math.Min(1.0, m.CurrentTimeSinceMeal/20.0)
+		effectiveBrake := 1.0 - brakeOnset*(1.0-caloricBrake)
+
+		effectiveKmax *= effectiveBrake
+		effectiveKmin *= effectiveBrake
+		effectiveKgri *= effectiveBrake
 	}
 
 	// Step B: Calculate non-linear emptying rate for liquid stomach
