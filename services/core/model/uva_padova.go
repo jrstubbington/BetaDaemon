@@ -900,6 +900,31 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveKgri *= effectiveBrake
 	}
 
+	// Step A4: Hyperglycemia-Induced Gastric Slowing (Horowitz et al. 1993)
+	// Elevated blood glucose further delays gastric emptying in diabetes.
+	// Conversely, hypoglycemia accelerates emptying — a protective mechanism
+	// to speed glucose delivery when BG is dangerously low.
+	//
+	// Linear scaling:
+	//   BG ≤  70 mg/dL: 1.20 (20% faster — hypoglycemic acceleration)
+	//   BG = 120 mg/dL: 1.00 (neutral)
+	//   BG = 180 mg/dL: 1.00 (threshold — slowing begins)
+	//   BG = 300 mg/dL: 0.70 (30% slower — hyperglycemic brake)
+	currentBG := Gp / m.Params.VG
+	if currentBG > 180.0 {
+		// Linear ramp: 1.0 at 180, 0.7 at 300
+		hyperBrake := math.Max(0.7, 1.0-0.30*(currentBG-180.0)/120.0)
+		effectiveKmax *= hyperBrake
+		effectiveKmin *= hyperBrake
+		effectiveKgri *= hyperBrake
+	} else if currentBG < 70.0 {
+		// Hypoglycemic acceleration: speed up to 120%
+		hypoAccel := math.Min(1.2, 1.0+0.20*(70.0-currentBG)/70.0)
+		effectiveKmax *= hypoAccel
+		effectiveKmin *= hypoAccel
+		effectiveKgri *= hypoAccel
+	}
+
 	// Step B: Calculate non-linear emptying rate for liquid stomach
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
 	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
