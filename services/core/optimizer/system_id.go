@@ -78,7 +78,7 @@ func clampToBounds(params []float64) {
 		{0.25, 2.0},  // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
 		{0.80, 2.5},  // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 1.2},   // 3: IAS (scales P2U receptor binding — at 2.0, X=316 at t=20min overwhelms Ra 3:1; cap at 1.2 to let MIIR work)
+		{0.5, 2.5},   // 3: IAS (scales P2U receptor binding)
 		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},   // 5: Fasting EGP Decay
 		{0.1, 5.0},   // 6: Fat Delay
@@ -129,10 +129,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
-			// At IAS=2.0, X reaches 316 at t=20min, making Uid=7.77 which overwhelms
-			// Ra=2.41 by 3.2×. Cap at 1.2 so MIIR can keep Uid below Ra during meals.
 			lowerBound = 0.5
-			upperBound = 1.2
+			upperBound = 2.5
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
