@@ -828,15 +828,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Nia_sc := state[16]
 	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
 
-	// VasoFactor peaks at 3.0 (300% blood flow increase) and decays as Nia_sc absorbs
-	VasoFactor := 1.0 + 2.0*(Nia_sc/(Nia_sc+10000.0))
-	
-	effectiveKd := m.Params.Kd * depotPenalty * VasoFactor
-	effectiveKa1 := m.Params.Ka1 * depotPenalty * VasoFactor
+	// Fiasp Bypass Fraction: The vasodilation allows up to 50% of the insulin 
+	// to bypass the slow interstitial compartment (Isc2) and enter the blood directly.
+	BypassFraction := 0.5 * (Nia_sc / (Nia_sc + 10000.0))
 
-	dIsc1dt := InsulinRate - effectiveKd*Isc1
-	dIsc2dt := effectiveKd*Isc1 - effectiveKa1*Isc2
-	RaI := effectiveKa1 * Isc2 / m.Params.BW
+	// The Kd parameter governs exit from Isc1. We apply the geometric depot penalty
+	// to Kd because pooling still restricts total capillary surface area.
+	effectiveKd := m.Params.Kd * depotPenalty
+	fluxFromIsc1 := effectiveKd * Isc1
+
+	// Split the flux
+	directToBlood := fluxFromIsc1 * BypassFraction
+	toIsc2 := fluxFromIsc1 * (1.0 - BypassFraction)
+
+	effectiveKa1 := m.Params.Ka1 * depotPenalty
+
+	dIsc1dt := InsulinRate - fluxFromIsc1
+	dIsc2dt := toIsc2 - effectiveKa1 * Isc2
+	
+	// Appearance in plasma (RaI) comes from both!
+	RaI := (effectiveKa1*Isc2 + directToBlood) / m.Params.BW
 
 	// 3. Insulin Kinetics
 	HE := m.Params.M5 * Il
