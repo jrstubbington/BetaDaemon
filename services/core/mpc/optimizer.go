@@ -76,8 +76,8 @@ func OptimizeBolus(
 	var coarseBestPlan BolusPlan
 	coarseMinCost := math.MaxFloat64
 
-	for b := 0.0; b <= maxBolus; b += 1.0 {
-		for r := 0.0; r <= 1.0; r += 0.25 {
+	for b := 0.0; b <= maxBolus; b += 0.5 {
+		for r := 0.0; r <= 1.0; r += 0.1 {
 			immediate := b * r
 			delayed := b - immediate
 
@@ -92,7 +92,7 @@ func OptimizeBolus(
 					continue
 				}
 
-				for delay := 15; delay <= 240; delay += 15 {
+				for delay := 15; delay <= 360; delay += 15 {
 					if delay <= pb {
 						continue
 					}

@@ -333,7 +333,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 
 	// 4. Run MPC Optimizer
-	horizonMin := 360 // 6 hours
+	horizonMin := 600 // 10 hours - long enough to fully resolve high-fat meals and late insulin
 	maxBolus := 30.0
 
 	var bestPlan mpc.BolusPlan
