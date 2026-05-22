@@ -836,27 +836,30 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Nia_sc := state[16]
 	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
 
-	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin 
-	// to bypass the slow interstitial compartment (Isc2) and enter the blood directly.
-	// (Increased to 0.8 for maximum "oomph" on rapid onset)
-	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 10000.0))
-
 	// The Kd parameter governs exit from Isc1. We apply the geometric depot penalty
 	// to Kd because pooling still restricts total capillary surface area.
 	effectiveKd := m.Params.Kd * depotPenalty
-	fluxFromIsc1 := effectiveKd * Isc1
-
-	// Split the flux
-	directToBlood := fluxFromIsc1 * BypassFraction
-	toIsc2 := fluxFromIsc1 * (1.0 - BypassFraction)
-
 	effectiveKa1 := m.Params.Ka1 * depotPenalty
+	effectiveKa2 := m.Params.Ka2 * depotPenalty // Dalla Man 2014 fast phase
 
-	dIsc1dt := InsulinRate - fluxFromIsc1
-	dIsc2dt := toIsc2 - effectiveKa1 * Isc2
+	// Base model fluxes from primary depot
+	fluxSlowToBlood := effectiveKa1 * Isc1
+	fluxToIsc2 := effectiveKd * Isc1
+
+	// Fiasp Bypass Fraction: The vasodilation allows up to 80% of the insulin 
+	// to bypass the secondary interstitial compartment (Isc2) and enter the blood directly.
+	// Km set to 1000.0 Nia_sc (equivalent to 1U) so typical boluses get the benefit.
+	BypassFraction := 0.8 * (Nia_sc / (Nia_sc + 1000.0))
+
+	// The bypassed insulin skips Isc2 completely
+	directVasoToBlood := fluxToIsc2 * BypassFraction
+	actualFluxToIsc2 := fluxToIsc2 * (1.0 - BypassFraction)
+
+	dIsc1dt := InsulinRate - (fluxToIsc2 + fluxSlowToBlood)
+	dIsc2dt := actualFluxToIsc2 - effectiveKa2 * Isc2
 	
-	// Appearance in plasma (RaI) comes from both!
-	RaI := (effectiveKa1*Isc2 + directToBlood) / m.Params.BW
+	// Appearance in plasma (RaI) combines all three absorption pathways
+	RaI := (fluxSlowToBlood + directVasoToBlood + effectiveKa2*Isc2) / m.Params.BW
 
 	// 3. Insulin Kinetics
 	HE := m.Params.M5 * Il
