@@ -108,9 +108,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
 		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
-		Kd:                     0.30,   // Fiasp ultra-rapid baseline (was 0.15 for regular insulin)
-		Ka1:                    0.14,   // Fiasp interstitial transit (was 0.07 for regular insulin)
-		Ka2:                    0.14,   // Matched to Ka1 for Fiasp
+		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
+		Ka1:                    0.0018, // Base Aspart interstitial transit
+		Ka2:                    0.0182, // Base Aspart fast absorption
 		Kn:                     0.05,   // Niacinamide clearance (t½ ~14 mins)
 		FatDelayMultiplier:     0.005,  // Reduced from 0.015 — old value made 50g+ fat meals absorb at <25% speed
 		ProteinDelayMultiplier: 0.002,  // Reduced from 0.005 — fat/protein delays the peak, doesn't slow total absorption 5x
