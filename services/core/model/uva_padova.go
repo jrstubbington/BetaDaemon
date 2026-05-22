@@ -684,8 +684,11 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 
-	Isc2 := RaI_ss * m.Params.BW / m.Params.Ka1
-	Isc1 := m.Params.Ka1 * Isc2 / m.Params.Kd
+	// Steady state subcutaneous insulin based on the corrected Dalla Man 2014 ODEs
+	// At fasting, Nia_sc = 0, so BypassFraction = 0
+	I_in := RaI_ss * m.Params.BW
+	Isc1 := I_in / (m.Params.Ka1 + m.Params.Kd)
+	Isc2 := (m.Params.Kd / m.Params.Ka2) * Isc1
 
 	m.State = []float64{
 		Gp,               // 0: Gp

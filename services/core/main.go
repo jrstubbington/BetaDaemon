@@ -95,8 +95,12 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		}
 	case *model.UvaPadovaModel:
 		uva := typedModel
-		basalIsc1 := uva.Params.Ipb * 0.1
-		basalIsc2 := uva.Params.Ipb * 0.1
+		
+		// The baseline subcutaneous insulin pool is determined by the continuous basal rate.
+		// We calculate the exact steady state mass to subtract it from total IOB.
+		I_in := uva.Params.InitBasalRatePmolMin
+		basalIsc1 := I_in / (uva.Params.Ka1 + uva.Params.Kd)
+		basalIsc2 := (uva.Params.Kd / uva.Params.Ka2) * basalIsc1
 		basalIOB := (basalIsc1 + basalIsc2) / 6000.0
 
 		reportedIOB := ((state[7] + state[8]) / 6000.0) - basalIOB
