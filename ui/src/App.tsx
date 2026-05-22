@@ -1570,7 +1570,7 @@ function App() {
                       onChange={(e) => setLeaderboardSortBy(e.target.value as any)}
                       style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)' }}
                     >
-                      <option value="blended">Sort by Blended Score</option>
+                      <option value="blended">Sort by CG-EGA Score</option>
                       <option value="correlation">Sort by Correlation</option>
                       <option value="rmse">Sort by RMSE</option>
                     </select>
@@ -1619,7 +1619,7 @@ function App() {
                         <div style={{ textAlign: 'right' }}>
                           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
                             {leaderboardSortBy === 'blended' ? (
-                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Clarke)</span></>
+                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(CG-EGA)</span></>
                             ) : leaderboardSortBy === 'correlation' ? (
                               <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
                             ) : (
@@ -1627,7 +1627,7 @@ function App() {
                             )}
                           </div>
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            RMSE: ±{model.rmse.toFixed(1)} | Zone A: {(model.clarke_zone_a || 0).toFixed(0)}%
+                            RMSE: ±{model.rmse.toFixed(1)} | Clarke A: {(model.clarke_zone_a || 0).toFixed(0)}% | Benign: {(model.cgega_benign || 0).toFixed(0)}%
                           </span>
                         </div>
                       </div>

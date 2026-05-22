@@ -15,13 +15,18 @@ import (
 
 // ModelScore represents the evaluation of a specific model configuration
 type ModelScore struct {
-	Name         string    `json:"name"`
-	MAE          float64   `json:"mae"`
-	RMSE         float64   `json:"rmse"`
-	Correlation  float64   `json:"correlation"`
-	BlendedScore float64   `json:"blended_score"`
-	ClarkeZoneA  float64   `json:"clarke_zone_a"`
-	Predictions  []float64 `json:"predictions"`
+	Name            string    `json:"name"`
+	MAE             float64   `json:"mae"`
+	RMSE            float64   `json:"rmse"`
+	Correlation     float64   `json:"correlation"`
+	BlendedScore    float64   `json:"blended_score"`
+	ClarkeZoneA     float64   `json:"clarke_zone_a"`
+	CGEGAAccurate   float64   `json:"cgega_accurate"`
+	CGEGABenign     float64   `json:"cgega_benign"`
+	CGEGAHypoAcc    float64   `json:"cgega_hypo_acc"`
+	CGEGAEuAcc      float64   `json:"cgega_eu_acc"`
+	CGEGAHyperAcc   float64   `json:"cgega_hyper_acc"`
+	Predictions     []float64 `json:"predictions"`
 }
 
 type LeaderboardResponse struct {
@@ -30,17 +35,22 @@ type LeaderboardResponse struct {
 }
 
 type CaseStudyWindow struct {
-	WindowIndex   int                    `json:"windowIndex"`
-	Label         string                 `json:"label"`
-	ContextBGs    []float64              `json:"contextBGs"`
-	ActualBGs     []float64              `json:"actualBGs"`
-	Predictions   []float64              `json:"predictions"`
-	RMSE          float64                `json:"rmse"`
-	ClarkeZoneA   float64                `json:"clarkeZoneA"`
-	HasMeal       bool                   `json:"hasMeal"`
-	HasCorrection bool                   `json:"hasCorrection"`
-	MealEvents    []CaseStudyMealEvent   `json:"mealEvents"`
-	BolusEvents   []CaseStudyBolusEvent  `json:"bolusEvents"`
+	WindowIndex     int                    `json:"windowIndex"`
+	Label           string                 `json:"label"`
+	ContextBGs      []float64              `json:"contextBGs"`
+	ActualBGs       []float64              `json:"actualBGs"`
+	Predictions     []float64              `json:"predictions"`
+	RMSE            float64                `json:"rmse"`
+	ClarkeZoneA     float64                `json:"clarkeZoneA"`
+	CGEGAAccurate   float64                `json:"cgegaAccurate"`
+	CGEGABenign     float64                `json:"cgegaBenign"`
+	CGEGAHypoAcc    float64                `json:"cgegaHypoAcc"`
+	CGEGAEuAcc      float64                `json:"cgegaEuAcc"`
+	CGEGAHyperAcc   float64                `json:"cgegaHyperAcc"`
+	HasMeal         bool                   `json:"hasMeal"`
+	HasCorrection   bool                   `json:"hasCorrection"`
+	MealEvents      []CaseStudyMealEvent   `json:"mealEvents"`
+	BolusEvents     []CaseStudyBolusEvent  `json:"bolusEvents"`
 }
 
 type CaseStudyMealEvent struct {
@@ -170,6 +180,9 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 	// For each model, evaluate over all selected windows and average the scores
 	for mIdx, mConfig := range models {
 		var sumMAE, sumRMSE, sumCorr, sumBlended, sumClarkeA float64
+		var sumCGEGAAcc, sumCGEGABenign float64
+		var sumCGEGAHypo, sumCGEGAEu, sumCGEGAHyper float64
+		var hypoWindows, euWindows, hyperWindows int
 		validWindows := 0
 
 		for _, startIdx := range startIndices {
@@ -185,19 +198,38 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 
 			mae, rmse, correlation := calculateMetrics(predictions, actuals)
 			if rmse > 0 {
-				// Clarke Error Grid Analysis — the clinical gold standard for
-				// glucose prediction evaluation. Penalizes clinically dangerous
-				// errors (e.g. predicting safe when actually hypo) far more than
-				// benign magnitude errors.
+				// Clarke Error Grid Analysis (P-EGA)
 				zoneAPercent, avgPenalty, _ := ClarkeEGA(predictions, actuals)
 
-				// Blended score = negative penalty (closer to 0 = better)
-				blendedScore := -avgPenalty
+				// CG-EGA: Combined Point + Rate accuracy (Kovatchev 2004)
+				// Uses 5-minute intervals matching our CGM sampling rate
+				cgegaScores := CGEGA(predictions, actuals, 5.0)
+
+				// BlendedScore now uses CG-EGA Overall Accurate% (higher = better)
+				// This replaces the old -avgPenalty which was a Clarke-only metric.
+				blendedScore := cgegaScores.OverallAccurate
+				_ = avgPenalty // retained for backward compatibility in ClarkeZoneA
 				sumMAE += mae
 				sumRMSE += rmse
 				sumCorr += correlation
 				sumBlended += blendedScore
 				sumClarkeA += zoneAPercent
+				sumCGEGAAcc += cgegaScores.OverallAccurate
+				sumCGEGABenign += cgegaScores.OverallBenign
+
+				if cgegaScores.HypoTotal > 0 {
+					sumCGEGAHypo += cgegaScores.HypoAccurate
+					hypoWindows++
+				}
+				if cgegaScores.EuTotal > 0 {
+					sumCGEGAEu += cgegaScores.EuAccurate
+					euWindows++
+				}
+				if cgegaScores.HyperTotal > 0 {
+					sumCGEGAHyper += cgegaScores.HyperAccurate
+					hyperWindows++
+				}
+
 				validWindows++
 			}
 		}
@@ -209,6 +241,17 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			finalScores[mIdx].Correlation = sumCorr / n
 			finalScores[mIdx].BlendedScore = sumBlended / n
 			finalScores[mIdx].ClarkeZoneA = sumClarkeA / n
+			finalScores[mIdx].CGEGAAccurate = sumCGEGAAcc / n
+			finalScores[mIdx].CGEGABenign = sumCGEGABenign / n
+			if hypoWindows > 0 {
+				finalScores[mIdx].CGEGAHypoAcc = sumCGEGAHypo / float64(hypoWindows)
+			}
+			if euWindows > 0 {
+				finalScores[mIdx].CGEGAEuAcc = sumCGEGAEu / float64(euWindows)
+			}
+			if hyperWindows > 0 {
+				finalScores[mIdx].CGEGAHyperAcc = sumCGEGAHyper / float64(hyperWindows)
+			}
 		}
 	}
 
@@ -441,8 +484,10 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 		_ = mae
 
 		zoneA := 0.0
+		var cgega CGEGAScores
 		if rmse > 0 {
 			zoneA, _, _ = ClarkeEGA(predictions, actuals)
+			cgega = CGEGA(predictions, actuals, 5.0)
 		}
 
 		// Extract context BGs for plotting the charge-up phase
@@ -481,17 +526,22 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 		}
 
 		windows = append(windows, CaseStudyWindow{
-			WindowIndex:   wIdx,
-			Label:         label,
-			ContextBGs:    contextBGs,
-			ActualBGs:     actuals,
-			Predictions:   predictions,
-			RMSE:          rmse,
-			ClarkeZoneA:   zoneA,
-			HasMeal:       hasMeal,
-			HasCorrection: hasCorrection,
-			MealEvents:    mealEvents,
-			BolusEvents:   bolusEvents,
+			WindowIndex:     wIdx,
+			Label:           label,
+			ContextBGs:      contextBGs,
+			ActualBGs:       actuals,
+			Predictions:     predictions,
+			RMSE:            rmse,
+			ClarkeZoneA:     zoneA,
+			CGEGAAccurate:   cgega.OverallAccurate,
+			CGEGABenign:     cgega.OverallBenign,
+			CGEGAHypoAcc:    cgega.HypoAccurate,
+			CGEGAEuAcc:      cgega.EuAccurate,
+			CGEGAHyperAcc:   cgega.HyperAccurate,
+			HasMeal:         hasMeal,
+			HasCorrection:   hasCorrection,
+			MealEvents:      mealEvents,
+			BolusEvents:     bolusEvents,
 		})
 	}
 
