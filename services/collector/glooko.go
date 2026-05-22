@@ -168,9 +168,23 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	insertedBoluses := 0
 	if boluses, ok := seriesMap["deliveredBolus"].([]interface{}); ok {
 		for _, bRaw := range boluses {
-			inserted := c.parseAndInsertBolus(db, bRaw, "deliveredBolus")
-			if inserted {
-				insertedBoluses++
+			bMap, ok := bRaw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+
+			// Glooko aggregates boluses that occur close together into a single graph point,
+			// hiding the individual boluses inside 'tooltipData'. We must unfold them.
+			if tooltipData, ok := bMap["tooltipData"].([]interface{}); ok && len(tooltipData) > 0 {
+				for _, tooltipRaw := range tooltipData {
+					if c.parseAndInsertBolus(db, tooltipRaw, "deliveredBolus") {
+						insertedBoluses++
+					}
+				}
+			} else {
+				if c.parseAndInsertBolus(db, bRaw, "deliveredBolus") {
+					insertedBoluses++
+				}
 			}
 		}
 	}
