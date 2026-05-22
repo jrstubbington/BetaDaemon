@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard } from 'lucide-react';
+import DashboardTab from './components/tabs/DashboardTab';
 import './index.css';
 
 interface FoodItem {
@@ -525,7 +526,7 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
         <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
         <Tooltip
           contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px', fontSize: '0.75rem' }}
-          formatter={(value: number, name: string) => [`${value.toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual']}
+          formatter={(value: any, name: any) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual']}
           labelFormatter={(label) => `T+${label} min`}
         />
         <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="3 3" />
@@ -556,7 +557,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology' | 'logbook'>('optimize');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology' | 'logbook'>('dashboard');
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -1051,6 +1052,9 @@ function App() {
       <div className="grid">
         <aside className="glass-panel">
           <div className="tab-nav">
+            <button className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
+              <LayoutDashboard size={18} /> <span>Dashboard</span>
+            </button>
             <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
               <Zap size={18} /> <span>Optimize</span>
             </button>
@@ -1071,7 +1075,11 @@ function App() {
             </button>
           </div>
 
-          {activeTab === 'history' ? (
+          {activeTab === 'dashboard' ? (
+            <div className="controls-form">
+              <p style={{ color: 'var(--text-muted)' }}>Real-time overview of your metabolic status, glucose trajectory, and recent activity.</p>
+            </div>
+          ) : activeTab === 'history' ? (
             <div className="controls-form">
               <p style={{ color: 'var(--text-muted)' }}>Viewing the last 24 hours of autonomous activity, including all logged meals and insulin injections.</p>
               <button className="primary" onClick={loadHistoricalRecords} disabled={isHistoryLoading}>
@@ -1444,7 +1452,9 @@ function App() {
         </aside>
 
         <main className="glass-panel main-panel-scroll">
-          {activeTab === 'history' ? (
+          {activeTab === 'dashboard' ? (
+            <DashboardTab theme={theme} onNavigate={(tab) => setActiveTab(tab)} />
+          ) : activeTab === 'history' ? (
             <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -1641,7 +1651,7 @@ function App() {
                               <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} />
                               <Tooltip
                                 contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }}
-                                formatter={(value: number) => [`${value.toFixed(1)} mg/dL`]}
+                                formatter={(value: any) => [`${Number(value).toFixed(1)} mg/dL`]}
                                 labelFormatter={(label) => `T+${label} min`}
                               />
                               <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeDasharray="5 5" strokeWidth={2} dot={false} name="Actual BG" />
