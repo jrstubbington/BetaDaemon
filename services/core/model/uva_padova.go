@@ -496,7 +496,7 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 	const target = 110.0         // Omnipod 5 default target
 	const suspendBG = 50.0       // Full suspension threshold
 	const rampStart = 80.0       // Start reducing basal below this
-	const boostThreshold = 180.0 // Omnipod 5 only delivers micro-boluses above ~180 mg/dL
+	const boostThreshold = 120.0 // Omnipod 5 starts delivering micro-boluses proactively above target
 	const maxMult = 4.0          // Hard cap — Omnipod 5 delivers microboluses of up to 4× adaptive basal
 
 	if bgMgDl > boostThreshold {

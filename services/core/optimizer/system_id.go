@@ -157,11 +157,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		} else if i == 8 {
 			// Auto-Basal Gain — reactive Omnipod 5 virtual pump.
 			// Real Omnipod 5 caps microboluses at 4× adaptive basal rate.
-			// With gain=2.5 at BG=220: mult = 1 + 2.5 × 1.0 = 3.5× (within 4× limit).
-			// Old gain=3.98 was producing 4.98× — exceeding the real device's limits
-			// and injecting phantom insulin that inflated IS estimates.
+			// By allowing a higher gain (up to 5.0), the optimizer can sharply ramp up
+			// insulin delivery as soon as BG crosses the lower boost threshold.
 			lowerBound = 0.5
-			upperBound = 2.5
+			upperBound = 5.0
 		} else if i == 9 {
 			// VG Multiplier — Volume of Distribution of Glucose.
 			// Controls amplitude of glucose swings. Lower = sharper dynamics.
