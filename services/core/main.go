@@ -105,8 +105,30 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		if uva.EnableGlucagonResponse && len(state) >= 20 {
 			// Transit chain: 5 compartments (state[7,8,17,18,19])
 			totalDepot = state[7] + state[8] + state[17] + state[18] + state[19]
-			baseKtr := 0.073 // conventional aspart rate (no niacinamide at steady state)
-			T_ss := I_in / baseKtr
+
+			// CRITICAL: The transit rate at steady state is NOT baseKtr (0.073).
+			// Continuous basal delivery adds niacinamide alongside insulin (AddInsulin
+			// loads State[16]). The niacinamide ODE: dNia/dt = InsulinRate - Kn*Nia
+			// reaches steady state at Nia_ss = InsulinRate/Kn. This non-zero Nia_ss
+			// shifts kFast above baseKtr via the niaMix interpolation:
+			//   niaMix = Nia_ss / (Nia_ss + 2000)
+			//   kFast = baseKtr + niaMix * (fiaspKtr - baseKtr)
+			//
+			// At 1.0 U/hr basal: InsulinRate=100 pmol/min, Nia_ss=2000, niaMix=0.50,
+			// kFast_ss=0.137. Using bare baseKtr=0.073 gives T_ss=1370 (too high),
+			// making basalIOB ≈ 1.14U. Actual depot at SS ≈ 0.61U.
+			// The 0.53U overcorrection drives ALL bolus IOB to zero.
+			baseKtr := 0.073
+			fiaspKtr := 0.20
+			Kn := uva.Params.Kn
+			if Kn <= 0 {
+				Kn = 0.05
+			}
+			niaSS := I_in / Kn                            // Steady-state niacinamide from continuous basal
+			niaMix := niaSS / (niaSS + 2000.0)            // Same formula as Equations()
+			kFastSS := baseKtr + niaMix*(fiaspKtr-baseKtr) // Actual transit rate at basal SS
+
+			T_ss := I_in / kFastSS
 			basalIOB = (5 * T_ss) / 6000.0 // 5 compartments, each at T_ss
 		} else {
 			// Legacy 2-compartment
