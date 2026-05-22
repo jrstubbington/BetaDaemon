@@ -65,6 +65,13 @@ type UvaPadovaParameters struct {
 	// Circadian Gastric Motility (Stubbington extension)
 	CircadianAmplitude float64 // Max fractional reduction in gastric emptying during sleep (0.50 = 50%)
 	CircadianNadir     float64 // Hour of minimum motility (3.0 = 3am, deep sleep)
+
+	// Hepatic First-Pass Glucose Extraction (Stubbington extension)
+	// The liver captures a fraction of gut-absorbed glucose from the portal vein
+	// before it enters systemic circulation. Cherrington 1999: ~1/3 of oral glucose;
+	// DeFronzo & Ferrannini 1987: splanchnic bed disposes ~30% of oral load.
+	// Moore et al. 2012: portal signal (glucose gradient) drives glycogen synthase.
+	SplanchnicExtraction float64 // Fraction of Ra extracted by liver (0.0 = none, 0.30 = 30%)
 }
 
 type UvaPadovaModel struct {
@@ -135,6 +142,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// Circadian Gastric Motility
 		CircadianAmplitude: 0.50, // 50% gastric emptying reduction at nadir (sleep literature)
 		CircadianNadir:     3.0,  // 3am = deep sleep nadir (peak parasympathetic, lowest motility)
+
+		// Hepatic First-Pass Glucose Extraction
+		// Cherrington 1999: liver captures ~1/3 of oral glucose load via portal signal
+		// DeFronzo & Ferrannini 1987: splanchnic uptake accounts for ~30% disposal
+		SplanchnicExtraction: 0.30, // 30% of gut-absorbed glucose captured by liver
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -1113,7 +1125,23 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 		fpiaBoost = liverResponse * insulinSuppression * bgGating
 	}
-	effectiveRa := Ra + fpiaBoost
+
+	// Hepatic First-Pass Glucose Extraction (Splanchnic Extraction)
+	// Glucose absorbed from the gut enters the portal vein and passes through the
+	// liver BEFORE reaching systemic circulation. The liver extracts a fraction
+	// (20-35%, mean ~30%) for hepatic glycogen storage via glucokinase activation.
+	// This "portal signal" is driven by the portal-arterial glucose gradient
+	// (Cherrington 1999, Moore et al. 2012, DeFronzo & Ferrannini 1987).
+	//
+	// The UVA/Padova model has no portal compartment — Ra appears directly in
+	// plasma (Gp). This causes systematic over-prediction during sustained
+	// absorption (especially overnight high-fat meals) because 100% of absorbed
+	// glucose floods plasma instead of ~70%.
+	//
+	// IMPORTANT: fpiaBoost is NOT subject to extraction because it represents
+	// glucose produced BY the liver (hepatic glycogenolysis), not passing through it.
+	hepaticRa := Ra * (1.0 - m.Params.SplanchnicExtraction)
+	effectiveRa := hepaticRa + fpiaBoost
 	dGlycogenDeficitdt := 0.0
 
 	// Meal-Induced Transport Limitation (MITL)
