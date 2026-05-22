@@ -213,10 +213,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET (first 90 min) ===")
 	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | GTox | K1Gp  | K2Gt  | NetdGp | X     | Qsto  | Qgut  | Carbs | Bolus")
 
-	maxSteps := 18 // 90 minutes (18 * 5 min)
-	if len(evalWindow) < maxSteps {
-		maxSteps = len(evalWindow)
-	}
+	maxSteps := len(evalWindow)
 
 	for i := 0; i < maxSteps; i++ {
 		step := evalWindow[i]
