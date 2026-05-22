@@ -952,15 +952,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	// Dynamic Niacinamide (Fiasp Vasodilation)
 	// Niacinamide absorbs much faster than insulin (e.g., time constant Kn ~ 20 mins)
-	// While present, it massively increases capillary blood flow, negating the depot penalty
+	// While present, it massively increases capillary blood flow at the injection site.
 	Nia_sc := state[16]
 	dNia_sc_dt := InsulinRate - m.Params.Kn*Nia_sc
 
-	// The Kd parameter governs exit from Isc1. We apply the geometric depot penalty
-	// to Kd because pooling still restricts total capillary surface area.
-	effectiveKd := m.Params.Kd * depotPenalty
-	effectiveKa1 := m.Params.Ka1 * depotPenalty
-	effectiveKa2 := m.Params.Ka2 * depotPenalty // Dalla Man 2014 fast phase
+	// Niacinamide Vasodilation Negation of Depot Penalty
+	// The square-cube law depot penalty assumes static capillary perfusion. But
+	// niacinamide doubles local blood flow (Heise 2015), which partially compensates
+	// for the reduced surface-area-to-volume ratio of large depots.
+	// Without this, a 13.8U bolus (82,800 pmol) gets depotPenalty = 0.39, slashing
+	// Kd from 0.016 to 0.0062 — the insulin barely exits the depot for 40+ minutes.
+	// The vasodilation restores up to 80% of the penalty loss, so the effective
+	// penalty becomes ~0.88 instead of 0.39 at peak niacinamide concentration.
+	vasoNegate := 0.8 * Nia_sc / (Nia_sc + 5000.0)
+	adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
+
+	// The Kd parameter governs exit from Isc1. We apply the adjusted depot penalty
+	// (partially negated by niacinamide vasodilation) to Kd.
+	effectiveKd := m.Params.Kd * adjustedPenalty
+	effectiveKa1 := m.Params.Ka1 * adjustedPenalty
+	effectiveKa2 := m.Params.Ka2 * depotPenalty // Ka2 (Isc2 exit) unaffected by local vasodilation
 
 	// Base model fluxes from primary depot
 	fluxSlowToBlood := effectiveKa1 * Isc1
