@@ -1082,6 +1082,27 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			rateGlucagon = m.Params.Kg2 * (-bgRateApprox)
 		}
 
+		// Insulin-Mediated Glucagon Suppression (Cryer 2002, 2012)
+		// In T1D, the counter-regulatory glucagon response to hypoglycemia is
+		// SEVERELY impaired due to:
+		//   1. Loss of beta-cell paracrine signaling to alpha cells
+		//   2. Direct suppression of alpha cells by high peripheral insulin
+		// When plasma insulin is elevated (e.g., 13.8U pre-bolus), glucagon
+		// secretion is directly inhibited. This is why T1D patients crash to
+		// 39 mg/dL instead of recovering at 70 — the glucagon defense fails.
+		//
+		// We attenuate the counter-regulatory components (static + rate) when
+		// insulin is above basal. At 2× basal, suppression reaches 50%.
+		// Max suppression is 70% (some residual alpha cell function remains).
+		insulinRatio := I / m.Params.Ipb
+		glucagonSuppression := 1.0
+		if insulinRatio > 1.0 {
+			// Saturating suppression: 70% max, half-max at 2× basal
+			glucagonSuppression = 1.0 - 0.7*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
+		}
+		staticGlucagon *= glucagonSuppression
+		rateGlucagon *= glucagonSuppression
+
 		// T1D Paradoxical Alpha Cell Response (Cryer 2012):
 		// In healthy subjects, rising BG suppresses glucagon via intact beta cell paracrine signaling.
 		// In T1D, beta cells are destroyed → alpha cells receive no inhibition → glucagon stays
@@ -1090,6 +1111,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// using a saturating function so it doesn't grow unboundedly with large meals.
 		// Half-saturation at 5000 mg — a 44g meal (Qgut ~3400) gives ~40% of max response.
 		// Previous value of 50000 gave only 6%, making the entire mechanism invisible.
+		// NOTE: Meal glucagon is NOT suppressed by insulin — it's nutrient-driven.
 		mealGlucagon := 0.0
 		if Qgut > 100.0 && m.Params.Kg4 > 0 {
 			mealGlucagon = m.Params.Kg4 * Qgut / (Qgut + 5000.0)
