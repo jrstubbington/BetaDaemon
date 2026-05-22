@@ -61,6 +61,10 @@ type UvaPadovaParameters struct {
 
 	// Sensor Kinetics
 	TauCGM float64 // CGM sensor lag time constant (minutes)
+
+	// Circadian Gastric Motility (Stubbington extension)
+	CircadianAmplitude float64 // Max fractional reduction in gastric emptying during sleep (0.50 = 50%)
+	CircadianNadir     float64 // Hour of minimum motility (3.0 = 3am, deep sleep)
 }
 
 type UvaPadovaModel struct {
@@ -76,6 +80,7 @@ type UvaPadovaModel struct {
 	AutoBasalGain          float64 // Reactive auto-basal gain: controls how aggressively the virtual pump responds to BG (default 2.0)
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
 	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
+	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -126,6 +131,10 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 
 		// Sensor Kinetics
 		TauCGM: 15.0, // Standard literature lag is 15.0 mins (optimizable as p[13])
+
+		// Circadian Gastric Motility
+		CircadianAmplitude: 0.50, // 50% gastric emptying reduction at nadir (sleep literature)
+		CircadianNadir:     3.0,  // 3am = deep sleep nadir (peak parasympathetic, lowest motility)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -354,10 +363,12 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		BasalRateUHr:           m.BasalRateUHr,
 		MealDelayFactor:        m.MealDelayFactor,
 		CurrentTimeSinceMeal:   m.CurrentTimeSinceMeal,
+		FastingDurationAtMeal:  m.FastingDurationAtMeal,
 		EGPOffset:              m.EGPOffset,
 		AutoBasalGain:          m.AutoBasalGain,
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
 		TimeAboveThreshold:     m.TimeAboveThreshold,
+		WallClockHour:          m.WallClockHour,
 	}
 }
 
@@ -520,6 +531,10 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 
 func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 	m.CurrentTimeSinceMeal = minutes
+}
+
+func (m *UvaPadovaModel) SetWallClockHour(hour float64) {
+	m.WallClockHour = hour
 }
 
 // InjectBG gently aligns the simulation to the actual CGM reading
@@ -775,6 +790,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveKmax *= m.MealDelayFactor
 		effectiveKmin *= m.MealDelayFactor
 		effectiveKgri *= m.MealDelayFactor
+	}
+
+	// Step A2: Apply circadian gastric motility modifier
+	// Gastric emptying slows 40-60% during sleep due to reduced contraction
+	// frequency/amplitude and parasympathetic shift. Cosine function gives
+	// smooth transition: full speed at ~3pm, 50% reduction at 3am nadir.
+	if m.Params.CircadianAmplitude > 0 && m.WallClockHour >= 0 {
+		hourDiff := m.WallClockHour - m.Params.CircadianNadir
+		circadianFactor := 1.0 - m.Params.CircadianAmplitude*(1.0-math.Cos(2.0*math.Pi*hourDiff/24.0))/2.0
+		effectiveKmax *= circadianFactor
+		effectiveKmin *= circadianFactor
+		effectiveKgri *= circadianFactor
 	}
 
 	// Fasting Gastric Acceleration (Migrating Motor Complex)

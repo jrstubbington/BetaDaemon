@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"betadaemon/core/model"
 	"betadaemon/core/solver"
 )
 
@@ -87,6 +88,12 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		// Step physics simulation forward by 1 minute
 		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 		physModel.SetStateVector(newState)
+
+		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
+		// Uses modular arithmetic to wrap at 24.0
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+			uva.WallClockHour = math.Mod(uva.WallClockHour+1.0/60.0, 24.0)
+		}
 	}
 
 	return bgPredictions, statePredictions

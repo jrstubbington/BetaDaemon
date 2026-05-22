@@ -124,6 +124,10 @@ func (m *HovorkaModel) SetTimeSinceMeal(minutes float64) {
 	// Not used in Hovorka model currently, but required by interface
 }
 
+func (m *HovorkaModel) SetWallClockHour(hour float64) {
+	// Not used in Hovorka model — no circadian modifiers
+}
+
 func (m *HovorkaModel) InjectBG(bgMgDl float64) {
 	if m.State[0] > 0 {
 		m.State[0] = (bgMgDl / 18.0182) * (m.Params.VG * m.Params.Weight)

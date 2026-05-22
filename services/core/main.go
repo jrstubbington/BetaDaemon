@@ -256,6 +256,13 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	for _, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		// Propagate wall-clock hour for circadian modifiers
+		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			physModel.SetWallClockHour(wallHour)
+		}
+
 		if step.CarbsG > 0 {
 			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 		}
@@ -291,6 +298,13 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		// Propagate wall-clock hour for circadian modifiers
+		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			physModel.SetWallClockHour(wallHour)
+		}
+
 		if step.CarbsG > 0 {
 			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 		}

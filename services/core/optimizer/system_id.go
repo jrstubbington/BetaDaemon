@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"math"
+	"time"
 
 	"betadaemon/core/model"
 	"betadaemon/core/mpc"
@@ -237,6 +238,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		for _, step := range contextWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			// Propagate wall-clock hour for circadian modifiers
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+
 			if step.CarbsG > 0 {
 				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
 			}
@@ -277,6 +285,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		for _, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			// Propagate wall-clock hour for circadian modifiers
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {

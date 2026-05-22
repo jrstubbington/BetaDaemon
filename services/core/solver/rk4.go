@@ -32,6 +32,9 @@ type Model interface {
 	// SetTimeSinceMeal updates the model's internal tracker for fasting kinetics
 	SetTimeSinceMeal(minutes float64)
 
+	// SetWallClockHour updates the model's wall-clock hour (0.0-24.0) for circadian modifiers
+	SetWallClockHour(hour float64)
+
 	// Clone returns a deep copy of the model to allow safe branching
 	// during the MPC grid search.
 	Clone() Model
