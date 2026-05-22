@@ -1120,10 +1120,31 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Glucagon ODE: first-order dynamics with clearance
 		dSR_glucagondt = staticGlucagon + rateGlucagon + mealGlucagon - m.Params.Kg3*SR_glucagon
 
-		// Apply EGP with glucagon boost and minimum floor
+		// Apply EGP with glucagon boost and dynamic minimum floor
+		// The static EGPMin floor assumes constant hepatic glucose production.
+		// But at massively elevated insulin (e.g., 13.8U pre-bolus), insulin
+		// directly suppresses glycogenolysis to near-zero (Edgerton 2006).
+		// Without this, ALL EGP suppression fixes (fast pathway, glucagon
+		// suppression) hit the 1.0 mg/kg/min floor and become invisible.
+		//
+		// Dynamic floor: EGPMin scales from 1.0 (at basal insulin) down to
+		// 0.2 mg/kg/min (at 5× basal insulin). This preserves the floor
+		// during normal operations but allows severe suppression during
+		// large fasting boluses.
+		dynamicEGPMin := m.Params.EGPMin
+		if insulinRatio > 1.0 {
+			// Reduce floor proportionally to insulin elevation
+			// At 2× basal: floor = 0.80, at 3× = 0.65, at 5× = 0.45, at 10× = 0.27
+			floorReduction := 0.8 * (insulinRatio - 1.0) / ((insulinRatio - 1.0) + 1.0)
+			dynamicEGPMin = m.Params.EGPMin * (1.0 - floorReduction)
+			if dynamicEGPMin < 0.2 {
+				dynamicEGPMin = 0.2 // Absolute minimum: some residual gluconeogenesis always occurs
+			}
+		}
+
 		EGP = EGP_raw + SR_glucagon
-		if EGP < m.Params.EGPMin {
-			EGP = m.Params.EGPMin
+		if EGP < dynamicEGPMin {
+			EGP = dynamicEGPMin
 		}
 	} else {
 		// Original Dalla Man 2014: EGP ≥ 0, no glucagon dynamics
@@ -1390,9 +1411,19 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 	var EGP float64
 	if m.EnableGlucagonResponse {
+		// Dynamic EGP floor (matching Equations())
+		insulinRatio := I / m.Params.Ipb
+		dynamicEGPMin := m.Params.EGPMin
+		if insulinRatio > 1.0 {
+			floorReduction := 0.8 * (insulinRatio - 1.0) / ((insulinRatio - 1.0) + 1.0)
+			dynamicEGPMin = m.Params.EGPMin * (1.0 - floorReduction)
+			if dynamicEGPMin < 0.2 {
+				dynamicEGPMin = 0.2
+			}
+		}
 		EGP = EGP_raw + SR_glucagon
-		if EGP < m.Params.EGPMin {
-			EGP = m.Params.EGPMin
+		if EGP < dynamicEGPMin {
+			EGP = dynamicEGPMin
 		}
 	} else {
 		EGP = math.Max(0, EGP_raw)
