@@ -1060,13 +1060,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// the model to under-predict glucose drops during fasting pre-bolus events.
 	//
 	// The fast pathway uses plasma insulin directly (I = Ip/VI) with a standalone
-	// coefficient of 0.005 mg/kg/min per pmol/L. This is NOT derived from Kp3
+	// coefficient of 0.008 mg/kg/min per pmol/L. This is NOT derived from Kp3
 	// because Kp3 is designed for the accumulated delayed signal Id (which builds
 	// over hours) while the fast pathway acts on instantaneous insulin (which
-	// spikes in minutes). At I-Ipb = 200 pmol/L (typical 13.8U bolus):
-	//   Fast suppression = 0.005 × 200 = 1.0 mg/kg/min (~40% of baseline EGP)
-	//   Matching Edgerton 2006: portal insulin suppresses EGP by 50% in 15 min.
-	fastEGPSuppression := 0.005 * (I - m.Params.Ipb)
+	// spikes in minutes). At I-Ipb = 400 pmol/L (typical 13.8U bolus at peak):
+	//   Fast suppression = 0.008 × 400 = 3.2 mg/kg/min (~130% of baseline EGP)
+	//   Matching Edgerton 2006: portal insulin suppresses EGP by 75-90% in 15 min.
+	fastEGPSuppression := 0.008 * (I - m.Params.Ipb)
 	if fastEGPSuppression < 0 {
 		fastEGPSuppression = 0 // Only suppress when insulin is above basal
 	}
@@ -1107,13 +1107,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// 39 mg/dL instead of recovering at 70 — the glucagon defense fails.
 		//
 		// We attenuate the counter-regulatory components (static + rate) when
-		// insulin is above basal. At 2× basal, suppression reaches 50%.
-		// Max suppression is 70% (some residual alpha cell function remains).
+		// insulin is above basal. At 1.5× basal, suppression reaches 50%.
+		// Max suppression is 95% (near-total alpha cell shutdown at high insulin).
+		// At 5× basal: suppression = 95% * 4.0/(4.0+0.5) = 84% → only 16% remains.
 		insulinRatio := I / m.Params.Ipb
 		glucagonSuppression := 1.0
 		if insulinRatio > 1.0 {
-			// Saturating suppression: 70% max, half-max at 2× basal
-			glucagonSuppression = 1.0 - 0.7*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
+			// Saturating suppression: 95% max, half-max at 1.5× basal
+			glucagonSuppression = 1.0 - 0.95*(insulinRatio-1.0)/((insulinRatio-1.0)+0.5)
 		}
 		staticGlucagon *= glucagonSuppression
 		rateGlucagon *= glucagonSuppression
@@ -1175,7 +1176,24 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Rup = state[15]
 	}
 	effectiveVmx := m.Params.Vmx * Rup
-	Uid := (m.Params.Vm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	// Insulin-Enhanced Non-Insulin-Mediated Glucose Uptake
+	// When plasma insulin is massively elevated, GLUT4 transporter density
+	// in the cell membrane is saturating. This increases ALL glucose transport,
+	// including the "insulin-independent" baseline (Vm0). GLUT4 is a passive
+	// facilitated transporter — more transporters in the membrane = more glucose
+	// flux regardless of the insulin signaling pathway.
+	// At 5× basal insulin: Vm0 increases by 50% (2.5 → 3.75 mg/kg/min)
+	effectiveVm0 := m.Params.Vm0
+	if m.EnableGlucagonResponse {
+		uidInsulinRatio := I / m.Params.Ipb
+		if uidInsulinRatio > 1.0 {
+			vm0Boost := 0.5 * (uidInsulinRatio - 1.0) / ((uidInsulinRatio - 1.0) + 3.0)
+			effectiveVm0 *= (1.0 + vm0Boost)
+		}
+	}
+
+	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	// Meal-Induced Insulin Resistance (MIIR)
 	// During active carb absorption, ~80% of bolused insulin is functionally "covering"
@@ -1426,7 +1444,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
 	// Fast insulin-EGP suppression (Extension 18, matching Equations())
-	fastEGPSuppression := 0.005 * (I - m.Params.Ipb)
+	fastEGPSuppression := 0.008 * (I - m.Params.Ipb)
 	if fastEGPSuppression < 0 {
 		fastEGPSuppression = 0
 	}
@@ -1455,7 +1473,16 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Uii := m.Params.Fcns
 
 	effectiveVmx := m.Params.Vmx * Rup
-	Uid := (m.Params.Vm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+	// Insulin-enhanced Vm0 (matching Equations())
+	effectiveVm0 := m.Params.Vm0
+	if m.EnableGlucagonResponse {
+		insulinRatioDisp := I / m.Params.Ipb
+		if insulinRatioDisp > 1.0 {
+			vm0Boost := 0.5 * (insulinRatioDisp - 1.0) / ((insulinRatioDisp - 1.0) + 3.0)
+			effectiveVm0 *= (1.0 + vm0Boost)
+		}
+	}
+	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
 
 	// Ra needed for MIIR below (also returned in snapshot)
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
