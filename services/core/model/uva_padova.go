@@ -109,6 +109,18 @@ type UvaPadovaParameters struct {
 	KEpiDecay float64 // Effect compartment decay rate (1/min). τ ≈ 200 min for 3+ hour persistence.
 	KEpiEGP   float64 // Max EGP boost from epinephrine at full activation (mg/kg/min)
 	EpiIR     float64 // Max peripheral insulin resistance from epinephrine (fraction, e.g. 0.25 = 25%)
+
+	// GLP-1 Incretin Pathway (Extension 36, Stubbington 2026)
+	// GLP-1 is secreted by ileal L-cells in response to nutrients transiting the gut.
+	// In T1D, beta cells are dead so the insulinotropic effect is absent, BUT key
+	// extrapancreatic effects are preserved:
+	//   1. Enhanced peripheral glucose uptake (direct GLUT4 translocation)
+	//   2. Suppression of alpha cell glucagon secretion
+	//   3. Additional gastric emptying slowing (additive to CCK brake)
+	// Drucker 2006, Nauck 2011, Meier & Nauck 2015.
+	KglpSecrete    float64 // GLP-1 secretion rate from nutrient flux (dimensionless scaling)
+	KglpDecay      float64 // GLP-1 clearance rate (1/min). Active GLP-1 t½≈2min but DPP-4 gives ~15min effective window.
+	GlpSensitivity float64 // How much GLP-1 amplifies peripheral insulin action (0.0-0.5). Optimizable as p[15].
 }
 
 type UvaPadovaModel struct {
@@ -248,6 +260,13 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		KEpiDecay: 0.005,  // Effect decay rate (1/min), τ ≈ 200 min → ~3.3 hr persistence
 		KEpiEGP:   1.5,    // Max EGP boost at full activation (mg/kg/min, ~55% of baseline)
 		EpiIR:     0.25,   // Max peripheral insulin resistance (25% Uid reduction)
+
+		// GLP-1 Incretin Pathway (Extension 36)
+		// Drucker 2006: GLP-1 secreted proportional to nutrient flux through gut
+		// Nauck 2011: extrapancreatic effects include 15-30% insulin sensitization
+		KglpSecrete:    0.80,   // Secretion scaling: nutrient flux → GLP-1 activation (dimensionless)
+		KglpDecay:      0.067,  // Clearance rate (1/min): t½ ≈ 10 min effective window (DPP-4 degradation)
+		GlpSensitivity: 0.20,   // 20% max insulin action amplification (literature: 15-30%)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -480,6 +499,14 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) >= 15 {
 		m.SympGain = params[14]
 	}
+
+	// p[15] = GlpSensitivity (GLP-1 Incretin Insulin Action Amplification)
+	// Controls how much GLP-1 enhances peripheral insulin effectiveness.
+	// Extrapancreatic incretin effect: preserved in T1D (Meier & Nauck 2015).
+	// Range [0.0, 0.5]: 0.20 = 20% max Vmx boost at peak GLP-1 activation.
+	if len(params) >= 16 {
+		m.Params.GlpSensitivity = params[15]
+	}
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {
@@ -514,8 +541,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 26 && len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
-		log.Printf("Warning: Expected state vector of length 26 (or 24/23/20/17/16 for legacy), got %d. State not updated.", len(state))
+	if len(state) != 27 && len(state) != 26 && len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 27 (or 26/24/23/20/17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -615,8 +642,8 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		delay := (fat_g * m.Params.FatDelayMultiplier) +
 			(protein_g * m.Params.ProteinDelayMultiplier) +
 			(fiber_g * 0.04) // Apply the viscosity weight!
-		if delay > 0.5 {
-			delay = 0.5 // No meal should slow gastric emptying below 50% speed
+		if delay > 0.65 {
+			delay = 0.65 // High-fat meals (40g+ fat) can slow gastric emptying to 35% speed
 		}
 		newFactor := 1.0 - delay
 
@@ -831,6 +858,11 @@ func (m *UvaPadovaModel) ResetToSteadyState() {
 	if len(m.State) >= 26 {
 		m.State[25] = 0.0 // Epi_effect
 	}
+
+	// GLP-1 incretin activation → zero (no residual nutrient-driven incretin effect)
+	if len(m.State) >= 27 {
+		m.State[26] = 0.0 // GLP1_active
+	}
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -976,6 +1008,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			0.0,              // 23: T_lymph (slow lymphatic absorption pool)
 			0.0,              // 24: G_portal (portal glucose mass — no food in transit at fasting)
 			0.0,              // 25: Epi_effect (epinephrine effect compartment — not activated at fasting)
+			0.0,              // 26: GLP1_active (GLP-1 incretin activation — zero at fasting, no nutrients in gut)
 		}
 	} else {
 		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
@@ -1179,8 +1212,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	dQsto1dt := -effectiveKgri*Qsto1 + CHO
 	dQsto2dt := effectiveKgri*Qsto1 - kempt*Qsto2
 
-	dQgutdt := kempt*Qsto2 - m.Params.Kabs*Qgut
-	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
+	// Step C1: Fat-Dependent Intestinal Absorption Dampening (Stubbington 2026)
+	// When fat/protein triggers the duodenal brake, brush border absorption also
+	// slows — lipid digestion products reduce SGLT1/GLUT2 transporter expression
+	// and create a viscous chyme that slows diffusion to the intestinal wall.
+	// Gentilcore 2006: fat co-ingestion reduces glucose absorption rate by 20-30%.
+	// Michaelis-Menten: 25% max reduction, half-saturation at 600 kcal (fat+protein).
+	effectiveKabs := m.Params.Kabs
+	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
+		fatKabsBrake := 1.0 - 0.25*(m.CurrentMealKcal/(m.CurrentMealKcal+600.0))
+		effectiveKabs *= fatKabsBrake
+	}
+
+	dQgutdt := kempt*Qsto2 - effectiveKabs*Qgut
+	Ra := m.Params.F * effectiveKabs * Qgut / m.Params.BW
 
 	// 1b. Protein Gluconeogenesis Transit Chain (Stubbington Extension)
 	// Dietary amino acids undergo hepatic gluconeogenesis (GNG), producing glucose
@@ -1212,6 +1257,39 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// No bioavailability factor needed — ProteinGNGFraction was already applied in AddMeal()
 		// No splanchnic extraction — this glucose is PRODUCED by the liver
 		Ra_protein = Kpgng * P3 / m.Params.BW
+	}
+
+	// 1c. GLP-1 Incretin Pathway (Extension 36, Stubbington 2026)
+	// GLP-1 is secreted by ileal L-cells when nutrients transit the gut (kempt*Qsto2).
+	// In T1D, the insulinotropic effect is absent (dead beta cells), but extrapancreatic
+	// effects are preserved: enhanced peripheral glucose uptake, glucagon suppression,
+	// and additional gastric slowing. Drucker 2006, Nauck 2011.
+	//
+	// GLP-1 activation is modeled as a dimensionless variable [0, 1] representing
+	// the fraction of maximal incretin effect. Secretion is proportional to nutrient
+	// flux through the gut with Michaelis-Menten saturation (half-max at 5000 mg/min).
+	var dGLP1dt float64
+	GLP1_active := 0.0
+	if m.EnableGlucagonResponse && len(state) >= 27 {
+		GLP1_active = state[26]
+
+		// Nutrient flux = mass flow rate from stomach to gut (mg/min)
+		nutrientFlux := kempt * Qsto2
+
+		// Saturating secretion: Michaelis-Menten with half-max at 5000 mg/min
+		// A 44g carb meal (Qsto2 ~20000 mg at peak, kempt ~0.03) gives flux ~600 mg/min
+		// → secretion signal = 0.80 * 600/(600+5000) = 0.086/min
+		// At peak: GLP1_active ≈ secretion/decay = 0.086/0.067 ≈ 1.3 → saturates near 1.0
+		secretion := m.Params.KglpSecrete * nutrientFlux / (nutrientFlux + 5000.0)
+
+		// Also include gut absorption flux (Kabs * Qgut) as an additional stimulus.
+		// L-cells in the ileum respond to nutrients that have already passed the stomach.
+		gutFlux := effectiveKabs * Qgut
+		secretion += m.Params.KglpSecrete * 0.5 * gutFlux / (gutFlux + 5000.0)
+
+		dGLP1dt = secretion - m.Params.KglpDecay*GLP1_active
+	} else {
+		dGLP1dt = 0.0
 	}
 
 	// 2. Subcutaneous Insulin Absorption
@@ -1592,6 +1670,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Half-saturation at 5000 mg — a 44g meal (Qgut ~3400) gives ~40% of max response.
 		// Previous value of 50000 gave only 6%, making the entire mechanism invisible.
 		// NOTE: Meal glucagon is NOT suppressed by insulin — it's nutrient-driven.
+		// Extension 36: GLP-1 suppression of glucagon (additive to insulin suppression)
+		// GLP-1 directly inhibits alpha cell glucagon secretion via GLP-1 receptors
+		// on alpha cells (Drucker 2006). This is independent of insulin and additive
+		// to the insulin-mediated suppression above. At peak GLP1_active (~1.0),
+		// glucagon is suppressed by an additional 40%.
+		if GLP1_active > 0.01 {
+			glpGlucagonSuppression := 1.0 - 0.40*GLP1_active
+			if glpGlucagonSuppression < 0.2 {
+				glpGlucagonSuppression = 0.2 // Floor: at least 20% glucagon remains
+			}
+			staticGlucagon *= glpGlucagonSuppression
+			rateGlucagon *= glpGlucagonSuppression
+		}
+
 		mealGlucagon := 0.0
 		if Qgut > 100.0 && m.Params.Kg4 > 0 {
 			mealGlucagon = m.Params.Kg4 * Qgut / (Qgut + 5000.0)
@@ -1640,6 +1732,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Rup = state[15]
 	}
 	effectiveVmx := m.Params.Vmx * Rup
+
+	// Extension 36: GLP-1 Incretin Amplification of Insulin Action
+	// GLP-1 enhances peripheral insulin sensitivity via direct GLUT4 translocation
+	// and intracellular signaling amplification (Meier & Nauck 2015).
+	// This is independent of beta cell function — preserved in T1D.
+	// At peak GLP1_active (~1.0): Vmx increases by GlpSensitivity (default 20%).
+	if m.EnableGlucagonResponse && GLP1_active > 0.01 {
+		glpBoost := 1.0 + m.Params.GlpSensitivity*GLP1_active
+		effectiveVmx *= glpBoost
+	}
 
 	// Extension 31: Circadian Insulin Sensitivity Modifier
 	// Insulin sensitivity follows a diurnal rhythm driven by cortisol, growth hormone,
@@ -2015,7 +2117,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	if m.EnableGlucagonResponse {
-		// 26-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine
+		// 27-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine + GLP-1
 		return []float64{
 			dGpdt, dGtdt, dIpdt, dIldt,
 			dQsto1dt, dQsto2dt, dQgutdt,
@@ -2027,6 +2129,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dTlymph_dt,
 			dG_portal_dt,
 			dEpi_effect_dt,
+			dGLP1dt,
 		}
 	}
 	// 16-state baseline Dalla Man 2014
