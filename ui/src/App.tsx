@@ -427,8 +427,8 @@ const SimsLoadingScreen = () => {
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         @keyframes fade { 0% { opacity: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
         .loader-spinner { margin-bottom: 2rem; width: 60px; height: 60px; border: 4px solid rgba(255,255,255,0.05); border-top: 4px solid var(--accent-cyan); border-radius: 50%; animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
-        .sims-main-text { fontFamily: var(--font-title); color: var(--text-main); fontSize: 1.75rem; animation: fade 2.8s infinite; }
-        .sims-sub-text { marginTop: 0.5rem; animation: fade 1.4s infinite; }
+        .sims-main-text { fontFamily: var(--font-title); color: var(--text-main); fontSize: 1.75rem; animation: fade 2.8s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
+        .sims-sub-text { marginTop: 0.5rem; animation: fade 1.4s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
       `}</style>
       <h2 key={mainText} className="sims-main-text">{mainText}</h2>
       <p key={subText} className="sims-sub-text">{subText}</p>

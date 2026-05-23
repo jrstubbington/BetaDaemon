@@ -64,10 +64,12 @@ body {
 .app-container {
   max-width: 1920px;
   margin: 0 auto;
-  padding: 3rem;
+  padding: 1.5rem 2rem;
+  height: 100vh;
   display: flex;
   flex-direction: column;
-  gap: 2.5rem;
+  gap: 1.5rem;
+  overflow: hidden;
   animation: fadeIn 0.8s ease-out;
 }
 
@@ -116,6 +118,8 @@ body {
   display: grid;
   grid-template-columns: 420px 1fr;
   gap: 2.5rem;
+  flex: 1;
+  min-height: 0;
 }
 
 .glass-panel {
@@ -127,7 +131,6 @@ body {
   box-shadow: var(--shadow);
   padding: 2rem;
   position: relative;
-  overflow: hidden;
 }
 
 .glass-panel::before {
@@ -494,7 +497,7 @@ button.primary:disabled {
 }
 
 .main-panel-scroll {
-  max-height: calc(100vh - 8rem);
+  height: 100%;
   overflow-y: auto;
 }
 
@@ -858,11 +861,21 @@ button.primary:disabled {
   color: var(--text-main);
   font-size: 1.75rem;
   animation: fade 2.8s infinite;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 90%;
 }
 
 .sims-sub-text {
   margin-top: 0.5rem;
   animation: fade 1.4s infinite;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 90%;
 }
 
 /* ═══════════════════════════════════════════════════════════
