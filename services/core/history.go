@@ -382,6 +382,20 @@ func GetRecentMedicationDoses(hours int) ([]MedicationDose, error) {
 	return doses, nil
 }
 
+// DeleteMedicationDose removes a medication dose by ID.
+func DeleteMedicationDose(id int) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(`DELETE FROM medication_doses WHERE id = ?`, id)
+	if err != nil {
+		log.Printf("[MedicationDose] Failed to delete id=%d: %v", id, err)
+	} else {
+		log.Printf("[MedicationDose] Deleted id=%d", id)
+	}
+	return err
+}
+
 // reconnectDB closes the existing handle and opens a fresh one.
 // Caller must hold dbMu.
 func reconnectDB() error {

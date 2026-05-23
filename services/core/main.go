@@ -371,6 +371,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
 					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
 					uva.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					log.Printf("[Replay] Injected %.0fmg %s at step %s (dose logged at %s)",
+						medicationDoses[medDoseIdx].DoseMg, medicationDoses[medDoseIdx].Medication,
+						stepTime.Format("15:04"), doseTime.Format("15:04"))
 					medDoseIdx++
 				} else {
 					break
@@ -1110,6 +1113,7 @@ func handleLogMedication(w http.ResponseWriter, r *http.Request) {
 		Medication string  `json:"medication"`
 		DoseMg     float64 `json:"dose_mg"`
 		Notes      string  `json:"notes"`
+		Timestamp  string  `json:"timestamp"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -1123,7 +1127,15 @@ func handleLogMedication(w http.ResponseWriter, r *http.Request) {
 		req.DoseMg = 20.0
 	}
 
-	if err := LogMedicationDose(time.Now(), req.Medication, req.DoseMg, req.Notes); err != nil {
+	ts := time.Now()
+	if req.Timestamp != "" {
+		parsed, err := time.Parse(time.RFC3339, req.Timestamp)
+		if err == nil {
+			ts = parsed
+		}
+	}
+
+	if err := LogMedicationDose(ts, req.Medication, req.DoseMg, req.Notes); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1174,7 +1186,28 @@ func main() {
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/log/medication", handleLogMedication)
-	mux.HandleFunc("/api/medications", handleGetMedications)
+	mux.HandleFunc("/api/medications", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "GET":
+			handleGetMedications(w, r)
+		case "DELETE":
+			idStr := r.URL.Query().Get("id")
+			if idStr == "" {
+				http.Error(w, "missing id param", http.StatusBadRequest)
+				return
+			}
+			id := 0
+			fmt.Sscanf(idStr, "%d", &id)
+			if err := DeleteMedicationDose(id); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/trends", handleGetTrends)
