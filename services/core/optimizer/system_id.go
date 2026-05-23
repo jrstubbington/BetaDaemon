@@ -101,7 +101,6 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{0.05, 0.35},  // 14: SympGain (sympathetic drive EGP boost from stimulants; default 0.15)
-		{0.0, 0.50},   // 15: GlpSensitivity (GLP-1 incretin amplification of insulin action; default 0.20)
 	}
 }
 
@@ -213,12 +212,6 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// User-calibrated: Adderall effect is ~1-1.5U, so 0.10-0.20 range.
 			lowerBound = 0.05
 			upperBound = 0.35
-		} else if i == 15 {
-			// GlpSensitivity — GLP-1 incretin amplification of peripheral insulin action.
-			// 0.0 = no incretin effect, 0.50 = 50% max Vmx boost at peak GLP-1 activation.
-			// Literature (Meier & Nauck 2015): extrapancreatic effect is 15-30% in T1D.
-			lowerBound = 0.0
-			upperBound = 0.50
 		}
 
 		if p < lowerBound {

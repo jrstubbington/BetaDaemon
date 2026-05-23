@@ -81,7 +81,6 @@ func RunSystemIdPipeline(
 		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
 		1.0,  // p_tau_cgm (sensor lag)
 		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
-		0.30, // p_glp_sensitivity (explore higher incretin effect)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
@@ -102,12 +101,11 @@ func RunSystemIdPipeline(
 		0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
 		1.0,   // p_tau_cgm (sensor lag)
 		0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
-		0.10,  // p_glp_sensitivity (explore lower incretin effect)
 	}
 	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.20}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
 	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
