@@ -1,49 +1,49 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@700;800;900&display=swap');
 
 :root {
-  --bg-color: #f8fafc;
-  --panel-bg: rgba(255, 255, 255, 0.85);
-  --text-main: #1e293b;
+  --bg-color: #f1f5f9;
+  --panel-bg: rgba(255, 255, 255, 0.7);
+  --text-main: #0f172a;
   --text-muted: #64748b;
-  --border-color: rgba(0, 0, 0, 0.08);
-  --accent-primary: #14b8a6;
-  --accent-secondary: #f59e0b;
-  --accent-tertiary: #0ea5e9;
+  --border-color: rgba(0, 0, 0, 0.06);
+  --accent-primary: #0d9488;
+  --accent-secondary: #d97706;
+  --accent-tertiary: #0284c7;
   --accent-emerald: #059669;
-  --accent-cyan: #14b8a6;
-  --accent-magenta: #f59e0b;
-  --glow-primary: rgba(20, 184, 166, 0.3);
-  --glow-secondary: rgba(245, 158, 11, 0.3);
-  --glow-tertiary: rgba(14, 165, 233, 0.25);
-  --glow-cyan: rgba(20, 184, 166, 0.3);
-  --glow-magenta: rgba(245, 158, 11, 0.3);
+  --accent-cyan: #0d9488;
+  --accent-magenta: #d97706;
+  --glow-primary: rgba(13, 148, 136, 0.25);
+  --glow-secondary: rgba(217, 119, 6, 0.25);
+  --glow-tertiary: rgba(2, 132, 199, 0.2);
+  --glow-cyan: rgba(13, 148, 136, 0.25);
+  --glow-magenta: rgba(217, 119, 6, 0.25);
   --gradient-brand: linear-gradient(135deg, #14b8a6, #10b981, #059669);
   --gradient-chart: linear-gradient(135deg, #0ea5e9, #14b8a6);
-  --shadow: 0 10px 40px -10px rgba(0, 0, 0, 0.1);
+  --shadow: 0 15px 35px -5px rgba(0, 0, 0, 0.05), 0 5px 15px -5px rgba(0, 0, 0, 0.02);
   --font-title: 'Outfit', sans-serif;
   --font-body: 'Inter', sans-serif;
 }
 
 [data-theme='dark'] {
-  --bg-color: #0f172a;
-  --panel-bg: rgba(15, 23, 42, 0.85);
-  --text-main: #f1f5f9;
+  --bg-color: #06090f;
+  --panel-bg: rgba(15, 23, 42, 0.55);
+  --text-main: #f8fafc;
   --text-muted: #94a3b8;
-  --border-color: rgba(255, 255, 255, 0.08);
+  --border-color: rgba(255, 255, 255, 0.06);
   --accent-primary: #2dd4bf;
   --accent-secondary: #fbbf24;
   --accent-tertiary: #38bdf8;
   --accent-emerald: #34d399;
   --accent-cyan: #2dd4bf;
   --accent-magenta: #fbbf24;
-  --glow-primary: rgba(45, 212, 191, 0.35);
-  --glow-secondary: rgba(251, 191, 36, 0.35);
-  --glow-tertiary: rgba(56, 189, 248, 0.3);
-  --glow-cyan: rgba(45, 212, 191, 0.35);
-  --glow-magenta: rgba(251, 191, 36, 0.35);
+  --glow-primary: rgba(45, 212, 191, 0.4);
+  --glow-secondary: rgba(251, 191, 36, 0.4);
+  --glow-tertiary: rgba(56, 189, 248, 0.35);
+  --glow-cyan: rgba(45, 212, 191, 0.4);
+  --glow-magenta: rgba(251, 191, 36, 0.4);
   --gradient-brand: linear-gradient(135deg, #2dd4bf, #34d399, #10b981);
   --gradient-chart: linear-gradient(135deg, #38bdf8, #2dd4bf);
-  --shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.6);
+  --shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8), 0 0 20px 0 rgba(0, 0, 0, 0.4) inset;
 }
 
 * {
@@ -146,8 +146,10 @@ body {
 .glass-panel::before {
   content: '';
   position: absolute;
-  top: 0; left: 0; right: 0; height: 1px;
-  background: linear-gradient(90deg, transparent, var(--border-color), transparent);
+  top: 0; left: 0; right: 0; bottom: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.1);
+  pointer-events: none;
 }
 
 .controls-form {
@@ -159,10 +161,11 @@ body {
 .tab-nav {
   display: flex;
   gap: 4px;
-  background: rgba(0,0,0,0.1);
+  background: rgba(0,0,0,0.15);
   padding: 4px;
-  border-radius: 14px;
+  border-radius: 16px;
   margin-bottom: 1.5rem;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.1);
 }
 
 .tab-btn {
@@ -175,19 +178,24 @@ body {
   min-width: 0;
   padding: 0.6rem 0.2rem;
   font-size: 0.75rem;
-  border-radius: 10px;
+  border-radius: 12px;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tab-btn:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .tab-btn.active {
-  background: var(--bg-color);
+  background: var(--panel-bg);
   color: var(--text-main);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.2), inset 0 1px 1px rgba(255, 255, 255, 0.1);
 }
 
 .top-nav {
@@ -234,18 +242,20 @@ body {
   padding: 1rem 1.25rem;
   border-radius: 16px;
   border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(0, 0, 0, 0.15);
   color: var(--text-main);
   font-size: 1.1rem;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   outline: none;
-  transition: all 0.3s;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.1);
 }
 
-.input-group input:focus {
+.input-group input:focus, .input-group select:focus {
   border-color: var(--accent-primary);
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: 0 0 0 4px var(--glow-primary);
+  background: rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.1), 0 0 0 4px var(--glow-primary);
 }
 
 button.primary {
@@ -258,13 +268,19 @@ button.primary {
   font-weight: 800;
   font-size: 1.2rem;
   cursor: pointer;
-  transition: all 0.3s;
-  box-shadow: 0 8px 20px -6px var(--glow-primary);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 8px 20px -6px var(--glow-primary), inset 0 1px 1px rgba(255, 255, 255, 0.3);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.2);
 }
 
 button.primary:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 25px -6px var(--glow-primary);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -6px var(--glow-primary), inset 0 1px 1px rgba(255, 255, 255, 0.4);
+}
+
+button.primary:active {
+  transform: translateY(1px) scale(0.98);
+  box-shadow: 0 4px 10px -4px var(--glow-primary), inset 0 1px 1px rgba(255, 255, 255, 0.2);
 }
 
 button.primary:disabled {
@@ -281,26 +297,29 @@ button.primary:disabled {
 }
 
 .stat-card {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(0, 0, 0, 0.15);
   border: 1px solid var(--border-color);
   border-radius: 24px;
   padding: 1.75rem;
   position: relative;
-  transition: all 0.3s;
+  transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.05);
 }
 
 .stat-card:hover {
-  transform: translateY(-5px);
+  transform: translateY(-4px);
   border-color: var(--accent-primary);
+  background: rgba(0, 0, 0, 0.25);
+  box-shadow: 0 10px 30px -10px rgba(0,0,0,0.5), inset 0 2px 4px rgba(0,0,0,0.1);
 }
 
 .stat-card.highlight {
-  background: linear-gradient(180deg, rgba(20, 184, 166, 0.12), transparent);
+  background: linear-gradient(180deg, rgba(13, 148, 136, 0.15), rgba(0, 0, 0, 0.15));
   border-color: var(--accent-primary);
 }
 
 .stat-card.highlight-magenta {
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent);
+  background: linear-gradient(180deg, rgba(217, 119, 6, 0.15), rgba(0, 0, 0, 0.15));
   border-color: var(--accent-secondary);
 }
 
@@ -320,6 +339,7 @@ button.primary:disabled {
   font-weight: 800;
   color: var(--text-main);
   line-height: 1;
+  letter-spacing: -0.03em;
 }
 
 .chart-container {
