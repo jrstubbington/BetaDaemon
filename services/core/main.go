@@ -712,7 +712,22 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 5. Apply smoothed dose back to the plan
+		// 5. Clamp smoothed dose to the confidence metric range
+		// The EMA can smooth WITHIN the safe zone but must never push beyond what
+		// the current MPC evaluation considers safe. Without this, stale history
+		// (e.g., a 9.4U from a broken build) can poison the output for 15 minutes.
+		maxSafe := resp.ConfidenceMetrics.MaxTotalDose
+		minSafe := resp.ConfidenceMetrics.MinTotalDose
+		if maxSafe > 0 && smoothedDose > maxSafe {
+			log.Printf("[Optimizer] Clamping smoothed dose %.1fU → %.1fU (confidence ceiling)", smoothedDose, maxSafe)
+			smoothedDose = maxSafe
+		}
+		if minSafe > 0 && smoothedDose < minSafe {
+			log.Printf("[Optimizer] Clamping smoothed dose %.1fU → %.1fU (confidence floor)", smoothedDose, minSafe)
+			smoothedDose = minSafe
+		}
+
+		// Apply smoothed dose back to the plan
 		// Preserve the original split ratio but scale to the smoothed total
 		if rawDose > 0 {
 			scale := smoothedDose / rawDose
