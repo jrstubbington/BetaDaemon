@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
+import TrendsTab from './components/tabs/TrendsTab';
 import './index.css';
 
 interface FoodItem {
@@ -566,7 +567,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology' | 'logbook'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook'>('dashboard');
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -1073,6 +1074,9 @@ function App() {
             <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
               <Clock size={18} /> <span>History</span>
             </button>
+            <button className={`tab-btn ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => setActiveTab('trends')}>
+              <Layers size={18} /> <span>Trends</span>
+            </button>
             <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
               <TrendingUp size={18} /> <span>Ranks</span>
             </button>
@@ -1094,6 +1098,10 @@ function App() {
               <button className="primary" onClick={loadHistoricalRecords} disabled={isHistoryLoading}>
                 {isHistoryLoading ? 'Loading...' : 'Refresh History'}
               </button>
+            </div>
+          ) : activeTab === 'trends' ? (
+            <div className="controls-form">
+              <p style={{ color: 'var(--text-muted)' }}>Ambulatory Glucose Profile — overlay multiple days on a 24-hour clock to reveal time-of-day patterns and compare against model predictions.</p>
             </div>
           ) : activeTab === 'leaderboard' ? (
             <div className="controls-form">
@@ -1573,6 +1581,8 @@ function App() {
                 </>
               )}
             </div>
+          ) : activeTab === 'trends' ? (
+            <TrendsTab theme={theme} showNotification={showNotification} />
           ) : activeTab === 'leaderboard' ? (
             <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>

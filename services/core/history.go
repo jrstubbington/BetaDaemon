@@ -1347,3 +1347,284 @@ func EditFood(id int, f FoodItem) error {
 	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG, id)
 	return err
 }
+
+// ─── Day-to-Day Overlay (AGP) ───────────────────────────────────────────────
+
+// TrendBucket holds percentile statistics for a single 5-minute slot in the 24h overlay.
+type TrendBucket struct {
+	MinuteOfDay int     `json:"minute"`  // 0–1435 (5-min resolution)
+	TimeLabel   string  `json:"label"`   // e.g. "14:30"
+	P10         float64 `json:"p10"`
+	P25         float64 `json:"p25"`
+	P50         float64 `json:"p50"`     // median
+	P75         float64 `json:"p75"`
+	P90         float64 `json:"p90"`
+	Count       int     `json:"count"`   // number of readings in this bucket
+}
+
+// DayTrace holds one day's BG readings, normalized to minutes-since-midnight.
+type DayTrace struct {
+	Date    string           `json:"date"`    // "2026-05-22"
+	Points  []DayTracePoint  `json:"points"`
+}
+
+type DayTracePoint struct {
+	Minute int     `json:"minute"`
+	BG     float64 `json:"bg"`
+}
+
+// EventSummary aggregates meals/insulin by 6-hour time-of-day block.
+type EventSummary struct {
+	Block       string  `json:"block"`        // "Overnight", "Morning", "Afternoon", "Evening"
+	StartHour   int     `json:"start_hour"`
+	EndHour     int     `json:"end_hour"`
+	AvgCarbs    float64 `json:"avg_carbs"`
+	AvgInsulin  float64 `json:"avg_insulin"`
+	TotalCarbs  float64 `json:"total_carbs"`
+	TotalInsulin float64 `json:"total_insulin"`
+	MealCount   int     `json:"meal_count"`
+	InsulinCount int    `json:"insulin_count"`
+	DayCount    int     `json:"day_count"`
+	TIR         float64 `json:"tir"`          // Time in range for this block
+	TBR         float64 `json:"tbr"`          // Time below range
+	TAR         float64 `json:"tar"`          // Time above range
+}
+
+type TrendOverlayData struct {
+	Days           int              `json:"days"`
+	Bands          []TrendBucket    `json:"bands"`           // 288 buckets (24h × 12/hr)
+	DayTraces      []DayTrace       `json:"day_traces"`
+	PredictionBands []TrendBucket   `json:"prediction_bands"` // Model predictions overlaid
+	EventSummary   []EventSummary   `json:"event_summary"`    // 4 blocks
+}
+
+func GetTrendOverlayData(days int) (*TrendOverlayData, error) {
+	if db == nil {
+		return &TrendOverlayData{}, nil
+	}
+
+	now := time.Now()
+	startTime := now.AddDate(0, 0, -days)
+	localZone := now.Location()
+
+	data := &TrendOverlayData{
+		Days:          days,
+		Bands:         make([]TrendBucket, 288),
+		DayTraces:     []DayTrace{},
+		PredictionBands: make([]TrendBucket, 288),
+		EventSummary:  make([]EventSummary, 4),
+	}
+
+	// Initialize band buckets
+	for i := 0; i < 288; i++ {
+		minute := i * 5
+		h := minute / 60
+		m := minute % 60
+		label := fmt.Sprintf("%02d:%02d", h, m)
+		data.Bands[i] = TrendBucket{MinuteOfDay: minute, TimeLabel: label}
+		data.PredictionBands[i] = TrendBucket{MinuteOfDay: minute, TimeLabel: label}
+	}
+
+	// Initialize event summary blocks
+	blocks := []struct{ name string; start, end int }{
+		{"Overnight", 0, 6}, {"Morning", 6, 12}, {"Afternoon", 12, 18}, {"Evening", 18, 24},
+	}
+	for i, b := range blocks {
+		data.EventSummary[i] = EventSummary{Block: b.name, StartHour: b.start, EndHour: b.end, DayCount: days}
+	}
+
+	// ── 1. Fetch all BG readings and bucket them ──────────────────────────
+	bgRows, err := db.Query(`SELECT timestamp, value_mgdl FROM bg_readings WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer bgRows.Close()
+
+	// Collect readings per bucket AND per day
+	bucketValues := make([][]float64, 288)
+	for i := range bucketValues {
+		bucketValues[i] = []float64{}
+	}
+	dayMap := make(map[string][]DayTracePoint)
+
+	for bgRows.Next() {
+		var ts time.Time
+		var val float64
+		if err := bgRows.Scan(&ts, &val); err != nil || val <= 0 {
+			continue
+		}
+		
+		// Convert to local time for time-of-day calculation
+		localTs := ts.In(localZone)
+		minuteOfDay := localTs.Hour()*60 + localTs.Minute()
+		bucketIdx := minuteOfDay / 5
+		if bucketIdx >= 288 {
+			bucketIdx = 287
+		}
+		bucketValues[bucketIdx] = append(bucketValues[bucketIdx], val)
+
+		// Track per-day traces
+		dateKey := localTs.Format("2006-01-02")
+		dayMap[dateKey] = append(dayMap[dateKey], DayTracePoint{Minute: minuteOfDay, BG: val})
+
+		// TIR/TBR/TAR for event summary
+		hour := localTs.Hour()
+		blockIdx := hour / 6
+		if blockIdx >= 4 {
+			blockIdx = 3
+		}
+		total := &data.EventSummary[blockIdx]
+		if val < 70 {
+			total.TBR++
+		} else if val > 180 {
+			total.TAR++
+		} else {
+			total.TIR++
+		}
+	}
+
+	// Compute percentiles for each bucket
+	for i, vals := range bucketValues {
+		if len(vals) == 0 {
+			continue
+		}
+		sortedVals := make([]float64, len(vals))
+		copy(sortedVals, vals)
+		sortFloats(sortedVals)
+		n := len(sortedVals)
+		data.Bands[i].P10 = sortedVals[int(float64(n)*0.10)]
+		data.Bands[i].P25 = sortedVals[int(float64(n)*0.25)]
+		data.Bands[i].P50 = sortedVals[n/2]
+		data.Bands[i].P75 = sortedVals[int(math.Min(float64(n-1), float64(n)*0.75))]
+		data.Bands[i].P90 = sortedVals[int(math.Min(float64(n-1), float64(n)*0.90))]
+		data.Bands[i].Count = n
+	}
+
+	// Build day traces
+	for date, points := range dayMap {
+		data.DayTraces = append(data.DayTraces, DayTrace{Date: date, Points: points})
+	}
+
+	// Finalize TIR/TBR/TAR as percentages
+	for i := range data.EventSummary {
+		s := &data.EventSummary[i]
+		total := s.TIR + s.TBR + s.TAR
+		if total > 0 {
+			s.TIR = (s.TIR / total) * 100
+			s.TBR = (s.TBR / total) * 100
+			s.TAR = (s.TAR / total) * 100
+		}
+	}
+
+	// ── 2. Fetch predictions and overlay ──────────────────────────────────
+	predBucketValues := make([][]float64, 288)
+	for i := range predBucketValues {
+		predBucketValues[i] = []float64{}
+	}
+
+	predRows, err := db.Query(`SELECT created_at, curve_json FROM predictions WHERE created_at >= ?`, startTime.UTC())
+	if err == nil {
+		defer predRows.Close()
+		for predRows.Next() {
+			var createdAt time.Time
+			var curveJson string
+			if err := predRows.Scan(&createdAt, &curveJson); err != nil {
+				continue
+			}
+			var curve []float64
+			if err := json.Unmarshal([]byte(curveJson), &curve); err != nil {
+				continue
+			}
+			// Each curve point is 5 minutes apart, starting from createdAt
+			for i, val := range curve {
+				if val <= 0 {
+					continue
+				}
+				predTime := createdAt.Add(time.Duration(i*5) * time.Minute).In(localZone)
+				minuteOfDay := predTime.Hour()*60 + predTime.Minute()
+				bucketIdx := minuteOfDay / 5
+				if bucketIdx >= 288 {
+					bucketIdx = 287
+				}
+				predBucketValues[bucketIdx] = append(predBucketValues[bucketIdx], val)
+			}
+		}
+	}
+
+	for i, vals := range predBucketValues {
+		if len(vals) == 0 {
+			continue
+		}
+		sortedVals := make([]float64, len(vals))
+		copy(sortedVals, vals)
+		sortFloats(sortedVals)
+		n := len(sortedVals)
+		data.PredictionBands[i].P50 = sortedVals[n/2]
+		data.PredictionBands[i].P25 = sortedVals[int(float64(n)*0.25)]
+		data.PredictionBands[i].P75 = sortedVals[int(math.Min(float64(n-1), float64(n)*0.75))]
+		data.PredictionBands[i].Count = n
+	}
+
+	// ── 3. Fetch meals and insulin events ─────────────────────────────────
+	mealRows, err := db.Query(`SELECT timestamp, carbs_g FROM meals WHERE timestamp >= ?`, startTime.UTC())
+	if err == nil {
+		defer mealRows.Close()
+		for mealRows.Next() {
+			var ts time.Time
+			var carbs float64
+			if err := mealRows.Scan(&ts, &carbs); err != nil {
+				continue
+			}
+			hour := ts.In(localZone).Hour()
+			blockIdx := hour / 6
+			if blockIdx >= 4 {
+				blockIdx = 3
+			}
+			data.EventSummary[blockIdx].TotalCarbs += carbs
+			data.EventSummary[blockIdx].MealCount++
+		}
+	}
+
+	insulinRows, err := db.Query(`SELECT timestamp, units FROM insulin_doses WHERE timestamp >= ?`, startTime.UTC())
+	if err == nil {
+		defer insulinRows.Close()
+		for insulinRows.Next() {
+			var ts time.Time
+			var units float64
+			if err := insulinRows.Scan(&ts, &units); err != nil {
+				continue
+			}
+			hour := ts.In(localZone).Hour()
+			blockIdx := hour / 6
+			if blockIdx >= 4 {
+				blockIdx = 3
+			}
+			data.EventSummary[blockIdx].TotalInsulin += units
+			data.EventSummary[blockIdx].InsulinCount++
+		}
+	}
+
+	// Compute averages per day
+	for i := range data.EventSummary {
+		s := &data.EventSummary[i]
+		if days > 0 {
+			s.AvgCarbs = s.TotalCarbs / float64(days)
+			s.AvgInsulin = s.TotalInsulin / float64(days)
+		}
+	}
+
+	return data, nil
+}
+
+// sortFloats sorts a float64 slice in ascending order (insertion sort for small slices).
+func sortFloats(a []float64) {
+	for i := 1; i < len(a); i++ {
+		key := a[i]
+		j := i - 1
+		for j >= 0 && a[j] > key {
+			a[j+1] = a[j]
+			j--
+		}
+		a[j+1] = key
+	}
+}

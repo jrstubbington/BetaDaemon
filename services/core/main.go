@@ -1032,6 +1032,29 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
+func handleGetTrends(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	days := 7
+	if d := r.URL.Query().Get("days"); d != "" {
+		if parsed, err := strconv.Atoi(d); err == nil && parsed > 0 && parsed <= 30 {
+			days = parsed
+		}
+	}
+
+	data, err := GetTrendOverlayData(days)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}
+
 func main() {
 	InitDB()
 
@@ -1045,6 +1068,7 @@ func main() {
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
+	mux.HandleFunc("/api/trends", handleGetTrends)
 	mux.HandleFunc("/api/leaderboard", handleLeaderboard)
 	mux.HandleFunc("/api/casestudies", handleCaseStudies)
 	mux.HandleFunc("/api/foods", func(w http.ResponseWriter, r *http.Request) {

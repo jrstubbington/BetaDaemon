@@ -89,6 +89,10 @@ export const logInsulin = (data: unknown) =>
 export const fetchLeaderboard = (hours: number) =>
   request<any>(`/api/leaderboard?hours=${hours}`);
 
+// ── Trends ──────────────────────────────────────────────
+export const fetchTrends = (days: number = 7) =>
+  request<any>(`/api/trends?days=${days}`);
+
 // ── Physiology ──────────────────────────────────────────
 export const fetchPhysiology = () =>
   request<any>('/api/physiology');

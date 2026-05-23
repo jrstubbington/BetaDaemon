@@ -71,7 +71,7 @@ export interface ResultsData {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'leaderboard' | 'physiology' | 'logbook';
+export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook';
 
 export interface FormData {
   weight: number;
