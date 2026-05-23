@@ -199,6 +199,19 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN predicted_trajectory TEXT`)
 	// Migration for user_action label
 	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN user_action TEXT`)
+
+	// Medication doses table — tracks stimulant and other medication doses
+	// that affect glucose metabolism via sympathetic drive, cortisol, etc.
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS medication_doses (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		medication TEXT NOT NULL,
+		dose_mg REAL NOT NULL,
+		notes TEXT
+	)`)
+	if err != nil {
+		log.Printf("Failed to create medication_doses table: %v", err)
+	}
 }
 
 // RecommendationLogEntry represents a single logbook entry
@@ -313,6 +326,60 @@ func UpdateRecommendationLog(id int, actualDose *float64, userNotes *string, out
 		WHERE id = ?`,
 		actualDose, userNotes, outcome2hr, outcomeNotes, userAction, id)
 	return err
+}
+
+// ── Medication Doses ────────────────────────────────────────────────
+
+// MedicationDose represents a logged medication dose (stimulants, etc.)
+type MedicationDose struct {
+	ID         int     `json:"id"`
+	Timestamp  string  `json:"timestamp"`
+	Medication string  `json:"medication"`
+	DoseMg     float64 `json:"dose_mg"`
+	Notes      string  `json:"notes,omitempty"`
+}
+
+// LogMedicationDose inserts a new medication dose into the database.
+func LogMedicationDose(timestamp time.Time, medication string, doseMg float64, notes string) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(
+		`INSERT INTO medication_doses (timestamp, medication, dose_mg, notes) VALUES (?, ?, ?, ?)`,
+		timestamp.UTC().Format(time.RFC3339), medication, doseMg, notes,
+	)
+	if err != nil {
+		log.Printf("[MedicationDose] Failed to insert: %v", err)
+	} else {
+		log.Printf("[MedicationDose] Logged: %s %.0fmg at %s", medication, doseMg, timestamp.Format("15:04"))
+	}
+	return err
+}
+
+// GetRecentMedicationDoses returns medication doses from the last N hours.
+func GetRecentMedicationDoses(hours int) ([]MedicationDose, error) {
+	if db == nil {
+		return nil, nil
+	}
+	cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)
+	rows, err := db.Query(
+		`SELECT id, timestamp, medication, dose_mg, COALESCE(notes, '') 
+		 FROM medication_doses WHERE timestamp > ? ORDER BY timestamp ASC`, cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var doses []MedicationDose
+	for rows.Next() {
+		var d MedicationDose
+		if err := rows.Scan(&d.ID, &d.Timestamp, &d.Medication, &d.DoseMg, &d.Notes); err != nil {
+			continue
+		}
+		doses = append(doses, d)
+	}
+	return doses, nil
 }
 
 // reconnectDB closes the existing handle and opens a fresh one.

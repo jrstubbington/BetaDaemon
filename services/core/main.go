@@ -343,14 +343,39 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Charge compartments using context history
 	var recentBGs []float64
 
+	// Load medication doses for sympathetic drive PK initialization
+	// We need 24+ hours to capture yesterday's dose still decaying (t½ ≈ 11hr)
+	medicationDoses, _ := GetRecentMedicationDoses(48)
+	medDoseIdx := 0
+
 	for _, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate wall-clock hour for circadian modifiers
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
+		}
+
+		// Inject medication doses that fall within this 5-minute timestep
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok && !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					uva.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
 		}
 
 		// Propagate exercise intensity from step count
@@ -406,9 +431,29 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate wall-clock hour for circadian modifiers
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
+		}
+
+		// Inject medication doses that fall within this evaluation timestep
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok && !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					uva.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
 		}
 
 		// Propagate exercise intensity from step count
@@ -1055,6 +1100,68 @@ func handleGetTrends(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(data)
 }
 
+func handleLogMedication(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Medication string  `json:"medication"`
+		DoseMg     float64 `json:"dose_mg"`
+		Notes      string  `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	if req.Medication == "" {
+		req.Medication = "adderall_xr"
+	}
+	if req.DoseMg <= 0 {
+		req.DoseMg = 20.0
+	}
+
+	if err := LogMedicationDose(time.Now(), req.Medication, req.DoseMg, req.Notes); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":     "ok",
+		"medication": req.Medication,
+		"dose_mg":    req.DoseMg,
+	})
+}
+
+func handleGetMedications(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	hours := 48
+	if h := r.URL.Query().Get("hours"); h != "" {
+		if parsed, err := strconv.Atoi(h); err == nil && parsed > 0 && parsed <= 720 {
+			hours = parsed
+		}
+	}
+
+	doses, err := GetRecentMedicationDoses(hours)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if doses == nil {
+		doses = []MedicationDose{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(doses)
+}
+
 func main() {
 	InitDB()
 
@@ -1066,6 +1173,8 @@ func main() {
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
+	mux.HandleFunc("/api/log/medication", handleLogMedication)
+	mux.HandleFunc("/api/medications", handleGetMedications)
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/trends", handleGetTrends)

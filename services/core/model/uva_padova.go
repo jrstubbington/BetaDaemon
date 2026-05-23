@@ -97,6 +97,20 @@ type UvaPadovaModel struct {
 	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
 	CurrentMealKcal        float64 // Total caloric load of current meal(s) being processed (kcal) for duodenal brake
 	ActivityLevel          float64 // Normalized exercise intensity [0.0 = rest, 1.0 = max], from step count or HR
+
+	// Sympathetic Drive — Stimulant (Amphetamine) Pharmacokinetics (Stubbington extension)
+	// Models the effect of CNS stimulants on hepatic glucose production via sympathetic
+	// nervous system activation. Amphetamine → catecholamine release → glycogenolysis/GNG ↑ → EGP ↑
+	// One-compartment oral PK: gut absorption → plasma → elimination
+	// XR formulation: dual-pulse (50% IR beads + 50% delayed-release beads at +4hr)
+	SympGutIR    float64 // Amphetamine in immediate-release gut compartment (mg)
+	SympGutXR    float64 // Amphetamine in extended-release gut compartment (mg, released after delay)
+	SympPlasma   float64 // Amphetamine in plasma compartment (mg)
+	SympXRTimer  float64 // Countdown timer for XR bead release (minutes remaining, 0 = releasing)
+	SympGain     float64 // Fractional EGP boost at peak sympathetic tone (0.30 = +30% EGP). Literature: 20-50%
+	SympKa       float64 // Absorption rate constant (1/min). Default: 0.7/hr = 0.01167/min
+	SympKe       float64 // Elimination rate constant (1/min). Blended t½≈11hr → 0.063/hr = 0.00105/min
+	SympDoseRef  float64 // Reference dose for normalization (mg). Default: 20.0
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -201,6 +215,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
 		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
+		// Sympathetic Drive PK defaults (Adderall XR 20mg)
+		SympGain:    0.30,     // 30% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
+		SympKa:      0.01167, // 0.7/hr → per-minute: oral absorption rate (Tmax ~3hr for IR phase)
+		SympKe:      0.00105, // 0.063/hr → per-minute: blended d/l-amp elimination (t½ ≈ 11hr)
+		SympDoseRef: 20.0,    // 20mg reference dose for normalization
 	}
 	model.InitializeFastingState()
 	return model
@@ -404,6 +423,15 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		TimeAboveThreshold:     m.TimeAboveThreshold,
 		WallClockHour:          m.WallClockHour,
 		ActivityLevel:          m.ActivityLevel,
+		// Sympathetic Drive PK state
+		SympGutIR:   m.SympGutIR,
+		SympGutXR:   m.SympGutXR,
+		SympPlasma:  m.SympPlasma,
+		SympXRTimer: m.SympXRTimer,
+		SympGain:    m.SympGain,
+		SympKa:      m.SympKa,
+		SympKe:      m.SympKe,
+		SympDoseRef: m.SympDoseRef,
 	}
 }
 
@@ -597,6 +625,39 @@ func (m *UvaPadovaModel) reactiveBasalMultiplier(bgMgDl float64) float64 {
 func (m *UvaPadovaModel) SetTimeSinceMeal(minutes float64) {
 	m.CurrentTimeSinceMeal = minutes
 }
+
+// AddStimulantDose adds a stimulant (amphetamine) dose to the PK model.
+// For XR formulations: 50% goes into IR gut (immediate beads) + 50% into XR gut
+// (enteric-coated beads that release after ~4 hours). This mimics the dual-pulse
+// plasma concentration profile of Adderall XR (Teva generic, Shire design).
+func (m *UvaPadovaModel) AddStimulantDose(doseMg float64, isXR bool) {
+	if isXR {
+		m.SympGutIR += doseMg * 0.5 // 50% immediate-release beads
+		m.SympGutXR += doseMg * 0.5 // 50% delayed-release beads
+		m.SympXRTimer = 240.0       // 4-hour delay before XR beads dissolve
+	} else {
+		m.SympGutIR += doseMg // All IR goes to gut immediately
+	}
+	log.Printf("[SympDrive] Dose added: %.0fmg %s (GutIR=%.1f, GutXR=%.1f, Plasma=%.2f)",
+		doseMg, map[bool]string{true: "XR", false: "IR"}[isXR],
+		m.SympGutIR, m.SympGutXR, m.SympPlasma)
+}
+
+// GetSympatheTicTone returns the current normalized sympathetic drive [0.0–1.5].
+// 0.0 = no stimulant active, 1.0 = at reference therapeutic level, >1.0 = supra-therapeutic.
+func (m *UvaPadovaModel) GetSympatheticTone() float64 {
+	if m.SympDoseRef <= 0 {
+		return 0.0
+	}
+	// Normalize plasma concentration to reference dose
+	// At steady-state for 20mg XR: plasma ≈ 10mg (half absorbed, half eliminated)
+	tone := m.SympPlasma / (m.SympDoseRef * 0.5)
+	if tone > 1.5 {
+		tone = 1.5
+	}
+	return tone
+}
+
 
 func (m *UvaPadovaModel) SetWallClockHour(hour float64) {
 	m.WallClockHour = hour
@@ -1260,6 +1321,63 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dynamicKp1 *= decayFactor
 	}
 
+	// Extension 28: Sympathetic Drive — Stimulant PK → EGP Modifier (Stubbington 2026)
+	// CNS stimulants (amphetamine) increase sympathetic tone → catecholamine release →
+	// hepatic glycogenolysis and gluconeogenesis ↑ → endogenous glucose production ↑.
+	// When the stimulant wears off (evening), sympathetic withdrawal causes EGP to drop
+	// below what the model's static Kp1 predicts, because Kp1 was calibrated against
+	// average data that includes stimulant-boosted hours.
+	//
+	// PK Model: One-compartment oral with first-order absorption/elimination.
+	// XR formulation: dual-pulse (50% immediate + 50% delayed at +4hr).
+	// Literature: Rizza et al. 1980, Sacca et al. 1982 — catecholamines increase EGP 20-50%.
+	if m.SympGain > 0 && (m.SympGutIR > 0.001 || m.SympGutXR > 0.001 || m.SympPlasma > 0.001) {
+		dt := 1.0 // Equations() is called per-minute by the RK4 solver
+
+		// XR delayed-release timer: beads don't dissolve until timer expires
+		xrAbsorption := 0.0
+		if m.SympXRTimer > 0 {
+			m.SympXRTimer -= dt
+			if m.SympXRTimer < 0 {
+				m.SympXRTimer = 0
+			}
+		} else if m.SympGutXR > 0.001 {
+			xrAbsorption = m.SympKa * m.SympGutXR * dt
+			m.SympGutXR -= xrAbsorption
+			if m.SympGutXR < 0 {
+				m.SympGutXR = 0
+			}
+		}
+
+		// IR gut absorption (immediate beads or standalone IR dose)
+		irAbsorption := 0.0
+		if m.SympGutIR > 0.001 {
+			irAbsorption = m.SympKa * m.SympGutIR * dt
+			m.SympGutIR -= irAbsorption
+			if m.SympGutIR < 0 {
+				m.SympGutIR = 0
+			}
+		}
+
+		// Plasma kinetics: absorption in, elimination out
+		elimination := m.SympKe * m.SympPlasma * dt
+		m.SympPlasma += (irAbsorption + xrAbsorption) - elimination
+		if m.SympPlasma < 0 {
+			m.SympPlasma = 0
+		}
+
+		// Convert plasma concentration to EGP boost
+		// Normalize: at steady-state for a reference dose, plasma ≈ Ka/(Ka+Ke) × dose
+		// For 20mg XR: each pulse is 10mg, peak plasma per pulse ≈ 5-6mg
+		sympatheticTone := m.SympPlasma / (m.SympDoseRef * 0.5)
+		if sympatheticTone > 1.5 {
+			sympatheticTone = 1.5 // Cap to prevent runaway
+		}
+
+		egpBoost := 1.0 + m.SympGain*sympatheticTone
+		dynamicKp1 *= egpBoost
+	}
+
 	// Extension 18: Direct (Fast) Insulin-EGP Suppression (Cherrington 1999)
 	// Insulin suppresses hepatic glucose production through TWO pathways:
 	//   FAST: Direct hepatic receptor binding → glycogenolysis inhibition (~5-10 min)
@@ -1684,6 +1802,14 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
+	// Sympathetic Drive EGP boost (Extension 28, matching Equations())
+	if m.SympGain > 0 && m.SympPlasma > 0.001 && m.SympDoseRef > 0 {
+		sympatheticTone := m.SympPlasma / (m.SympDoseRef * 0.5)
+		if sympatheticTone > 1.5 {
+			sympatheticTone = 1.5
+		}
+		dynamicKp1 *= (1.0 + m.SympGain*sympatheticTone)
+	}
 	// Fast insulin-EGP suppression (Extension 18, matching Equations())
 	fastEGPSuppression := 0.008 * (I - m.Params.Ipb)
 	if fastEGPSuppression < 0 {

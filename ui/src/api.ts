@@ -106,3 +106,10 @@ export const saveLogbookEntry = (entry: unknown) =>
 
 export const updateLogbookEntry = (entry: unknown) =>
   put<any>('/api/logbook', entry);
+
+// ── Medications ─────────────────────────────────────────
+export const logMedication = (data: { medication: string; dose_mg: number; notes?: string }) =>
+  post<any>('/api/log/medication', data);
+
+export const fetchMedications = (hours: number = 48) =>
+  request<any[]>(`/api/medications?hours=${hours}`).catch(() => []);

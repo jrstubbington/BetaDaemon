@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import './index.css';
@@ -572,7 +572,7 @@ function App() {
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
   const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
-  const [logType, setLogType] = useState<'meal' | 'insulin'>('meal');
+  const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
     units: 0, type: 'rapid'
@@ -807,9 +807,13 @@ function App() {
   const handleLogSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const endpoint = logType === 'meal' ? '/api/log/meal' : '/api/log/insulin';
-      let body;
-      if (logType === 'meal') {
+      let endpoint: string;
+      let body: any;
+      if (logType === 'medication') {
+        endpoint = '/api/log/medication';
+        body = { medication: 'adderall_xr', dose_mg: 20.0 };
+      } else if (logType === 'meal') {
+        endpoint = '/api/log/meal';
         let finalCarbs = logFormData.carbs_g;
         let finalFat = logFormData.fat_g;
         let finalProtein = logFormData.protein_g;
@@ -831,6 +835,7 @@ function App() {
         }
         body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber };
       } else {
+        endpoint = '/api/log/insulin';
         body = { units: logFormData.units, type: logFormData.type };
       }
 
@@ -1252,17 +1257,39 @@ function App() {
             </form>
           ) : activeTab === 'log' ? (
             <div className="controls-form">
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem', flexWrap: 'wrap' }}>
                 <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
                   <Coffee size={16} style={{ marginRight: '8px' }} /> Meal
                 </button>
                 <button className="tab-btn" style={{ background: logType === 'insulin' ? 'rgba(245, 158, 11, 0.15)' : 'transparent', color: logType === 'insulin' ? 'var(--accent-secondary)' : 'var(--text-muted)' }} onClick={() => setLogType('insulin')}>
                   <Syringe size={16} style={{ marginRight: '8px' }} /> Insulin
                 </button>
+                <button className="tab-btn" style={{ background: logType === 'medication' ? 'rgba(168, 85, 247, 0.15)' : 'transparent', color: logType === 'medication' ? '#a855f7' : 'var(--text-muted)' }} onClick={() => setLogType('medication')}>
+                  <Pill size={16} style={{ marginRight: '8px' }} /> Medication
+                </button>
               </div>
 
               <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                {logType === 'meal' ? (
+                {logType === 'medication' ? (
+                  <>
+                    <div style={{ background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.08), rgba(139, 92, 246, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #a855f7, #7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          <Pill size={20} color="white" />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>Adderall XR</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Mixed Amphetamine Salts — 20mg</div>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                        Logs a stimulant dose to the <strong style={{ color: '#a855f7' }}>Sympathetic Drive</strong> model.
+                        The PK simulation will boost EGP during active hours and predict
+                        the evening withdrawal that causes your BG to drop.
+                      </div>
+                    </div>
+                  </>
+                ) : logType === 'meal' ? (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                       <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
@@ -1355,7 +1382,7 @@ function App() {
                     </div>
                   </>
                 )}
-                <button type="submit" className="primary">Commit {logType === 'meal' ? 'Meal' : 'Insulin'}</button>
+                <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'meal' ? 'Meal' : 'Insulin'}</button>
               </form>
 
               {logType === 'meal' && (
