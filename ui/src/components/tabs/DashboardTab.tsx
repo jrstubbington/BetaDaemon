@@ -179,7 +179,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           <h2>Glucose Trajectory</h2>
           <span className="text-muted">Last 6 hours with projected trajectory</span>
         </div>
-        <div style={{ width: '100%', height: '280px' }}>
+        <div style={{ flex: 1, minHeight: 0, width: '100%' }}>
           {chartData.length > 0 ? (
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>

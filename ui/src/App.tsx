@@ -430,8 +430,8 @@ const SimsLoadingScreen = () => {
         .sims-main-text { fontFamily: var(--font-title); color: var(--text-main); fontSize: 1.75rem; animation: fade 2.8s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
         .sims-sub-text { marginTop: 0.5rem; animation: fade 1.4s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
       `}</style>
-      <h2 key={mainText} className="sims-main-text">{mainText}</h2>
-      <p key={subText} className="sims-sub-text">{subText}</p>
+      <h2 className="sims-main-text">{mainText}</h2>
+      <p className="sims-sub-text">{subText}</p>
     </div>
   );
 };
@@ -590,6 +590,7 @@ function App() {
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
+  const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
@@ -1092,7 +1093,7 @@ function App() {
       </div>
 
       <div className="grid">
-        <aside className="glass-panel">
+        <aside className="glass-panel sidebar-panel">
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1136,10 +1137,17 @@ function App() {
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', marginTop: '1rem' }}>
-                <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
-                <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
-                  + Food Library
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
+                    ⚙️
+                  </button>
+                  <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
+                    + Food Library
+                  </button>
+                </div>
               </div>
 
               <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
@@ -1200,58 +1208,16 @@ function App() {
               </div>
 
               <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem', marginBottom: '1rem' }}>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override (ignores builder if used)</p>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                  <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                  <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                  <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                  <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                  <div className="input-group"><label>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                  <div className="input-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}><label style={{ fontSize: '0.75rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
                 </div>
               </div>
 
-              <div className="input-group">
-                <label>Infusion Site</label>
-                <select name="infusion_site" value={formData.infusion_site} onChange={handleInputChange}>
-                  <option value="Abdomen">Abdomen</option>
-                  <option value="Arm">Arm</option>
-                  <option value="Leg">Leg / Buttocks</option>
-                </select>
-              </div>
-              <div className="input-group">
-                <label>Model Selection</label>
-                <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
-                  <option value="uva_padova">Stubbington-Padova</option>
-                  <option value="uva_padova_baseline">UVA/Padova — Dalla Man (2014)</option>
-                  <option value="hovorka">Hovorka (2004)</option>
-                </select>
-              </div>
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
-                <label style={{ margin: 0 }}>Manual Simulation Mode</label>
-                <input
-                  type="checkbox"
-                  name="simulate_only"
-                  checked={formData.simulate_only}
-                  onChange={handleInputChange}
-                  style={{ width: 'auto' }}
-                />
-              </div>
-              {formData.simulate_only && (
-                <div className="input-group" style={{ marginTop: '10px' }}>
-                  <label style={{ color: 'var(--accent-secondary)' }}>Manual Insulin (Units)</label>
-                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--accent-secondary)' }} />
-                </div>
-              )}
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
-                <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
-                <input
-                  type="checkbox"
-                  name="enable_lstm"
-                  checked={formData.enable_lstm}
-                  onChange={handleInputChange}
-                  style={{ width: 'auto' }}
-                />
-              </div>
               <button type="submit" className="primary" style={{ marginTop: '15px' }} disabled={isLoading}>
                 {isLoading ? 'Processing Physics...' : formData.simulate_only ? 'Run Simulation' : 'Execute Optimizer'}
               </button>
@@ -1362,13 +1328,12 @@ function App() {
                     </div>
 
                     <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem' }}>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override (ignores builder if used)</p>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                        <div className="input-group"><label>Carbohydrates (g)</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
-                        <div className="input-group"><label>Sugar (g)</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
-                        <div className="input-group"><label>Fat (g)</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
-                        <div className="input-group"><label>Protein (g)</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
-                        <div className="input-group"><label>Fiber (g)</label><input type="number" name="fiber_g" value={logFormData.fiber_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} /></div>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
                       </div>
                     </div>
                   </>
@@ -1389,7 +1354,7 @@ function App() {
               {logType === 'meal' && (
                 <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
                   <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '300px', overflowY: 'auto' }}>
+                  <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '250px', paddingRight: '4px' }}>
                     {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No meals logged yet.</span>}
                     {mealsList.map(meal => (
                       <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
@@ -1500,7 +1465,7 @@ function App() {
           {activeTab === 'dashboard' ? (
             <DashboardTab theme={theme} onNavigate={(tab) => setActiveTab(tab)} />
           ) : activeTab === 'history' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
                   <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
@@ -1518,7 +1483,7 @@ function App() {
               ) : (
                 <>
                   <HistoryMetrics data={historyData} />
-                  <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
+                  <div className="chart-container" style={{ flex: 1, minHeight: 0, width: '100%' }}>
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
@@ -1612,7 +1577,7 @@ function App() {
           ) : activeTab === 'trends' ? (
             <TrendsTab theme={theme} showNotification={showNotification} />
           ) : activeTab === 'leaderboard' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
                   <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Model Leaderboard</h2>
@@ -1718,7 +1683,7 @@ function App() {
               )}
             </div>
           ) : activeTab === 'logbook' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                 <div>
                   <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Recommendation Logbook</h2>
@@ -2225,7 +2190,7 @@ function App() {
 
                 {/* Animated Physiological Dashboard */}
                 {currentState && (layoutView === 'split' || layoutView === 'flow') && (
-                  <div className="dashboard-section glass-panel" style={{ margin: 0, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem' }}>
+                  <div className="dashboard-section glass-panel" style={{ margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem', flex: 1 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Hovorka Physiology Flow</h2>
@@ -2271,7 +2236,7 @@ function App() {
 
                 {/* Glucose Prediction Graph */}
                 {(layoutView === 'split' || layoutView === 'graph') && (
-                  <div className="glass-panel" style={{ padding: '1.5rem', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Glucose Prediction Curve</h2>
@@ -2281,7 +2246,7 @@ function App() {
                       </div>
                     </div>
 
-                    <div className="chart-container" style={{ flex: 1, minHeight: '380px', height: '100%', marginTop: 0 }}>
+                    <div className="chart-container" style={{ flex: 1, minHeight: 0, height: '100%', marginTop: 0 }}>
                       <ResponsiveContainer width="100%" height="100%">
                         <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
@@ -2370,6 +2335,66 @@ function App() {
           )}
         </main>
       </div>
+
+      {isSimulationSettingsOpen && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '90%', maxWidth: '500px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Simulation Settings</h2>
+              <button onClick={() => setIsSimulationSettingsOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+            </div>
+            
+            <div className="controls-form">
+              <div className="input-group">
+                <label>Infusion Site</label>
+                <select name="infusion_site" value={formData.infusion_site} onChange={handleInputChange}>
+                  <option value="Abdomen">Abdomen</option>
+                  <option value="Arm">Arm</option>
+                  <option value="Leg">Leg / Buttocks</option>
+                </select>
+              </div>
+              <div className="input-group">
+                <label>Model Selection</label>
+                <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
+                  <option value="uva_padova">Stubbington-Padova</option>
+                  <option value="uva_padova_baseline">UVA/Padova — Dalla Man (2014)</option>
+                  <option value="hovorka">Hovorka (2004)</option>
+                </select>
+              </div>
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+                <label style={{ margin: 0 }}>Manual Simulation Mode</label>
+                <input
+                  type="checkbox"
+                  name="simulate_only"
+                  checked={formData.simulate_only}
+                  onChange={handleInputChange}
+                  style={{ width: 'auto' }}
+                />
+              </div>
+              {formData.simulate_only && (
+                <div className="input-group" style={{ marginTop: '10px' }}>
+                  <label style={{ color: 'var(--accent-secondary)' }}>Manual Insulin (Units)</label>
+                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--accent-secondary)' }} />
+                </div>
+              )}
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+                <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
+                <input
+                  type="checkbox"
+                  name="enable_lstm"
+                  checked={formData.enable_lstm}
+                  onChange={handleInputChange}
+                  style={{ width: 'auto' }}
+                />
+              </div>
+            </div>
+            
+            <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end' }}>
+              <button className="primary" onClick={() => setIsSimulationSettingsOpen(false)}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isFoodLibraryModalOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
