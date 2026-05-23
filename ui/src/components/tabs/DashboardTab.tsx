@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Area, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Zap, Coffee, Syringe } from 'lucide-react';
-import { fetchHistory, fetchForecastBand } from '../../api';
+import { fetchHistory, fetchLatestPrediction } from '../../api';
 import type { HistoricalData } from '../../types';
 
 const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'log') => void }> = ({ theme, onNavigate }) => {
   const [currentBG, setCurrentBG] = useState<number | null>(null);
   const [bgTimestamp, setBgTimestamp] = useState<string | null>(null);
   const [bgTrend, setBgTrend] = useState<string>('flat');
+  const [predictedBG, setPredictedBG] = useState<number | null>(null);
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [tir, setTir] = useState<number>(0);
@@ -27,17 +28,6 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           setCurrentBG(latest.value);
           setBgTimestamp(latest.timestamp);
 
-          // Calculate trend from last 3 readings
-          if (hist.bg_readings.length >= 3) {
-            const recent = hist.bg_readings.slice(-3).map((r: any) => r.value);
-            const delta = recent[2] - recent[0];
-            if (delta > 15) setBgTrend('rising_fast');
-            else if (delta > 5) setBgTrend('rising');
-            else if (delta < -15) setBgTrend('falling_fast');
-            else if (delta < -5) setBgTrend('falling');
-            else setBgTrend('flat');
-          }
-
           const inRange = readings.filter((bg: number) => bg >= 70 && bg <= 180).length;
           setTir((inRange / readings.length) * 100);
           setAvgBG(readings.reduce((a: number, b: number) => a + b, 0) / readings.length);
@@ -51,19 +41,39 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           dataMap.get(ts).bg = bg.value;
         });
 
-        const forecastBand = await fetchForecastBand();
-        if (hist.start_time && forecastBand) {
-          const startMs = new Date(hist.start_time).getTime();
-          forecastBand.forEach((bucket: any, idx: number) => {
-            if (bucket.mean > 0) {
+        const latestPred = await fetchLatestPrediction();
+        if (latestPred && latestPred.curve) {
+          const startMs = new Date(latestPred.start_time).getTime();
+          latestPred.curve.forEach((val: number, idx: number) => {
+            if (val > 0) {
               const ts = startMs + (idx * 5 * 60000);
               if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
               const entry = dataMap.get(ts);
-              entry.pred_mean = bucket.mean;
-              entry.pred_min = bucket.min > 0 ? bucket.min : bucket.mean;
-              entry.pred_max = bucket.max > 0 ? bucket.max : bucket.mean;
+              entry.pred_mean = val;
             }
           });
+
+          // Calculate trend and latest prediction from forecast
+          const nowMs = Date.now();
+          const futureData = Array.from(dataMap.values())
+            .filter(d => d.timestampMs >= nowMs && d.pred_mean)
+            .sort((a, b) => a.timestampMs - b.timestampMs);
+
+          if (futureData.length >= 1) {
+            const predNow = futureData[0].pred_mean;
+            // Get prediction ~30 mins out (6 buckets of 5 mins)
+            const targetIdx = Math.min(5, futureData.length - 1);
+            const pred30m = futureData[targetIdx].pred_mean;
+            
+            setPredictedBG(Math.round(pred30m));
+
+            const delta = pred30m - predNow;
+            if (delta > 15) setBgTrend('rising_fast');
+            else if (delta > 5) setBgTrend('rising');
+            else if (delta < -15) setBgTrend('falling_fast');
+            else if (delta < -5) setBgTrend('falling');
+            else setBgTrend('flat');
+          }
         }
 
         setChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
@@ -133,6 +143,11 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
             {getTrendIcon()}
             <span>{getTrendLabel()}</span>
           </div>
+          {predictedBG !== null && (
+            <div className="bg-hero-prediction">
+              Predicted (30m): <span style={{ color: getBGColor(predictedBG) }}>{predictedBG} mg/dL</span>
+            </div>
+          )}
           <div className="bg-hero-timestamp">{getTimeSince(bgTimestamp)}</div>
         </div>
 
@@ -162,7 +177,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
       <div className="dashboard-chart glass-panel">
         <div className="dashboard-chart-header">
           <h2>Glucose Trajectory</h2>
-          <span className="text-muted">Last 6 hours with prediction overlay</span>
+          <span className="text-muted">Last 6 hours with projected trajectory</span>
         </div>
         <div style={{ width: '100%', height: '280px' }}>
           {chartData.length > 0 ? (
@@ -183,15 +198,6 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
                 <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="6 4" />
                 <ReferenceLine y={120} stroke="rgba(239,68,68,0.2)" strokeDasharray="3 6" />
 
-                <Area
-                  type="monotone"
-                  dataKey={['pred_min', 'pred_max'] as any}
-                  stroke="none"
-                  fill="var(--accent-secondary)"
-                  fillOpacity={0.1}
-                  isAnimationActive={false}
-                  connectNulls={true}
-                />
                 <Line
                   type="monotone"
                   dataKey="pred_mean"

@@ -43,6 +43,15 @@ export const fetchForecastBand = async () => {
   }
 };
 
+export const fetchLatestPrediction = async () => {
+  try {
+    const data = await request<{ start_time: string; curve: number[] }>('/api/predictions/latest');
+    return data;
+  } catch {
+    return null;
+  }
+};
+
 // ── CGM ─────────────────────────────────────────────────
 export const fetchCGM = (start: string, duration: number) =>
   request<any[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`);

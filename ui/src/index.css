@@ -553,6 +553,17 @@ button.primary:disabled {
   font-size: 0.95rem;
 }
 
+.bg-hero-prediction {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+
+.bg-hero-prediction span {
+  font-weight: 800;
+}
+
 .bg-hero-timestamp {
   font-size: 0.8rem;
   color: var(--text-muted);

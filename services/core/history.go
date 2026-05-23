@@ -981,6 +981,37 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 	return band, nil
 }
 
+type LatestPredictionResponse struct {
+	StartTime string    `json:"start_time"`
+	Curve     []float64 `json:"curve"`
+}
+
+func GetLatestPrediction() (*LatestPredictionResponse, error) {
+	if db == nil {
+		return nil, nil
+	}
+	
+	row := db.QueryRow(`
+		SELECT created_at, curve_json FROM predictions 
+		ORDER BY created_at DESC LIMIT 1`)
+		
+	var createdAt time.Time
+	var curveJson string
+	if err := row.Scan(&createdAt, &curveJson); err != nil {
+		return nil, err
+	}
+	
+	var curve []float64
+	if err := json.Unmarshal([]byte(curveJson), &curve); err != nil {
+		return nil, err
+	}
+	
+	return &LatestPredictionResponse{
+		StartTime: createdAt.Format(time.RFC3339),
+		Curve:     curve,
+	}, nil
+}
+
 type BGReading struct {
 	Timestamp string  `json:"timestamp"`
 	Value     float64 `json:"value"`

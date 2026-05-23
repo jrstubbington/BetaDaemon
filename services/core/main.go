@@ -976,6 +976,22 @@ func handleGetPastPrediction(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
+func handleGetLatestPrediction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	resp, err := GetLatestPrediction()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
 func handleGetHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -984,6 +1000,12 @@ func handleGetHistory(w http.ResponseWriter, r *http.Request) {
 
 	// Default to 24 hours
 	hours := 24
+	hoursStr := r.URL.Query().Get("hours")
+	if hoursStr != "" {
+		if h, err := strconv.Atoi(hoursStr); err == nil && h > 0 {
+			hours = h
+		}
+	}
 
 	data, err := GetHistoricalData(hours)
 	if err != nil {
@@ -1213,6 +1235,7 @@ func main() {
 		}
 	})
 	mux.HandleFunc("/api/predictions/past", handleGetPastPrediction)
+	mux.HandleFunc("/api/predictions/latest", handleGetLatestPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/trends", handleGetTrends)
 	mux.HandleFunc("/api/leaderboard", handleLeaderboard)
