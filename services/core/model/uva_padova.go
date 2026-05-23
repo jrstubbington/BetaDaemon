@@ -154,7 +154,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0:                    2.5,
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
-		P2U:                    0.0150, // τ=67 min — balance between insulin action speed and peak formation
+		P2U:                    0.0120, // τ=83 min — extended tail for observed 5+ hour insulin action duration
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -1530,6 +1530,23 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 	effectiveVmx := m.Params.Vmx * Rup
 
+	// Extension 31: Circadian Insulin Sensitivity Modifier
+	// Insulin sensitivity follows a diurnal rhythm driven by cortisol, growth hormone,
+	// and melatonin. Peripheral glucose uptake (Vmx) peaks in the morning when cortisol-
+	// driven GLUT4 translocation priming is highest, and nadirs in the evening.
+	// Literature: Saad et al. 2012 (insulin sensitivity 20-30% higher in AM),
+	//             Porcellati et al. 2013 (SC insulin absorption varies with skin blood flow).
+	// Cosine function: peak at 10 AM (hour 10), nadir at 10 PM (hour 22).
+	// Amplitude: ±15% — conservative mid-range of 20-30% literature values.
+	if m.EnableGlucagonResponse && m.WallClockHour >= 0 {
+		circadianISPeak := 10.0  // 10 AM = peak insulin sensitivity
+		circadianISAmp := 0.15   // ±15% modulation
+		hourDiff := m.WallClockHour - circadianISPeak
+		// Cosine: +1 at peak (10 AM), -1 at nadir (10 PM)
+		circadianISFactor := 1.0 + circadianISAmp*math.Cos(2.0*math.Pi*hourDiff/24.0)
+		effectiveVmx *= circadianISFactor
+	}
+
 	// Insulin-Enhanced Non-Insulin-Mediated Glucose Uptake
 	// When plasma insulin is massively elevated, GLUT4 transporter density
 	// in the cell membrane is saturating. This increases ALL glucose transport,
@@ -1899,6 +1916,14 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	Uii := m.Params.Fcns
 
 	effectiveVmx := m.Params.Vmx * Rup
+	// Circadian IS (matching Equations() Extension 31)
+	if m.EnableGlucagonResponse && m.WallClockHour >= 0 {
+		circadianISPeak := 10.0
+		circadianISAmp := 0.15
+		hourDiff := m.WallClockHour - circadianISPeak
+		circadianISFactor := 1.0 + circadianISAmp*math.Cos(2.0*math.Pi*hourDiff/24.0)
+		effectiveVmx *= circadianISFactor
+	}
 	// Insulin-enhanced Vm0 (matching Equations())
 	effectiveVm0 := m.Params.Vm0
 	if m.EnableGlucagonResponse {
