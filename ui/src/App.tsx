@@ -1064,34 +1064,35 @@ function App() {
         </button>
       </header>
 
+      <div className="top-nav">
+        <button className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
+          <LayoutDashboard size={18} /> <span style={{ marginLeft: '8px' }}>Dashboard</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
+          <Zap size={18} /> <span style={{ marginLeft: '8px' }}>Optimize</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'log' ? 'active' : ''}`} onClick={() => setActiveTab('log')}>
+          <Activity size={18} /> <span style={{ marginLeft: '8px' }}>Log Data</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
+          <Clock size={18} /> <span style={{ marginLeft: '8px' }}>History</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => setActiveTab('trends')}>
+          <Layers size={18} /> <span style={{ marginLeft: '8px' }}>Trends</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
+          <TrendingUp size={18} /> <span style={{ marginLeft: '8px' }}>Ranks</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'physiology' ? 'active' : ''}`} onClick={() => { setActiveTab('physiology'); loadPhysiology(); }}>
+          <Activity size={18} /> <span style={{ marginLeft: '8px' }}>Profile</span>
+        </button>
+        <button className={`tab-btn ${activeTab === 'logbook' ? 'active' : ''}`} onClick={() => { setActiveTab('logbook'); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries).catch(() => {}); }}>
+          <BookOpen size={18} /> <span style={{ marginLeft: '8px' }}>Logbook</span>
+        </button>
+      </div>
+
       <div className="grid">
         <aside className="glass-panel">
-          <div className="tab-nav">
-            <button className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
-              <LayoutDashboard size={18} /> <span>Dashboard</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
-              <Zap size={18} /> <span>Optimize</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'log' ? 'active' : ''}`} onClick={() => setActiveTab('log')}>
-              <Activity size={18} /> <span>Log Data</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
-              <Clock size={18} /> <span>History</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => setActiveTab('trends')}>
-              <Layers size={18} /> <span>Trends</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
-              <TrendingUp size={18} /> <span>Ranks</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'physiology' ? 'active' : ''}`} onClick={() => { setActiveTab('physiology'); loadPhysiology(); }}>
-              <Activity size={18} /> <span>Profile</span>
-            </button>
-            <button className={`tab-btn ${activeTab === 'logbook' ? 'active' : ''}`} onClick={() => { setActiveTab('logbook'); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries).catch(() => {}); }}>
-              <BookOpen size={18} /> <span>Logbook</span>
-            </button>
-          </div>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">

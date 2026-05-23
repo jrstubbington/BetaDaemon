@@ -177,6 +177,32 @@ body {
   box-shadow: 0 4px 12px rgba(0,0,0,0.1);
 }
 
+.top-nav {
+  display: flex;
+  gap: 8px;
+  background: var(--panel-bg);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--border-color);
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+  padding: 0.5rem;
+  overflow-x: auto;
+}
+
+.top-nav .tab-btn {
+  flex-direction: row;
+  padding: 0.75rem 1.25rem;
+  font-size: 0.95rem;
+  border-radius: 16px;
+  flex: 1;
+  white-space: nowrap;
+}
+
+.top-nav .tab-btn svg {
+  margin-bottom: 0;
+}
+
 .input-group {
   display: flex;
   flex-direction: column;
