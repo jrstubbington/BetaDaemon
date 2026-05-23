@@ -447,16 +447,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
 	physModel.InjectBG(latestBG)
 
-	// CRITICAL: Reset EGP offset from Kalman filter adaptation — must match evaluation.go.
-	// During the 8-hour history replay, AdaptEGPFromBGs may push EGPOffset to +2.0 mg/kg/min
-	// to match historical BG drift (dawn phenomenon, stress, etc). If this carries into MPC,
-	// dynamicKp1 = Kp1 + EGPOffset inflates liver glucose production by up to 60%, making the
-	// model predict BG rising from 140 to 260 with no food — causing the optimizer to recommend
-	// massive correction boluses that the Ranks page would never predict.
-	// The Ranks page (evaluation.go) explicitly resets this before its forward prediction.
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		uva.EGPOffset = 0.0
-	}
+	// NOTE: We intentionally do NOT reset EGPOffset here, unlike evaluation.go.
+	// The evaluation page resets EGPOffset to benchmark pure physics prediction accuracy.
+	// The optimizer must KEEP the Kalman-adapted offset because it represents the best
+	// estimate of the user's current liver glucose production rate. If the Kalman filter
+	// learned EGPOffset = -3.0 (meaning real EGP is lower than the model's baseline Kp1),
+	// resetting to 0 would make the model predict BG rising 60+ mg/dL higher than reality,
+	// triggering dangerously large correction boluses (e.g., 9.4U at 160 mg/dL).
+	// The optimizer needs the BEST forecast, not the most unbiased one.
 
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
