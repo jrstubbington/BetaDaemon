@@ -82,6 +82,7 @@ interface ResultsData {
     confidence_note: string;
     variance: number;
     is_stable: boolean;
+    sensor_anomaly: boolean;
   };
 }
 

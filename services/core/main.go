@@ -72,6 +72,7 @@ type StabilityAssessment struct {
 	ConfidenceNote string  `json:"confidence_note"` // Human-readable explanation
 	Variance       float64 `json:"variance"`         // Dose variance over window (U²)
 	IsStable       bool    `json:"is_stable"`        // True if variance < threshold
+	SensorAnomaly  bool    `json:"sensor_anomaly"`   // True if CGM reading was flagged as noise
 }
 
 type OptimizeResponse struct {
@@ -83,6 +84,7 @@ type OptimizeResponse struct {
 	IsCoherent        bool                  `json:"is_coherent"`
 	CoherenceReason   string                `json:"coherence_reason"`
 	Stability         StabilityAssessment   `json:"stability"`
+	SensorAnomaly     bool                  `json:"-"` // Internal flag, surfaced via Stability
 }
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
@@ -443,8 +445,67 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		isCoherent = false
 		coherenceReason = fmt.Sprintf("Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
 	}
+	// ─── Sensor Fault Detection ("Lie Detector") ───────────────────────────────
+	// Use the physics model as a rigid physiological anchor to detect CGM noise,
+	// compression lows, and sensor artifacts that would corrupt MPC optimization.
+	//
+	// The "Innovation" = CGM_reading - Model_prediction. If this exceeds what is
+	// physiologically possible given the current insulin/food/exercise state, the
+	// reading is flagged as a sensor anomaly and blended with the model's prediction.
+	//
+	// Ref: Kovatchev et al. 2006 (Innovation sequence in glucose estimation)
+	modelBG := physModel.GetBG()
+	innovation := latestBG - modelBG
 
-	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
+	// Dynamic threshold based on current metabolic state
+	// Base: Dexcom G6 MARD ~9%, plus sensor noise floor of ~8 mg/dL
+	sensorThreshold := 10.0
+	sensorFlagged := false
+
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		state := uva.GetStateVector()
+
+		// Insulin action (X at state[9]): when insulin is actively pulling BG down,
+		// rapid changes are physiologically plausible → widen threshold
+		insulinAction := state[9]
+		if insulinAction > 0.01 {
+			sensorThreshold += 10.0 // Allow ±20 mg/dL during active insulin absorption
+		}
+
+		// Active digestion (Qsto1 + Qsto2 + Qgut > 500 mg): absorption spikes
+		// can cause rapid BG changes → widen threshold
+		activeFood := state[4] + state[5] + state[6]
+		if activeFood > 500.0 {
+			sensorThreshold += 8.0 // Allow ±28 mg/dL during active digestion
+		}
+
+		// Exercise (activity level from step rate): muscle uptake can cause
+		// rapid BG drops that are real, not sensor noise
+		if uva.ActivityLevel > 0.3 {
+			sensorThreshold += 5.0
+		}
+	}
+
+	if math.Abs(innovation) > sensorThreshold && isCoherent {
+		// Only reject if the model itself is coherent (RMSE < 35).
+		// If the model is incoherent, we can't trust it as a sensor validator.
+		sensorFlagged = true
+
+		// Blend: 70% model prediction + 30% raw CGM reading.
+		// This preserves the direction of real trends while dampening noise.
+		// Pure rejection (100% model) is dangerous because it creates a
+		// feedback loop where the model never gets corrected.
+		blendedBG := 0.7*modelBG + 0.3*latestBG
+		log.Printf("[SensorGuard] ANOMALY DETECTED: CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f) → Blended=%.1f",
+			latestBG, modelBG, innovation, sensorThreshold, blendedBG)
+		latestBG = blendedBG
+	} else {
+		log.Printf("[SensorGuard] OK: CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f)",
+			latestBG, modelBG, innovation, sensorThreshold)
+	}
+	_ = sensorFlagged // Will be surfaced to the UI in stability assessment
+
+	// Force glucose compartments to match (validated) current BG to eliminate drift safely
 	physModel.InjectBG(latestBG)
 
 	// NOTE: We intentionally do NOT reset EGPOffset here, unlike evaluation.go.
@@ -503,6 +564,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		ConfidenceMetrics: metrics,
 		IsCoherent:        isCoherent,
 		CoherenceReason:   coherenceReason,
+		SensorAnomaly:     sensorFlagged,
 	}
 
 	return &resp, nil
@@ -637,6 +699,19 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// Check for sensor anomaly (from physics-based fault detection)
+		if resp.SensorAnomaly {
+			if confidence == "high" {
+				confidence = "medium"
+			}
+			sensorNote := "⚡ Sensor anomaly detected — CGM reading was blended with physics model prediction."
+			if confidenceNote != "" {
+				confidenceNote = sensorNote + " " + confidenceNote
+			} else {
+				confidenceNote = sensorNote
+			}
+		}
+
 		// 5. Apply smoothed dose back to the plan
 		// Preserve the original split ratio but scale to the smoothed total
 		if rawDose > 0 {
@@ -652,6 +727,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			ConfidenceNote: confidenceNote,
 			Variance:       variance,
 			IsStable:       isStable,
+			SensorAnomaly:  resp.SensorAnomaly,
 		}
 
 		log.Printf("[Optimizer] Raw=%.1fU Smoothed=%.1fU Confidence=%s Variance=%.3f Window=%d",
