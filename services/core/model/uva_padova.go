@@ -107,10 +107,22 @@ type UvaPadovaModel struct {
 	SympGutXR    float64 // Amphetamine in extended-release gut compartment (mg, released after delay)
 	SympPlasma   float64 // Amphetamine in plasma compartment (mg)
 	SympXRTimer  float64 // Countdown timer for XR bead release (minutes remaining, 0 = releasing)
-	SympGain     float64 // Fractional EGP boost at peak sympathetic tone (0.30 = +30% EGP). Literature: 20-50%
+	SympGain     float64 // Fractional EGP boost at peak sympathetic tone (0.50 = +50% EGP). Literature: 20-50%
 	SympKa       float64 // Absorption rate constant (1/min). Default: 0.7/hr = 0.01167/min
 	SympKe       float64 // Elimination rate constant (1/min). Blended t½≈11hr → 0.063/hr = 0.00105/min
 	SympDoseRef  float64 // Reference dose for normalization (mg). Default: 20.0
+
+	// Thermic Effect of Food (TEF / Diet-Induced Thermogenesis) (Stubbington extension)
+	// Digestion, absorption, and metabolic processing of nutrients costs energy.
+	// This increases whole-body glucose oxidation rate for 3-6 hours post-meal.
+	// Protein TEF: 20-30%, Carbs: 5-10%, Fat: 0-3% (Westerterp 2004)
+	// Two-compartment transit model: TEFGut → TEFActive → eliminated
+	TEFGut    float64 // Thermic calories queued for processing (kcal)
+	TEFActive float64 // Thermic calories actively being metabolized (kcal)
+	TEFKa     float64 // Activation rate: gut → active processing (1/min)
+	TEFKe     float64 // Completion rate: active → eliminated (1/min)
+	TEFGain   float64 // Max glucose utilization boost (mg/kg/min per normalized TEF)
+	TEFRef    float64 // Reference thermic load for normalization (kcal)
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -216,10 +228,15 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 		// Sympathetic Drive PK defaults (Adderall XR 20mg)
-		SympGain:    0.30,     // 30% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
+		SympGain:    0.50,     // 50% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
 		SympKa:      0.01167, // 0.7/hr → per-minute: oral absorption rate (Tmax ~3hr for IR phase)
 		SympKe:      0.00105, // 0.063/hr → per-minute: blended d/l-amp elimination (t½ ≈ 11hr)
 		SympDoseRef: 20.0,    // 20mg reference dose for normalization
+		// Thermic Effect of Food defaults (Extension 30)
+		TEFKa:   0.012,  // Activation half-life ~58 min → peak TEF at ~2.3 hours
+		TEFKe:   0.004,  // Completion half-life ~173 min → ~90% gone by 6 hours
+		TEFGain: 0.40,   // mg/kg/min glucose utilization increase at normalized peak
+		TEFRef:  50.0,   // Reference thermic load (kcal): ~500 kcal mixed meal
 	}
 	model.InitializeFastingState()
 	return model
@@ -473,6 +490,12 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	}
 	mealKcal := fat_g*9.0 + protein_g*4.0 // Carbs excluded: CCK-independent
 	m.CurrentMealKcal += mealKcal
+
+	// Extension 30: Charge Thermic Effect of Food (TEF)
+	// TEF represents the metabolic cost of digesting, absorbing, and processing nutrients.
+	// Protein: 25% of calories, Carbs: 7.5%, Fat: 1.5% (Westerterp 2004)
+	thermicKcal := protein_g*4.0*0.25 + total_carbs_g*4.0*0.075 + fat_g*9.0*0.015
+	m.TEFGut += thermicKcal
 
 	// 1. Partition the carbohydrates into complex (solid) and simple (liquid).
 	// Note: fiber is NOT subtracted from total carbs here. Nutrition labels report
@@ -1537,6 +1560,41 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Uid += Uid_exercise
 	}
 
+	// Extension 30: Thermic Effect of Food (TEF / Diet-Induced Thermogenesis)
+	// Digestion costs energy. The metabolic processing of absorbed nutrients
+	// (urea cycle for protein, de novo lipogenesis, glycogen synthesis) increases
+	// whole-body glucose oxidation by 10-30% of meal calories over 3-6 hours.
+	// Two-compartment transit model gives the characteristic rise-then-fall profile:
+	//   TEFGut → TEFActive → eliminated
+	//   Peak at ~2.3 hours post-meal, ~90% gone by 6 hours.
+	// Literature: Westerterp 2004, Tappy 1996 (protein TEF increases hepatic glucose uptake)
+	if m.TEFGut > 0.01 || m.TEFActive > 0.01 {
+		dt := 1.0 // per-minute (Equations called per-minute by solver)
+
+		// Transit: TEFGut → TEFActive (activation of metabolic processing)
+		tefActivation := m.TEFKa * m.TEFGut * dt
+		m.TEFGut -= tefActivation
+		if m.TEFGut < 0 {
+			m.TEFGut = 0
+		}
+
+		// Elimination: TEFActive → done (metabolic processing complete)
+		tefElimination := m.TEFKe * m.TEFActive * dt
+		m.TEFActive += tefActivation - tefElimination
+		if m.TEFActive < 0 {
+			m.TEFActive = 0
+		}
+
+		// Glucose utilization boost: normalized against reference thermic load
+		// At peak (~17 kcal active for a 500 kcal mixed meal): +0.14 mg/kg/min
+		// For protein-heavy meals the effect is proportionally larger
+		if m.TEFRef > 0 {
+			tefNorm := m.TEFActive / m.TEFRef
+			Uid_tef := m.TEFGain * tefNorm * Gt / (m.Params.Km0 + Gt)
+			Uid += Uid_tef
+		}
+	}
+
 	// Meal-Induced Insulin Resistance (MIIR)
 	// During active carb absorption, ~80% of bolused insulin is functionally "covering"
 	// the meal (per the patient's I:C ratio), meaning only ~20% acts as net BG correction.
@@ -1850,6 +1908,13 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		}
 	}
 	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+
+	// TEF boost (matching Equations() Extension 30)
+	if m.TEFActive > 0.01 && m.TEFRef > 0 {
+		tefNorm := m.TEFActive / m.TEFRef
+		Uid_tef := m.TEFGain * tefNorm * Gt / (m.Params.Km0 + Gt)
+		Uid += Uid_tef
+	}
 
 	// Ra needed for MIIR below (also returned in snapshot)
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
