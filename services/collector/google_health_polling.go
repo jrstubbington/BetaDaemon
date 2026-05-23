@@ -32,8 +32,8 @@ func StartGoogleHealthPolling() {
 			}
 
 			if firstFetch {
-				// Backfill 7 days of history on first successful connection
-				if err := client.Backfill(90); err != nil {
+				// Backfill recent history on first successful connection
+				if err := client.Backfill(7); err != nil {
 					log.Printf("[GoogleHealth] Backfill failed: %v", err)
 				}
 				firstFetch = false

@@ -241,8 +241,14 @@ func (c *GoogleHealthClient) Backfill(days int) error {
 	log.Printf("[GoogleHealth] Backfilling %d days of activity data (%s to %s)...",
 		days, since.Format("2006-01-02"), until.Format("2006-01-02"))
 
+	startTime := time.Now()
+	totalSteps := 0
+	totalHR := 0
+	dayNum := 0
+
 	// Fetch in 1-day chunks to avoid API limits
 	for day := since; day.Before(until); day = day.AddDate(0, 0, 1) {
+		dayNum++
 		dayEnd := day.AddDate(0, 0, 1)
 		if dayEnd.After(until) {
 			dayEnd = until
@@ -250,22 +256,31 @@ func (c *GoogleHealthClient) Backfill(days int) error {
 
 		stepsCount, err := c.FetchAndStoreSteps(day, dayEnd)
 		if err != nil {
-			log.Printf("[GoogleHealth] Steps backfill error for %s: %v", day.Format("2006-01-02"), err)
-		} else if stepsCount > 0 {
-			log.Printf("[GoogleHealth] Backfill %s: stored %d step buckets", day.Format("2006-01-02"), stepsCount)
+			log.Printf("[GoogleHealth] Steps backfill error for %s (day %d/%d): %v", day.Format("2006-01-02"), dayNum, days, err)
+			// Continue to next day on error (don't block the whole backfill)
+		} else {
+			totalSteps += stepsCount
 		}
 
 		hrCount, err := c.FetchAndStoreHeartRate(day, dayEnd)
 		if err != nil {
-			log.Printf("[GoogleHealth] HR backfill error for %s: %v", day.Format("2006-01-02"), err)
-		} else if hrCount > 0 {
-			log.Printf("[GoogleHealth] Backfill %s: stored %d HR buckets", day.Format("2006-01-02"), hrCount)
+			log.Printf("[GoogleHealth] HR backfill error for %s (day %d/%d): %v", day.Format("2006-01-02"), dayNum, days, err)
+		} else {
+			totalHR += hrCount
+		}
+
+		// Log progress every 7 days or when data is found
+		if stepsCount > 0 || hrCount > 0 || dayNum%7 == 0 {
+			log.Printf("[GoogleHealth] Backfill day %d/%d (%s): %d steps, %d HR buckets",
+				dayNum, days, day.Format("2006-01-02"), stepsCount, hrCount)
 		}
 
 		// Small delay between days to be polite to the API
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	log.Printf("[GoogleHealth] Backfill complete.")
+	elapsed := time.Since(startTime).Round(time.Second)
+	log.Printf("[GoogleHealth] Backfill complete: %d step buckets, %d HR buckets across %d days in %s",
+		totalSteps, totalHR, dayNum, elapsed)
 	return nil
 }

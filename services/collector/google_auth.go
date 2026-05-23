@@ -169,7 +169,12 @@ func GetGoogleHTTPClient() (*http.Client, error) {
 		}
 	}
 
-	return oauth2.NewClient(context.Background(), tokenSource), nil
+	// Wrap the OAuth2 transport with a timeout to prevent stalling on slow API responses
+	baseClient := oauth2.NewClient(context.Background(), tokenSource)
+	return &http.Client{
+		Transport: baseClient.Transport,
+		Timeout:   30 * time.Second,
+	}, nil
 }
 
 func saveTokenToDB(token *oauth2.Token) error {
