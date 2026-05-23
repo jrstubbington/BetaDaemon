@@ -75,6 +75,14 @@ interface ResultsData {
     min_delayed_dose: number;
     max_delayed_dose: number;
   };
+  stability?: {
+    raw_dose: number;
+    smoothed_dose: number;
+    confidence: 'high' | 'medium' | 'low';
+    confidence_note: string;
+    variance: number;
+    is_stable: boolean;
+  };
 }
 
 const CustomTooltip = ({ active, payload, label }: any) => {
@@ -1843,6 +1851,51 @@ function App() {
                   </div>
                 </div>
               )}
+
+              {/* Stability Assessment Banner */}
+              {results.stability && (() => {
+                const s = results.stability;
+                const colors: Record<string, { bg: string; border: string; icon: string; label: string }> = {
+                  high: { bg: 'rgba(16, 185, 129, 0.08)', border: 'rgba(16, 185, 129, 0.4)', icon: '✓', label: 'HIGH CONFIDENCE' },
+                  medium: { bg: 'rgba(245, 158, 11, 0.08)', border: 'rgba(245, 158, 11, 0.4)', icon: '⚠', label: 'MEDIUM CONFIDENCE' },
+                  low: { bg: 'rgba(239, 68, 68, 0.08)', border: 'rgba(239, 68, 68, 0.4)', icon: '⛔', label: 'LOW CONFIDENCE — VOLATILE' },
+                };
+                const c = colors[s.confidence] || colors.medium;
+                return (
+                  <div style={{
+                    background: c.bg,
+                    border: `1px solid ${c.border}`,
+                    borderRadius: '16px',
+                    padding: '1rem 1.25rem',
+                    marginBottom: '0.75rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.5rem'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <span style={{ fontSize: '1.1rem' }}>{c.icon}</span>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: c.border }}>{c.label}</span>
+                      </div>
+                      {s.raw_dose !== s.smoothed_dose && (
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                          Raw: {s.raw_dose.toFixed(1)}U → Smoothed: {s.smoothed_dose.toFixed(1)}U
+                        </div>
+                      )}
+                    </div>
+                    {s.confidence_note && (
+                      <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
+                        {s.confidence_note}
+                      </p>
+                    )}
+                    {!s.is_stable && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', fontStyle: 'italic' }}>
+                        σ = {Math.sqrt(s.variance).toFixed(2)}U — Wait for 1-2 additional CGM ticks before dosing.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="top-row" style={{ marginBottom: 0 }}>
                 <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>

@@ -18,6 +18,13 @@ import (
 var (
 	lastCacheKey string
 	lastResponse *OptimizeResponse
+
+	// --- Dose Smoothing State ---
+	// Tracks recent raw MPC recommendations to apply EMA smoothing and detect jitter.
+	// Without this, single-tick BG noise can swing the recommendation by >1U between
+	// consecutive 5-minute CGM readings ("bang-bang control"), which is dangerous.
+	doseHistory     []DoseHistoryEntry
+	doseHistoryLock = &struct{}{} // simple mutex placeholder — single-goroutine server
 )
 
 type OptimizeRequest struct {
@@ -50,6 +57,23 @@ type TrajectoryState struct {
 	Q2            float64 `json:"q2"`
 }
 
+// DoseHistoryEntry records a single raw MPC output for temporal smoothing.
+type DoseHistoryEntry struct {
+	Timestamp  time.Time
+	RawDose    float64 // Raw MPC immediate bolus (before smoothing)
+	TotalDose  float64 // Raw MPC total dose (immediate + delayed)
+}
+
+// StabilityAssessment provides anti-jitter safety metadata for the UI.
+type StabilityAssessment struct {
+	RawDose        float64 `json:"raw_dose"`         // Unsmoothed MPC output (for transparency)
+	SmoothedDose   float64 `json:"smoothed_dose"`    // EMA-smoothed recommendation
+	Confidence     string  `json:"confidence"`       // "high", "medium", "low"
+	ConfidenceNote string  `json:"confidence_note"` // Human-readable explanation
+	Variance       float64 `json:"variance"`         // Dose variance over window (U²)
+	IsStable       bool    `json:"is_stable"`        // True if variance < threshold
+}
+
 type OptimizeResponse struct {
 	BolusPlan         mpc.BolusPlan         `json:"bolus_plan"`
 	BgCurve           []float64             `json:"bg_curve"`
@@ -58,6 +82,7 @@ type OptimizeResponse struct {
 	ConfidenceMetrics mpc.ConfidenceMetrics `json:"confidence_metrics"`
 	IsCoherent        bool                  `json:"is_coherent"`
 	CoherenceReason   string                `json:"coherence_reason"`
+	Stability         StabilityAssessment   `json:"stability"`
 }
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
@@ -114,22 +139,23 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			//   niaMix = Nia_ss / (Nia_ss + 2000)
 			//   kFast = baseKtr + niaMix * (fiaspKtr - baseKtr)
 			//
-			// At 1.0 U/hr basal: InsulinRate=100 pmol/min, Nia_ss=2000, niaMix=0.50,
-			// kFast_ss=0.137. Using bare baseKtr=0.073 gives T_ss=1370 (too high),
-			// making basalIOB ≈ 1.14U. Actual depot at SS ≈ 0.61U.
-			// The 0.53U overcorrection drives ALL bolus IOB to zero.
+			// Additionally, the transit chain is TWO-PHASE:
+			//   Phase 1 (T1→T2→T3): rate = kFast (niacinamide-modulated)
+			//   Phase 2 (T4→T5):    rate = kCap = 0.25 (fixed capillary crossing)
+			// At steady state: T1=T2=T3 = I_in/kFast, T4=T5 = I_in/kCap
 			baseKtr := 0.073
 			fiaspKtr := 0.20
+			kCap := 0.25
 			Kn := uva.Params.Kn
 			if Kn <= 0 {
 				Kn = 0.05
 			}
-			niaSS := I_in / Kn                            // Steady-state niacinamide from continuous basal
-			niaMix := niaSS / (niaSS + 2000.0)            // Same formula as Equations()
+			niaSS := I_in / Kn                             // Steady-state niacinamide from continuous basal
+			niaMix := niaSS / (niaSS + 2000.0)             // Same formula as Equations()
 			kFastSS := baseKtr + niaMix*(fiaspKtr-baseKtr) // Actual transit rate at basal SS
 
-			T_ss := I_in / kFastSS
-			basalIOB = (5 * T_ss) / 6000.0 // 5 compartments, each at T_ss
+			// T1=T2=T3 at kFast, T4=T5 at kCap
+			basalIOB = (3*(I_in/kFastSS) + 2*(I_in/kCap)) / 6000.0
 		} else {
 			// Legacy 2-compartment
 			totalDepot = state[7] + state[8]
@@ -421,6 +447,17 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Force glucose compartments to match ACTUAL current BG to eliminate drift safely
 	physModel.InjectBG(latestBG)
 
+	// CRITICAL: Reset EGP offset from Kalman filter adaptation — must match evaluation.go.
+	// During the 8-hour history replay, AdaptEGPFromBGs may push EGPOffset to +2.0 mg/kg/min
+	// to match historical BG drift (dawn phenomenon, stress, etc). If this carries into MPC,
+	// dynamicKp1 = Kp1 + EGPOffset inflates liver glucose production by up to 60%, making the
+	// model predict BG rising from 140 to 260 with no food — causing the optimizer to recommend
+	// massive correction boluses that the Ranks page would never predict.
+	// The Ranks page (evaluation.go) explicitly resets this before its forward prediction.
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		uva.EGPOffset = 0.0
+	}
+
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 
@@ -506,6 +543,121 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+
+	// --- Dose Smoothing & Confidence Assessment ---
+	// Skip smoothing for manual simulation mode (user is exploring "what-if" scenarios)
+	if !req.SimulateOnly {
+		rawDose := resp.BolusPlan.ImmediateUnits + resp.BolusPlan.DelayedUnits
+
+		// 1. Record this raw MPC output
+		now := time.Now()
+		doseHistory = append(doseHistory, DoseHistoryEntry{
+			Timestamp: now,
+			RawDose:   resp.BolusPlan.ImmediateUnits,
+			TotalDose: rawDose,
+		})
+
+		// Prune entries older than 15 minutes
+		cutoff := now.Add(-15 * time.Minute)
+		pruned := make([]DoseHistoryEntry, 0, len(doseHistory))
+		for _, e := range doseHistory {
+			if e.Timestamp.After(cutoff) {
+				pruned = append(pruned, e)
+			}
+		}
+		doseHistory = pruned
+
+		// 2. Apply Exponential Moving Average (EMA) smoothing
+		//    Alpha = 2/(N+1) where N = number of samples in window.
+		//    With 3 samples (15 min at 5-min ticks): alpha = 0.50
+		//    With 1 sample (first tick): use raw dose directly
+		smoothedDose := rawDose
+		if len(doseHistory) > 1 {
+			alpha := 2.0 / (float64(len(doseHistory)) + 1.0)
+			// Start EMA from the oldest entry, roll forward
+			ema := doseHistory[0].TotalDose
+			for i := 1; i < len(doseHistory); i++ {
+				ema = alpha*doseHistory[i].TotalDose + (1.0-alpha)*ema
+			}
+			smoothedDose = ema
+		}
+
+		// 3. Calculate variance over the window
+		var sumDose, sumDose2 float64
+		for _, e := range doseHistory {
+			sumDose += e.TotalDose
+			sumDose2 += e.TotalDose * e.TotalDose
+		}
+		n := float64(len(doseHistory))
+		meanDose := sumDose / n
+		variance := (sumDose2 / n) - (meanDose * meanDose)
+		if variance < 0 {
+			variance = 0 // floating-point guard
+		}
+
+		// 4. Assess confidence
+		confidence := "high"
+		confidenceNote := ""
+		isStable := true
+
+		// Check temporal variance (jitter detection)
+		// Variance > 0.25 U² means std dev > 0.5U — significant oscillation
+		if variance > 0.25 && len(doseHistory) >= 2 {
+			isStable = false
+			confidence = "low"
+			stdDev := math.Sqrt(variance)
+			confidenceNote = fmt.Sprintf("Dose recommendation is volatile (σ=%.1fU over %d readings). Consider waiting for stabilization.", stdDev, len(doseHistory))
+		}
+
+		// Check physics vs LSTM divergence (if LSTM is enabled)
+		if req.EnableLSTM && confidence != "low" {
+			// Run physics-only to compare
+			physicsReq := req
+			physicsReq.EnableLSTM = false
+			physicsResp, physErr := RunOptimization(physicsReq)
+			if physErr == nil {
+				physicsDose := physicsResp.BolusPlan.ImmediateUnits + physicsResp.BolusPlan.DelayedUnits
+				delta := math.Abs(rawDose - physicsDose)
+				if delta > 0.5 {
+					confidence = "low"
+					confidenceNote = fmt.Sprintf("Physics model (%.1fU) and LSTM model (%.1fU) disagree by %.1fU. Consider using physics-only or waiting.", physicsDose, rawDose, delta)
+				} else if delta > 0.2 {
+					if confidence == "high" {
+						confidence = "medium"
+					}
+					confidenceNote = fmt.Sprintf("Minor model disagreement (Δ%.1fU). Recommendation is likely safe.", delta)
+				}
+			}
+		}
+
+		// Check if we have enough history for a confident recommendation
+		if len(doseHistory) < 2 && confidence == "high" {
+			confidence = "medium"
+			if confidenceNote == "" {
+				confidenceNote = "First reading — wait for 1-2 additional CGM ticks to confirm stability."
+			}
+		}
+
+		// 5. Apply smoothed dose back to the plan
+		// Preserve the original split ratio but scale to the smoothed total
+		if rawDose > 0 {
+			scale := smoothedDose / rawDose
+			resp.BolusPlan.ImmediateUnits *= scale
+			resp.BolusPlan.DelayedUnits *= scale
+		}
+
+		resp.Stability = StabilityAssessment{
+			RawDose:        rawDose,
+			SmoothedDose:   smoothedDose,
+			Confidence:     confidence,
+			ConfidenceNote: confidenceNote,
+			Variance:       variance,
+			IsStable:       isStable,
+		}
+
+		log.Printf("[Optimizer] Raw=%.1fU Smoothed=%.1fU Confidence=%s Variance=%.3f Window=%d",
+			rawDose, smoothedDose, confidence, variance, len(doseHistory))
 	}
 
 	// Update cache
