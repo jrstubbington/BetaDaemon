@@ -1092,8 +1092,8 @@ function App() {
         </button>
       </div>
 
-      <div className="grid">
-        <aside className="glass-panel sidebar-panel">
+      <div className={`grid ${activeTab === 'dashboard' ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' ? 'hidden' : ''}`}>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1831,7 +1831,7 @@ function App() {
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1, minHeight: 0 }}>
 
               {results.is_coherent === false && (
                 <div style={{
@@ -1922,126 +1922,139 @@ function App() {
                 </div>
               </div>
 
-              {results.confidence_metrics && (
-                <div style={{
-                  background: 'rgba(30, 41, 59, 0.4)',
-                  border: '1px solid var(--border-color)',
-                  padding: '1.25rem 1.5rem',
-                  borderRadius: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '1rem',
-                  marginBottom: '0.5rem'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    <div style={{ padding: '0.5rem', background: 'rgba(14, 165, 233, 0.1)', borderRadius: '8px', color: 'var(--accent-primary)' }}>
-                      <Activity size={20} />
+              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                {results.confidence_metrics && (
+                  <div style={{
+                    flex: 1,
+                    minWidth: '400px',
+                    background: 'rgba(30, 41, 59, 0.4)',
+                    border: '1px solid var(--border-color)',
+                    padding: '1rem',
+                    borderRadius: '16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.75rem'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <div style={{ padding: '0.5rem', background: 'rgba(14, 165, 233, 0.1)', borderRadius: '8px', color: 'var(--accent-primary)' }}>
+                        <Activity size={20} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Safe Dosage Ranges</div>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Based on evaluated near-optimal trajectories within safety margin</div>
+                      </div>
                     </div>
-                    <div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Safe Dosage Ranges</div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Based on evaluated near-optimal trajectories within safety margin</div>
+
+                    <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-primary)' }}>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Immediate</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {results.confidence_metrics.min_immediate_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_immediate_dose.toFixed(1)}U
+                        </div>
+                      </div>
+
+                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-secondary)' }}>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Delayed</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {results.confidence_metrics.min_delayed_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_delayed_dose.toFixed(1)}U
+                        </div>
+                      </div>
+
+                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--text-primary)' }}>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Total Dose</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {results.confidence_metrics.min_total_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_total_dose.toFixed(1)}U
+                        </div>
+                      </div>
                     </div>
                   </div>
+                )}
 
-                  <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-primary)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Immediate</div>
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {results.confidence_metrics.min_immediate_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_immediate_dose.toFixed(1)}U
+                {/* Save to Logbook */}
+                {results && (
+                  <div style={{ flex: 1, minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <div style={{ padding: '0.5rem', background: 'rgba(20, 184, 166, 0.1)', borderRadius: '8px', color: 'var(--accent-emerald)' }}>
+                        <BookOpen size={20} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Save to Logbook</div>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Record these recommendations for future learning</div>
                       </div>
                     </div>
-
-                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-secondary)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Delayed</div>
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {results.confidence_metrics.min_delayed_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_delayed_dose.toFixed(1)}U
-                      </div>
-                    </div>
-
-                    <div style={{ flex: 1, minWidth: '150px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem 1rem', borderRadius: '12px', borderLeft: '3px solid var(--text-primary)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Total Dose</div>
-                      <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {results.confidence_metrics.min_total_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.9rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_total_dose.toFixed(1)}U
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Save to Logbook */}
-              {results && (
-                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    placeholder="Add a note (optional)..."
-                    id="logbook-note-input"
-                    style={{
-                      flex: 1, padding: '0.6rem 0.75rem', borderRadius: '10px',
-                      border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
-                      color: 'var(--text-main)', fontSize: '0.85rem'
-                    }}
-                  />
-                  <button
-                    className="action-btn primary"
-                    disabled={logbookSaving}
-                    style={{ whiteSpace: 'nowrap', padding: '0.6rem 1.25rem' }}
-                    onClick={async () => {
-                      setLogbookSaving(true);
-                      const noteEl = document.getElementById('logbook-note-input') as HTMLInputElement;
-                      const note = noteEl?.value || null;
-                      const modelNames: Record<string, string> = {
-                        'uva_padova': 'Stubbington-Padova',
-                        'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
-                        'hovorka': 'Hovorka'
-                      };
-                      // Compute actual macros same way the optimizer does
-                      let logCarbs = formData.carbs_g;
-                      let logFat = formData.fat_g;
-                      let logProtein = formData.protein_g;
-                      if (optimizeMealComponents.length > 0) {
-                        logCarbs = 0; logFat = 0; logProtein = 0;
-                        optimizeMealComponents.forEach((mc: any) => {
-                          const f = foods.find((x: any) => x.id === mc.foodId);
-                          if (f) {
-                            logCarbs += f.carbs_g * mc.servings;
-                            logFat += f.fat_g * mc.servings;
-                            logProtein += f.protein_g * mc.servings;
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        placeholder="Add a note (optional)..."
+                        id="logbook-note-input"
+                        style={{
+                          flex: 1, padding: '0.6rem 0.75rem', borderRadius: '10px',
+                          border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
+                          color: 'var(--text-main)', fontSize: '0.85rem'
+                        }}
+                      />
+                      <button
+                        className="action-btn primary"
+                        disabled={logbookSaving}
+                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem' }}
+                        onClick={async () => {
+                          setLogbookSaving(true);
+                          const noteEl = document.getElementById('logbook-note-input') as HTMLInputElement;
+                          const note = noteEl?.value || null;
+                          const modelNames: Record<string, string> = {
+                            'uva_padova': 'Stubbington-Padova',
+                            'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
+                            'hovorka': 'Hovorka'
+                          };
+                          // Compute actual macros same way the optimizer does
+                          let logCarbs = formData.carbs_g;
+                          let logFat = formData.fat_g;
+                          let logProtein = formData.protein_g;
+                          if (optimizeMealComponents.length > 0) {
+                            logCarbs = 0; logFat = 0; logProtein = 0;
+                            optimizeMealComponents.forEach((mc: any) => {
+                              const f = foods.find((x: any) => x.id === mc.foodId);
+                              if (f) {
+                                logCarbs += f.carbs_g * mc.servings;
+                                logFat += f.fat_g * mc.servings;
+                                logProtein += f.protein_g * mc.servings;
+                              }
+                            });
                           }
-                        });
-                      }
-                      const entry = {
-                        starting_bg: results.bg_curve[0],
-                        model_name: modelNames[formData.model_type] || formData.model_type,
-                        lstm_enabled: formData.enable_lstm,
-                        meal_carbs_g: logCarbs,
-                        meal_fat_g: logFat,
-                        meal_protein_g: logProtein,
-                        recommended_immediate: results.bolus_plan.ImmediateUnits,
-                        recommended_delayed: results.bolus_plan.DelayedUnits,
-                        recommended_delay_min: results.bolus_plan.DelayMin,
-                        recommended_prebolus_min: results.bolus_plan.PreBolusMin,
-                        user_notes: note,
-                        predicted_trajectory: results.bg_curve,
-                      };
-                      try {
-                        await fetch('http://localhost:8080/api/logbook', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify(entry)
-                        });
-                        if (noteEl) noteEl.value = '';
-                        alert('Saved to logbook!');
-                      } catch (e) {
-                        alert('Failed to save');
-                      }
-                      setLogbookSaving(false);
-                    }}
-                  >
-                    <BookOpen size={16} style={{ marginRight: '0.25rem' }} />
-                    {logbookSaving ? 'Saving...' : 'Save to Logbook'}
-                  </button>
-                </div>
-              )}
+                          const entry = {
+                            starting_bg: results.bg_curve[0],
+                            model_name: modelNames[formData.model_type] || formData.model_type,
+                            lstm_enabled: formData.enable_lstm,
+                            meal_carbs_g: logCarbs,
+                            meal_fat_g: logFat,
+                            meal_protein_g: logProtein,
+                            recommended_immediate: results.bolus_plan.ImmediateUnits,
+                            recommended_delayed: results.bolus_plan.DelayedUnits,
+                            recommended_delay_min: results.bolus_plan.DelayMin,
+                            recommended_prebolus_min: results.bolus_plan.PreBolusMin,
+                            user_notes: note,
+                            predicted_trajectory: results.bg_curve,
+                          };
+                          try {
+                            await fetch('http://localhost:8080/api/logbook', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify(entry)
+                            });
+                            if (noteEl) noteEl.value = '';
+                            alert('Saved to logbook!');
+                          } catch (e) {
+                            alert('Failed to save');
+                          }
+                          setLogbookSaving(false);
+                        }}
+                      >
+                        {logbookSaving ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {results.bg_curve.some(bg => bg < 70) && (
                 <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#ef4444', fontWeight: 800 }}>
@@ -2182,15 +2195,16 @@ function App() {
               <div
                 className="dashboard-results-grid"
                 style={{
-                  gridTemplateColumns: layoutView === 'split' ? undefined : '1fr',
+                  gridTemplateColumns: layoutView === 'split' ? '1fr 1fr' : '1fr',
                   gap: '1.5rem',
-                  marginTop: '0.5rem'
+                  marginTop: '0.5rem',
+                  minHeight: 0
                 }}
               >
 
                 {/* Animated Physiological Dashboard */}
                 {currentState && (layoutView === 'split' || layoutView === 'flow') && (
-                  <div className="dashboard-section glass-panel" style={{ margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem', flex: 1 }}>
+                  <div className="dashboard-section glass-panel" style={{ margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem', flex: 1, minHeight: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Hovorka Physiology Flow</h2>
@@ -2236,7 +2250,7 @@ function App() {
 
                 {/* Glucose Prediction Graph */}
                 {(layoutView === 'split' || layoutView === 'graph') && (
-                  <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1 }}>
+                  <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1, minHeight: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Glucose Prediction Curve</h2>
