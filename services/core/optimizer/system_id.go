@@ -72,24 +72,31 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 	return studies
 }
 
+// getParameterBounds returns the valid [lower, upper] ranges for all tunable parameters.
+// Used by clampToBounds, CMA-ES bound handling, and the penalty function.
+func getParameterBounds() [][2]float64 {
+	return [][2]float64{
+		{0.25, 2.0},   // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
+		{0.80, 2.5},   // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
+		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
+		{0.5, 2.5},    // 3: IAS (scales P2U receptor binding)
+		{0.8, 2.0},    // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
+		{0.0, 0.2},    // 5: Fasting EGP Decay
+		{0.1, 5.0},    // 6: Fat Delay
+		{0.1, 5.0},    // 7: Protein Delay
+		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
+		{0.50, 1.0},   // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.88])
+		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
+		{0.0, 0.1},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
+		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
+		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
+	}
+}
+
 // clampToBounds ensures parameters are within their valid ranges.
 // Used to correct stale champion params after bounds changes.
 func clampToBounds(params []float64) {
-	bounds := [][2]float64{
-		{0.25, 2.0},  // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
-		{0.80, 2.5},  // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
-		{0.60, 1.5},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 2.5},   // 3: IAS (scales P2U receptor binding)
-		{0.8, 2.0},   // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
-		{0.0, 0.2},   // 5: Fasting EGP Decay
-		{0.1, 5.0},   // 6: Fat Delay
-		{0.1, 5.0},   // 7: Protein Delay
-		{0.5, 2.5},   // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.50, 1.0},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.88])
-		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
-		{0.0, 0.1},   // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
-		{0.0, 0.1},   // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
-	}
+	bounds := getParameterBounds()
 	for i := range params {
 		if i < len(bounds) {
 			if params[i] < bounds[i][0] {
@@ -326,8 +333,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			}
 			recencyWeight := math.Exp(2.3 * progress) // 1.0 to ~10.0 scale
 
-			// Asymmetric, shape-aware cost function.
-			// Two goals: (1) Prioritize accuracy at low BGs, (2) Prevent mean-reversion flatline.
+			// Simplified cost function (4 terms):
+			// 1. Huber loss (point accuracy with postprandial + hypo weighting)
+			// 2. Pearson correlation (global shape tracking)
+			// 3. Global peak/valley amplitude
+			// 4. Postprandial peak amplitude
+			// Clarke Zone A and directional derivative matching were removed:
+			// - Clarke is redundant with Huber (both penalize large deviations)
+			// - Derivative matching is noisy (5-min CGM deltas have ±5-10 mg/dL noise)
+			//   and was at 0.2x scale, making it nearly irrelevant
 			var windowError float64
 			var sumP, sumA, sumPA, sumP2, sumA2 float64
 			nPts := float64(len(preds))
@@ -378,51 +392,24 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				sumA2 += actuals[k] * actuals[k]
 			}
 
-			// Directional (Derivative) Matching Penalty:
-			// The optimizer rewards flat predictions because a flat line at the mean
-			// minimizes L2/Huber loss. But flat = clinically useless.
-			// This penalty checks: "is the model going the SAME DIRECTION as reality?"
-			// If actual rose +20 and model fell -10, that's a 30 mg/dL directional error.
-			// Weight by the magnitude of the actual change — big swings matter more.
-			if len(preds) > 2 {
-				var dirPenalty float64
-				for k := 1; k < len(preds); k++ {
-					actualDelta := actuals[k] - actuals[k-1]
-					predDelta := preds[k] - preds[k-1]
-
-					// Only penalize when model goes wrong direction or has wrong magnitude
-					if actualDelta*predDelta < 0 {
-						// WRONG DIRECTION: model rising when actual falling (or vice versa)
-						// Full magnitude of disagreement is penalized
-						dirPenalty += math.Abs(actualDelta-predDelta) * math.Abs(actualDelta)
-					} else {
-						// Right direction but wrong magnitude — mild penalty
-						dirPenalty += math.Abs(actualDelta-predDelta) * math.Abs(actualDelta) * 0.25
-					}
-				}
-				// Scale to be ~20% of the base window error — significant but not overwhelming
-				dirScale := 0.2
-				if nPts > 1 {
-					windowError += dirPenalty * dirScale / (nPts - 1)
-				}
-			}
-
-			// Shape correlation penalty: punish flat predictions that don't track the curve.
+			// Shape correlation penalty (Pearson r): punish flat predictions.
 			// A flat line at the mean has ~0 correlation with a dynamic signal.
-			// This forces the optimizer to find parameters that produce peaks and valleys.
+			// This is the sole shape metric — directional derivative matching was
+			// removed because 5-min CGM deltas are too noisy to be reliable.
+			//
+			// Units: normalized to mg/dL² via avgHuber reference.
+			// (1-corr) ranges 0 (perfect) to 2 (inverse). At avgHuber=50 mg/dL²
+			// and corr=0, penalty ≈ 50 * 50 = 2500 per point — comparable to
+			// a 50 mg/dL Huber error, so the optimizer treats shape tracking
+			// as equally important to point accuracy.
 			if nPts > 3 {
 				denom := math.Sqrt((nPts*sumP2 - sumP*sumP) * (nPts*sumA2 - sumA*sumA))
 				corr := 0.0
 				if denom > 1e-9 {
 					corr = (nPts*sumPA - sumP*sumA) / denom
 				}
-				// Penalty scales with window error so it's proportional to the data range.
-				// (1 - corr) ranges from 0 (perfect tracking) to 2 (inverse tracking).
-				// Multiplier must be high enough that the optimizer prefers chasing peaks
-				// over staying flat. At 5.0x the penalty was only ~4% of total loss,
-				// making a flat-line prediction optimal. At 50.0x, shape tracking
-				// dominates enough to force the model to produce peaks and valleys.
-				shapePenalty := math.Max(0, 1.0-corr) * (windowError / nPts) * 50.0
+				avgHuber := windowError / nPts // mg/dL² per point
+				shapePenalty := math.Max(0, 1.0-corr) * avgHuber * 50.0
 				windowError += shapePenalty * nPts
 			}
 
@@ -430,6 +417,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// a model predicting 120→140→130 gets perfect correlation with
 			// actual 120→220→130 despite missing the peak by 80 mg/dL.
 			// This penalty explicitly forces peak/valley AMPLITUDE to match.
+			//
+			// Units: Huber-equivalent mg/dL². An 80 mg/dL peak miss produces
+			// huberLoss(80,0,15) = 15*(80-7.5) = 1087.5, so at 1x scale
+			// a peak miss costs the same as ~72 Huber-loss points.
 			if nPts > 6 {
 				maxPred, minPred := preds[0], preds[0]
 				maxActual, minActual := actuals[0], actuals[0]
@@ -439,25 +430,25 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 					if actuals[k] > maxActual { maxActual = actuals[k] }
 					if actuals[k] < minActual { minActual = actuals[k] }
 				}
-				// Penalize peak undershoot and valley overshoot with squared error
-				// so large misses (>50 mg/dL) are heavily punished.
-				// At 0.5x, an 80 mg/dL peak miss was only ~3% of total loss. At 10x, ~60%.
+				// Use Huber loss for peak/valley errors — same unit as the base loss.
+				// Scale by nPts so the penalty is amortized across the window.
 				peakError := maxActual - maxPred // positive = model undershot peak
 				valleyError := minPred - minActual // positive = model overshot valley
 				
 				peakPenalty := 0.0
 				if peakError > 0 {
-					peakPenalty = peakError * peakError * 10.0
+					peakPenalty = huberLoss(maxPred, maxActual, 15.0) * nPts
 				}
 				valleyPenalty := 0.0
 				if valleyError > 0 {
-					valleyPenalty = valleyError * valleyError * 5.0
+					valleyPenalty = huberLoss(minPred, minActual, 15.0) * nPts * 0.5
 				}
 				windowError += (peakPenalty + valleyPenalty)
 			}
 
 			// Postprandial Peak Penalty: the global peak may occur during fasting.
 			// This penalty targets the max BG within 90 min of each meal specifically.
+			// Units: Huber mg/dL² — consistent with base loss and peak/valley penalty.
 			if nPts > 6 {
 				ppMinutesSinceMeal := 999.0
 				ppMaxPred := 0.0
@@ -469,7 +460,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 						if ppPeakCount > 0 && ppMaxActual > 0 {
 							ppErr := ppMaxActual - ppMaxPred
 							if ppErr > 0 {
-								ppPeakPenalty += ppErr * ppErr * 15.0
+								ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
 							}
 						}
 						ppMinutesSinceMeal = 0.0
@@ -487,43 +478,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 				if ppPeakCount > 0 && ppMaxActual > 0 {
 					ppErr := ppMaxActual - ppMaxPred
 					if ppErr > 0 {
-						ppPeakPenalty += ppErr * ppErr * 15.0
+						ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
 					}
 				}
 				windowError += ppPeakPenalty
 			}
 
-			// Clarke Zone A Clinical Penalty:
-			// RMSE can be low with a consistent bias (e.g. always 25% below actual),
-			// but this puts predictions outside the ±20% clinical corridor.
-			// The base Padova model beats SP on Zone A because it doesn't have this
-			// systematic offset. This penalty directly incentivizes the optimizer to
-			// keep predictions within the Clarke Zone A band.
-			if nPts > 3 {
-				zoneAMisses := 0.0
-				for k := 0; k < len(preds); k++ {
-					// Clarke Zone A: both < 70, or within 20% when actual >= 70
-					inZoneA := false
-					if actuals[k] < 70 && preds[k] < 70 {
-						inZoneA = true
-					} else if actuals[k] >= 70 && math.Abs(preds[k]-actuals[k]) <= 0.20*actuals[k] {
-						inZoneA = true
-					}
-					if !inZoneA {
-						// Proportional penalty: how far outside the ±20% band
-						var margin float64
-						if actuals[k] >= 70 {
-							margin = math.Abs(preds[k]-actuals[k]) - 0.20*actuals[k]
-						} else {
-							margin = math.Max(preds[k]-70, 0)
-						}
-						zoneAMisses += 1.0 + margin*0.1 // base miss + proportional overshoot
-					}
-				}
-				// Scale so that 50% Zone A miss rate adds ~30% to base window error
-				clarkePenalty := (zoneAMisses / nPts) * (windowError / nPts) * 15.0
-				windowError += clarkePenalty * nPts
-			}
+			// Clarke Zone A penalty removed: redundant with Huber loss.
+			// Huber already penalizes large absolute deviations, which implicitly
+			// captures the ±20% clinical corridor.
 
 			avgWindowError := windowError / nPts
 

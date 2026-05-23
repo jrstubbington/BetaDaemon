@@ -105,11 +105,20 @@ func RunSystemIdPipeline(
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
+	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
+	// CMA-ES learns the correlation structure of the parameter space
+	// (e.g., IS and VG being negatively correlated) and searches along
+	// those axes instead of axis-aligned like Nelder-Mead.
+	cmaOpts := DefaultCMAESOptions()
+	cmaOpts.Bounds = getParameterBounds()
+	challengerParams5, f5 := OptimizeCMAES(f, clampedChampion, cmaOpts)
+
 	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }
 	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8], challengerParams1[9], 1.88*challengerParams1[9], challengerParams1[10], challengerParams1[11], kg4Str(challengerParams1))
 	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8], challengerParams2[9], 1.88*challengerParams2[9], challengerParams2[10], challengerParams2[11], kg4Str(challengerParams2))
 	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8], challengerParams3[9], 1.88*challengerParams3[9], challengerParams3[10], challengerParams3[11], kg4Str(challengerParams3))
 	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8], challengerParams4[9], 1.88*challengerParams4[9], challengerParams4[10], challengerParams4[11], kg4Str(challengerParams4))
+	log.Printf("[SystemID] Multi-Start Run 5 (CMA-ES)   Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f5, challengerParams5[3], challengerParams5[0], challengerParams5[6], challengerParams5[7], challengerParams5[8], challengerParams5[9], 1.88*challengerParams5[9], challengerParams5[10], challengerParams5[11], kg4Str(challengerParams5))
 
 	var challengerParams []float64
 	bestF := f1
@@ -130,6 +139,11 @@ func RunSystemIdPipeline(
 		bestF = f4
 		challengerParams = challengerParams4
 		logMsg = "Reset Baseline"
+	}
+	if f5 < bestF {
+		bestF = f5
+		challengerParams = challengerParams5
+		logMsg = "CMA-ES"
 	}
 
 	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_abg: %.2f | final p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9], challengerParams[10], challengerParams[11], kg4Str(challengerParams))
