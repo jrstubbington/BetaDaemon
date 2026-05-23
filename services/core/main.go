@@ -1055,7 +1055,22 @@ func StartDailySystemIdPipeline() {
 		history := FetchExtendedHistoryFromDB(28 * 24)
 		currentChampion := FetchChampionParameters()
 
-		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion)
+		// Fetch medication doses spanning the training window + 48hr PK tail
+		// so the SystemID can properly model Adderall-driven EGP boosts
+		// instead of compensating with extreme IS/IA values.
+		rawMedDoses, _ := GetRecentMedicationDoses(28*24 + 48)
+		var medDoses []optimizer.MedicationDose
+		for _, d := range rawMedDoses {
+			medDoses = append(medDoses, optimizer.MedicationDose{
+				ID:         d.ID,
+				Timestamp:  d.Timestamp,
+				Medication: d.Medication,
+				DoseMg:     d.DoseMg,
+				Notes:      d.Notes,
+			})
+		}
+
+		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion, medDoses)
 
 		if promoted {
 			log.Printf("[SystemID] Saving new challenger parameters! RMSE improved from %.2f to %.2f", champRMSE, chalRMSE)

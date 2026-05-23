@@ -9,6 +9,16 @@ import (
 	"betadaemon/core/solver"
 )
 
+// MedicationDose mirrors the main package's MedicationDose struct.
+// Defined here to avoid a circular dependency (optimizer ← main).
+type MedicationDose struct {
+	ID         int
+	Timestamp  string
+	Medication string
+	DoseMg     float64
+	Notes      string
+}
+
 // CaseStudy represents a specific period of metabolic activity
 type CaseStudy struct {
 	Type          string
@@ -76,10 +86,10 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 2.0},   // 0: IS (MIIR handles meal-time Uid reduction — IS only drives fasting corrections)
+		{0.25, 1.5},   // 0: IS — tightened from 2.0; with medication injection IS=2.0 was compensating for unmodeled Adderall EGP
 		{0.80, 2.5},   // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 2.5},    // 3: IAS (scales P2U receptor binding)
+		{0.5, 2.0},    // 3: IAS — tightened from 2.5; extreme IA values overfit (scales P2U receptor binding)
 		{0.8, 2.0},    // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
@@ -90,6 +100,7 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 0.1},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
 		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
+		{0.05, 0.35},  // 14: SympGain (sympathetic drive EGP boost from stimulants; default 0.15)
 	}
 }
 
@@ -109,9 +120,10 @@ func clampToBounds(params []float64) {
 	}
 }
 
-// EvaluateSystemId calculates the RMSE of the UVA/Padova model over a historical
-// window using the provided scaling parameters: [IS_scalar, GER_scalar, EGP_scalar]
-func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) float64 {
+// EvaluateSystemId calculates the composite loss of the UVA/Padova model over a historical
+// window using the provided scaling parameters.
+// medicationDoses: Adderall/stimulant doses to inject during simulation (critical for proper IS/IA fitting).
+func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose) float64 {
 	// Boundary Constraint: If parameters deviate more than 40% (i.e. < 0.6 or > 1.4),
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
@@ -123,11 +135,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity — peripheral tissue utilization only.
-			// Capped at 2.0: MIIR (85% Uid reduction during meals) now decouples
-			// meal coverage from fasting corrections, so IS=2.0 gives full
-			// correction power without flattening postprandial predictions.
+			// Tightened to 1.5: with medication injection properly modeling Adderall EGP,
+			// the optimizer no longer needs IS=2.0 to compensate for unmodeled glucose.
 			lowerBound = 0.25
-			upperBound = 2.0
+			upperBound = 1.5
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
@@ -137,8 +148,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			upperBound = 2.5
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
+			// Tightened from 2.5: extreme IA was compensating for missing medication model.
 			lowerBound = 0.5
-			upperBound = 2.5
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
@@ -195,6 +207,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			// Default is 15.0 mins. Range 0.2 to 2.0 -> 3.0 mins to 30.0 mins.
 			lowerBound = 0.2
 			upperBound = 2.0
+		} else if i == 14 {
+			// SympGain — fractional EGP boost from sympathetic drive (stimulant medications).
+			// User-calibrated: Adderall effect is ~1-1.5U, so 0.10-0.20 range.
+			lowerBound = 0.05
+			upperBound = 0.35
 		}
 
 		if p < lowerBound {
@@ -241,16 +258,46 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 
 		// 3. Burn-in Phase (charge compartments)
 		var recentBGs []float64
+		medDoseIdx := 0
 
 		for _, step := range contextWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
 
 			// Propagate wall-clock hour for circadian modifiers
+			var stepTime time.Time
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
 				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 				m.SetWallClockHour(wallHour)
 			}
+
+			// Inject medication doses that fall within this 5-minute timestep
+			// Critical: without this, the optimizer compensates for Adderall-driven EGP
+			// by pushing IS/IA to extreme values.
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+
+			// Propagate exercise intensity from step count
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
 
 			if step.CarbsG > 0 {
 				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
@@ -294,10 +341,37 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
 
 			// Propagate wall-clock hour for circadian modifiers
+			var stepTime time.Time
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
 				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 				m.SetWallClockHour(wallHour)
 			}
+
+			// Inject medication doses during eval window (open-loop, but still need drug PK)
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+
+			// Propagate exercise intensity from step count
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {
@@ -554,6 +628,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep) 
 			localLambda = baseLambda * 1.0
 		case 10, 11: // Glucagon — novel extension, moderate regularization
 			localLambda = baseLambda * 1.0
+		case 14: // SympGain — let optimizer find personal Adderall sensitivity
+			target = 0.15
+			localLambda = baseLambda * 0.5
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)

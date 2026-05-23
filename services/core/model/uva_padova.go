@@ -281,7 +281,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 		// Sympathetic Drive PK defaults (Adderall XR 20mg)
-		SympGain:    0.30,     // 30% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
+		SympGain:    0.15,     // 15% EGP boost at peak (user-calibrated: Adderall effect ~1-1.5U)
 		SympKa:      0.01167, // 0.7/hr → per-minute: oral absorption rate (Tmax ~3hr for IR phase)
 		SympKe:      0.00105, // 0.063/hr → per-minute: blended d/l-amp elimination (t½ ≈ 11hr)
 		SympDoseRef: 20.0,    // 20mg reference dose for normalization
@@ -472,6 +472,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// Default is 15.0 mins, optimizer scales this to find true location-specific lag.
 	if len(params) >= 14 {
 		m.Params.TauCGM *= params[13]
+	}
+
+	// p[14] = SympGain (Sympathetic Drive EGP boost from stimulant medications)
+	// Controls the fractional increase in EGP at peak sympathetic tone.
+	// User-calibrated: Adderall effect is ~1-1.5U, so 0.10-0.20 range.
+	if len(params) >= 15 {
+		m.SympGain = params[14]
 	}
 }
 
@@ -714,9 +721,6 @@ func (m *UvaPadovaModel) AddStimulantDose(doseMg float64, isXR bool) {
 	} else {
 		m.SympGutIR += doseMg // All IR goes to gut immediately
 	}
-	log.Printf("[SympDrive] Dose added: %.0fmg %s (GutIR=%.1f, GutXR=%.1f, Plasma=%.2f)",
-		doseMg, map[bool]string{true: "XR", false: "IR"}[isXR],
-		m.SympGutIR, m.SympGutXR, m.SympPlasma)
 }
 
 // GetSympatheTicTone returns the current normalized sympathetic drive [0.0–1.5].

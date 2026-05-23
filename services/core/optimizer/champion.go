@@ -15,7 +15,8 @@ import (
 func RunSystemIdPipeline(
 	weight float64,
 	fullHistory []mpc.TimeStep,
-	currentChampion []float64, // [p_is, p_ger, p_egp, p_ia]
+	currentChampion []float64, // [p_is, p_ger, p_egp, p_ia, ...]
+	medicationDoses []MedicationDose, // Adderall/stimulant doses for proper IS/IA fitting
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 
 	totalSteps := len(fullHistory)
@@ -52,7 +53,7 @@ func RunSystemIdPipeline(
 
 	// 1. Train Challenger using Nelder-Mead
 	f := func(p []float64) float64 {
-		return EvaluateSystemId(weight, p, trainHistory)
+		return EvaluateSystemId(weight, p, trainHistory, medicationDoses)
 	}
 
 	opts := DefaultNelderMeadOptions()
@@ -79,6 +80,7 @@ func RunSystemIdPipeline(
 		0.05, // p_glucagon_rate (explore stronger rate response)
 		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
 		1.0,  // p_tau_cgm (sensor lag)
+		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
@@ -98,11 +100,12 @@ func RunSystemIdPipeline(
 		0.01,  // p_glucagon_rate
 		0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
 		1.0,   // p_tau_cgm (sensor lag)
+		0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
 	}
 	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
 	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
@@ -114,11 +117,12 @@ func RunSystemIdPipeline(
 	challengerParams5, f5 := OptimizeCMAES(f, clampedChampion, cmaOpts)
 
 	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }
-	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8], challengerParams1[9], 1.88*challengerParams1[9], challengerParams1[10], challengerParams1[11], kg4Str(challengerParams1))
-	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8], challengerParams2[9], 1.88*challengerParams2[9], challengerParams2[10], challengerParams2[11], kg4Str(challengerParams2))
-	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8], challengerParams3[9], 1.88*challengerParams3[9], challengerParams3[10], challengerParams3[11], kg4Str(challengerParams3))
-	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8], challengerParams4[9], 1.88*challengerParams4[9], challengerParams4[10], challengerParams4[11], kg4Str(challengerParams4))
-	log.Printf("[SystemID] Multi-Start Run 5 (CMA-ES)   Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", f5, challengerParams5[3], challengerParams5[0], challengerParams5[6], challengerParams5[7], challengerParams5[8], challengerParams5[9], 1.88*challengerParams5[9], challengerParams5[10], challengerParams5[11], kg4Str(challengerParams5))
+	sympStr := func(p []float64) float64 { if len(p) > 14 { return p[14] }; return 0.0 }
+	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8], challengerParams1[9], 1.88*challengerParams1[9], challengerParams1[10], challengerParams1[11], kg4Str(challengerParams1), sympStr(challengerParams1))
+	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8], challengerParams2[9], 1.88*challengerParams2[9], challengerParams2[10], challengerParams2[11], kg4Str(challengerParams2), sympStr(challengerParams2))
+	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8], challengerParams3[9], 1.88*challengerParams3[9], challengerParams3[10], challengerParams3[11], kg4Str(challengerParams3), sympStr(challengerParams3))
+	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8], challengerParams4[9], 1.88*challengerParams4[9], challengerParams4[10], challengerParams4[11], kg4Str(challengerParams4), sympStr(challengerParams4))
+	log.Printf("[SystemID] Multi-Start Run 5 (CMA-ES)   Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f5, challengerParams5[3], challengerParams5[0], challengerParams5[6], challengerParams5[7], challengerParams5[8], challengerParams5[9], 1.88*challengerParams5[9], challengerParams5[10], challengerParams5[11], kg4Str(challengerParams5), sympStr(challengerParams5))
 
 	var challengerParams []float64
 	bestF := f1
@@ -146,14 +150,14 @@ func RunSystemIdPipeline(
 		logMsg = "CMA-ES"
 	}
 
-	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_abg: %.2f | final p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9], challengerParams[10], challengerParams[11], kg4Str(challengerParams))
+	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_abg: %.2f | final p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9], challengerParams[10], challengerParams[11], kg4Str(challengerParams), sympStr(challengerParams))
 
 	// --- DIAGNOSTIC TRACE: Run one meal window and print glucose budget ---
-	runDiagnosticTrace(weight, challengerParams, trainHistory)
+	runDiagnosticTrace(weight, challengerParams, trainHistory, medicationDoses)
 
 	// 2. Evaluate both on Eval Set
-	champRmse = EvaluateSystemId(weight, clampedChampion, evalHistory)
-	chalRmse = EvaluateSystemId(weight, challengerParams, evalHistory)
+	champRmse = EvaluateSystemId(weight, clampedChampion, evalHistory, medicationDoses)
+	chalRmse = EvaluateSystemId(weight, challengerParams, evalHistory, medicationDoses)
 
 	log.Printf("[SystemID] Eval Set Results - Champion RMSE: %.2f | Challenger RMSE: %.2f", champRmse, chalRmse)
 
@@ -169,7 +173,7 @@ func RunSystemIdPipeline(
 
 // runDiagnosticTrace runs the winning params through the first meal case study
 // and prints the glucose/insulin budget at each step to identify peak suppressors.
-func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep) {
+func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose) {
 	studies := extractCaseStudies(history)
 
 	// Find first meal study
@@ -198,14 +202,38 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 
 	// Burn-in
 	var recentBGs []float64
+	medDoseIdx := 0
+
 	for _, step := range contextWindow {
 		m.SetBasalRate(step.BasalRateUHr)
 		m.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate wall-clock hour for circadian modifiers
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 			m.SetWallClockHour(wallHour)
+		}
+
+		// Inject medication doses during burn-in
+		if !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					log.Printf("[Diagnostic] Injected %.0fmg %s at step %s",
+						medicationDoses[medDoseIdx].DoseMg, medicationDoses[medDoseIdx].Medication, step.Timestamp)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
 		}
 
 		if step.CarbsG > 0 {
@@ -243,9 +271,31 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 		m.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate wall-clock hour for circadian modifiers
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
 			m.SetWallClockHour(wallHour)
+		}
+
+		// Inject medication doses during eval trace
+		if !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					log.Printf("[Diagnostic] Injected %.0fmg %s at eval step %d",
+						medicationDoses[medDoseIdx].DoseMg, medicationDoses[medDoseIdx].Medication, (i+1)*5)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
 		}
 
 		if step.CarbsG > 0 {

@@ -35,10 +35,10 @@ func TestSystemIdPipeline(t *testing.T) {
 	}
 
 	weight := 80.0
-	currentChampion := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.90, 0.01, 0.02, 0.0} // Baseline 13-param adult
+	currentChampion := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.90, 0.01, 0.02, 0.0, 1.0, 0.15} // Baseline 15-param adult
 
 	// Run Pipeline
-	promoted, newParams, champRMSE, chalRMSE := RunSystemIdPipeline(weight, history, currentChampion)
+	promoted, newParams, champRMSE, chalRMSE := RunSystemIdPipeline(weight, history, currentChampion, nil)
 
 	// We expect promotion because baseline will predict a massive spike (60g carbs vs 2U insulin),
 	// but the actual BG only went to 160. So IS needs to increase.
