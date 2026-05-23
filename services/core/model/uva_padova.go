@@ -222,7 +222,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
-		State:                  make([]float64, 23),
+		State:                  make([]float64, 24),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -455,8 +455,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
-		log.Printf("Warning: Expected state vector of length 23 (or 20/17/16 for legacy), got %d. State not updated.", len(state))
+	if len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 24 (or 23/20/17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -882,7 +882,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	}
 
 	if m.EnableGlucagonResponse {
-		// Stubbington-Padova: 23-state vector with 5-compartment insulin transit + 3-compartment protein GNG
+		// Stubbington-Padova: 24-state vector with 5-compartment insulin transit + lymphatic + 3-compartment protein GNG
 		m.State = []float64{
 			Gp,               // 0: Gp
 			Gt,               // 1: Gt
@@ -907,6 +907,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			0.0,              // 20: P1 (amino acid absorption pool)
 			0.0,              // 21: P2 (hepatic GNG processing)
 			0.0,              // 22: P3 (glucose release from GNG)
+			0.0,              // 23: T_lymph (slow lymphatic absorption pool)
 		}
 	} else {
 		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
@@ -1157,6 +1158,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Declare derivatives that will be set by the chosen absorption model
 	var dT1dt, dT2dt float64
 	var dT3dt, dT4dt, dT5dt float64
+	var dTlymph_dt float64
 	var RaI float64
 
 	if m.EnableGlucagonResponse {
@@ -1226,17 +1228,35 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// This is not niacinamide-dependent (capillary pore size is constant)
 		kCap := 0.25 // ~4 min time constant for capillary crossing
 
+		// Extension 32: Dual-Pathway Absorption (Fast Capillary + Slow Lymphatic)
+		// Literature describes two independent SC absorption pathways:
+		//   Fast (~80%): Direct capillary diffusion — rapid, niacinamide-enhanced
+		//   Slow (~20%): Lymphatic drainage — much slower, creates the 5-7hr "tail"
+		// Without the slow pathway, the depot empties by ~90 min and the model
+		// "forgets" about insulin too early, failing to capture 5-hour drops.
+		kLymph := 0.012     // ~58 min time constant for lymphatic drainage
+		fFast := 0.80       // 80% of insulin enters fast capillary pathway
+		fSlow := 1.0 - fFast // 20% enters slow lymphatic pathway
+
+		// Lymphatic compartment state
+		var T_lymph float64
+		if len(state) > 23 {
+			T_lymph = state[23]
+		}
+
 		// Two-phase transit chain ODEs:
 		// Phase 1 (T1→T2→T3): Niacinamide-modulated monomer dissociation + diffusion
-		// Phase 2 (T4→T5): Capillary crossing + lymphatic absorption (fixed rate)
+		// Phase 2a (T4→T5): Fast capillary crossing (80% of flux from T3)
+		// Phase 2b (T_lymph): Slow lymphatic drainage (20% of flux from T3)
 		dT1dt = InsulinRate - kFast*T1
 		dT2dt = kFast*T1 - kFast*T2
 		dT3dt = kFast*T2 - kFast*T3
-		dT4dt = kFast*T3 - kCap*T4
+		dT4dt = fFast*kFast*T3 - kCap*T4   // Only 80% of T3 flux enters fast path
 		dT5dt = kCap*T4 - kCap*T5
+		dTlymph_dt = fSlow*kFast*T3 - kLymph*T_lymph // 20% enters slow lymphatic pool
 
-		// Insulin appears in plasma from the last transit compartment
-		RaI = kCap * T5 / m.Params.BW
+		// Insulin appears in plasma from BOTH pathways
+		RaI = (kCap*T5 + kLymph*T_lymph) / m.Params.BW
 
 	} else {
 		// =========================================================================
@@ -1807,7 +1827,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	if m.EnableGlucagonResponse {
-		// 23-state Stubbington-Padova with insulin transit chain + protein GNG chain
+		// 24-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG chain
 		return []float64{
 			dGpdt, dGtdt, dIpdt, dIldt,
 			dQsto1dt, dQsto2dt, dQgutdt,
@@ -1816,6 +1836,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dSR_glucagondt, dRup_dt, dNia_sc_dt,
 			dT3dt, dT4dt, dT5dt,
 			dP1dt, dP2dt, dP3dt,
+			dTlymph_dt,
 		}
 	}
 	// 16-state baseline Dalla Man 2014
@@ -1866,7 +1887,12 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		Rup = s[15]
 		Nia = s[16]
 		totalDepot += s[17] + s[18] + s[19]
-	} else if len(s) >= 17 {
+	}
+	// Extension 32: Include slow lymphatic pool in total depot
+	if len(s) >= 24 {
+		totalDepot += s[23]
+	}
+	if len(s) < 20 && len(s) >= 17 {
 		Rup = s[15]
 		Nia = s[16]
 	} else if len(s) >= 16 {

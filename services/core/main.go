@@ -130,9 +130,9 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 
 		var totalDepot float64
 		var basalIOB float64
-		if uva.EnableGlucagonResponse && len(state) >= 20 {
-			// Transit chain: 5 compartments (state[7,8,17,18,19])
-			totalDepot = state[7] + state[8] + state[17] + state[18] + state[19]
+		if uva.EnableGlucagonResponse && len(state) >= 24 {
+			// Transit chain: 5 compartments (state[7,8,17,18,19]) + lymphatic (state[23])
+			totalDepot = state[7] + state[8] + state[17] + state[18] + state[19] + state[23]
 
 			// CRITICAL: The transit rate at steady state is NOT baseKtr (0.073).
 			// Continuous basal delivery adds niacinamide alongside insulin (AddInsulin
@@ -157,8 +157,12 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			niaMix := niaSS / (niaSS + 2000.0)             // Same formula as Equations()
 			kFastSS := baseKtr + niaMix*(fiaspKtr-baseKtr) // Actual transit rate at basal SS
 
-			// T1=T2=T3 at kFast, T4=T5 at kCap
-			basalIOB = (3*(I_in/kFastSS) + 2*(I_in/kCap)) / 6000.0
+			// T1=T2=T3 at kFast, T4=T5 at kCap, T_lymph at kLymph
+			// Lymphatic receives fSlow=0.20 of T3's outflow at steady state
+			kLymph := 0.012
+			fSlow := 0.20
+			lymphSS := fSlow * I_in / kLymph // SS lymphatic pool from basal drip
+			basalIOB = (3*(I_in/kFastSS) + 2*(I_in/kCap) + lymphSS) / 6000.0
 		} else {
 			// Legacy 2-compartment
 			totalDepot = state[7] + state[8]
