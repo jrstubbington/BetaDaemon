@@ -154,7 +154,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0:                    2.5,
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
-		P2U:                    0.0120, // τ=83 min — extended tail for observed 5+ hour insulin action duration
+		P2U:                    0.0135, // τ=74 min — middle ground: longer tail than 0.015 but faster onset than 0.012
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
