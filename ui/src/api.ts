@@ -122,3 +122,7 @@ export const logMedication = (data: { medication: string; dose_mg: number; notes
 
 export const fetchMedications = (hours: number = 48) =>
   request<any[]>(`/api/medications?hours=${hours}`).catch(() => []);
+
+// ── Case Studies ────────────────────────────────────────
+export const fetchCaseStudies = () =>
+  request<any>('/api/casestudies');

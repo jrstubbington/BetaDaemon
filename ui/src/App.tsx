@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
+import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import './index.css';
 
 interface FoodItem {
@@ -561,7 +562,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies'>('dashboard');
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -1084,10 +1085,13 @@ function App() {
         <button className={`tab-btn ${activeTab === 'logbook' ? 'active' : ''}`} onClick={() => { setActiveTab('logbook'); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries).catch(() => {}); }}>
           <BookOpen size={18} /> <span style={{ marginLeft: '8px' }}>Logbook</span>
         </button>
+        <button className={`tab-btn ${activeTab === 'casestudies' ? 'active' : ''}`} onClick={() => setActiveTab('casestudies')}>
+          <FlaskConical size={18} /> <span style={{ marginLeft: '8px' }}>Case Studies</span>
+        </button>
       </div>
 
-      <div className={`grid ${activeTab === 'dashboard' ? 'no-sidebar' : ''}`}>
-        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' ? 'hidden' : ''}`}>
+      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'casestudies' ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'casestudies' ? 'hidden' : ''}`}>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1822,6 +1826,8 @@ function App() {
                 )}
               </div>
             </div>
+          ) : activeTab === 'casestudies' ? (
+            <CaseStudiesTab theme={theme} />
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (
