@@ -513,14 +513,53 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		// If the model is incoherent, we can't trust it as a sensor validator.
 		sensorFlagged = true
 
-		// Blend: 70% model prediction + 30% raw CGM reading.
-		// This preserves the direction of real trends while dampening noise.
-		// Pure rejection (100% model) is dangerous because it creates a
-		// feedback loop where the model never gets corrected.
-		blendedBG := 0.7*modelBG + 0.3*latestBG
-		log.Printf("[SensorGuard] ANOMALY DETECTED: CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f) → Blended=%.1f",
-			latestBG, modelBG, innovation, sensorThreshold, blendedBG)
-		latestBG = blendedBG
+		// TREND-AWARE SENSOR GUARD
+		// The original SensorGuard blended CGM readings toward the model regardless
+		// of direction. This masked real hypos (blending 57→94) when the model was wrong.
+		//
+		// The fix: check the TREND in recent CGM history to distinguish:
+		//   - Compression low: sudden single-point dip with no prior downtrend → blend
+		//   - Real hypoglycemia: consistent multi-point downtrend → trust CGM
+		//
+		// For HIGH anomalies (CGM > model), always blend (false highs cause over-dosing).
+		if innovation < 0 {
+			// CGM reads LOWER than model — is this a compression low or a real drop?
+			// Check if the last 4 CGM readings show a consistent downtrend.
+			trendConfirmsLow := false
+			if len(actualBGs) >= 4 {
+				last4 := actualBGs[len(actualBGs)-4:]
+				downSteps := 0
+				for j := 1; j < len(last4); j++ {
+					if last4[j] < last4[j-1] {
+						downSteps++
+					}
+				}
+				// 3 out of 3 transitions are downward → strong downtrend
+				// 2 out of 3 → moderate trend (still trust CGM if BG is dangerously low)
+				trendConfirmsLow = downSteps >= 2
+			}
+
+			if trendConfirmsLow || latestBG < 70 {
+				// Trend supports the low, or BG is dangerously low regardless.
+				// At <70 mg/dL, the safe action is ALWAYS to trust the CGM —
+				// even if it IS a compression low, recommending insulin would be lethal.
+				log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → TRUSTING CGM (trend confirms: %v, BG<70: %v)",
+					latestBG, modelBG, innovation, trendConfirmsLow, latestBG < 70)
+				// latestBG stays as raw CGM
+			} else {
+				// Single-point dip with no supporting trend → probable compression low
+				blendedBG := 0.7*modelBG + 0.3*latestBG
+				log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → Blended=%.1f (no downtrend, probable compression)",
+					latestBG, modelBG, innovation, blendedBG)
+				latestBG = blendedBG
+			}
+		} else {
+			// CGM reads HIGHER than model → blend to prevent over-dosing from false highs
+			blendedBG := 0.7*modelBG + 0.3*latestBG
+			log.Printf("[SensorGuard] ANOMALY (HIGH): CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f) → Blended=%.1f",
+				latestBG, modelBG, innovation, sensorThreshold, blendedBG)
+			latestBG = blendedBG
+		}
 	} else {
 		log.Printf("[SensorGuard] OK: CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f)",
 			latestBG, modelBG, innovation, sensorThreshold)
