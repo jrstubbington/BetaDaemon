@@ -190,10 +190,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		SplanchnicExtraction: 0.20, // 20% of gut-absorbed glucose captured by liver (T1D-adjusted)
 
 		// Protein Gluconeogenesis
-		// ~50% of dietary amino acids undergo hepatic GNG (Conn & Newburgh 1936).
+		// Conn & Newburgh 1936 estimated ~50%, but under extreme protein loads.
+		// Nuttall et al. 2008 showed ~30-35% under normal dietary conditions.
 		// Tpeak = (N-1)/K = 2/0.011 = 182 min ≈ 3 hours (matches clinical data:
 		// Fromentin 2013 showed protein-derived glucose peaks at 3-4h post-meal).
-		ProteinGNGFraction: 0.50,  // 50% of protein mass converts to glucose
+		ProteinGNGFraction: 0.30,  // 30% of protein mass converts to glucose (Nuttall 2008)
 		KprotGNG:           0.011, // Transit rate → 3-hour peak (3-compartment Erlang)
 	}
 
@@ -228,7 +229,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 		// Sympathetic Drive PK defaults (Adderall XR 20mg)
-		SympGain:    0.50,     // 50% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
+		SympGain:    0.30,     // 30% EGP boost at peak (Rizza 1980: catecholamines increase EGP 20-50%)
 		SympKa:      0.01167, // 0.7/hr → per-minute: oral absorption rate (Tmax ~3hr for IR phase)
 		SympKe:      0.00105, // 0.063/hr → per-minute: blended d/l-amp elimination (t½ ≈ 11hr)
 		SympDoseRef: 20.0,    // 20mg reference dose for normalization
