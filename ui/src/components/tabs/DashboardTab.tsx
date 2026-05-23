@@ -129,9 +129,10 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
   const recentInsulin = historyData?.insulin?.slice(-3) || [];
 
   return (
-    <div className="dashboard-layout">
-      {/* Hero BG Display */}
-      <div className="dashboard-hero">
+    <div className="dashboard-split-layout">
+      {/* Left Column: Current State & Actions */}
+      <div className="dashboard-left-col">
+        {/* Hero BG Display */}
         <div className="bg-hero-card glass-panel">
           <div className="bg-hero-inner">
             <div className="bg-hero-value" style={{ color: getBGColor(currentBG) }}>
@@ -151,88 +152,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           <div className="bg-hero-timestamp">{getTimeSince(bgTimestamp)}</div>
         </div>
 
-        <div className="dashboard-stats-row">
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Time in Range</span>
-            <span className="dash-stat-value" style={{ color: tir >= 70 ? '#34d399' : '#f59e0b' }}>
-              {tir.toFixed(0)}%
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Average BG</span>
-            <span className="dash-stat-value">
-              {avgBG > 0 ? avgBG.toFixed(0) : '---'}
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Readings</span>
-            <span className="dash-stat-value">
-              {historyData?.bg_readings?.length ?? 0}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Prediction Chart */}
-      <div className="dashboard-chart glass-panel">
-        <div className="dashboard-chart-header">
-          <h2>Glucose Trajectory</h2>
-          <span className="text-muted">Last 6 hours with projected trajectory</span>
-        </div>
-        <div style={{ flex: 1, minHeight: 0, width: '100%' }}>
-          {chartData.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
-                <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={11} minTickGap={40} />
-                <YAxis domain={[40, 'dataMax + 30']} stroke="var(--text-muted)" fontSize={11} />
-                <Tooltip
-                  contentStyle={{
-                    background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-                    borderRadius: '12px',
-                    border: '1px solid var(--border-color)',
-                    backdropFilter: 'blur(8px)',
-                  }}
-                />
-                <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
-                <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="6 4" />
-                <ReferenceLine y={120} stroke="rgba(239,68,68,0.2)" strokeDasharray="3 6" />
-
-                <Line
-                  type="monotone"
-                  dataKey="pred_mean"
-                  stroke="var(--accent-secondary)"
-                  strokeWidth={2}
-                  dot={false}
-                  strokeDasharray="4 4"
-                  isAnimationActive={false}
-                  connectNulls={true}
-                  name="Forecast"
-                />
-                <Line
-                  type="monotone"
-                  dataKey="bg"
-                  stroke="var(--accent-cyan)"
-                  strokeWidth={3}
-                  dot={{ r: 1.5, fill: 'var(--accent-cyan)' }}
-                  isAnimationActive={false}
-                  connectNulls={true}
-                  name="Blood Glucose"
-                  filter="drop-shadow(0 0 6px var(--glow-cyan))"
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
-          ) : (
-            <div className="loading-screen" style={{ height: '100%' }}>
-              <div className="loader-spinner" />
-              <p className="text-muted">Loading glucose data...</p>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Quick Actions + Recent Activity */}
-      <div className="dashboard-bottom-row">
+        {/* Quick Actions */}
         <div className="dashboard-quick-actions glass-panel">
           <h3>Quick Actions</h3>
           <button className="quick-action-btn" onClick={() => onNavigate('optimize')}>
@@ -249,9 +169,10 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           </button>
         </div>
 
-        <div className="dashboard-recent glass-panel">
+        {/* Recent Activity */}
+        <div className="dashboard-recent glass-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <h3>Recent Activity</h3>
-          <div className="recent-list">
+          <div className="recent-list custom-scroll" style={{ overflowY: 'auto', flex: 1 }}>
             {recentMeals.map((meal: any, i: number) => (
               <div key={`m-${i}`} className="recent-item">
                 <Coffee size={14} className="recent-icon meal" />
@@ -272,6 +193,89 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
             ))}
             {recentMeals.length === 0 && recentInsulin.length === 0 && (
               <p className="text-muted" style={{ fontSize: '0.85rem', textAlign: 'center', padding: '1rem 0' }}>No recent activity</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Right Column: Analysis & Trends */}
+      <div className="dashboard-right-col">
+        {/* Quick Stats Row */}
+        <div className="dashboard-stats-row">
+          <div className="dash-stat glass-panel">
+            <span className="dash-stat-label">Time in Range</span>
+            <span className="dash-stat-value" style={{ color: tir >= 70 ? '#34d399' : '#f59e0b' }}>
+              {tir.toFixed(0)}%
+            </span>
+          </div>
+          <div className="dash-stat glass-panel">
+            <span className="dash-stat-label">Average BG</span>
+            <span className="dash-stat-value">
+              {avgBG > 0 ? avgBG.toFixed(0) : '---'}
+            </span>
+          </div>
+          <div className="dash-stat glass-panel">
+            <span className="dash-stat-label">Readings</span>
+            <span className="dash-stat-value">
+              {historyData?.bg_readings?.length ?? 0}
+            </span>
+          </div>
+        </div>
+
+        {/* Prediction Chart */}
+        <div className="dashboard-chart glass-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <div className="dashboard-chart-header">
+            <h2>Glucose Trajectory</h2>
+            <span className="text-muted">Last 6 hours with projected trajectory</span>
+          </div>
+          <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '1rem' }}>
+            {chartData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                  <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={11} minTickGap={40} />
+                  <YAxis domain={[40, 'dataMax + 30']} stroke="var(--text-muted)" fontSize={11} />
+                  <Tooltip
+                    contentStyle={{
+                      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+                      borderRadius: '12px',
+                      border: '1px solid var(--border-color)',
+                      backdropFilter: 'blur(8px)',
+                    }}
+                  />
+                  <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
+                  <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="6 4" />
+                  <ReferenceLine y={120} stroke="rgba(239,68,68,0.2)" strokeDasharray="3 6" />
+
+                  <Line
+                    type="monotone"
+                    dataKey="pred_mean"
+                    stroke="var(--accent-secondary)"
+                    strokeWidth={2}
+                    dot={false}
+                    strokeDasharray="4 4"
+                    isAnimationActive={false}
+                    connectNulls={true}
+                    name="Forecast"
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="bg"
+                    stroke="var(--accent-cyan)"
+                    strokeWidth={3}
+                    dot={{ r: 1.5, fill: 'var(--accent-cyan)' }}
+                    isAnimationActive={false}
+                    connectNulls={true}
+                    name="Blood Glucose"
+                    filter="drop-shadow(0 0 6px var(--glow-cyan))"
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="loading-screen" style={{ height: '100%' }}>
+                <div className="loader-spinner" />
+                <p className="text-muted">Loading glucose data...</p>
+              </div>
             )}
           </div>
         </div>

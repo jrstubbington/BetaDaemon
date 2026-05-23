@@ -584,22 +584,39 @@ button.primary:disabled {
    Dashboard Landing Page
    ═══════════════════════════════════════════════════════════ */
 
-.dashboard-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
+.dashboard-split-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 1.5rem;
   height: 100%;
   overflow: hidden;
 }
 
-.dashboard-hero {
+@media (max-width: 1024px) {
+  .dashboard-split-layout {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
+.dashboard-left-col {
   display: flex;
-  gap: 1.5rem;
-  align-items: stretch;
+  flex-direction: column;
+  gap: 1.25rem;
+  height: 100%;
+  min-height: 0;
+}
+
+.dashboard-right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  height: 100%;
+  min-height: 0;
 }
 
 .bg-hero-card {
-  flex: 0 0 280px;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -727,11 +744,7 @@ button.primary:disabled {
   color: var(--text-muted);
 }
 
-.dashboard-bottom-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1.5rem;
-}
+/* Bottom row removed for split layout */
 
 .dashboard-quick-actions {
   padding: 1.5rem;
