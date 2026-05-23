@@ -79,6 +79,36 @@ type UvaPadovaParameters struct {
 	// Conn & Newburgh 1936, Nuttall et al. 1984, Fromentin et al. 2013.
 	ProteinGNGFraction float64 // Fraction of protein converted to glucose (0.50 = 50%)
 	KprotGNG           float64 // Transit rate for protein GNG chain (1/min)
+
+	// Portal Glucose Compartment (Extension 33, Stubbington 2026)
+	// Gut-absorbed glucose enters the portal vein and transits through the liver
+	// before reaching systemic circulation. The liver extracts a fraction during
+	// transit, with extraction rate dependent on the insulin-driven portal signal.
+	// Replaces the static SplanchnicExtraction with a dynamic portal transit model.
+	// Cherrington 1999, Moore et al. 2012, DeFronzo & Ferrannini 1987.
+	KPortal        float64 // Portal vein transit rate (1/min). τ ≈ 2 min for hepatic sinusoidal transit.
+	FBaseExtract   float64 // Baseline hepatic extraction fraction without insulin amplification
+	FInsulinExtract float64 // Insulin-dependent extraction amplification (saturating)
+
+	// Rate-Dependent Hepatic Autoregulation (Extension 34, Stubbington 2026)
+	// The liver has intrinsic glucose sensors (hepatocytes + portal vein afferents)
+	// that detect the rate of change of portal glucose independently of hormones.
+	// When portal glucose falls rapidly, the liver increases glycogenolysis to
+	// resist the drop. Cherrington 1999: hepatic autoregulation is one of the
+	// last intact counter-regulatory defenses in T1D.
+	KAutoreg float64 // Max fractional EGP boost during rapid portal glucose drops
+
+	// Epinephrine Counter-Regulatory Pathway (Extension 35, Stubbington 2026)
+	// Epinephrine secreted by adrenal medulla when BG drops below ~80 mg/dL.
+	// Partially preserved in T1D (unlike glucagon). Drives hepatic glycogenolysis
+	// AND peripheral insulin resistance. Effects persist 2-4 hours due to downstream
+	// signaling cascades (cAMP, PKA) outlasting the hormone itself.
+	// Cryer 2002, Rizza 1980, Sacca 1982.
+	KEpi1     float64 // Static epinephrine sensitivity: proportional to (threshold - BG)
+	KEpi2     float64 // Rate epinephrine sensitivity: proportional to BG drop rate
+	KEpiDecay float64 // Effect compartment decay rate (1/min). τ ≈ 200 min for 3+ hour persistence.
+	KEpiEGP   float64 // Max EGP boost from epinephrine at full activation (mg/kg/min)
+	EpiIR     float64 // Max peripheral insulin resistance from epinephrine (fraction, e.g. 0.25 = 25%)
 }
 
 type UvaPadovaModel struct {
@@ -196,6 +226,28 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// Fromentin 2013 showed protein-derived glucose peaks at 3-4h post-meal).
 		ProteinGNGFraction: 0.30,  // 30% of protein mass converts to glucose (Nuttall 2008)
 		KprotGNG:           0.011, // Transit rate → 3-hour peak (3-compartment Erlang)
+
+		// Portal Glucose Compartment (Extension 33)
+		// τ = 1/KPortal = 2 min — hepatic sinusoidal transit time (Tofolo 2014)
+		// At basal insulin (Id ≈ Ipb): f_extract = 0.10 + 0.20 × 0.5 = 0.20
+		// This matches the previous static SplanchnicExtraction = 0.20
+		KPortal:         0.50,  // Portal transit rate (1/min), τ ≈ 2 min
+		FBaseExtract:    0.10,  // Baseline extraction without insulin amplification (10%)
+		FInsulinExtract: 0.20,  // Insulin-amplified extraction, saturating component (adds up to 20%)
+
+		// Rate-Dependent Hepatic Autoregulation (Extension 34)
+		// Cherrington 1999: liver senses portal glucose rate independently of hormones
+		KAutoreg: 0.20, // Max 20% EGP boost during rapid portal glucose drops
+
+		// Epinephrine Counter-Regulatory Pathway (Extension 35)
+		// Rizza 1980: epinephrine increases EGP 20-50%, persists 2-4 hours
+		// Sacca 1982: epinephrine reduces peripheral glucose disposal 15-30%
+		// Cryer 2002: partially preserved in T1D (unlike glucagon)
+		KEpi1:     0.005,  // Static sensitivity (weaker than glucagon's Kg1=0.01)
+		KEpi2:     0.008,  // Rate sensitivity
+		KEpiDecay: 0.005,  // Effect decay rate (1/min), τ ≈ 200 min → ~3.3 hr persistence
+		KEpiEGP:   1.5,    // Max EGP boost at full activation (mg/kg/min, ~55% of baseline)
+		EpiIR:     0.25,   // Max peripheral insulin resistance (25% Uid reduction)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -455,8 +507,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
-		log.Printf("Warning: Expected state vector of length 24 (or 23/20/17/16 for legacy), got %d. State not updated.", len(state))
+	if len(state) != 26 && len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 26 (or 24/23/20/17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -765,6 +817,16 @@ func (m *UvaPadovaModel) ResetToSteadyState() {
 		m.State[21] = 0.0 // P2 (hepatic processing)
 		m.State[22] = 0.0 // P3 (glucose release)
 	}
+
+	// Portal glucose compartment → zero (no residual food in transit)
+	if len(m.State) >= 25 {
+		m.State[24] = 0.0 // G_portal
+	}
+
+	// Epinephrine effect compartment → zero (counter-regulatory activation doesn't carry forward)
+	if len(m.State) >= 26 {
+		m.State[25] = 0.0 // Epi_effect
+	}
 }
 
 // AdaptEGP dynamically tunes the Endogenous Glucose Production (liver) based on recent CGM drift.
@@ -882,7 +944,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	}
 
 	if m.EnableGlucagonResponse {
-		// Stubbington-Padova: 24-state vector with 5-compartment insulin transit + lymphatic + 3-compartment protein GNG
+		// Stubbington-Padova: 26-state vector with 5-compartment insulin transit + lymphatic + protein GNG + portal glucose + epinephrine
 		m.State = []float64{
 			Gp,               // 0: Gp
 			Gt,               // 1: Gt
@@ -908,6 +970,8 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			0.0,              // 21: P2 (hepatic GNG processing)
 			0.0,              // 22: P3 (glucose release from GNG)
 			0.0,              // 23: T_lymph (slow lymphatic absorption pool)
+			0.0,              // 24: G_portal (portal glucose mass — no food in transit at fasting)
+			0.0,              // 25: Epi_effect (epinephrine effect compartment — not activated at fasting)
 		}
 	} else {
 		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
@@ -1422,6 +1486,29 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dynamicKp1 *= egpBoost
 	}
 
+	// Extension 34: Rate-Dependent Hepatic Autoregulation (Stubbington 2026)
+	// The liver has intrinsic glucose sensors (in hepatocytes and portal vein
+	// afferent nerves) that detect the rate of change of portal glucose
+	// independently of hormonal signals (Cherrington 1999). When portal glucose
+	// falls rapidly, the liver reflexively increases glycogenolysis to resist
+	// the drop — even while insulin is simultaneously suppressing it.
+	// This is rate-proportional, NOT level-proportional: it fires during steep
+	// drops at BG=130, well above the glucagon threshold (80 mg/dL).
+	// Hepatic autoregulation is one of the last intact counter-regulatory
+	// defenses in T1D (Cryer 2002).
+	if m.EnableGlucagonResponse && m.Params.KAutoreg > 0 && len(state) >= 25 {
+		G_portal := state[24]
+		// Portal glucose rate: negative means portal glucose is falling
+		// Use instantaneous portal compartment dynamics as a proxy for the
+		// rate of change that hepatic sensors actually detect
+		portalGlucoseRate := (Ra*m.Params.BW - m.Params.KPortal*G_portal) / m.Params.BW / m.Params.VG
+		if portalGlucoseRate < -0.3 { // Significant portal glucose drop (>0.3 mg/dL/min)
+			dropRate := -portalGlucoseRate - 0.3
+			autoregBoost := m.Params.KAutoreg * dropRate / (dropRate + 1.0) // Saturating
+			dynamicKp1 *= (1.0 + autoregBoost)
+		}
+	}
+
 	// Extension 18: Direct (Fast) Insulin-EGP Suppression (Cherrington 1999)
 	// Insulin suppresses hepatic glucose production through TWO pathways:
 	//   FAST: Direct hepatic receptor binding → glycogenolysis inhibition (~5-10 min)
@@ -1684,6 +1771,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Uid *= (1.0 - impairment)
 	}
 
+	// Extension 35: Epinephrine Counter-Regulatory Peripheral Insulin Resistance
+	// β₂-adrenergic stimulation suppresses GLUT4 translocation in skeletal muscle,
+	// reducing glucose disposal by 15-30% (Sacca 1982). This effect persists for
+	// 2-4 hours after the hypoglycemic event resolves (downstream cAMP/PKA cascades
+	// outlast the hormone itself), explaining clinical "rebound hyperglycemia".
+	var Epi_effect float64
+	if m.EnableGlucagonResponse && len(state) >= 26 {
+		Epi_effect = state[25]
+		if Epi_effect > 0.01 {
+			Uid *= (1.0 - m.Params.EpiIR*Epi_effect)
+		}
+	}
+
 	E := 0.0
 	if G > 160.0 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
@@ -1751,22 +1851,46 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		fpiaBoost = liverResponse * insulinSuppression * bgGating
 	}
 
-	// Hepatic First-Pass Glucose Extraction (Splanchnic Extraction)
-	// Glucose absorbed from the gut enters the portal vein and passes through the
-	// liver BEFORE reaching systemic circulation. The liver extracts a fraction
-	// (20-35%, mean ~30%) for hepatic glycogen storage via glucokinase activation.
-	// This "portal signal" is driven by the portal-arterial glucose gradient
-	// (Cherrington 1999, Moore et al. 2012, DeFronzo & Ferrannini 1987).
+	// Extension 33: Portal Glucose Compartment (Stubbington 2026)
+	// Gut-absorbed glucose enters the PORTAL VEIN and transits through the liver
+	// (~2 min hepatic sinusoidal transit) before reaching systemic circulation.
+	// The liver extracts a fraction during transit, with extraction rate dependent
+	// on the insulin-driven "portal signal" (portal-arterial glucose gradient).
+	// Cherrington 1999, Moore et al. 2012, DeFronzo & Ferrannini 1987.
 	//
-	// The UVA/Padova model has no portal compartment — Ra appears directly in
-	// plasma (Gp). This causes systematic over-prediction during sustained
-	// absorption (especially overnight high-fat meals) because 100% of absorbed
-	// glucose floods plasma instead of ~70%.
+	// This replaces the previous static SplanchnicExtraction = 0.20 with a
+	// dynamic portal transit model. Extraction is insulin-dependent:
+	//   f_extract = f_base + f_insulin × Id/(Id + Ipb)
+	//   At basal insulin (Id ≈ Ipb): 0.10 + 0.20 × 0.5 = 0.20 (matches old static)
+	//   At 3× basal: 0.10 + 0.20 × 0.75 = 0.25 (approaching healthy 30%)
+	//   At 0 insulin: 0.10 (impaired, minimal extraction)
 	//
-	// IMPORTANT: fpiaBoost is NOT subject to extraction because it represents
+	// IMPORTANT: fpiaBoost is NOT subject to portal extraction because it represents
 	// glucose produced BY the liver (hepatic glycogenolysis), not passing through it.
-	hepaticRa := Ra * (1.0 - m.Params.SplanchnicExtraction)
-	effectiveRa := hepaticRa + fpiaBoost
+	// Ra_protein is also NOT subject to portal extraction (produced by liver GNG).
+	var dG_portal_dt float64
+	var effectiveRa float64
+	if m.EnableGlucagonResponse && len(state) >= 25 {
+		G_portal := state[24]
+
+		// Dynamic insulin-dependent extraction fraction
+		fExtract := m.Params.FBaseExtract + m.Params.FInsulinExtract*Id/(Id+m.Params.Ipb)
+		if fExtract > 0.40 {
+			fExtract = 0.40 // Cap at 40% — even healthy subjects don't exceed ~35%
+		}
+
+		// Portal compartment ODE: Ra flows in from gut, KPortal drains to systemic
+		dG_portal_dt = Ra*m.Params.BW - m.Params.KPortal*G_portal
+
+		// Glucose arriving in systemic circulation = portal outflow minus hepatic extraction
+		portalRa := (1.0 - fExtract) * m.Params.KPortal * G_portal / m.Params.BW
+		effectiveRa = portalRa + fpiaBoost
+	} else {
+		// Legacy/baseline: use static splanchnic extraction (no portal compartment)
+		hepaticRa := Ra * (1.0 - m.Params.SplanchnicExtraction)
+		effectiveRa = hepaticRa + fpiaBoost
+		dG_portal_dt = 0.0
+	}
 	dGlycogenDeficitdt := 0.0
 
 	// Meal-Induced Transport Limitation (MITL)
@@ -1826,8 +1950,68 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dRup_dt = (targetRup - state[15]) / tauRup
 	}
 
+	// Extension 35: Epinephrine Counter-Regulatory Effect ODE (Stubbington 2026)
+	// Epinephrine is secreted by the adrenal medulla when BG drops below ~80 mg/dL
+	// (Cryer 2002, Rizza 1980). Unlike glucagon (severely impaired in T1D), the
+	// epinephrine response is partially preserved. The effect compartment models
+	// the slow onset (~15 min to peak) and slow offset (2-4 hour decay) of
+	// epinephrine's metabolic consequences, which outlast the hormone itself.
+	//
+	// Two stimulus components (same BG threshold as glucagon for co-activation):
+	//   Static: proportional to depth below 80 mg/dL
+	//   Rate: proportional to BG drop rate (even above threshold)
+	// Both attenuated by insulin — but less than glucagon (50% max vs 95%):
+	//   Epinephrine is from adrenal medulla, less insulin-dependent than alpha cells.
+	//
+	// Metabolic effects applied above:
+	//   1. EGP boost: additive to EGP_raw (applied in EGP calculation section)
+	//   2. Peripheral IR: Uid reduced by up to EpiIR (25%) at full activation
+	var dEpi_effect_dt float64
+	if m.EnableGlucagonResponse && len(state) >= 26 {
+		// Stimulus: static (low BG) + rate (falling BG)
+		staticEpi := 0.0
+		if G < m.Params.BGThresholdGlucagon {
+			staticEpi = m.Params.KEpi1 * (m.Params.BGThresholdGlucagon - G)
+		}
+
+		rateEpi := 0.0
+		// Use the same bgRateApprox computed in the glucagon section
+		netGlucoseFluxEpi := EGP + effectiveRa + Ra_protein - m.Params.Fcns - effectiveK1*Gp + m.Params.K2*Gt
+		bgRateApproxEpi := netGlucoseFluxEpi / m.Params.VG
+		if bgRateApproxEpi < 0 {
+			rateEpi = m.Params.KEpi2 * (-bgRateApproxEpi)
+		}
+
+		// Insulin attenuation: epinephrine is less suppressed than glucagon
+		// 50% max suppression (vs glucagon's 95%) — adrenal medulla is less
+		// directly insulin-dependent than pancreatic alpha cells
+		insulinRatioEpi := I / m.Params.Ipb
+		epiSuppression := 1.0
+		if insulinRatioEpi > 1.0 {
+			epiSuppression = 1.0 - 0.50*(insulinRatioEpi-1.0)/((insulinRatioEpi-1.0)+1.0)
+		}
+		staticEpi *= epiSuppression
+		rateEpi *= epiSuppression
+
+		dEpi_effect_dt = staticEpi + rateEpi - m.Params.KEpiDecay*Epi_effect
+
+		// Extension 35: Epinephrine EGP Boost
+		// Additive EGP increase from epinephrine-driven hepatic glycogenolysis.
+		// This is separate from the glucagon-driven EGP (SR_glucagon) — in reality
+		// both activate glycogen phosphorylase but via different receptor pathways
+		// (β₂-adrenergic vs glucagon receptor → cAMP → PKA).
+		// At full activation (Epi_effect ≈ 1.0): adds KEpiEGP = 1.5 mg/kg/min
+		// (~55% of baseline EGP). Rizza 1980: epinephrine increases EGP 20-50%.
+		// NOTE: Applied AFTER EGP floor to allow epinephrine to push EGP above floor.
+		if Epi_effect > 0.01 {
+			EGP += m.Params.KEpiEGP * Epi_effect
+		}
+	} else {
+		dEpi_effect_dt = 0.0
+	}
+
 	if m.EnableGlucagonResponse {
-		// 24-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG chain
+		// 26-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine
 		return []float64{
 			dGpdt, dGtdt, dIpdt, dIldt,
 			dQsto1dt, dQsto2dt, dQgutdt,
@@ -1837,6 +2021,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dT3dt, dT4dt, dT5dt,
 			dP1dt, dP2dt, dP3dt,
 			dTlymph_dt,
+			dG_portal_dt,
+			dEpi_effect_dt,
 		}
 	}
 	// 16-state baseline Dalla Man 2014
@@ -1870,6 +2056,8 @@ type DiagnosticSnapshot struct {
 	TotalDepot float64 // Total subcutaneous insulin across all transit compartments (pmol)
 	Rup        float64 // Receptor up-regulation multiplier (1.0 to 2.0)
 	Nia        float64 // Niacinamide pool
+	GPortal    float64 // Portal glucose mass (mg) — Extension 33
+	EpiEffect  float64 // Epinephrine effect compartment (0-1) — Extension 35
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -2004,6 +2192,15 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	K2Gt := m.Params.K2 * Gt
 	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
 
+	var gPortal float64
+	if len(s) >= 25 {
+		gPortal = s[24]
+	}
+	var epiEffect float64
+	if len(s) >= 26 {
+		epiEffect = s[25]
+	}
+
 	return DiagnosticSnapshot{
 		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
 		SRGlucagon: SR_glucagon,
@@ -2011,5 +2208,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		TotalDepot: totalDepot, Rup: Rup, Nia: Nia,
+		GPortal: gPortal, EpiEffect: epiEffect,
 	}
 }
