@@ -533,7 +533,10 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	startBucket = startBucket.Truncate(5 * time.Minute)
 	
 	totalDuration := now.Sub(startBucket)
-	numSteps := int(totalDuration.Minutes() / 5)
+	// Ceil ensures the final partial bucket (covering the current moment) is always included.
+	// Without this, insulin/meals logged in the last few minutes are invisible until
+	// the next 5-minute boundary rolls over.
+	numSteps := int(math.Ceil(totalDuration.Minutes() / 5))
 
 	if numSteps <= 0 {
 		return make([]mpc.TimeStep, 0)

@@ -143,7 +143,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg4:    0.02, // Paradoxical meal-induced alpha-cell response (optimizable as p[12])
 		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
 		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
-		BGThresholdGlucagon: 120.0, // Combined counter-regulatory envelope (glucagon + epinephrine)
+		BGThresholdGlucagon: 80.0, // T1D counter-reg threshold (Cryer 2005): glucagon response
+		// is impaired and doesn't meaningfully fire until ~75-80 mg/dL.
+		// Previous value of 120 caused the model to "rescue" BG at 113,
+		// making 5.5U on an empty stomach show a bounce-back to 110
+		// instead of the dangerous hypo it actually is.
 
 		// Sensor Kinetics
 		TauCGM: 15.0, // Standard literature lag is 15.0 mins (optimizable as p[13])
