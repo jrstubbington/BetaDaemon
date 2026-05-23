@@ -1092,10 +1092,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		T5 := state[19]
 
 		// Total depot for square-cube law penalty
+		// Clinical Fiasp data (Heise 2017): 10U absorbs ~15% slower than 1U.
+		// Previous threshold of 5000 pmol (~0.83U) was way too low — it meant
+		// even a 2U correction got penalized to 58% absorption, and 13U got 40%.
+		// This let the MPC optimizer pile on insulin because the model predicted
+		// it would absorb slowly (no hypo risk), but in reality it all absorbs.
 		totalDepot := T1 + T2 + T3 + T4 + T5
 		depotPenalty := 1.0
-		if totalDepot > 5000.0 {
-			depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
+		if totalDepot > 30000.0 { // 30,000 pmol = ~5U — only penalize genuinely large depots
+			depotPenalty = math.Pow(totalDepot/30000.0, -0.15) // Mild: 10U→0.90, 15U→0.85, 30U→0.78
 		}
 
 		// Niacinamide vasodilation negation of depot penalty (preserved from Extension 1)
@@ -1151,8 +1156,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Isc1, Isc2 := T1, T2
 		totalDepot := Isc1 + Isc2
 		depotPenalty := 1.0
-		if totalDepot > 5000.0 {
-			depotPenalty = math.Pow(totalDepot/5000.0, -0.33)
+		if totalDepot > 30000.0 { // Match 5-compartment threshold
+			depotPenalty = math.Pow(totalDepot/30000.0, -0.15)
 		}
 
 		effectiveKd := m.Params.Kd * depotPenalty

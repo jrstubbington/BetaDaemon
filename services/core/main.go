@@ -25,6 +25,7 @@ var (
 	// consecutive 5-minute CGM readings ("bang-bang control"), which is dangerous.
 	doseHistory     []DoseHistoryEntry
 	doseHistoryLock = &struct{}{} // simple mutex placeholder — single-goroutine server
+	lastDoseInputKey string       // tracks macro/model inputs to reset history on change
 )
 
 type OptimizeRequest struct {
@@ -390,7 +391,16 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.InjectBG(latestContextBG)
 	}
 
-	// Replay history to evaluate the 6-hour window and record states for UI
+	// Replay history to evaluate the 6-hour window and record states for UI.
+	// CRITICAL: Unlike the Ranks page (which free-runs to measure prediction accuracy),
+	// the optimizer CONTINUES Kalman-like EGP corrections through the evaluation window.
+	// The Ranks page tests "how good is the model over 6h without feedback?"
+	// The optimizer needs "what is the best possible state estimate RIGHT NOW?"
+	//
+	// Without this, the model drifts 20-30 mg/dL over 6 hours of free-running,
+	// causing the sensor guard to flag anomalies and the MPC to start from a
+	// completely wrong internal state (wrong insulin compartments, wrong gut state,
+	// wrong liver production rate).
 	for i, step := range history {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -413,6 +423,18 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
+		}
+
+		// Kalman-like correction: continuously adapt EGP to track reality
+		// This keeps the model's liver production aligned with CGM trends
+		if step.BGError > 0 {
+			recentBGs = append(recentBGs, step.BGError)
+			if len(recentBGs) > 6 {
+				recentBGs = recentBGs[1:]
+			}
+			if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+				uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			}
 		}
 
 		timeMin := (i - len(history)) * 5
@@ -536,7 +558,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
 		// No confidence metrics for manual simulation
 	} else {
+		log.Printf("[MPC Input] BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
+			physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.EnableLSTM)
+		log.Printf("[MPC Result] Immediate=%.1fU Delayed=%.1fU PreBolus=%dmin Delay=%dmin",
+			bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.PreBolusMin, bestPlan.DelayMin)
 	}
 
 	// Now re-run physics with bestPlan to get the state trajectory
@@ -609,6 +635,17 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// Skip smoothing for manual simulation mode (user is exploring "what-if" scenarios)
 	if !req.SimulateOnly {
 		rawDose := resp.BolusPlan.ImmediateUnits + resp.BolusPlan.DelayedUnits
+
+		// 0. Reset dose history if the optimization INPUTS changed.
+		// Food boluses and corrections are fundamentally different problems —
+		// averaging a 10U food bolus with a 0.8U correction produces nonsense.
+		inputKey := fmt.Sprintf("%f-%f-%f-%f-%s-%s-%t",
+			req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, req.ModelType, req.EnableLSTM)
+		if inputKey != lastDoseInputKey {
+			log.Printf("[Optimizer] Input changed (%s → %s), resetting dose history", lastDoseInputKey, inputKey)
+			doseHistory = nil
+			lastDoseInputKey = inputKey
+		}
 
 		// 1. Record this raw MPC output
 		now := time.Now()
@@ -692,11 +729,28 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Check if we have enough history for a confident recommendation
+		// Instead of blindly requiring 2+ ticks (which forces a 5-10 min wait),
+		// use the model's own stability as evidence. If the last 2 CGM readings
+		// are within ±5 mg/dL and the model is coherent, the physics engine
+		// already validates the BG trajectory — a single MPC result is trustworthy.
 		if len(doseHistory) < 2 && confidence == "high" {
-			confidence = "medium"
-			if confidenceNote == "" {
-				confidenceNote = "First reading — wait for 1-2 additional CGM ticks to confirm stability."
+			recentBGStable := false
+			if len(resp.History) >= 2 {
+				last := resp.History[len(resp.History)-1].BGError
+				prev := resp.History[len(resp.History)-2].BGError
+				if math.Abs(last-prev) <= 5.0 {
+					recentBGStable = true
+				}
 			}
+
+			if !recentBGStable || !resp.IsCoherent {
+				// BG is changing rapidly or model is incoherent — not safe to trust single tick
+				confidence = "medium"
+				if confidenceNote == "" {
+					confidenceNote = "First reading with unstable BG — wait for 1 additional CGM tick to confirm."
+				}
+			}
+			// If BG is stable and model is coherent, keep "high" — no wait needed
 		}
 
 		// Check for sensor anomaly (from physics-based fault detection)

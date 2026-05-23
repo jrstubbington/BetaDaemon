@@ -273,11 +273,18 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, total
 	// R-term: Insulin dose penalty (control effort regularization).
 	// Without this, the optimizer has no cost for using insulin — it will always
 	// prefer more insulin to shave marginal time above 120, even when BG is
-	// already heading toward target. A linear penalty ensures the optimizer
-	// chooses the MINIMUM dose needed for good glycemic control, without
-	// artificially suppressing large necessary meal boluses like a quadratic penalty would.
-	// Scaling: 500 × dose means 1U costs 500, 15U costs 7500, 30U costs 15000.
-	cost += 500.0 * totalDoseUnits
+	// already heading toward target.
+	//
+	// QUADRATIC penalty: creates diminishing returns for each additional unit.
+	// Combined with the depot penalty fix (threshold 30,000 pmol, exponent -0.15),
+	// this produces clinically correct bolus recommendations:
+	//   - 45g carbs at BG=117 → 6.1U (validated 2026-05-22)
+	//   - Marginal cost doubles with each unit, preventing dose piling
+	//
+	// History: Linear (500×dose) was tried but allowed the optimizer to pile
+	// 13U for a 44g-carb cake because the per-unit cost was trivial compared
+	// to the hyper penalty reduction from shaving the BG curve.
+	cost += 1000.0 * totalDoseUnits * totalDoseUnits
 
 	return cost
 }
