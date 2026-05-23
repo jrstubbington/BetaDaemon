@@ -160,8 +160,30 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
         </div>
       </div>
 
-      <div className="svg-container">
-        <svg viewBox="0 0 800 350" width="100%" height="100%">
+      <div className="svg-container" style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
+        
+        {/* HTML Overlays for Legends (Replacing SVG Text) */}
+        <div className="glass-panel" style={{ position: 'absolute', top: '10px', left: '10px', padding: '1rem', border: '1px solid var(--border-color)', borderRadius: '12px', minWidth: '170px', zIndex: 10, background: isDark ? 'rgba(15, 23, 42, 0.4)' : 'rgba(255, 255, 255, 0.4)' }}>
+          <h4 style={{ margin: '0 0 0.5rem 0', color: liquidColor, fontFamily: 'var(--font-title)', fontSize: '0.9rem' }}>Metabolic Flow</h4>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Stomach Fill:</span> <span style={{ color: 'var(--text-main)' }}>{stomachFill.toFixed(0)}%</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Intestine Fill:</span> <span style={{ color: 'var(--text-main)' }}>{intestineFill.toFixed(0)}%</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Gluc (Q1):</span> <span style={{ color: 'var(--text-main)' }}>{state.q1.toFixed(1)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Tiss (Q2):</span> <span style={{ color: 'var(--text-main)' }}>{state.q2.toFixed(1)}</span></div>
+          </div>
+        </div>
+
+        <div className="glass-panel" style={{ position: 'absolute', top: '10px', right: '10px', padding: '1rem', border: '1px solid var(--border-color)', borderRadius: '12px', minWidth: '170px', zIndex: 10, background: isDark ? 'rgba(15, 23, 42, 0.4)' : 'rgba(255, 255, 255, 0.4)' }}>
+          <h4 style={{ margin: '0 0 0.5rem 0', color: insulinColor, fontFamily: 'var(--font-title)', fontSize: '0.9rem' }}>Insulin Kinetics</h4>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Site:</span> <span style={{ color: 'var(--text-main)' }}>{infusionSite}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Depot S1:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_1.toFixed(2)} U</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Depot S2:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_2.toFixed(2)} U</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Plasma I:</span> <span style={{ color: 'var(--text-main)' }}>{state.plasma_insulin.toFixed(1)} mU/L</span></div>
+          </div>
+        </div>
+
+        <svg viewBox="0 0 800 350" width="100%" height="100%" style={{ display: 'block' }}>
           <defs>
             <filter id="glow">
               <feGaussianBlur stdDeviation="4" result="coloredBlur" />
@@ -244,39 +266,28 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
             </>
           ) : (
             <>
-              {/* Scaled Human Silhouette */}
+              {/* Geometric Digital Twin */}
               <g transform="translate(400, 160) scale(1.6) translate(-400, -160)">
-                {/* Torso & Limbs wireframe silhouette contour */}
-                <path d="M 375 80 
-                         C 360 80, 350 90, 345 105 
-                         L 330 170 
-                         C 328 178, 336 182, 340 174 
-                         L 353 118 
-                         L 353 200 
-                         C 353 215, 365 220, 375 220
-                         L 375 320
-                         C 375 326, 390 326, 390 320
-                         L 390 230
-                         L 410 230
-                         L 410 320
-                         C 410 326, 425 326, 425 320
-                         L 425 220
-                         C 435 220, 447 215, 447 200
-                         L 447 118
-                         L 460 174
-                         C 464 182, 472 178, 470 170
-                         L 455 105
-                         C 450 90, 440 80, 425 80
-                         Z"
-                  fill={isDark ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.03)"}
-                  stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"}
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round" />
-
-                {/* Head & Neck */}
-                <circle cx="400" cy="55" r="16" fill="none" stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
-                <path d="M 395 71 L 395 80 M 405 71 L 405 80" stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
+                {/* Head */}
+                <rect x="382" y="55" width="36" height="46" rx="18" fill={isDark ? "rgba(255,255,255,0.01)" : "rgba(0,0,0,0.02)"} stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
+                
+                {/* Neck */}
+                <rect x="393" y="100" width="14" height="12" fill={isDark ? "rgba(255,255,255,0.01)" : "rgba(0,0,0,0.02)"} stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" strokeDasharray="2 3" strokeLinecap="round" />
+                
+                {/* Torso */}
+                <rect x="360" y="110" width="80" height="110" rx="25" fill={isDark ? "rgba(255,255,255,0.01)" : "rgba(0,0,0,0.02)"} stroke={isDark ? "rgba(255,255,255,0.15)" : "rgba(15,23,42,0.15)"} strokeWidth="1.5" />
+                
+                {/* Left Arm (Dashed tech look) */}
+                <rect x="330" y="115" width="22" height="85" rx="11" fill="none" stroke={isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)"} strokeWidth="1.5" strokeDasharray="4 4" strokeLinecap="round" />
+                
+                {/* Right Arm (Dashed tech look) */}
+                <rect x="448" y="115" width="22" height="85" rx="11" fill="none" stroke={isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)"} strokeWidth="1.5" strokeDasharray="4 4" strokeLinecap="round" />
+                
+                {/* Left Leg */}
+                <rect x="368" y="225" width="26" height="95" rx="13" fill="none" stroke={isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)"} strokeWidth="1.5" strokeDasharray="4 4" strokeLinecap="round" />
+                
+                {/* Right Leg */}
+                <rect x="406" y="225" width="26" height="95" rx="13" fill="none" stroke={isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)"} strokeWidth="1.5" strokeDasharray="4 4" strokeLinecap="round" />
 
                 {/* Tissues (Q2) - Peripheral Glow in the Limbs */}
                 <circle cx="340" cy="150" r={4 + (q2Fill / 10)} fill="url(#glucoseGrad)" filter="url(#glow)" opacity={0.6} />
@@ -333,37 +344,20 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 )}
               </g>
 
-              {/* Minimalist Legend overlay on the left side */}
-              <g transform="translate(60, 100)">
-                <text x="0" y="0" fill={liquidColor} fontSize="14" fontWeight="800">Metabolic Flow</text>
-                <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Stomach Fill: {stomachFill.toFixed(0)}%</text>
-                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Intestine Fill: {intestineFill.toFixed(0)}%</text>
-                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Accessible Gluc (Q1): {state.q1.toFixed(1)}</text>
-                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Peripheral Tiss (Q2): {state.q2.toFixed(1)}</text>
-              </g>
-
-              {/* Minimalist Legend overlay on the right side */}
-              <g transform="translate(580, 100)">
-                <text x="0" y="0" fill={insulinColor} fontSize="14" fontWeight="800">Insulin Kinetics</text>
-                <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Site: {infusionSite}</text>
-                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S1: {state.subq_1.toFixed(2)} U</text>
-                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S2: {state.subq_2.toFixed(2)} U</text>
-                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Plasma I: {state.plasma_insulin.toFixed(1)} mU/L</text>
-              </g>
             </>
           )}
 
           {/* Insulin Actions UI Indicator */}
-          <g transform="translate(300, 310)">
-            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Insulin Action (X1, X2, X3)</text>
-            <rect x="0" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="0" y="18" width={Math.min(60, state.x1 * 600)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
+          <g transform="translate(300, 320)">
+            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700" fontFamily="var(--font-title)">Insulin Action (X1, X2, X3)</text>
+            <rect x="0" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
+            <rect x="0" y="18" width={Math.min(60, state.x1 * 600)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
 
-            <rect x="70" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="70" y="18" width={Math.min(60, state.x2 * 120)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
+            <rect x="70" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
+            <rect x="70" y="18" width={Math.min(60, state.x2 * 120)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
 
-            <rect x="140" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="140" y="18" width={Math.min(60, state.x3 * 60)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
+            <rect x="140" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
+            <rect x="140" y="18" width={Math.min(60, state.x3 * 60)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
           </g>
 
         </svg>

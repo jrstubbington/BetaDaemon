@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Area, Tooltip } from 'recharts';
+import { Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Zap, Coffee, Syringe } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction } from '../../api';
 import type { HistoricalData } from '../../types';
