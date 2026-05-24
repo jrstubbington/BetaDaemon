@@ -1916,18 +1916,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// v2 (threshold 1.0, half-sat 2.0): only 22% at Ra=1.69 — Uid overwhelmed Ra again
 	// v3 (threshold 0.5, half-sat 1.5): balanced — no fasting interference, strong at meal peaks
 	mealResistanceFactor := 1.0
-	// DISABLED (May 2026): This 85% Uid suppression during meals was forcing the optimizer
-	// to crush Bio to 0.20. At Ra=3.0 + BG=220, combined with glucose toxicity below,
-	// insulin could only dispose 29% of normal — making it impossible to fit postprandial
-	// data without artificially reducing glucose input. The P2U-based damper (line 1535)
-	// was already disabled for similar reasons. Re-enable only after confirming Bio
-	// normalizes to >0.70 without it.
+	// RE-ENABLED (May 2026) at 40% max (was 85%). Without any MIIR, VG inflated to
+	// 2.2× (4.12 L/kg) to dampen glucose swings. 40% is physiologically reasonable
+	// for counter-regulatory hormone competition (glucagon, cortisol, FFA substrate
+	// competition) during active carb absorption.
 	//
-	// if Ra > 0.5 {
-	// 	excessRa := Ra - 0.5
-	// 	resistance := 0.85 * excessRa / (excessRa + 0.75)
-	// 	mealResistanceFactor = 1.0 - resistance
-	// }
+	// At 40% max with half-sat at Ra=1.25:
+	//   Ra=1.0 → factor=0.91 (9%), Ra=3.0 → factor=0.72 (28%), Ra=8.0 → factor=0.63 (37%)
+	if Ra > 0.5 {
+		excessRa := Ra - 0.5
+		resistance := 0.40 * excessRa / (excessRa + 1.25) // Peaks at 40%, half-sat at Ra=1.75
+		mealResistanceFactor = 1.0 - resistance
+	}
 	Uid *= mealResistanceFactor
 
 	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance (Stateless)
