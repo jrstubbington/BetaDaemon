@@ -2152,6 +2152,12 @@ type AblationResult struct {
 	Params          []float64          `json:"params"`
 	Divergence      map[string]float64 `json:"divergence"`      // param_name → % change from production
 	Predictions     []float64          `json:"predictions"`     // predicted BG trajectory for overlay
+	Actuals         []float64          `json:"actuals"`         // actual CGM values for overlay
+	CGEGAOverall    float64            `json:"cgegaOverall"`    // overall % clinically accurate
+	CGEGABenign     float64            `json:"cgegaBenign"`     // % clinically acceptable
+	CGEGAHypo       float64            `json:"cgegaHypo"`       // hypo region accuracy %
+	CGEGAEu         float64            `json:"cgegaEu"`         // euglycemia region accuracy %
+	CGEGAHyper      float64            `json:"cgegaHyper"`      // hyperglycemia region accuracy %
 }
 
 // SaveAblationResult stores a single ablation run result.
@@ -2167,10 +2173,18 @@ func SaveAblationResult(result AblationResult) error {
 
 	// Auto-migrate: add study_id column if it doesn't exist
 	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN study_id TEXT NOT NULL DEFAULT 'default'`)
+	// Auto-migrate: add CG-EGA and actuals columns
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN actuals_json TEXT DEFAULT '[]'`)
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN cgega_overall REAL DEFAULT 0`)
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN cgega_benign REAL DEFAULT 0`)
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN cgega_hypo REAL DEFAULT 0`)
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN cgega_eu REAL DEFAULT 0`)
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN cgega_hyper REAL DEFAULT 0`)
 
 	paramsJSON, _ := json.Marshal(result.Params)
 	divJSON, _ := json.Marshal(result.Divergence)
 	predsJSON, _ := json.Marshal(result.Predictions)
+	actualsJSON, _ := json.Marshal(result.Actuals)
 
 	studyID := result.StudyID
 	if studyID == "" {
@@ -2181,9 +2195,9 @@ func SaveAblationResult(result AblationResult) error {
 	conn.Exec(`DELETE FROM ablation_results WHERE study_id = ? AND config_name = ?`, studyID, result.ConfigName)
 
 	_, err := conn.Exec(`
-		INSERT INTO ablation_results (study_id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, studyID, time.Now().UTC(), result.ConfigName, result.Description, result.ExtRef, result.EvalRMSE, string(paramsJSON), string(divJSON), string(predsJSON))
+		INSERT INTO ablation_results (study_id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json, actuals_json, cgega_overall, cgega_benign, cgega_hypo, cgega_eu, cgega_hyper)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, studyID, time.Now().UTC(), result.ConfigName, result.Description, result.ExtRef, result.EvalRMSE, string(paramsJSON), string(divJSON), string(predsJSON), string(actualsJSON), result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper)
 
 	if err != nil {
 		log.Printf("[DB] Error saving ablation result: %v", err)
@@ -2201,21 +2215,49 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 		return nil, fmt.Errorf("database unavailable")
 	}
 
-	// Try with study_id column first (post-migration), fallback to without
+	// Try with CG-EGA columns first (latest schema)
 	rows, err := conn.Query(`
-		SELECT id, COALESCE(study_id, 'default'), created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+		SELECT id, COALESCE(study_id, 'default'), created_at, config_name, config_description, ext_ref, eval_rmse,
+		       params_json, divergence_json, predictions_json,
+		       COALESCE(actuals_json, '[]'), COALESCE(cgega_overall, 0), COALESCE(cgega_benign, 0),
+		       COALESCE(cgega_hypo, 0), COALESCE(cgega_eu, 0), COALESCE(cgega_hyper, 0)
 		FROM ablation_results
 		ORDER BY config_name ASC
 	`)
 	if err != nil {
-		// Fallback for pre-migration schema
+		// Fallback: try without CG-EGA columns
 		rows, err = conn.Query(`
-			SELECT id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+			SELECT id, COALESCE(study_id, 'default'), created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
 			FROM ablation_results
 			ORDER BY config_name ASC
 		`)
 		if err != nil {
-			return nil, err
+			// Final fallback: no study_id column
+			rows, err = conn.Query(`
+				SELECT id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+				FROM ablation_results
+				ORDER BY config_name ASC
+			`)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+
+			var results []AblationResult
+			for rows.Next() {
+				var r AblationResult
+				var paramsStr, divStr, predsStr string
+				err := rows.Scan(&r.ID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+				if err != nil {
+					continue
+				}
+				r.StudyID = "default"
+				json.Unmarshal([]byte(paramsStr), &r.Params)
+				json.Unmarshal([]byte(divStr), &r.Divergence)
+				json.Unmarshal([]byte(predsStr), &r.Predictions)
+				results = append(results, r)
+			}
+			return results, nil
 		}
 		defer rows.Close()
 
@@ -2223,11 +2265,10 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 		for rows.Next() {
 			var r AblationResult
 			var paramsStr, divStr, predsStr string
-			err := rows.Scan(&r.ID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+			err := rows.Scan(&r.ID, &r.StudyID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
 			if err != nil {
 				continue
 			}
-			r.StudyID = "default"
 			json.Unmarshal([]byte(paramsStr), &r.Params)
 			json.Unmarshal([]byte(divStr), &r.Divergence)
 			json.Unmarshal([]byte(predsStr), &r.Predictions)
@@ -2240,8 +2281,10 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 	var results []AblationResult
 	for rows.Next() {
 		var r AblationResult
-		var paramsStr, divStr, predsStr string
-		err := rows.Scan(&r.ID, &r.StudyID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+		var paramsStr, divStr, predsStr, actualsStr string
+		err := rows.Scan(&r.ID, &r.StudyID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE,
+			&paramsStr, &divStr, &predsStr, &actualsStr,
+			&r.CGEGAOverall, &r.CGEGABenign, &r.CGEGAHypo, &r.CGEGAEu, &r.CGEGAHyper)
 		if err != nil {
 			log.Printf("[DB] Error scanning ablation result: %v", err)
 			continue
@@ -2249,6 +2292,7 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 		json.Unmarshal([]byte(paramsStr), &r.Params)
 		json.Unmarshal([]byte(divStr), &r.Divergence)
 		json.Unmarshal([]byte(predsStr), &r.Predictions)
+		json.Unmarshal([]byte(actualsStr), &r.Actuals)
 		results = append(results, r)
 	}
 

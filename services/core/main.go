@@ -1553,18 +1553,30 @@ func main() {
 			// SaveFunc callback: checkpoint each result immediately to DB
 			saveFunc := func(result optimizer.AblationStudyResult) error {
 				return SaveAblationResult(AblationResult{
-					StudyID:     "default",
-					ConfigName:  result.ConfigName,
-					Description: result.Description,
-					ExtRef:      result.ExtRef,
-					EvalRMSE:    result.RMSE,
-					Params:      result.LearnedParams,
-					Divergence:  result.Divergence,
-					Predictions: result.Predictions,
+					StudyID:      "default",
+					ConfigName:   result.ConfigName,
+					Description:  result.Description,
+					ExtRef:       result.ExtRef,
+					EvalRMSE:     result.RMSE,
+					Params:       result.LearnedParams,
+					Divergence:   result.Divergence,
+					Predictions:  result.Predictions,
+					Actuals:      result.Actuals,
+					CGEGAOverall: result.CGEGAOverall,
+					CGEGABenign:  result.CGEGABenign,
+					CGEGAHypo:    result.CGEGAHypo,
+					CGEGAEu:      result.CGEGAEu,
+					CGEGAHyper:   result.CGEGAHyper,
 				})
 			}
 
-			optimizer.RunAblationStudy(weight, history, productionParams, medDoses, completedConfigs, saveFunc)
+			// CG-EGA callback: bridges optimizer package → main package CGEGA()
+			cgegaFunc := func(predictions, actuals []float64, dtMinutes float64) (overall, benign, hypo, eu, hyper float64) {
+				scores := CGEGA(predictions, actuals, dtMinutes)
+				return scores.OverallAccurate, scores.OverallBenign, scores.HypoAccurate, scores.EuAccurate, scores.HyperAccurate
+			}
+
+			optimizer.RunAblationStudy(weight, history, productionParams, medDoses, completedConfigs, saveFunc, cgegaFunc)
 
 			log.Printf("[Ablation] Study pipeline finished.")
 		}()

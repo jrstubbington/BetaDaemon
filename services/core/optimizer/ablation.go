@@ -13,16 +13,33 @@ import (
 
 // AblationStudyResult captures the outcome of a single ablation configuration.
 type AblationStudyResult struct {
-	ConfigName   string             `json:"configName"`
-	Description  string             `json:"description"`
-	ExtRef       string             `json:"extRef"`
-	RMSE         float64            `json:"rmse"`
-	DeltaRMSE    float64            `json:"deltaRmse"`    // RMSE - productionRMSE (positive = worse)
-	DeltaPct     float64            `json:"deltaPct"`      // (RMSE - productionRMSE) / productionRMSE * 100
-	LearnedParams []float64         `json:"learnedParams"`
-	Divergence   map[string]float64 `json:"divergence"`   // param_name → % change from production
-	Predictions  []float64          `json:"predictions"`  // predicted BG trajectory for overlay
+	ConfigName    string             `json:"configName"`
+	Description   string             `json:"description"`
+	ExtRef        string             `json:"extRef"`
+	RMSE          float64            `json:"rmse"`
+	DeltaRMSE     float64            `json:"deltaRmse"`    // RMSE - productionRMSE (positive = worse)
+	DeltaPct      float64            `json:"deltaPct"`      // (RMSE - productionRMSE) / productionRMSE * 100
+	LearnedParams []float64          `json:"learnedParams"`
+	Divergence    map[string]float64 `json:"divergence"`    // param_name → % change from production
+	Predictions   []float64          `json:"predictions"`   // predicted BG trajectory for overlay
+	Actuals       []float64          `json:"actuals"`       // actual CGM values for overlay
+	// CG-EGA clinical accuracy (Kovatchev 2004)
+	CGEGAOverall float64 `json:"cgegaOverall"` // overall % clinically accurate
+	CGEGABenign  float64 `json:"cgegaBenign"`  // % clinically acceptable (accurate + benign)
+	CGEGAHypo    float64 `json:"cgegaHypo"`    // hypo region accuracy %
+	CGEGAEu      float64 `json:"cgegaEu"`      // euglycemia region accuracy %
+	CGEGAHyper   float64 `json:"cgegaHyper"`   // hyperglycemia region accuracy %
 }
+
+// TrajectoryResult holds both predicted and actual BG values from a case study evaluation.
+type TrajectoryResult struct {
+	Predictions []float64
+	Actuals     []float64
+}
+
+// CGEGAFunc is a callback to compute CG-EGA scores from predictions and actuals.
+// This bridges package boundaries since CGEGA() lives in package main.
+type CGEGAFunc func(predictions, actuals []float64, dtMinutes float64) (overall, benign, hypo, eu, hyper float64)
 
 // AblationStudyProgress reports the current state of a running ablation study.
 type AblationStudyProgress struct {
@@ -66,10 +83,12 @@ var parameterNames = []string{
 // are already in the database and will be skipped on resume.
 type SaveResultFunc func(result AblationStudyResult) error
 
+
 // RunAblationStudy executes the leave-one-out ablation pipeline.
 // It re-optimizes parameters for each configuration and computes divergence.
 // completedConfigs: config names that already have results (will be skipped).
 // saveFunc: callback to persist each result immediately (nil = don't persist).
+// cgegaFunc: callback to compute CG-EGA scores (nil = skip CG-EGA).
 // This runs synchronously (call from a goroutine for async).
 func RunAblationStudy(
 	weight float64,
@@ -78,6 +97,7 @@ func RunAblationStudy(
 	medicationDoses []MedicationDose,
 	completedConfigs map[string]bool,
 	saveFunc SaveResultFunc,
+	cgegaFunc CGEGAFunc,
 ) []AblationStudyResult {
 	configs := model.LeaveOneOutConfigs()
 
@@ -164,8 +184,8 @@ func RunAblationStudy(
 		// Compute parameter divergence from production
 		divergence := computeDivergence(productionParams, learnedParams)
 
-		// Generate prediction trajectory for the first case study (for UI overlay)
-		predictions := generatePredictionTrajectory(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+		// Generate prediction trajectory + actual CGM for the first case study (for UI overlay)
+		traj := generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
 
 		result := AblationStudyResult{
 			ConfigName:    config.Name,
@@ -176,10 +196,19 @@ func RunAblationStudy(
 			DeltaPct:      0,
 			LearnedParams: learnedParams,
 			Divergence:    divergence,
-			Predictions:   predictions,
+			Predictions:   traj.Predictions,
+			Actuals:       traj.Actuals,
 		}
 		if productionRMSE > 0 {
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
+		}
+
+		// Compute CG-EGA clinical accuracy across ALL case studies (not just the overlay)
+		if cgegaFunc != nil {
+			allPreds, allActuals := collectAllPredictions(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+			if len(allPreds) > 1 && len(allPreds) == len(allActuals) {
+				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper = cgegaFunc(allPreds, allActuals, 5.0)
+			}
 		}
 
 		results = append(results, result)
@@ -194,8 +223,8 @@ func RunAblationStudy(
 		}
 
 		elapsed := time.Since(startTime)
-		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) Loss=%.2f [%s]",
-			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, bestLoss, elapsed.Round(time.Second))
+		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f [%s]",
+			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, elapsed.Round(time.Second))
 	}
 
 	ablationProgress.Running = false
@@ -452,12 +481,172 @@ func computeRMSE(preds, actuals []float64) float64 {
 	return math.Sqrt(sumSq / float64(len(preds)))
 }
 
-// generatePredictionTrajectory runs the model once to produce a prediction
-// overlay for the UI. Returns predicted BG values at each evaluation step.
-func generatePredictionTrajectory(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) []float64 {
+// collectAllPredictions runs the model across ALL case studies and returns
+// concatenated predicted and actual BG values. This provides a comprehensive
+// sample for CG-EGA scoring (not just one overlay window).
+func collectAllPredictions(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) ([]float64, []float64) {
+	paramsCopy := make([]float64, len(params))
+	copy(paramsCopy, params)
+	clampToBounds(paramsCopy)
+
 	studies := extractCaseStudies(history)
 	if len(studies) == 0 {
-		return nil
+		return nil, nil
+	}
+
+	var allPreds, allActuals []float64
+
+	for _, study := range studies {
+		contextWindow := study.ContextWindow
+		evalWindow := study.EvalWindow
+
+		trueFastingAnchor := 110.0
+		basalRate := contextWindow[0].BasalRateUHr
+		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
+
+		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		m.Features = flags
+		m.ApplyTuning(paramsCopy)
+		m.InjectBG(contextWindow[0].BGError)
+
+		var recentBGs []float64
+		medDoseIdx := 0
+
+		for _, step := range contextWindow {
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			var stepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
+
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+
+			if step.BGError > 0 {
+				recentBGs = append(recentBGs, step.BGError)
+				if len(recentBGs) > 6 {
+					recentBGs = recentBGs[1:]
+				}
+				m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			}
+
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+		}
+
+		// State shock override
+		latestContextBG := contextWindow[len(contextWindow)-1].BGError
+		bgRateMgDlMin := 0.0
+		if len(contextWindow) >= 3 {
+			bg0 := contextWindow[len(contextWindow)-3].BGError
+			bg2 := contextWindow[len(contextWindow)-1].BGError
+			bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
+		} else if len(contextWindow) >= 2 {
+			bg0 := contextWindow[len(contextWindow)-2].BGError
+			bg1 := contextWindow[len(contextWindow)-1].BGError
+			bgRateMgDlMin = (bg1 - bg0) / 5.0
+		}
+		m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+		m.EGPOffset = 0.0
+
+		// Evaluation phase — collect predictions + actuals
+		for _, step := range evalWindow {
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			var stepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
+
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+
+			if step.BGError > 0 {
+				allPreds = append(allPreds, m.GetBG())
+				allActuals = append(allActuals, step.BGError)
+			}
+		}
+	}
+
+	return allPreds, allActuals
+}
+
+// generateTrajectoryWithActuals runs the model once to produce a prediction
+// overlay for the UI. Returns both predicted and actual BG values at each evaluation step.
+func generateTrajectoryWithActuals(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) TrajectoryResult {
+	studies := extractCaseStudies(history)
+	if len(studies) == 0 {
+		return TrajectoryResult{}
 	}
 
 	// Use the first case study for the overlay
@@ -547,8 +736,9 @@ func generatePredictionTrajectory(weight float64, params []float64, history []mp
 	m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 	m.EGPOffset = 0.0
 
-	// Collect predictions
+	// Collect predictions AND actuals
 	var predictions []float64
+	var actuals []float64
 	for _, step := range evalWindow {
 		m.SetBasalRate(step.BasalRateUHr)
 		m.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -572,7 +762,12 @@ func generatePredictionTrajectory(weight float64, params []float64, history []mp
 		}
 
 		predictions = append(predictions, m.GetBG())
+		if step.BGError > 0 {
+			actuals = append(actuals, step.BGError)
+		} else {
+			actuals = append(actuals, -1) // marker for missing CGM
+		}
 	}
 
-	return predictions
+	return TrajectoryResult{Predictions: predictions, Actuals: actuals}
 }

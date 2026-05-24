@@ -11,6 +11,12 @@ interface AblationResult {
   params: number[];
   divergence: Record<string, number>;
   predictions: number[];
+  actuals: number[];
+  cgegaOverall: number;
+  cgegaBenign: number;
+  cgegaHypo: number;
+  cgegaEu: number;
+  cgegaHyper: number;
 }
 
 interface AblationProgress {
@@ -46,6 +52,15 @@ function getBarColor(configName: string, delta: number): string {
   return COLORS.neutral;
 }
 
+function getCGEGAColor(configName: string, pct: number): string {
+  if (configName === 'All Features (Production)') return COLORS.production;
+  if (configName === 'Baseline Dalla Man') return COLORS.baseline;
+  if (pct >= 85) return '#34d399';
+  if (pct >= 70) return '#a3e635';
+  if (pct >= 55) return '#fbbf24';
+  return '#ef4444';
+}
+
 const AblationTab: React.FC = () => {
   const [results, setResults] = useState<AblationResult[]>([]);
   const [progress, setProgress] = useState<AblationProgress | null>(null);
@@ -53,6 +68,7 @@ const AblationTab: React.FC = () => {
   const [isStarting, setIsStarting] = useState(false);
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
   const [view, setView] = useState<'chart' | 'table' | 'heatmap'>('chart');
+  const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega'>('cgega');
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const loadResults = useCallback(async () => {
@@ -142,6 +158,23 @@ const AblationTab: React.FC = () => {
       extRef: r.extRef,
     }))
     .sort((a, b) => b.delta - a.delta);
+
+  // CG-EGA chart data: sorted by overall clinical accuracy
+  const hasCGEGA = results.some(r => r.cgegaOverall > 0);
+  const cgegaChartData = results
+    .filter(r => r.cgegaOverall > 0)
+    .map(r => ({
+      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline'),
+      fullName: r.configName,
+      overall: r.cgegaOverall,
+      benign: r.cgegaBenign,
+      hypo: r.cgegaHypo,
+      eu: r.cgegaEu,
+      hyper: r.cgegaHyper,
+      rmse: r.evalRmse,
+      description: r.description,
+    }))
+    .sort((a, b) => a.overall - b.overall);
 
   // Heatmap data: divergence for each config
   const heatmapConfigs = results.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
@@ -251,40 +284,137 @@ const AblationTab: React.FC = () => {
         </div>
       )}
 
-      {/* ΔRMSE Bar Chart */}
+      {/* Main Chart View */}
       {view === 'chart' && chartData.length > 0 && (
-        <div style={{ flex: 1, minHeight: '400px' }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
-              <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }}
-                label={{ value: 'ΔRMSE (mg/dL)', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }} />
-              <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
-                tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
-              <Tooltip
-                contentStyle={{
-                  background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
-                  border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '0.8rem',
-                  color: '#f8fafc',
-                }}
-                itemStyle={{ color: '#f8fafc' }}
-                labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
-                cursor={{ fill: 'rgba(255,255,255,0.05)' }}
-                formatter={(value: any, _name: any, props: any) => {
-                  const item = props.payload;
-                  return [`ΔRMSE: ${value >= 0 ? '+' : ''}${value.toFixed(2)} mg/dL (${item.deltaPct >= 0 ? '+' : ''}${item.deltaPct.toFixed(1)}%)`, item.description];
-                }}
-                labelFormatter={(label) => label}
-              />
-              <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
-              <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer"
-                onClick={(data: any) => setSelectedConfig(data.fullName)}>
-                {chartData.map((entry, index) => (
-                  <Cell key={index} fill={getBarColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+        <div style={{ flex: 1, minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
+          {/* Metric sub-toggle */}
+          <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.2)', padding: '3px', borderRadius: '10px', alignSelf: 'flex-start', marginBottom: '0.75rem' }}>
+            {([['cgega', '🏥 CG-EGA Clinical'], ['rmse', '📏 ΔRMSE']] as const).map(([key, label]) => (
+              <button key={key} onClick={() => setChartMetric(key)} style={{
+                padding: '0.4rem 0.85rem', borderRadius: '7px', border: 'none',
+                background: chartMetric === key ? 'rgba(45, 212, 191, 0.2)' : 'transparent',
+                color: chartMetric === key ? '#2dd4bf' : 'var(--text-muted)',
+                fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer',
+                transition: 'all 0.2s',
+              }}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {/* CG-EGA Chart */}
+          {chartMetric === 'cgega' && cgegaChartData.length > 0 && (
+            <>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={cgegaChartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
+                    <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }} domain={[0, 100]}
+                      label={{ value: 'Clinical Accuracy %', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }}
+                      tickFormatter={(v: number) => `${v}%`} />
+                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <Tooltip
+                      contentStyle={{
+                        background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
+                        border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '0.8rem',
+                        color: '#f8fafc',
+                      }}
+                      itemStyle={{ color: '#f8fafc' }}
+                      labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
+                      cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                      formatter={(_value: any, _name: any, props: any) => {
+                        const d = props.payload;
+                        return [
+                          `Overall: ${d.overall.toFixed(1)}%  |  Benign: ${d.benign.toFixed(1)}%\nHypo: ${d.hypo.toFixed(0)}%  Eu: ${d.eu.toFixed(0)}%  Hyper: ${d.hyper.toFixed(0)}%  |  RMSE: ${d.rmse.toFixed(1)}`,
+                          'CG-EGA'
+                        ];
+                      }}
+                      labelFormatter={(label) => label}
+                    />
+                    <ReferenceLine x={80} stroke="rgba(52, 211, 153, 0.4)" strokeWidth={2} strokeDasharray="6 3" label={{ value: '80%', fill: 'rgba(52,211,153,0.6)', fontSize: 10, position: 'top' }} />
+                    <Bar dataKey="overall" radius={[0, 4, 4, 0]} cursor="pointer"
+                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      {cgegaChartData.map((entry, index) => (
+                        <Cell key={index} fill={getCGEGAColor(entry.fullName, entry.overall)} fillOpacity={0.85} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div style={{
+                display: 'flex', gap: '1.5rem', justifyContent: 'center', flexWrap: 'wrap',
+                padding: '0.75rem 1rem', borderRadius: '12px', marginTop: '0.5rem',
+                background: 'rgba(0,0,0,0.1)', border: '1px solid var(--border-color)',
+                fontSize: '0.75rem', color: 'var(--text-muted)',
+              }}>
+                <span><strong style={{ color: '#34d399' }}>≥80%</strong> = clinically accurate (Kovatchev A+B zone)</span>
+                <span style={{ opacity: 0.3 }}>|</span>
+                <span><strong style={{ color: '#fbbf24' }}>55–80%</strong> = marginal clinical utility</span>
+                <span style={{ opacity: 0.3 }}>|</span>
+                <span><strong style={{ color: '#ef4444' }}>&lt;55%</strong> = clinically unreliable</span>
+              </div>
+            </>
+          )}
+
+          {/* CG-EGA not available fallback */}
+          {chartMetric === 'cgega' && cgegaChartData.length === 0 && (
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', flexDirection: 'column', gap: '0.75rem' }}>
+              <span style={{ fontSize: '2rem' }}>🏥</span>
+              <p style={{ margin: 0, textAlign: 'center', maxWidth: '350px', lineHeight: 1.5 }}>
+                CG-EGA data not available yet. Run a <strong>Fresh Start</strong> to compute clinical accuracy scores.
+              </p>
+            </div>
+          )}
+
+          {/* ΔRMSE Chart */}
+          {chartMetric === 'rmse' && (
+            <>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
+                    <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }}
+                      label={{ value: 'ΔRMSE (mg/dL)', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <Tooltip
+                      contentStyle={{
+                        background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
+                        border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '0.8rem',
+                        color: '#f8fafc',
+                      }}
+                      itemStyle={{ color: '#f8fafc' }}
+                      labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
+                      cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                      formatter={(value: any, _name: any, props: any) => {
+                        const item = props.payload;
+                        return [`ΔRMSE: ${value >= 0 ? '+' : ''}${value.toFixed(2)} mg/dL (${item.deltaPct >= 0 ? '+' : ''}${item.deltaPct.toFixed(1)}%)`, item.description];
+                      }}
+                      labelFormatter={(label) => label}
+                    />
+                    <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
+                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer"
+                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      {chartData.map((entry, index) => (
+                        <Cell key={index} fill={getBarColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div style={{
+                display: 'flex', gap: '1.5rem', justifyContent: 'center', flexWrap: 'wrap',
+                padding: '0.75rem 1rem', borderRadius: '12px', marginTop: '0.5rem',
+                background: 'rgba(0,0,0,0.1)', border: '1px solid var(--border-color)',
+                fontSize: '0.75rem', color: 'var(--text-muted)',
+              }}>
+                <span>← <strong style={{ color: '#34d399' }}>Negative</strong> = model improves without feature (may be overfitting)</span>
+                <span style={{ opacity: 0.3 }}>|</span>
+                <span><strong style={{ color: '#fbbf24' }}>Positive</strong> → = model degrades without feature (feature is valuable)</span>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -294,7 +424,7 @@ const AblationTab: React.FC = () => {
           <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 4px', fontSize: '0.8rem' }}>
             <thead>
               <tr>
-                {['Configuration', 'Ext', 'RMSE', 'ΔRMSE', 'Δ%', 'Description'].map(h => (
+                {['Configuration', 'Ext', 'RMSE', 'ΔRMSE', 'CG-EGA%', 'Δ%', 'Description'].map(h => (
                   <th key={h} style={{
                     textAlign: 'left', padding: '0.6rem 0.75rem', color: 'var(--text-muted)',
                     fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '0.7rem',
@@ -310,6 +440,7 @@ const AblationTab: React.FC = () => {
                 const deltaPct = productionRMSE > 0 ? (delta / productionRMSE * 100) : 0;
                 const isProduction = r.configName === 'All Features (Production)';
                 const isBaseline = r.configName === 'Baseline Dalla Man';
+                const hasCGEGA = r.cgegaOverall > 0;
                 return (
                   <tr key={i} onClick={() => setSelectedConfig(r.configName)}
                     style={{
@@ -334,6 +465,12 @@ const AblationTab: React.FC = () => {
                       color: isProduction ? 'var(--text-muted)' : delta > 1 ? '#fbbf24' : delta < -1 ? '#34d399' : 'var(--text-muted)',
                     }}>
                       {isProduction ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`}
+                    </td>
+                    <td style={{
+                      padding: '0.6rem 0.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: 700,
+                      color: !hasCGEGA ? 'var(--text-muted)' : r.cgegaOverall >= 80 ? '#34d399' : r.cgegaOverall >= 60 ? '#fbbf24' : '#ef4444',
+                    }}>
+                      {hasCGEGA ? `${r.cgegaOverall.toFixed(1)}%` : '—'}
                     </td>
                     <td style={{
                       padding: '0.6rem 0.75rem', fontVariantNumeric: 'tabular-nums',
@@ -433,7 +570,7 @@ const AblationTab: React.FC = () => {
           </div>
 
           {/* Stats row */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem', marginBottom: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem', marginBottom: '1rem' }}>
             <div className="stat-card" style={{ padding: '1rem' }}>
               <span className="stat-label" style={{ fontSize: '0.65rem' }}>RMSE</span>
               <div style={{ fontFamily: 'var(--font-title)', fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
@@ -450,6 +587,20 @@ const AblationTab: React.FC = () => {
               </div>
             </div>
             <div className="stat-card" style={{ padding: '1rem' }}>
+              <span className="stat-label" style={{ fontSize: '0.65rem' }}>CG-EGA Accurate</span>
+              <div style={{
+                fontFamily: 'var(--font-title)', fontSize: '1.5rem', fontWeight: 800,
+                color: selectedResult.cgegaOverall >= 80 ? '#34d399' : selectedResult.cgegaOverall >= 60 ? '#fbbf24' : selectedResult.cgegaOverall > 0 ? '#ef4444' : 'var(--text-muted)',
+              }}>
+                {selectedResult.cgegaOverall > 0 ? `${selectedResult.cgegaOverall.toFixed(1)}%` : '—'}
+              </div>
+              {selectedResult.cgegaBenign > 0 && (
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                  {selectedResult.cgegaBenign.toFixed(0)}% clinically acceptable
+                </div>
+              )}
+            </div>
+            <div className="stat-card" style={{ padding: '1rem' }}>
               <span className="stat-label" style={{ fontSize: '0.65rem' }}>Top Divergence</span>
               <div style={{ fontFamily: 'var(--font-title)', fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-main)' }}>
                 {selectedResult.divergence && Object.entries(selectedResult.divergence)
@@ -460,31 +611,65 @@ const AblationTab: React.FC = () => {
             </div>
           </div>
 
-          {/* Prediction overlay */}
-          {selectedResult.predictions && selectedResult.predictions.length > 0 && (
-            <div style={{ height: '200px' }}>
-              <p style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginBottom: '0.5rem', fontWeight: 600 }}>
-                Prediction Overlay (First Case Study)
-              </p>
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={selectedResult.predictions.map((bg, i) => ({ time: i * 5, bg }))} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                  <XAxis dataKey="time" stroke="var(--text-muted)" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `${v}m`} />
-                  <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
-                  <Tooltip
-                    contentStyle={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', fontSize: '0.75rem', color: '#f8fafc' }}
-                    itemStyle={{ color: '#f8fafc' }}
-                    labelStyle={{ color: '#f8fafc', fontWeight: 700 }}
-                    formatter={(value: any) => [`${Number(value).toFixed(0)} mg/dL`, 'Predicted BG']}
-                    labelFormatter={(label) => `T+${label} min`}
-                  />
-                  <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="3 3" />
-                  <ReferenceLine y={180} stroke="rgba(250,204,21,0.2)" strokeDasharray="3 3" />
-                  <Line type="monotone" dataKey="bg" stroke="var(--accent-cyan)" strokeWidth={2} dot={false} />
-                </ComposedChart>
-              </ResponsiveContainer>
+          {/* CG-EGA per-region breakdown */}
+          {selectedResult.cgegaOverall > 0 && (
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
+              {[
+                { label: 'Hypo (≤70)', val: selectedResult.cgegaHypo, color: '#ef4444' },
+                { label: 'Euglycemia', val: selectedResult.cgegaEu, color: '#34d399' },
+                { label: 'Hyper (>180)', val: selectedResult.cgegaHyper, color: '#fbbf24' },
+              ].map(r => (
+                <span key={r.label} style={{
+                  padding: '0.3rem 0.75rem', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 600,
+                  background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-color)',
+                  color: r.val >= 80 ? '#34d399' : r.val >= 60 ? '#fbbf24' : r.val > 0 ? '#ef4444' : 'var(--text-muted)',
+                }}>
+                  {r.label}: {r.val > 0 ? `${r.val.toFixed(0)}%` : '—'}
+                </span>
+              ))}
             </div>
           )}
+
+          {/* Prediction overlay with actual CGM */}
+          {selectedResult.predictions && selectedResult.predictions.length > 0 && (() => {
+            const hasActuals = selectedResult.actuals && selectedResult.actuals.length > 0;
+            const overlayData = selectedResult.predictions.map((bg, i) => ({
+              time: i * 5,
+              predicted: bg,
+              actual: hasActuals && selectedResult.actuals[i] > 0 ? selectedResult.actuals[i] : undefined,
+            }));
+            return (
+              <div style={{ height: '220px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, margin: 0 }}>
+                    Prediction vs Actual CGM (First Case Study)
+                  </p>
+                  <div style={{ display: 'flex', gap: '1rem', fontSize: '0.7rem' }}>
+                    <span style={{ color: 'var(--accent-cyan)' }}>— Predicted</span>
+                    {hasActuals && <span style={{ color: 'rgba(255,255,255,0.6)' }}>╌╌ Actual CGM</span>}
+                  </div>
+                </div>
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={overlayData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                    <XAxis dataKey="time" stroke="var(--text-muted)" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `${v}m`} />
+                    <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
+                    <Tooltip
+                      contentStyle={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', fontSize: '0.75rem', color: '#f8fafc' }}
+                      itemStyle={{ color: '#f8fafc' }}
+                      labelStyle={{ color: '#f8fafc', fontWeight: 700 }}
+                      labelFormatter={(label) => `T+${label} min`}
+                      formatter={(value: any, name: string) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual CGM']}
+                    />
+                    <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="3 3" />
+                    <ReferenceLine y={180} stroke="rgba(250,204,21,0.2)" strokeDasharray="3 3" />
+                    {hasActuals && <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeWidth={1.5} strokeDasharray="6 3" dot={false} connectNulls />}
+                    <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={2} dot={false} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            );
+          })()}
         </div>
       )}
 
