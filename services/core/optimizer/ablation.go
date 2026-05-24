@@ -176,7 +176,7 @@ func RunAblationStudy(
 		copy(startParams, productionParams)
 		clampToBounds(startParams)
 
-		learnedParams, bestLoss := Optimize(f, startParams, opts)
+		learnedParams, bestLoss, nmIters := Optimize(f, startParams, opts)
 
 		// Compute open-loop RMSE (not the penalized loss)
 		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
@@ -203,9 +203,14 @@ func RunAblationStudy(
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
 		}
 
-		// Compute CG-EGA clinical accuracy across ALL case studies (not just the overlay)
+		// Compute CG-EGA clinical accuracy using FIXED production params.
+		// This isolates the pure feature impact: same params, different flags
+		// → different trajectories → measurably different CG-EGA scores.
+		// Using re-tuned params (learnedParams) was producing identical CG-EGA
+		// because the optimizer converges back to nearly the same params regardless
+		// of which feature is disabled.
 		if cgegaFunc != nil {
-			allPreds, allActuals := collectAllPredictions(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+			allPreds, allActuals := collectAllPredictions(weight, productionParams, fullHistory, medicationDoses, config.Flags)
 			if len(allPreds) > 1 && len(allPreds) == len(allActuals) {
 				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper = cgegaFunc(allPreds, allActuals, 5.0)
 			}
@@ -223,8 +228,8 @@ func RunAblationStudy(
 		}
 
 		elapsed := time.Since(startTime)
-		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f [%s]",
-			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, elapsed.Round(time.Second))
+		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f NM=%d/%d [%s]",
+			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, nmIters, opts.MaxIter, elapsed.Round(time.Second))
 	}
 
 	ablationProgress.Running = false

@@ -62,7 +62,7 @@ func RunSystemIdPipeline(
 
 	// Multi-Start Nelder-Mead to escape local minima
 	// Run 1: Start near the current champion (clamped to current bounds)
-	challengerParams1, f1 := Optimize(f, clampedChampion, opts)
+	challengerParams1, f1, _ := Optimize(f, clampedChampion, opts)
 
 	// Run 2: Start from a "Fast Metabolism" baseline
 	baselineFast := []float64{
@@ -83,7 +83,7 @@ func RunSystemIdPipeline(
 		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
 		0.30, // p_km0 (LOW — force optimizer to discover responsive utilization at physiological VG)
 	}
-	challengerParams2, f2 := Optimize(f, baselineFast, opts)
+	challengerParams2, f2, _ := Optimize(f, baselineFast, opts)
 
 	// Run 3: Start from a "Slow Metabolism" baseline
 	baselineSlow := []float64{
@@ -104,11 +104,11 @@ func RunSystemIdPipeline(
 		0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
 		0.80,  // p_km0 (conservative — closer to published)
 	}
-	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
+	challengerParams3, f3, _ := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-	challengerParams4, f4 := Optimize(f, baselineReset, opts)
+	challengerParams4, f4, _ := Optimize(f, baselineReset, opts)
 
 	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
 	// CMA-ES learns the correlation structure of the parameter space

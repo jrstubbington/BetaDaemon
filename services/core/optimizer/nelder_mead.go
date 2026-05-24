@@ -36,8 +36,9 @@ type point struct {
 	f float64
 }
 
-// Optimize runs the Nelder-Mead algorithm
-func Optimize(f ObjectiveFunc, x0 []float64, opts NelderMeadOptions) ([]float64, float64) {
+// Optimize runs the Nelder-Mead algorithm.
+// Returns (bestParams, bestLoss, iterationsRun).
+func Optimize(f ObjectiveFunc, x0 []float64, opts NelderMeadOptions) ([]float64, float64, int) {
 	n := len(x0)
 	simplex := make([]point, n+1)
 
@@ -51,7 +52,9 @@ func Optimize(f ObjectiveFunc, x0 []float64, opts NelderMeadOptions) ([]float64,
 		simplex[i].f = f(simplex[i].x)
 	}
 
+	actualIters := 0
 	for iter := 0; iter < opts.MaxIter; iter++ {
+		actualIters = iter + 1
 		// Sort simplex by objective value
 		sort.Slice(simplex, func(i, j int) bool {
 			return simplex[i].f < simplex[j].f
@@ -151,5 +154,5 @@ func Optimize(f ObjectiveFunc, x0 []float64, opts NelderMeadOptions) ([]float64,
 		return simplex[i].f < simplex[j].f
 	})
 
-	return simplex[0].x, simplex[0].f
+	return simplex[0].x, simplex[0].f, actualIters
 }
