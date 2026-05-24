@@ -47,6 +47,7 @@ type AblationStudyProgress struct {
 	TotalConfigs  int                   `json:"totalConfigs"`
 	CompletedNum  int                   `json:"completedNum"`
 	CurrentConfig string                `json:"currentConfig"`
+	StartedAt     string                `json:"startedAt"` // RFC3339 timestamp of when the study began
 	Results       []AblationStudyResult `json:"results"`
 }
 
@@ -134,6 +135,7 @@ func RunAblationStudy(
 		Running:      true,
 		TotalConfigs: len(allConfigs),
 		CompletedNum: alreadyDone,
+		StartedAt:    time.Now().UTC().Format(time.RFC3339),
 		Results:      make([]AblationStudyResult, 0, len(allConfigs)),
 	}
 

@@ -24,6 +24,7 @@ interface AblationProgress {
   totalConfigs: number;
   completedNum: number;
   currentConfig: string;
+  startedAt: string; // RFC3339 timestamp from server
   results: {
     configName: string;
     rmse: number;
@@ -71,6 +72,21 @@ const AblationTab: React.FC = () => {
   const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega'>('cgega');
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  // Compute elapsed time from server's startedAt timestamp (survives tab navigation)
+  useEffect(() => {
+    if (!progress?.startedAt || (!isRunning && !isStarting)) {
+      return;
+    }
+    const startTime = new Date(progress.startedAt).getTime();
+    const tick = () => {
+      const now = Date.now();
+      setElapsedSec(Math.max(0, Math.floor((now - startTime) / 1000)));
+    };
+    tick(); // immediate update
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [progress?.startedAt, isRunning, isStarting]);
+
   const loadResults = useCallback(async () => {
     try {
       const res = await fetch(`${API}/api/ablation/results`);
@@ -115,11 +131,9 @@ const AblationTab: React.FC = () => {
     return () => clearInterval(interval);
   }, [isRunning, isStarting, pollProgress, loadResults]);
 
-  // Elapsed time counter while running
+  // Reset elapsed when study finishes
   useEffect(() => {
-    if (!isRunning && !isStarting) { setElapsedSec(0); return; }
-    const t = setInterval(() => setElapsedSec(s => s + 1), 1000);
-    return () => clearInterval(t);
+    if (!isRunning && !isStarting) return;
   }, [isRunning, isStarting]);
 
   const startStudy = async (fresh = false) => {
@@ -132,6 +146,7 @@ const AblationTab: React.FC = () => {
       totalConfigs: 24,
       completedNum: 0,
       currentConfig: 'Initializing optimizer...',
+      startedAt: new Date().toISOString(),
       results: [],
     });
     try {
