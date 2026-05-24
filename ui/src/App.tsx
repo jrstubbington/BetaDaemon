@@ -4,6 +4,7 @@ import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen,
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
+import AblationTab from './components/tabs/AblationTab';
 import './index.css';
 
 interface FoodItem {
@@ -593,7 +594,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation'>('dashboard');
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -1169,10 +1170,13 @@ function App() {
         <button className={`tab-btn ${activeTab === 'casestudies' ? 'active' : ''}`} onClick={() => setActiveTab('casestudies')}>
           <FlaskConical size={18} /> <span style={{ marginLeft: '8px' }}>Case Studies</span>
         </button>
+        <button className={`tab-btn ${activeTab === 'ablation' ? 'active' : ''}`} onClick={() => setActiveTab('ablation')}>
+          <Layers size={18} /> <span style={{ marginLeft: '8px' }}>Ablation</span>
+        </button>
       </div>
 
-      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'casestudies' ? 'no-sidebar' : ''}`}>
-        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'casestudies' ? 'hidden' : ''}`}>
+      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'hidden' : ''}`}>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1950,6 +1954,8 @@ function App() {
             </div>
           ) : activeTab === 'casestudies' ? (
             <CaseStudiesTab theme={theme} />
+          ) : activeTab === 'ablation' ? (
+            <AblationTab />
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (
