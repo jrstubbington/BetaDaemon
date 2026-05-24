@@ -16,6 +16,7 @@ type AblationStudyResult struct {
 	ConfigName    string             `json:"configName"`
 	Description   string             `json:"description"`
 	ExtRef        string             `json:"extRef"`
+	Depth         int                `json:"depth"`         // 0=reference, 1=single, 2=pair, 3=triple
 	RMSE          float64            `json:"rmse"`
 	DeltaRMSE     float64            `json:"deltaRmse"`    // RMSE - productionRMSE (positive = worse)
 	DeltaPct      float64            `json:"deltaPct"`      // (RMSE - productionRMSE) / productionRMSE * 100
@@ -101,21 +102,27 @@ func RunAblationStudy(
 	cgegaFunc CGEGAFunc,
 ) []AblationStudyResult {
 	configs := model.LeaveOneOutConfigs()
+	pairwise := model.CombinationConfigs(2)
+	triples := model.CombinationConfigs(3)
 
-	// Add baseline (all features off) as the first config
-	allConfigs := make([]model.AblationConfig, 0, len(configs)+2)
+	// Build full config list: production → singles → pairs → triples → baselines
+	allConfigs := make([]model.AblationConfig, 0, 1+len(configs)+len(pairwise)+len(triples)+2)
 	allConfigs = append(allConfigs, model.AblationConfig{
 		Name:        "All Features (Production)",
 		Description: "Full Stubbington-Padova model — production baseline",
 		ExtRef:      "—",
 		Flags:       model.AllFeaturesEnabled(),
+		Depth:       0,
 	})
 	allConfigs = append(allConfigs, configs...)
+	allConfigs = append(allConfigs, pairwise...)
+	allConfigs = append(allConfigs, triples...)
 	allConfigs = append(allConfigs, model.AblationConfig{
 		Name:        "Baseline Dalla Man",
 		Description: "All extensions disabled — Stubbington base constants + production tuning",
 		ExtRef:      "Control",
 		Flags:       model.BaselineDallaMan(),
+		Depth:       0,
 	})
 	allConfigs = append(allConfigs, model.AblationConfig{
 		Name:                 "Original Dalla Man 2014",
@@ -123,6 +130,7 @@ func RunAblationStudy(
 		ExtRef:               "Reference",
 		Flags:                model.BaselineDallaMan(),
 		UsePublishedBaseline: true,
+		Depth:                0,
 	})
 
 	if completedConfigs == nil {
@@ -193,13 +201,17 @@ func RunAblationStudy(
 		// Compute parameter divergence (will be zero in fixed-param mode — that's expected)
 		divergence := computeDivergence(productionParams, learnedParams)
 
-		// Generate prediction trajectory + actual CGM for the first case study (for UI overlay)
-		traj := generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
+		// Generate prediction trajectory — skip for pairwise/triple to save memory
+		var traj TrajectoryResult
+		if config.Depth <= 1 {
+			traj = generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
+		}
 
 		result := AblationStudyResult{
 			ConfigName:    config.Name,
 			Description:   config.Description,
 			ExtRef:        config.ExtRef,
+			Depth:         config.Depth,
 			RMSE:          ablationRMSE,
 			DeltaRMSE:     ablationRMSE - productionRMSE,
 			DeltaPct:      0,

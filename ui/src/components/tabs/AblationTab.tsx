@@ -7,6 +7,7 @@ interface AblationResult {
   configName: string;
   description: string;
   extRef: string;
+  depth: number; // 0=reference, 1=single, 2=pair, 3=triple
   evalRmse: number;
   params: number[];
   divergence: Record<string, number>;
@@ -86,6 +87,7 @@ const AblationTab: React.FC = () => {
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
   const [view, setView] = useState<'chart' | 'table' | 'heatmap'>('chart');
   const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega' | 'deltaCgega'>('deltaCgega');
+  const [depthFilter, setDepthFilter] = useState<'singles' | 'pairs' | 'triples' | 'all'>('singles');
   const [elapsedSec, setElapsedSec] = useState(0);
 
   // Compute elapsed time from server's startedAt timestamp (survives tab navigation)
@@ -176,9 +178,51 @@ const AblationTab: React.FC = () => {
     }
   };
 
+  // Derive depth from config name if not set (for DB-loaded results without depth field)
+  const inferDepth = (r: AblationResult): number => {
+    if (r.depth && r.depth > 0) return r.depth;
+    const name = r.configName;
+    if (name === 'All Features (Production)' || name === 'Baseline Dalla Man' || name === 'Original Dalla Man 2014') return 0;
+    if (!name.startsWith('No ')) return 0;
+    const plusCount = (name.match(/ \+ /g) || []).length;
+    return plusCount + 1; // "No A" = 1, "No A + B" = 2, "No A + B + C" = 3
+  };
+
+  // Filter results by selected depth (always include reference configs at depth 0)
+  const filteredResults = results.filter(r => {
+    const d = inferDepth(r);
+    if (d === 0) return true; // Always show reference configs
+    if (depthFilter === 'all') return true;
+    if (depthFilter === 'singles') return d === 1;
+    if (depthFilter === 'pairs') return d === 2;
+    if (depthFilter === 'triples') return d === 3;
+    return true;
+  });
+
+  const depthCounts = {
+    singles: results.filter(r => inferDepth(r) === 1).length,
+    pairs: results.filter(r => inferDepth(r) === 2).length,
+    triples: results.filter(r => inferDepth(r) === 3).length,
+  };
+
+  // Top-N limiting: for pairs/triples, only show the most impactful configs (both tails)
+  const showingAll = depthFilter === 'singles' || (depthFilter === 'all' && depthCounts.pairs === 0);
+  const TAIL_SIZE = 15; // show top 15 + bottom 15 = 30 bars max
+  const yAxisWidth = depthFilter === 'triples' ? 260 : depthFilter === 'pairs' ? 220 : 160;
+  const yAxisMaxChars = depthFilter === 'triples' ? 36 : depthFilter === 'pairs' ? 30 : 24;
+  const truncLabel = (label: string) => label.length > yAxisMaxChars ? label.slice(0, yAxisMaxChars - 1) + '…' : label;
+
+  // Helper: take both tails from a sorted-descending array (most positive first, most negative last)
+  function bothTails<T>(arr: T[], tailSize: number): { data: T[]; truncated: boolean; total: number } {
+    if (showingAll || arr.length <= tailSize * 2) return { data: arr, truncated: false, total: arr.length };
+    const top = arr.slice(0, tailSize);
+    const bottom = arr.slice(-tailSize);
+    return { data: [...top, ...bottom], truncated: true, total: arr.length };
+  }
+
   // Derived data
   const productionRMSE = results.find(r => r.configName === 'All Features (Production)')?.evalRmse || 0;
-  const chartData = results
+  const chartDataFull = filteredResults
     .map(r => ({
       name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
       fullName: r.configName,
@@ -189,10 +233,13 @@ const AblationTab: React.FC = () => {
       extRef: r.extRef,
     }))
     .sort((a, b) => b.delta - a.delta);
+  const chartDataSlice = bothTails(chartDataFull, TAIL_SIZE);
+  const chartData = chartDataSlice.data;
+  const chartDataTruncated = chartDataSlice.truncated;
 
   // CG-EGA chart data: sorted by overall clinical accuracy
   const hasCGEGA = results.some(r => r.cgegaOverall > 0);
-  const cgegaChartData = results
+  const cgegaChartDataFull = filteredResults
     .filter(r => r.cgegaOverall > 0)
     .map(r => ({
       name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
@@ -206,10 +253,11 @@ const AblationTab: React.FC = () => {
       description: r.description,
     }))
     .sort((a, b) => a.overall - b.overall);
+  const cgegaChartData = bothTails(cgegaChartDataFull, TAIL_SIZE).data;
 
   // ΔCG-EGA chart data: delta from production CG-EGA (spread/impact view)
   const productionCGEGA = results.find(r => r.configName === 'All Features (Production)')?.cgegaOverall ?? 0;
-  const deltaCgegaChartData = results
+  const deltaCgegaChartDataFull = filteredResults
     .filter(r => r.cgegaOverall > 0)
     .map(r => ({
       name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
@@ -224,9 +272,10 @@ const AblationTab: React.FC = () => {
       description: r.description,
     }))
     .sort((a, b) => b.delta - a.delta); // most impactful first
+  const deltaCgegaChartData = bothTails(deltaCgegaChartDataFull, TAIL_SIZE).data;
 
   // Heatmap data: divergence for each config
-  const heatmapConfigs = results.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
+  const heatmapConfigs = filteredResults.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
   const paramNames = heatmapConfigs.length > 0 ? Object.keys(heatmapConfigs[0].divergence) : [];
 
   const selectedResult = results.find(r => r.configName === selectedConfig);
@@ -240,7 +289,7 @@ const AblationTab: React.FC = () => {
             Ablation Study
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '0.25rem' }}>
-            Leave-one-out feature validation • {results.length} configurations evaluated
+            Feature ablation study • {results.length} configurations evaluated{depthCounts.pairs > 0 ? ` (${depthCounts.singles}×1 + ${depthCounts.pairs}×2 + ${depthCounts.triples}×3)` : ''}
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -333,6 +382,28 @@ const AblationTab: React.FC = () => {
         </div>
       )}
 
+      {/* Depth Filter — visible in all views */}
+      {results.length > 0 && (depthCounts.pairs > 0 || depthCounts.triples > 0) && (
+        <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.2)', padding: '3px', borderRadius: '10px', alignSelf: 'flex-start' }}>
+          {([
+            ['singles', `Singles (${depthCounts.singles})`],
+            ['pairs', `Pairs (${depthCounts.pairs})`],
+            ['triples', `Triples (${depthCounts.triples})`],
+            ['all', 'All'],
+          ] as const).map(([key, label]) => (
+            <button key={key} onClick={() => setDepthFilter(key as any)} style={{
+              padding: '0.4rem 0.7rem', borderRadius: '7px', border: 'none',
+              background: depthFilter === key ? 'rgba(251, 191, 36, 0.2)' : 'transparent',
+              color: depthFilter === key ? '#fbbf24' : 'var(--text-muted)',
+              fontWeight: 700, fontSize: '0.7rem', cursor: 'pointer',
+              transition: 'all 0.2s',
+            }}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Main Chart View */}
       {view === 'chart' && chartData.length > 0 && (
         <div style={{ flex: 1, minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
@@ -354,15 +425,20 @@ const AblationTab: React.FC = () => {
           {/* ΔCG-EGA Impact Chart */}
           {chartMetric === 'deltaCgega' && deltaCgegaChartData.length > 0 && (
             <>
-              <div style={{ flex: 1, minHeight: 0 }}>
+              {chartDataTruncated && (
+                <div style={{ fontSize: '0.75rem', color: '#fbbf24', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  ⚡ Showing top {TAIL_SIZE} most valuable + bottom {TAIL_SIZE} least impactful of {deltaCgegaChartDataFull.length} configs — use Results Table for all
+                </div>
+              )}
+              <div style={{ height: Math.max(400, deltaCgegaChartData.length * 28 + 60), minHeight: 400 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={deltaCgegaChartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
                     <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }}
                       label={{ value: 'ΔCG-EGA from Production (%)', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }}
                       tickFormatter={(v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`} />
-                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
-                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <YAxis type="category" dataKey="name" width={yAxisWidth} stroke="var(--text-muted)"
+                      tickFormatter={truncLabel} tick={{ fontSize: depthFilter === 'triples' ? 8 : 10, fill: 'var(--text-muted)' }} />
                     <Tooltip
                       contentStyle={{
                         background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
@@ -416,15 +492,20 @@ const AblationTab: React.FC = () => {
           {/* CG-EGA Absolute Chart */}
           {chartMetric === 'cgega' && cgegaChartData.length > 0 && (
             <>
-              <div style={{ flex: 1, minHeight: 0 }}>
+              {chartDataTruncated && (
+                <div style={{ fontSize: '0.75rem', color: '#fbbf24', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  ⚡ Showing top + bottom {TAIL_SIZE} of {cgegaChartDataFull.length} configs
+                </div>
+              )}
+              <div style={{ height: Math.max(400, cgegaChartData.length * 28 + 60), minHeight: 400 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={cgegaChartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
                     <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }} domain={[0, 100]}
                       label={{ value: 'Clinical Accuracy %', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }}
                       tickFormatter={(v: number) => `${v}%`} />
-                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
-                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <YAxis type="category" dataKey="name" width={yAxisWidth} stroke="var(--text-muted)"
+                      tickFormatter={truncLabel} tick={{ fontSize: depthFilter === 'triples' ? 8 : 10, fill: 'var(--text-muted)' }} />
                     <Tooltip
                       contentStyle={{
                         background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
@@ -481,14 +562,19 @@ const AblationTab: React.FC = () => {
           {/* ΔRMSE Chart */}
           {chartMetric === 'rmse' && (
             <>
-              <div style={{ flex: 1, minHeight: 0 }}>
+              {chartDataTruncated && (
+                <div style={{ fontSize: '0.75rem', color: '#fbbf24', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  ⚡ Showing top {TAIL_SIZE} most harmful + bottom {TAIL_SIZE} most beneficial of {chartDataFull.length} configs
+                </div>
+              )}
+              <div style={{ height: Math.max(400, chartData.length * 28 + 60), minHeight: 400 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={chartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
                     <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }}
                       label={{ value: 'ΔRMSE (mg/dL)', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }} />
-                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
-                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <YAxis type="category" dataKey="name" width={yAxisWidth} stroke="var(--text-muted)"
+                      tickFormatter={truncLabel} tick={{ fontSize: depthFilter === 'triples' ? 8 : 10, fill: 'var(--text-muted)' }} />
                     <Tooltip
                       contentStyle={{
                         background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
@@ -546,7 +632,7 @@ const AblationTab: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {results.sort((a, b) => a.evalRmse - b.evalRmse).map((r, i) => {
+              {filteredResults.sort((a, b) => a.evalRmse - b.evalRmse).map((r, i) => {
                 const delta = r.evalRmse - productionRMSE;
                 const deltaPct = productionRMSE > 0 ? (delta / productionRMSE * 100) : 0;
                 const isProduction = r.configName === 'All Features (Production)';

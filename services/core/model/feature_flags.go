@@ -1,5 +1,7 @@
 package model
 
+import "fmt"
+
 // FeatureFlags controls which Stubbington-Padova extensions are active in the model.
 // Each flag maps to a specific extension from the research notes.
 // When disabled, the model falls back to the baseline Dalla Man 2014 behavior
@@ -107,6 +109,7 @@ type AblationConfig struct {
 	ExtRef               string       `json:"extRef"`               // Extension reference (e.g., "Ext 3")
 	Flags                FeatureFlags `json:"flags"`
 	UsePublishedBaseline bool         `json:"usePublishedBaseline"` // If true, use NewBaselineUvaPadovaModel with published params (no tuning)
+	Depth                int          `json:"depth"`                // 0=reference, 1=single, 2=pair, 3=triple
 }
 
 // LeaveOneOutConfigs returns all ablation configurations for leave-one-out studies.
@@ -178,6 +181,11 @@ func LeaveOneOutConfigs() []AblationConfig {
 			Flags: withDisabled(all, func(f *FeatureFlags) { f.ReactiveBasal = false })},
 	}
 
+	// Set depth=1 for all leave-one-out configs
+	for i := range configs {
+		configs[i].Depth = 1
+	}
+
 	return configs
 }
 
@@ -186,4 +194,103 @@ func withDisabled(base FeatureFlags, modify func(*FeatureFlags)) FeatureFlags {
 	copy := base
 	modify(&copy)
 	return copy
+}
+
+// featureDescriptor maps a short name to a flag disabler function.
+type featureDescriptor struct {
+	ShortName string
+	ExtRef    string
+	Disable   func(*FeatureFlags)
+}
+
+// featureDescriptors returns all toggle-able feature descriptors for combinatorial generation.
+func featureDescriptors() []featureDescriptor {
+	return []featureDescriptor{
+		{"Niacinamide", "Ext 1/25/26", func(f *FeatureFlags) { f.NiacinamideVasodilation = false }},
+		{"Depot Penalty", "Ext 2", func(f *FeatureFlags) { f.DepotPenalty = false }},
+		{"Transit Chain", "Ext 26", func(f *FeatureFlags) { f.TransitChain = false }},
+		{"Dual-Pathway", "Ext 32", func(f *FeatureFlags) { f.DualPathwayAbsorption = false }},
+		{"Macronutrient Delay", "Ext 12", func(f *FeatureFlags) { f.MacronutrientDelay = false }},
+		{"Circadian Motility", "Ext 14", func(f *FeatureFlags) { f.CircadianMotility = false }},
+		{"Duodenal Brake", "Ext 17", func(f *FeatureFlags) { f.DuodenalBrake = false }},
+		{"Glycemic Gastric Mod", "Ext 9", func(f *FeatureFlags) { f.GlycemicGastricMod = false }},
+		{"Fasting Receptor UpReg", "Ext 4", func(f *FeatureFlags) { f.FastingReceptorUpReg = false }},
+		{"Concentration P2U", "Ext 24", func(f *FeatureFlags) { f.ConcentrationP2U = false }},
+		{"Circadian IS", "Ext 31", func(f *FeatureFlags) { f.CircadianInsulinSens = false }},
+		{"Glucagon Response", "Ext 3", func(f *FeatureFlags) { f.GlucagonResponse = false }},
+		{"Fast EGP Suppression", "Ext 18", func(f *FeatureFlags) { f.FastEGPSuppression = false }},
+		{"Sympathetic Drive", "Ext 29", func(f *FeatureFlags) { f.SympatheticDrive = false }},
+		{"Hepatic Autoreg", "Ext 34", func(f *FeatureFlags) { f.HepaticAutoregulation = false }},
+		{"Portal Glucose", "Ext 33", func(f *FeatureFlags) { f.PortalGlucose = false }},
+		{"Glucose Toxicity", "Ext 10", func(f *FeatureFlags) { f.GlucoseToxicity = false }},
+		{"FPIA", "Ext 7", func(f *FeatureFlags) { f.FPIA = false }},
+		{"Protein GNG", "Ext 28", func(f *FeatureFlags) { f.ProteinGNG = false }},
+		{"Epinephrine", "Ext 35", func(f *FeatureFlags) { f.EpinephrineResponse = false }},
+		{"TEF", "Ext 30", func(f *FeatureFlags) { f.TEF = false }},
+		{"Reactive Basal", "Ext 5", func(f *FeatureFlags) { f.ReactiveBasal = false }},
+	}
+}
+
+// CombinationConfigs generates all C(n, depth) ablation configs that disable
+// exactly `depth` features simultaneously. depth=2 for pairwise, depth=3 for triple.
+func CombinationConfigs(depth int) []AblationConfig {
+	descs := featureDescriptors()
+	n := len(descs)
+	var configs []AblationConfig
+
+	// Generate all combinations of `depth` indices from [0, n)
+	indices := make([]int, depth)
+	for i := range indices {
+		indices[i] = i
+	}
+
+	for {
+		// Build config for current combination
+		all := AllFeaturesEnabled()
+		var names, refs []string
+		for _, idx := range indices {
+			descs[idx].Disable(&all)
+			names = append(names, descs[idx].ShortName)
+			refs = append(refs, descs[idx].ExtRef)
+		}
+
+		name := "No "
+		for i, n := range names {
+			if i > 0 {
+				name += " + "
+			}
+			name += n
+		}
+
+		refStr := ""
+		for i, r := range refs {
+			if i > 0 {
+				refStr += ", "
+			}
+			refStr += r
+		}
+
+		configs = append(configs, AblationConfig{
+			Name:        name,
+			Description: fmt.Sprintf("Disable %d features: %s", depth, name),
+			ExtRef:      refStr,
+			Flags:       all,
+			Depth:       depth,
+		})
+
+		// Advance to next combination (lexicographic order)
+		i := depth - 1
+		for i >= 0 && indices[i] == n-depth+i {
+			i--
+		}
+		if i < 0 {
+			break
+		}
+		indices[i]++
+		for j := i + 1; j < depth; j++ {
+			indices[j] = indices[j-1] + 1
+		}
+	}
+
+	return configs
 }
