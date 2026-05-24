@@ -62,6 +62,18 @@ function getCGEGAColor(configName: string, pct: number): string {
   return '#ef4444';
 }
 
+function getCGEGADeltaColor(configName: string, delta: number): string {
+  if (configName === 'All Features (Production)') return COLORS.production;
+  if (configName === 'Baseline Dalla Man') return COLORS.baseline;
+  // Positive delta = removing feature HURTS accuracy → feature is valuable
+  // Negative delta = removing feature HELPS accuracy → feature may be overfitting
+  if (delta > 3) return '#fbbf24';   // Big drop without feature → very valuable
+  if (delta > 1) return '#fbbf24';   // Moderate drop → moderately valuable
+  if (delta < -3) return '#34d399';  // Big improvement without → overfitting
+  if (delta < -1) return '#a3e635';  // Slight improvement → marginally harmful
+  return COLORS.neutral;
+}
+
 const AblationTab: React.FC = () => {
   const [results, setResults] = useState<AblationResult[]>([]);
   const [progress, setProgress] = useState<AblationProgress | null>(null);
@@ -69,7 +81,7 @@ const AblationTab: React.FC = () => {
   const [isStarting, setIsStarting] = useState(false);
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
   const [view, setView] = useState<'chart' | 'table' | 'heatmap'>('chart');
-  const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega'>('cgega');
+  const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega' | 'deltaCgega'>('deltaCgega');
   const [elapsedSec, setElapsedSec] = useState(0);
 
   // Compute elapsed time from server's startedAt timestamp (survives tab navigation)
@@ -191,6 +203,24 @@ const AblationTab: React.FC = () => {
     }))
     .sort((a, b) => a.overall - b.overall);
 
+  // ΔCG-EGA chart data: delta from production CG-EGA (spread/impact view)
+  const productionCGEGA = results.find(r => r.configName === 'All Features (Production)')?.cgegaOverall ?? 0;
+  const deltaCgegaChartData = results
+    .filter(r => r.cgegaOverall > 0)
+    .map(r => ({
+      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline'),
+      fullName: r.configName,
+      overall: r.cgegaOverall,
+      delta: productionCGEGA - r.cgegaOverall, // positive = removing feature hurts (matches ΔRMSE direction)
+      benign: r.cgegaBenign,
+      hypo: r.cgegaHypo,
+      eu: r.cgegaEu,
+      hyper: r.cgegaHyper,
+      rmse: r.evalRmse,
+      description: r.description,
+    }))
+    .sort((a, b) => b.delta - a.delta); // most impactful first
+
   // Heatmap data: divergence for each config
   const heatmapConfigs = results.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
   const paramNames = heatmapConfigs.length > 0 ? Object.keys(heatmapConfigs[0].divergence) : [];
@@ -304,8 +334,8 @@ const AblationTab: React.FC = () => {
         <div style={{ flex: 1, minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
           {/* Metric sub-toggle */}
           <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.2)', padding: '3px', borderRadius: '10px', alignSelf: 'flex-start', marginBottom: '0.75rem' }}>
-            {([['cgega', '🏥 CG-EGA Clinical'], ['rmse', '📏 ΔRMSE']] as const).map(([key, label]) => (
-              <button key={key} onClick={() => setChartMetric(key)} style={{
+            {([['deltaCgega', '📊 ΔCG-EGA Impact'], ['cgega', '🏥 CG-EGA Absolute'], ['rmse', '📏 ΔRMSE']] as const).map(([key, label]) => (
+              <button key={key} onClick={() => setChartMetric(key as any)} style={{
                 padding: '0.4rem 0.85rem', borderRadius: '7px', border: 'none',
                 background: chartMetric === key ? 'rgba(45, 212, 191, 0.2)' : 'transparent',
                 color: chartMetric === key ? '#2dd4bf' : 'var(--text-muted)',
@@ -317,7 +347,69 @@ const AblationTab: React.FC = () => {
             ))}
           </div>
 
-          {/* CG-EGA Chart */}
+          {/* ΔCG-EGA Impact Chart */}
+          {chartMetric === 'deltaCgega' && deltaCgegaChartData.length > 0 && (
+            <>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={deltaCgegaChartData} layout="vertical" margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
+                    <XAxis type="number" stroke="var(--text-muted)" tick={{ fontSize: 11 }}
+                      label={{ value: 'ΔCG-EGA from Production (%)', position: 'insideBottom', offset: -5, fill: 'var(--text-muted)', fontSize: 11 }}
+                      tickFormatter={(v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`} />
+                    <YAxis type="category" dataKey="name" width={140} stroke="var(--text-muted)"
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }} />
+                    <Tooltip
+                      contentStyle={{
+                        background: 'rgba(15, 23, 42, 0.95)', backdropFilter: 'blur(12px)',
+                        border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '0.8rem',
+                        color: '#f8fafc',
+                      }}
+                      itemStyle={{ color: '#f8fafc' }}
+                      labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
+                      cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                      formatter={(_value: any, _name: any, props: any) => {
+                        const d = props.payload;
+                        return [
+                          `ΔCG-EGA: ${d.delta >= 0 ? '+' : ''}${d.delta.toFixed(1)}%  |  Absolute: ${d.overall.toFixed(1)}%\nBenign: ${d.benign.toFixed(1)}%  Hypo: ${d.hypo.toFixed(0)}%  Eu: ${d.eu.toFixed(0)}%  Hyper: ${d.hyper.toFixed(0)}%`,
+                          'Impact'
+                        ];
+                      }}
+                      labelFormatter={(label) => label}
+                    />
+                    <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
+                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer"
+                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      {deltaCgegaChartData.map((entry, index) => (
+                        <Cell key={index} fill={getCGEGADeltaColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div style={{
+                display: 'flex', gap: '1.5rem', justifyContent: 'center', flexWrap: 'wrap',
+                padding: '0.75rem 1rem', borderRadius: '12px', marginTop: '0.5rem',
+                background: 'rgba(0,0,0,0.1)', border: '1px solid var(--border-color)',
+                fontSize: '0.75rem', color: 'var(--text-muted)',
+              }}>
+                <span>← <strong style={{ color: '#34d399' }}>Negative</strong> = removing feature helps accuracy (feature may be <em>overfitting</em>)</span>
+                <span style={{ opacity: 0.3 }}>|</span>
+                <span><strong style={{ color: '#fbbf24' }}>Positive</strong> → = removing feature hurts accuracy (feature is <em>valuable</em>)</span>
+              </div>
+            </>
+          )}
+
+          {chartMetric === 'deltaCgega' && deltaCgegaChartData.length === 0 && (
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', flexDirection: 'column', gap: '0.75rem' }}>
+              <span style={{ fontSize: '2rem' }}>📊</span>
+              <p style={{ margin: 0, textAlign: 'center', maxWidth: '350px', lineHeight: 1.5 }}>
+                ΔCG-EGA data not available yet. Run a <strong>Fresh Start</strong> to compute clinical accuracy deltas.
+              </p>
+            </div>
+          )}
+
+          {/* CG-EGA Absolute Chart */}
           {chartMetric === 'cgega' && cgegaChartData.length > 0 && (
             <>
               <div style={{ flex: 1, minHeight: 0 }}>
