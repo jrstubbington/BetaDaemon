@@ -1936,11 +1936,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//
 	// At 40% max with half-sat at Ra=1.25:
 	//   Ra=1.0 → factor=0.91 (9%), Ra=3.0 → factor=0.72 (28%), Ra=8.0 → factor=0.63 (37%)
-	if Ra > 0.5 {
-		excessRa := Ra - 0.5
-		resistance := 0.40 * excessRa / (excessRa + 1.25) // Peaks at 40%, half-sat at Ra=1.75
-		mealResistanceFactor = 1.0 - resistance
-	}
+	// DISABLED AGAIN: With VG capped at 1.5, MIIR+VG was double-constraining.
+	// Disabling MIIR while VG is capped forces optimizer to raise Bio.
+	// if Ra > 0.5 {
+	// 	excessRa := Ra - 0.5
+	// 	resistance := 0.40 * excessRa / (excessRa + 1.25)
+	// 	mealResistanceFactor = 1.0 - resistance
+	// }
 	Uid *= mealResistanceFactor
 
 	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance (Stateless)
