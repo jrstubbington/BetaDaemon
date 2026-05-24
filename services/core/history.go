@@ -230,6 +230,23 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create medication_doses table: %v", err)
 	}
+
+	// Pinned case studies — event-anchored evaluation windows
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS case_studies (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at TEXT NOT NULL,
+		event_timestamp TEXT NOT NULL,
+		event_type TEXT NOT NULL,
+		label TEXT NOT NULL,
+		starred INTEGER DEFAULT 0,
+		notes TEXT DEFAULT '',
+		carbs_g REAL DEFAULT 0,
+		insulin_u REAL DEFAULT 0,
+		starting_bg REAL DEFAULT 0
+	)`)
+	if err != nil {
+		log.Printf("Failed to create case_studies table: %v", err)
+	}
 }
 
 // RecommendationLogEntry represents a single logbook entry
@@ -412,6 +429,258 @@ func DeleteMedicationDose(id int) error {
 		log.Printf("[MedicationDose] Deleted id=%d", id)
 	}
 	return err
+}
+
+// ── Pinned Case Studies ────────────────────────────────────────────
+
+// PinnedCaseStudy represents a saved, event-anchored case study.
+type PinnedCaseStudy struct {
+	ID              int     `json:"id"`
+	CreatedAt       string  `json:"created_at"`
+	EventTimestamp  string  `json:"event_timestamp"`
+	EventType       string  `json:"event_type"`
+	Label           string  `json:"label"`
+	Starred         bool    `json:"starred"`
+	Notes           string  `json:"notes"`
+	CarbsG          float64 `json:"carbs_g"`
+	InsulinU        float64 `json:"insulin_u"`
+	StartingBG      float64 `json:"starting_bg"`
+}
+
+// SaveCaseStudy inserts a new pinned case study.
+func SaveCaseStudy(eventTimestamp, eventType, label string, carbsG, insulinU, startingBG float64) (int64, error) {
+	if db == nil {
+		return 0, fmt.Errorf("database not initialized")
+	}
+	result, err := db.Exec(
+		`INSERT INTO case_studies (created_at, event_timestamp, event_type, label, carbs_g, insulin_u, starting_bg)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		time.Now().UTC().Format(time.RFC3339), eventTimestamp, eventType, label, carbsG, insulinU, startingBG,
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := result.LastInsertId()
+	log.Printf("[CaseStudy] Pinned: %s — %s (%.0fg carbs, %.1fU)", eventType, label, carbsG, insulinU)
+	return id, nil
+}
+
+// FetchCaseStudies returns all pinned case studies, newest first.
+func FetchCaseStudies() []PinnedCaseStudy {
+	if db == nil {
+		return nil
+	}
+	rows, err := db.Query(
+		`SELECT id, created_at, event_timestamp, event_type, label, starred, COALESCE(notes, ''), carbs_g, insulin_u, starting_bg
+		 FROM case_studies ORDER BY event_timestamp DESC`)
+	if err != nil {
+		log.Printf("[CaseStudy] Fetch failed: %v", err)
+		return nil
+	}
+	defer rows.Close()
+
+	var studies []PinnedCaseStudy
+	for rows.Next() {
+		var cs PinnedCaseStudy
+		var starred int
+		if err := rows.Scan(&cs.ID, &cs.CreatedAt, &cs.EventTimestamp, &cs.EventType, &cs.Label, &starred, &cs.Notes, &cs.CarbsG, &cs.InsulinU, &cs.StartingBG); err != nil {
+			continue
+		}
+		cs.Starred = starred == 1
+		studies = append(studies, cs)
+	}
+	return studies
+}
+
+// ToggleCaseStudyStar toggles the starred state.
+func ToggleCaseStudyStar(id int) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(`UPDATE case_studies SET starred = CASE WHEN starred = 1 THEN 0 ELSE 1 END WHERE id = ?`, id)
+	return err
+}
+
+// UpdateCaseStudyNotes sets the notes field on a case study.
+func UpdateCaseStudyNotes(id int, notes string) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(`UPDATE case_studies SET notes = ? WHERE id = ?`, notes, id)
+	return err
+}
+
+// DeleteCaseStudy removes a pinned case study by ID.
+func DeleteCaseStudy(id int) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	_, err := db.Exec(`DELETE FROM case_studies WHERE id = ?`, id)
+	return err
+}
+
+// AutoDetectCaseStudies scans the last N hours of history for interesting events
+// (meals, corrections, hypos) and pins them. Events within 30 minutes are merged.
+func AutoDetectCaseStudies(scanHours int) (int, error) {
+	if db == nil {
+		return 0, fmt.Errorf("database not initialized")
+	}
+
+	cutoff := time.Now().UTC().Add(-time.Duration(scanHours) * time.Hour)
+
+	// Fetch existing pinned event timestamps to avoid duplicates
+	existing := make(map[string]bool)
+	rows, err := db.Query(`SELECT event_timestamp FROM case_studies`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var ts string
+			rows.Scan(&ts)
+			existing[ts] = true
+		}
+	}
+
+	type candidateEvent struct {
+		timestamp  time.Time
+		eventType  string
+		label      string
+		carbsG     float64
+		insulinU   float64
+		startingBG float64
+	}
+
+	var candidates []candidateEvent
+
+	// Detect meals ≥10g carbs
+	mealRows, err := db.Query(
+		`SELECT timestamp, SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals
+		 WHERE timestamp > ? AND carbs_g >= 10 GROUP BY strftime('%Y-%m-%d %H:%M', timestamp, '-2 minutes')
+		 ORDER BY timestamp ASC`, cutoff.Format(time.RFC3339))
+	if err == nil {
+		defer mealRows.Close()
+		for mealRows.Next() {
+			var tsStr string
+			var carbs, fat, protein float64
+			mealRows.Scan(&tsStr, &carbs, &fat, &protein)
+			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
+			if ts.IsZero() {
+				ts, _ = time.Parse(time.RFC3339, tsStr)
+			}
+			if ts.IsZero() {
+				continue
+			}
+			label := fmt.Sprintf("%.0fg carbs", carbs)
+			if fat > 5 {
+				label += fmt.Sprintf(" + %.0fg fat", fat)
+			}
+			candidates = append(candidates, candidateEvent{
+				timestamp: ts, eventType: "meal", label: label,
+				carbsG: carbs, startingBG: 0,
+			})
+		}
+	}
+
+	// Detect correction boluses ≥1.0U (insulin without a meal within ±15 min)
+	bolusRows, err := db.Query(
+		`SELECT i.timestamp, i.units FROM insulin_doses i
+		 WHERE i.timestamp > ? AND i.units >= 1.0
+		 AND NOT EXISTS (
+			SELECT 1 FROM meals m WHERE m.carbs_g >= 5
+			AND m.timestamp BETWEEN datetime(i.timestamp, '-15 minutes') AND datetime(i.timestamp, '+15 minutes')
+		 )
+		 ORDER BY i.timestamp ASC`, cutoff.Format(time.RFC3339))
+	if err == nil {
+		defer bolusRows.Close()
+		for bolusRows.Next() {
+			var tsStr string
+			var units float64
+			bolusRows.Scan(&tsStr, &units)
+			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
+			if ts.IsZero() {
+				ts, _ = time.Parse(time.RFC3339, tsStr)
+			}
+			if ts.IsZero() {
+				continue
+			}
+			candidates = append(candidates, candidateEvent{
+				timestamp: ts, eventType: "correction",
+				label: fmt.Sprintf("%.1fU correction", units),
+				insulinU: units,
+			})
+		}
+	}
+
+	// Detect hypo episodes (BG ≤ 65)
+	hypoRows, err := db.Query(
+		`SELECT MIN(timestamp), MIN(value_mgdl) FROM bg_readings
+		 WHERE timestamp > ? AND value_mgdl <= 65
+		 GROUP BY strftime('%Y-%m-%d %H', timestamp)
+		 ORDER BY timestamp ASC`, cutoff.Format(time.RFC3339))
+	if err == nil {
+		defer hypoRows.Close()
+		for hypoRows.Next() {
+			var tsStr string
+			var minBG float64
+			hypoRows.Scan(&tsStr, &minBG)
+			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
+			if ts.IsZero() {
+				ts, _ = time.Parse(time.RFC3339, tsStr)
+			}
+			if ts.IsZero() {
+				continue
+			}
+			candidates = append(candidates, candidateEvent{
+				timestamp: ts, eventType: "hypo",
+				label:      fmt.Sprintf("Hypo (%.0f mg/dL)", minBG),
+				startingBG: minBG,
+			})
+		}
+	}
+
+	// Merge events within 30 minutes and save
+	pinned := 0
+	var lastPinned time.Time
+	for _, c := range candidates {
+		// Skip if too close to last pinned event
+		if !lastPinned.IsZero() && c.timestamp.Sub(lastPinned) < 30*time.Minute {
+			continue
+		}
+		// Skip if already pinned (by timestamp)
+		eventTS := c.timestamp.UTC().Format(time.RFC3339)
+		if existing[eventTS] {
+			continue
+		}
+		// Look up the BG at event time
+		if c.startingBG == 0 {
+			var bg sql.NullFloat64
+			db.QueryRow(`SELECT value_mgdl FROM bg_readings WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`,
+				c.timestamp.Format(time.RFC3339)).Scan(&bg)
+			if bg.Valid {
+				c.startingBG = bg.Float64
+			}
+		}
+		// Look up any insulin near meals
+		if c.eventType == "meal" && c.insulinU == 0 {
+			var ins sql.NullFloat64
+			db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp BETWEEN datetime(?, '-15 minutes') AND datetime(?, '+15 minutes')`,
+				c.timestamp.Format(time.RFC3339), c.timestamp.Format(time.RFC3339)).Scan(&ins)
+			if ins.Valid {
+				c.insulinU = ins.Float64
+				if c.insulinU > 0 {
+					c.label += fmt.Sprintf(" + %.1fU", c.insulinU)
+				}
+			}
+		}
+
+		_, err := SaveCaseStudy(eventTS, c.eventType, c.label, c.carbsG, c.insulinU, c.startingBG)
+		if err == nil {
+			pinned++
+			lastPinned = c.timestamp
+		}
+	}
+
+	log.Printf("[CaseStudy] Auto-detected %d events from last %d hours", pinned, scanHours)
+	return pinned, nil
 }
 
 // reconnectDB closes the existing handle and opens a fresh one.

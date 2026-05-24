@@ -126,3 +126,24 @@ export const fetchMedications = (hours: number = 48) =>
 // ── Case Studies ────────────────────────────────────────
 export const fetchCaseStudies = () =>
   request<any>('/api/casestudies');
+
+export const saveCaseStudy = (data: {
+  event_timestamp: string;
+  event_type: string;
+  label: string;
+  carbs_g?: number;
+  insulin_u?: number;
+  starting_bg?: number;
+}) => post<any>('/api/casestudies', data);
+
+export const deleteCaseStudy = (id: number) =>
+  del<any>('/api/casestudies', { id });
+
+export const autoDetectCaseStudies = (hours: number = 168) =>
+  post<any>(`/api/casestudies/autodetect?hours=${hours}`, {});
+
+export const toggleCaseStudyStar = (id: number) =>
+  put<any>('/api/casestudies/star', { id });
+
+export const updateCaseStudyNotes = (id: number, notes: string) =>
+  put<any>('/api/casestudies/notes', { id, notes });

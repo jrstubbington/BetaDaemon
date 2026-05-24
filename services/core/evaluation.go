@@ -51,6 +51,12 @@ type CaseStudyWindow struct {
 	HasCorrection   bool                   `json:"hasCorrection"`
 	MealEvents      []CaseStudyMealEvent   `json:"mealEvents"`
 	BolusEvents     []CaseStudyBolusEvent  `json:"bolusEvents"`
+	// Pinned case study fields
+	EventTimestamp  string                 `json:"eventTimestamp,omitempty"`
+	EventType       string                 `json:"eventType,omitempty"`
+	Starred         bool                   `json:"starred"`
+	Notes           string                 `json:"notes"`
+	CaseStudyID     int                    `json:"caseStudyId"`
 }
 
 type CaseStudyMealEvent struct {
@@ -466,37 +472,57 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		handleGetCaseStudies(w, r)
+	case http.MethodPost:
+		handleSaveCaseStudy(w, r)
+	case http.MethodDelete:
+		handleDeleteCaseStudy(w, r)
+	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
 	}
+}
 
+func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	weight := 81.87
-	evalHours := 6
 	contextSteps := 72 // 6 hours context (charging)
-	evalSteps := evalHours * 12
-	totalStepsNeeded := contextSteps + evalSteps
+	evalSteps := 72    // 6 hours eval
 
-	fullHistory := FetchExtendedHistoryFromDB(48)
-	if len(fullHistory) < totalStepsNeeded {
-		http.Error(w, "Not enough history for case studies", http.StatusServiceUnavailable)
+	pinned := FetchCaseStudies()
+	if len(pinned) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(CaseStudyResponse{
+			ModelName: "Stubbington-Padova",
+			Windows:   []CaseStudyWindow{},
+		})
 		return
 	}
 
-	// Build window start indices — same strategy as RunModelCompetition
-	var startIndices []int
-	recentStartIdx := len(fullHistory) - totalStepsNeeded
-	startIndices = append(startIndices, recentStartIdx)
-
-	maxStartIdx := len(fullHistory) - totalStepsNeeded
-	if maxStartIdx > 0 {
-		stepSize := maxStartIdx / 4
-		if stepSize > 0 {
-			for i := 0; i < 4; i++ {
-				startIndices = append(startIndices, i*stepSize)
-			}
-		}
+	// Fetch enough history to cover all pinned events
+	// Find the oldest event and fetch from 7 hours before it
+	oldestEvent := pinned[len(pinned)-1].EventTimestamp // they're sorted DESC
+	oldestTime, _ := time.Parse(time.RFC3339, oldestEvent)
+	if oldestTime.IsZero() {
+		oldestTime, _ = time.Parse("2006-01-02 15:04:05.999999999Z07:00", oldestEvent)
 	}
+
+	hoursNeeded := int(time.Since(oldestTime).Hours()) + 13 // 6hr context + 6hr eval + 1hr buffer
+	if hoursNeeded < 48 {
+		hoursNeeded = 48
+	}
+	if hoursNeeded > 168 { // cap at 1 week
+		hoursNeeded = 168
+	}
+	fullHistory := FetchExtendedHistoryFromDB(hoursNeeded)
+
+	if len(fullHistory) == 0 {
+		http.Error(w, "No history data available", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Build a time-to-index map for the history
+	historyStartTime, _ := time.Parse(time.RFC3339, fullHistory[0].Timestamp)
 
 	mConfig := struct {
 		Name       string
@@ -506,13 +532,43 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 	}{"Stubbington-Padova", "uva_padova", false, false}
 
 	var windows []CaseStudyWindow
-	for wIdx, startIdx := range startIndices {
-		contextHistory := fullHistory[startIdx : startIdx+contextSteps]
-		evalHistory := fullHistory[startIdx+contextSteps : startIdx+totalStepsNeeded]
+	for _, cs := range pinned {
+		eventTime, _ := time.Parse(time.RFC3339, cs.EventTimestamp)
+		if eventTime.IsZero() {
+			eventTime, _ = time.Parse("2006-01-02 15:04:05.999999999Z07:00", cs.EventTimestamp)
+		}
+		if eventTime.IsZero() {
+			continue
+		}
+
+		// Position the event at t+5 (1 eval step in):
+		// Context window starts 6hr + 5min before the event
+		contextStartTime := eventTime.Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute)
+		contextStartIdx := int(contextStartTime.Sub(historyStartTime).Minutes() / 5)
+
+		if contextStartIdx < 0 {
+			contextStartIdx = 0
+		}
+		evalStartIdx := contextStartIdx + contextSteps
+		evalEndIdx := evalStartIdx + evalSteps
+
+		if evalEndIdx > len(fullHistory) {
+			// Not enough future data for full eval window — truncate
+			evalEndIdx = len(fullHistory)
+		}
+		if evalStartIdx >= len(fullHistory) || contextStartIdx+contextSteps > len(fullHistory) {
+			continue // skip — insufficient data
+		}
+
+		contextHistory := fullHistory[contextStartIdx : contextStartIdx+contextSteps]
+		actualEvalSteps := evalEndIdx - evalStartIdx
+		if actualEvalSteps < 6 { // need at least 30 min of eval
+			continue
+		}
+		evalHistory := fullHistory[evalStartIdx:evalEndIdx]
 
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
-		mae, rmse, _ := calculateMetrics(predictions, actuals)
-		_ = mae
+		_, rmse, _ := calculateMetrics(predictions, actuals)
 
 		zoneA := 0.0
 		var cgega CGEGAScores
@@ -521,7 +577,7 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 			cgega = CGEGA(predictions, actuals, 5.0)
 		}
 
-		// Extract context BGs for plotting the charge-up phase
+		// Extract context BGs for plotting
 		var contextBGs []float64
 		for _, step := range contextHistory {
 			contextBGs = append(contextBGs, step.BGError)
@@ -543,22 +599,9 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		label := "Fasting"
-		if hasMeal && hasCorrection {
-			label = "Meal + Correction"
-		} else if hasMeal {
-			label = "Postprandial"
-		} else if hasCorrection {
-			label = "Correction Bolus"
-		}
-
-		if wIdx == 0 {
-			label += " (Most Recent)"
-		}
-
 		windows = append(windows, CaseStudyWindow{
-			WindowIndex:     wIdx,
-			Label:           label,
+			WindowIndex:     cs.ID,
+			Label:           cs.Label,
 			ContextBGs:      contextBGs,
 			ActualBGs:       actuals,
 			Predictions:     predictions,
@@ -573,6 +616,11 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 			HasCorrection:   hasCorrection,
 			MealEvents:      mealEvents,
 			BolusEvents:     bolusEvents,
+			EventTimestamp:  cs.EventTimestamp,
+			EventType:       cs.EventType,
+			Starred:         cs.Starred,
+			Notes:           cs.Notes,
+			CaseStudyID:     cs.ID,
 		})
 	}
 
@@ -581,4 +629,101 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 		ModelName: "Stubbington-Padova",
 		Windows:   windows,
 	})
+}
+
+func handleSaveCaseStudy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventTimestamp string  `json:"event_timestamp"`
+		EventType      string  `json:"event_type"`
+		Label          string  `json:"label"`
+		CarbsG         float64 `json:"carbs_g"`
+		InsulinU       float64 `json:"insulin_u"`
+		StartingBG     float64 `json:"starting_bg"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	id, err := SaveCaseStudy(req.EventTimestamp, req.EventType, req.Label, req.CarbsG, req.InsulinU, req.StartingBG)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int64{"id": id})
+}
+
+func handleDeleteCaseStudy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if err := DeleteCaseStudy(req.ID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func handleAutoDetectCaseStudies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	hours := 168 // 1 week default
+	hoursStr := r.URL.Query().Get("hours")
+	if hoursStr != "" {
+		if parsed, err := strconv.Atoi(hoursStr); err == nil && parsed > 0 {
+			hours = parsed
+		}
+	}
+	count, err := AutoDetectCaseStudies(hours)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"pinned": count})
+}
+
+func handleCaseStudyStar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if err := ToggleCaseStudyStar(req.ID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func handleCaseStudyNotes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID    int    `json:"id"`
+		Notes string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if err := UpdateCaseStudyNotes(req.ID, req.Notes); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
