@@ -234,7 +234,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
                 <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
                   <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={11} minTickGap={40} />
-                  <YAxis domain={[40, 'dataMax + 30']} stroke="var(--text-muted)" fontSize={11} />
+                  <YAxis domain={[40, 300]} stroke="var(--text-muted)" fontSize={11} />
                   <Tooltip
                     contentStyle={{
                       background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',

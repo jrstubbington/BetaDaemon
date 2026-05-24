@@ -683,7 +683,7 @@ button.primary:disabled {
 }
 
 .dashboard-stats-row {
-  flex: 1;
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 1rem;
