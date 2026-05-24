@@ -342,9 +342,25 @@ func evaluateSingleWindow(mConfig struct {
 		}
 	}
 
-	// 2. Force match to actual BG at the start of evaluation window
+	// 2. Force match to actual BG at the start of evaluation window.
+	// Compute rate from the last 3 context readings (~15 min) so the prediction
+	// inherits the slope rather than starting with a flat tangent.
 	latestContextBG := contextHistory[len(contextHistory)-1].BGError
-	physModel.InjectBG(latestContextBG)
+	bgRateMgDlMin := 0.0
+	if len(contextHistory) >= 3 {
+		bg0 := contextHistory[len(contextHistory)-3].BGError
+		bg2 := contextHistory[len(contextHistory)-1].BGError
+		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0) // mg/dL per minute
+	} else if len(contextHistory) >= 2 {
+		bg0 := contextHistory[len(contextHistory)-2].BGError
+		bg1 := contextHistory[len(contextHistory)-1].BGError
+		bgRateMgDlMin = (bg1 - bg0) / 5.0
+	}
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		uva.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+	} else {
+		physModel.InjectBG(latestContextBG)
+	}
 
 	// Reset the EGP offset from burn-in. The liver adaptation during context may have
 	// set a positive or negative offset (e.g., dawn phenomenon trend), and that bias

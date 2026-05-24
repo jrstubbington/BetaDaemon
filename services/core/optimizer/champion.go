@@ -257,7 +257,17 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	}
 
 	latestContextBG := contextWindow[len(contextWindow)-1].BGError
-	m.InjectBG(latestContextBG)
+	bgRateMgDlMin := 0.0
+	if len(contextWindow) >= 3 {
+		bg0 := contextWindow[len(contextWindow)-3].BGError
+		bg2 := contextWindow[len(contextWindow)-1].BGError
+		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
+	} else if len(contextWindow) >= 2 {
+		bg0 := contextWindow[len(contextWindow)-2].BGError
+		bg1 := contextWindow[len(contextWindow)-1].BGError
+		bgRateMgDlMin = (bg1 - bg0) / 5.0
+	}
+	m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 	m.EGPOffset = 0.0
 
 	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET (first 90 min) ===")

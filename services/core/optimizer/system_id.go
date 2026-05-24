@@ -323,9 +323,21 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			}
 		}
 
-		// Apply state shock override for prediction to match the start of the evaluation window exactly
+		// Apply state shock override with rate awareness for smooth transition.
+		// Compute BG rate from last 3 context readings so the prediction inherits
+		// the slope rather than starting flat.
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
-		m.InjectBG(latestContextBG)
+		bgRateMgDlMin := 0.0
+		if len(contextWindow) >= 3 {
+			bg0 := contextWindow[len(contextWindow)-3].BGError
+			bg2 := contextWindow[len(contextWindow)-1].BGError
+			bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
+		} else if len(contextWindow) >= 2 {
+			bg0 := contextWindow[len(contextWindow)-2].BGError
+			bg1 := contextWindow[len(contextWindow)-1].BGError
+			bgRateMgDlMin = (bg1 - bg0) / 5.0
+		}
+		m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 
 		// Reset EGP offset from burn-in to prevent systematic drift in the eval window
 		m.EGPOffset = 0.0

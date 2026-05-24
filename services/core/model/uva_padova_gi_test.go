@@ -194,3 +194,84 @@ func TestGIAffectsGlucoseTrajectory(t *testing.T) {
 	}
 	t.Logf("  Spread (rapid-slow): %.1f mg/dL", spread)
 }
+
+// TestInjectBGWithRate verifies that InjectBGWithRate correctly encodes the
+// observed CGM derivative into the sensor compartment ODE, fixing the
+// "flat tangent at t=0" bug where every prediction started with dBG/dt = 0.
+//
+// The CGM sensor ODE is: dGcgm/dt = (Gp/VG - Gcgm) / τ_cgm
+// Without rate injection, InjectBG sets Gp/VG = Gcgm → dGcgm/dt = 0
+// With rate injection, Gp is offset so dGcgm/dt matches the observed rate.
+func TestInjectBGWithRate(t *testing.T) {
+	tests := []struct {
+		name            string
+		bgMgDl          float64
+		rateMgDlPerMin  float64 // +rising, -falling
+		expectedSign    int     // +1 = rising, -1 = falling, 0 = flat
+	}{
+		{"rising +2 mg/dL/min", 150.0, 2.0, +1},
+		{"falling -1.5 mg/dL/min", 100.0, -1.5, -1},
+		{"flat (legacy behavior)", 120.0, 0.0, 0},
+		{"steep rise +4 mg/dL/min", 180.0, 4.0, +1},
+		{"steep fall -3 mg/dL/min", 80.0, -3.0, -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewUvaPadovaModel(82.0, 110.0, 1.4, 300.0)
+			m.InjectBGWithRate(tt.bgMgDl, tt.rateMgDlPerMin)
+
+			// Verify the sensor reads the correct BG at t=0
+			sensorBG := m.GetBG()
+			if math.Abs(sensorBG-tt.bgMgDl) > 0.01 {
+				t.Errorf("GetBG() = %.1f, want %.1f", sensorBG, tt.bgMgDl)
+			}
+
+			// Compute the actual dGcgm/dt from the ODE at t=0
+			derivs := m.Equations(0, m.GetStateVector())
+			dGcgm := derivs[13] // CGM sensor derivative
+
+			// Verify the derivative has the correct sign and approximate magnitude
+			expectedRate := tt.rateMgDlPerMin
+			if math.Abs(expectedRate) < 0.001 {
+				// Flat case: derivative should be near zero
+				if math.Abs(dGcgm) > 0.1 {
+					t.Errorf("Expected flat derivative (≈0), got dGcgm/dt = %.4f", dGcgm)
+				}
+			} else {
+				// Verify the derivative matches the requested rate
+				if math.Abs(dGcgm-expectedRate) > 0.01 {
+					t.Errorf("dGcgm/dt = %.4f, want ≈%.4f (injected rate)", dGcgm, expectedRate)
+				}
+
+				// Verify sign matches
+				actualSign := 0
+				if dGcgm > 0.001 {
+					actualSign = +1
+				} else if dGcgm < -0.001 {
+					actualSign = -1
+				}
+				if actualSign != tt.expectedSign {
+					t.Errorf("derivative sign = %d, want %d", actualSign, tt.expectedSign)
+				}
+			}
+
+			// Simulate 1 minute forward and verify the BG is moving in the right direction
+			state := m.GetStateVector()
+			newState := solver.Integrate(0, state, 1.0, m.Equations)
+			m.SetStateVector(newState)
+			bgAfter := m.GetBG()
+
+			if tt.expectedSign == +1 && bgAfter <= tt.bgMgDl {
+				t.Errorf("After 1 min with +rate: BG went from %.1f → %.1f (should increase)", tt.bgMgDl, bgAfter)
+			}
+			if tt.expectedSign == -1 && bgAfter >= tt.bgMgDl {
+				t.Errorf("After 1 min with -rate: BG went from %.1f → %.1f (should decrease)", tt.bgMgDl, bgAfter)
+			}
+
+			t.Logf("BG: %.1f → %.1f (Δ%.2f), dGcgm/dt=%.4f, requested=%.4f",
+				tt.bgMgDl, bgAfter, bgAfter-tt.bgMgDl, dGcgm, tt.rateMgDlPerMin)
+		})
+	}
+}
+

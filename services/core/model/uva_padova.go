@@ -853,7 +853,33 @@ func (m *UvaPadovaModel) SetActivityLevel(level float64) {
 // InjectBG gently aligns the simulation to the actual CGM reading
 // and dynamically balances the tissue compartment using active insulin.
 func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
-	newGp := bgMgDl * m.Params.VG
+	m.InjectBGWithRate(bgMgDl, 0.0)
+}
+
+// InjectBGWithRate aligns the simulation to the actual CGM reading AND
+// encodes the observed BG rate of change into the sensor compartment.
+//
+// The CGM sensor ODE is: dGcgm/dt = (Gp/VG - Gcgm) / τ_cgm
+//
+// Without rate injection, InjectBG sets Gp/VG = Gcgm, which forces
+// dGcgm/dt = 0 at t=0 — producing a flat tangent on every prediction
+// regardless of the actual CGM trend. This is visually wrong and makes
+// the first 15-30 minutes of every prediction inaccurate.
+//
+// The fix: offset Gp so the sensor ODE has the correct initial derivative:
+//
+//	dGcgm/dt = bgRateMgDlMin  →  Gp/VG = Gcgm + bgRateMgDlMin * τ_cgm
+//
+// This drives the sensor compartment at the observed rate. The offset
+// dissipates naturally as the internal glucose dynamics take over.
+//
+// bgRateMgDlMin: observed CGM rate of change in mg/dL per minute.
+// Positive = rising, negative = falling. 0.0 = flat (same as InjectBG).
+func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64) {
+	// The "target" plasma BG that drives the sensor at the observed rate:
+	// Gp/VG = Gcgm + dBG/dt * τ_cgm
+	plasmaBG := bgMgDl + bgRateMgDlMin*m.Params.TauCGM
+	newGp := plasmaBG * m.Params.VG
 	m.State[0] = newGp
 
 	// Retrieve active insulin (X) from the state vector
@@ -866,7 +892,7 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 
 	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
-	// Instantly calibrate the simulated sensor to the new reality
+	// Set CGM sensor to the actual reading (NOT the offset plasma value)
 	if len(m.State) > 13 {
 		m.State[13] = bgMgDl
 	}

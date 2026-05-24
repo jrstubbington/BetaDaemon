@@ -619,8 +619,27 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 	_ = sensorFlagged // Will be surfaced to the UI in stability assessment
 
-	// Force glucose compartments to match (validated) current BG to eliminate drift safely
-	physModel.InjectBG(latestBG)
+	// Force glucose compartments to match (validated) current BG to eliminate drift safely.
+	// Compute the observed BG rate of change from the last 3 CGM readings (~15 min)
+	// so the prediction inherits the slope rather than starting flat.
+	bgRateMgDlMin := 0.0
+	if len(actualBGs) >= 3 {
+		// Linear regression over the last 3 points (15 minutes at 5-min intervals)
+		// to get a robust rate estimate that smooths out single-point noise.
+		// Least-squares slope for 3 equally-spaced points: (bg2 - bg0) / (2 * dt)
+		bg0 := actualBGs[len(actualBGs)-3] // t-10min
+		bg2 := actualBGs[len(actualBGs)-1] // t-0min (latest)
+		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0) // mg/dL per minute
+	} else if len(actualBGs) >= 2 {
+		bg0 := actualBGs[len(actualBGs)-2]
+		bg1 := actualBGs[len(actualBGs)-1]
+		bgRateMgDlMin = (bg1 - bg0) / 5.0
+	}
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		uva.InjectBGWithRate(latestBG, bgRateMgDlMin)
+	} else {
+		physModel.InjectBG(latestBG)
+	}
 
 	// NOTE: We intentionally do NOT reset EGPOffset here, unlike evaluation.go.
 	// The evaluation page resets EGPOffset to benchmark pure physics prediction accuracy.
