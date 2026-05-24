@@ -41,12 +41,14 @@ const COLORS = {
   degraded: '#fbbf24',
   severe: '#ef4444',
   baseline: '#8b5cf6',
+  reference: '#f97316', // Original Dalla Man 2014
   neutral: '#94a3b8',
 };
 
 function getBarColor(configName: string, delta: number): string {
   if (configName === 'All Features (Production)') return COLORS.production;
   if (configName === 'Baseline Dalla Man') return COLORS.baseline;
+  if (configName === 'Original Dalla Man 2014') return COLORS.reference;
   if (delta < -1) return COLORS.improved;
   if (delta > 5) return COLORS.severe;
   if (delta > 1) return COLORS.degraded;
@@ -56,6 +58,7 @@ function getBarColor(configName: string, delta: number): string {
 function getCGEGAColor(configName: string, pct: number): string {
   if (configName === 'All Features (Production)') return COLORS.production;
   if (configName === 'Baseline Dalla Man') return COLORS.baseline;
+  if (configName === 'Original Dalla Man 2014') return COLORS.reference;
   if (pct >= 85) return '#34d399';
   if (pct >= 70) return '#a3e635';
   if (pct >= 55) return '#fbbf24';
@@ -65,6 +68,7 @@ function getCGEGAColor(configName: string, pct: number): string {
 function getCGEGADeltaColor(configName: string, delta: number): string {
   if (configName === 'All Features (Production)') return COLORS.production;
   if (configName === 'Baseline Dalla Man') return COLORS.baseline;
+  if (configName === 'Original Dalla Man 2014') return COLORS.reference;
   // Positive delta = removing feature HURTS accuracy → feature is valuable
   // Negative delta = removing feature HELPS accuracy → feature may be overfitting
   if (delta > 3) return '#fbbf24';   // Big drop without feature → very valuable
@@ -176,7 +180,7 @@ const AblationTab: React.FC = () => {
   const productionRMSE = results.find(r => r.configName === 'All Features (Production)')?.evalRmse || 0;
   const chartData = results
     .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline'),
+      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
       fullName: r.configName,
       rmse: r.evalRmse,
       delta: r.evalRmse - productionRMSE,
@@ -191,7 +195,7 @@ const AblationTab: React.FC = () => {
   const cgegaChartData = results
     .filter(r => r.cgegaOverall > 0)
     .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline'),
+      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
       fullName: r.configName,
       overall: r.cgegaOverall,
       benign: r.cgegaBenign,
@@ -208,7 +212,7 @@ const AblationTab: React.FC = () => {
   const deltaCgegaChartData = results
     .filter(r => r.cgegaOverall > 0)
     .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline'),
+      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
       fullName: r.configName,
       overall: r.cgegaOverall,
       delta: productionCGEGA - r.cgegaOverall, // positive = removing feature hurts (matches ΔRMSE direction)
@@ -547,6 +551,7 @@ const AblationTab: React.FC = () => {
                 const deltaPct = productionRMSE > 0 ? (delta / productionRMSE * 100) : 0;
                 const isProduction = r.configName === 'All Features (Production)';
                 const isBaseline = r.configName === 'Baseline Dalla Man';
+                const isReference = r.configName === 'Original Dalla Man 2014';
                 const hasCGEGA = r.cgegaOverall > 0;
                 return (
                   <tr key={i} onClick={() => setSelectedConfig(r.configName)}
@@ -621,7 +626,7 @@ const AblationTab: React.FC = () => {
                   <tr key={i}>
                     <td style={{
                       padding: '0.4rem 0.6rem', fontWeight: 600, whiteSpace: 'nowrap',
-                      color: r.configName === 'Baseline Dalla Man' ? '#8b5cf6' : 'var(--text-main)',
+                      color: r.configName === 'Baseline Dalla Man' ? '#8b5cf6' : r.configName === 'Original Dalla Man 2014' ? '#f97316' : 'var(--text-main)',
                       position: 'sticky', left: 0, background: 'var(--bg-color)', zIndex: 1,
                       fontSize: '0.7rem',
                     }}>

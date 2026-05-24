@@ -102,10 +102,11 @@ func BaselineDallaMan() FeatureFlags {
 
 // AblationConfig defines a named feature flag configuration for ablation studies.
 type AblationConfig struct {
-	Name        string       `json:"name"`
-	Description string       `json:"description"`
-	ExtRef      string       `json:"extRef"`       // Extension reference (e.g., "Ext 3")
-	Flags       FeatureFlags `json:"flags"`
+	Name                 string       `json:"name"`
+	Description          string       `json:"description"`
+	ExtRef               string       `json:"extRef"`               // Extension reference (e.g., "Ext 3")
+	Flags                FeatureFlags `json:"flags"`
+	UsePublishedBaseline bool         `json:"usePublishedBaseline"` // If true, use NewBaselineUvaPadovaModel with published params (no tuning)
 }
 
 // LeaveOneOutConfigs returns all ablation configurations for leave-one-out studies.

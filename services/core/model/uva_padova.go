@@ -364,7 +364,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 	baselineModel := &UvaPadovaModel{
 		Params:               params,
 		Features:             BaselineDallaMan(), // All extensions disabled for scientific control
-		State:                make([]float64, 16),
+		State:                make([]float64, 24), // 24 states for compatibility with simulation loop (extra states stay at zero)
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,

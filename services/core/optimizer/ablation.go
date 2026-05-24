@@ -113,9 +113,16 @@ func RunAblationStudy(
 	allConfigs = append(allConfigs, configs...)
 	allConfigs = append(allConfigs, model.AblationConfig{
 		Name:        "Baseline Dalla Man",
-		Description: "All extensions disabled — original Dalla Man 2014",
+		Description: "All extensions disabled — Stubbington base constants + production tuning",
 		ExtRef:      "Control",
 		Flags:       model.BaselineDallaMan(),
+	})
+	allConfigs = append(allConfigs, model.AblationConfig{
+		Name:                 "Original Dalla Man 2014",
+		Description:          "Published UVA/Padova parameters — no Stubbington modifications, no tuning",
+		ExtRef:               "Reference",
+		Flags:                model.BaselineDallaMan(),
+		UsePublishedBaseline: true,
 	})
 
 	if completedConfigs == nil {
@@ -147,7 +154,7 @@ func RunAblationStudy(
 	}
 
 	// Compute production RMSE as baseline
-	productionRMSE := EvaluateSystemIdWithFlags(weight, productionParams, fullHistory, medicationDoses, model.AllFeaturesEnabled())
+	productionRMSE := EvaluateSystemIdWithFlags(weight, productionParams, fullHistory, medicationDoses, model.AllFeaturesEnabled(), false)
 	log.Printf("[Ablation] Production baseline RMSE: %.2f", productionRMSE)
 
 	var results []AblationStudyResult
@@ -180,14 +187,14 @@ func RunAblationStudy(
 		clampToBounds(learnedParams)
 
 		// Compute open-loop RMSE with production params + this config's feature flags
-		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
 		bestLoss := ablationRMSE
 
 		// Compute parameter divergence (will be zero in fixed-param mode — that's expected)
 		divergence := computeDivergence(productionParams, learnedParams)
 
 		// Generate prediction trajectory + actual CGM for the first case study (for UI overlay)
-		traj := generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+		traj := generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
 
 		result := AblationStudyResult{
 			ConfigName:    config.Name,
@@ -209,7 +216,7 @@ func RunAblationStudy(
 		// This directly measures each feature's contribution without optimizer compensation.
 		if cgegaFunc != nil {
 			result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
-				computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc)
+				computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc, config.UsePublishedBaseline)
 		}
 
 		results = append(results, result)
@@ -237,9 +244,24 @@ func RunAblationStudy(
 	return results
 }
 
+// createAblationModel creates the appropriate model for an ablation evaluation.
+// When useBaseline is true, it creates the published Dalla Man 2014 model with no tuning.
+// Otherwise, it creates the Stubbington model with the given feature flags and tuning params.
+func createAblationModel(weight, fastingBG, basalRate, timeSinceMeal float64, params []float64, flags model.FeatureFlags, useBaseline bool) *model.UvaPadovaModel {
+	if useBaseline {
+		m := model.NewBaselineUvaPadovaModel(weight, fastingBG, basalRate, timeSinceMeal)
+		// No ApplyTuning — use published parameters as-is
+		return m
+	}
+	m := model.NewUvaPadovaModel(weight, fastingBG, basalRate, timeSinceMeal)
+	m.Features = flags
+	m.ApplyTuning(params)
+	return m
+}
+
 // EvaluateSystemIdWithFlags evaluates the system ID loss with specific feature flags.
-// This is a thin wrapper around EvaluateSystemId that injects feature flags into the model.
-func EvaluateSystemIdWithFlags(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) float64 {
+// When useBaseline is true, uses the published Dalla Man 2014 model with no tuning.
+func EvaluateSystemIdWithFlags(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags, useBaseline bool) float64 {
 	// Boundary constraints (same as production)
 	penalty := 0.0
 	paramsCopy := make([]float64, len(params))
@@ -275,9 +297,7 @@ func EvaluateSystemIdWithFlags(weight float64, params []float64, history []mpc.T
 		basalRate := contextWindow[0].BasalRateUHr
 		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 
-		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-		m.Features = flags // <-- INJECT ABLATION FLAGS
-		m.ApplyTuning(paramsCopy)
+		m := createAblationModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal, paramsCopy, flags, useBaseline)
 		m.InjectBG(contextWindow[0].BGError)
 
 		// Burn-in Phase
@@ -488,6 +508,7 @@ func computeRMSE(preds, actuals []float64) float64 {
 // length, preventing fasting periods from diluting meal-response signal.
 func computeAveragedCGEGA(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags,
 	cgegaFunc func(predictions, actuals []float64, dtMinutes float64) (overall, benign, hypo, eu, hyper float64),
+	useBaseline bool,
 ) (overall, benign, hypo, eu, hyper float64) {
 	paramsCopy := make([]float64, len(params))
 	copy(paramsCopy, params)
@@ -511,9 +532,7 @@ func computeAveragedCGEGA(weight float64, params []float64, history []mpc.TimeSt
 		basalRate := contextWindow[0].BasalRateUHr
 		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 
-		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-		m.Features = flags
-		m.ApplyTuning(paramsCopy)
+		m := createAblationModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal, paramsCopy, flags, useBaseline)
 		m.InjectBG(contextWindow[0].BGError)
 
 		var recentBGs []float64
@@ -689,7 +708,7 @@ func computeAveragedCGEGA(weight float64, params []float64, history []mpc.TimeSt
 
 // generateTrajectoryWithActuals runs the model once to produce a prediction
 // overlay for the UI. Returns both predicted and actual BG values at each evaluation step.
-func generateTrajectoryWithActuals(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) TrajectoryResult {
+func generateTrajectoryWithActuals(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags, useBaseline bool) TrajectoryResult {
 	studies := extractCaseStudies(history)
 	if len(studies) == 0 {
 		return TrajectoryResult{}
@@ -704,12 +723,10 @@ func generateTrajectoryWithActuals(weight float64, params []float64, history []m
 	basalRate := contextWindow[0].BasalRateUHr
 	initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 
-	m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-	m.Features = flags
 	paramsCopy := make([]float64, len(params))
 	copy(paramsCopy, params)
 	clampToBounds(paramsCopy)
-	m.ApplyTuning(paramsCopy)
+	m := createAblationModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal, paramsCopy, flags, useBaseline)
 	m.InjectBG(contextWindow[0].BGError)
 
 	var recentBGs []float64
