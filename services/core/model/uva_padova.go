@@ -122,6 +122,7 @@ type UvaPadovaModel struct {
 	FastingDurationAtMeal  float64 // Minutes fasted before most recent meal (persists across steps for gastric acceleration)
 	EGPOffset              float64 // Additive EGP adjustment from slope tracking (mg/kg/min). NOT cumulative.
 	AutoBasalGain          float64 // Reactive auto-basal gain: controls how aggressively the virtual pump responds to BG (default 2.0)
+	MealResistanceCeiling  float64 // Max fraction of P2U suppressed during carb absorption (0.0=no damper, 0.85=legacy). Default 0.85.
 	EnableGlucagonResponse bool    // Stubbington extension: glucagon ODE + EGP floor (false = original Dalla Man)
 	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
 	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
@@ -279,6 +280,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
 		AutoBasalGain:          2.0,  // Default reactive gain (optimizable as p[8])
+		MealResistanceCeiling:  0.0,  // Damper DISABLED (was 0.85). Sweep test showed monotonic PP RMSE improvement from 55.8→48.1 as ceiling→0.
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 		// Sympathetic Drive PK defaults (Adderall XR 20mg)
 		SympGain:    0.15,     // 15% EGP boost at peak (user-calibrated: Adderall effect ~1-1.5U)
@@ -359,6 +361,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		MealDelayFactor:      1.0,
 		CurrentTimeSinceMeal: initialTimeSinceMeal,
 		AutoBasalGain:        2.0,
+		MealResistanceCeiling: 0.0,
 	}
 	baselineModel.InitializeFastingState()
 	return baselineModel
@@ -496,6 +499,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		FastingDurationAtMeal:  m.FastingDurationAtMeal,
 		EGPOffset:              m.EGPOffset,
 		AutoBasalGain:          m.AutoBasalGain,
+		MealResistanceCeiling:  m.MealResistanceCeiling,
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
 		TimeAboveThreshold:     m.TimeAboveThreshold,
 		WallClockHour:          m.WallClockHour,
@@ -1498,16 +1502,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	I := Ip / m.Params.VI
 
 	// 4. Insulin Action
-	// During active carb absorption, counter-regulatory hormones (GIP, GLP-1,
-	// glucagon) slow insulin receptor activation. Without this, bolus insulin
-	// front-runs carb absorption: Ka1=0.140 absorbs insulin in ~5 min, but
-	// carbs take 20-40 min (Kgri→Kabs). The bolus builds X before Ra arrives,
-	// canceling the postprandial spike. By reducing effective P2U during meals,
-	// insulin action ramps up slower, giving carbs time to produce a visible spike.
+	// Meal-Induced Insulin Resistance Damper (DISABLED — MealResistanceCeiling=0)
+	// Previously suppressed up to 85% of P2U during carb absorption to prevent
+	// insulin from front-running carbs. Damper sweep test (May 2026) showed this
+	// was the dominant source of postprandial prediction error:
+	//   Ceiling=0.85: PP RMSE = 55.8 mg/dL
+	//   Ceiling=0.00: PP RMSE = 48.1 mg/dL (↓13.8%)
+	// The damper created an artificial flat plateau at ~160 mg/dL instead of
+	// reproducing the real spike-crash curve. Food-type-dependent Ra amplitude
+	// made errors appear "random" — high-sugar foods triggered max suppression.
+	// Retained as tunable MealResistanceCeiling for future investigation.
 	effectiveP2U := m.Params.P2U
-	if Ra > 0.5 {
+	if Ra > 0.5 && m.MealResistanceCeiling > 0 {
 		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 0.75)
+		resistance := m.MealResistanceCeiling * excessRa / (excessRa + 0.75)
 		effectiveP2U *= (1.0 - resistance)
 	}
 

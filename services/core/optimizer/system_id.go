@@ -86,10 +86,10 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 1.5},   // 0: IS — tightened from 2.0; with medication injection IS=2.0 was compensating for unmodeled Adderall EGP
+		{0.25, 2.5},   // 0: IS — ceiling raised from 1.5→2.5 after removing meal resistance damper (damper was suppressing 85% of P2U)
 		{0.80, 2.5},   // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 2.0},    // 3: IAS — tightened from 2.5; extreme IA values overfit (scales P2U receptor binding)
+		{0.5, 3.0},    // 3: IAS — ceiling raised from 2.0→3.0 after removing meal resistance damper (scales P2U receptor binding)
 		{0.8, 2.0},    // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
