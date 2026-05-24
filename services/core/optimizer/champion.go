@@ -75,13 +75,13 @@ func RunSystemIdPipeline(
 		1.0,  // p_fat
 		1.0,  // p_protein
 		1.5,  // p_autobasal (Omnipod 5 phantom insulin)
-		0.85, // p_vg (moderate reduction from published)
+		0.85, // p_vg (physiological — force optimizer to use Km0 instead)
 		0.03, // p_glucagon_sens (explore stronger counter-regulation)
 		0.05, // p_glucagon_rate (explore stronger rate response)
 		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
 		1.0,  // p_tau_cgm (sensor lag)
 		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
-		0.40, // p_km0 (lower Km0 — more responsive utilization at normal BG)
+		0.30, // p_km0 (LOW — force optimizer to discover responsive utilization at physiological VG)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 

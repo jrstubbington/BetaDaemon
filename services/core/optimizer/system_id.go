@@ -95,7 +95,9 @@ func getParameterBounds() [][2]float64 {
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.50, 5.0},   // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.50]) — capped at 0.80 to force sharper dynamics; at 1.0 the optimizer over-dampens postprandial swings
+		{0.50, 1.50},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; max VG = 2.82 L/kg)
+		//     Capped at 1.5 to break VG/Km0 local minimum. At VG=4.25, Gt>>Km0 so Km0
+		//     is irrelevant and optimizer never discovers lower Km0 would help.
 		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold) — was maxed at 0.05
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
@@ -194,11 +196,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.5
 			upperBound = 5.0
 		} else if i == 9 {
-			// VG Multiplier — Volume of Distribution of Glucose.
-			// Controls amplitude of glucose swings. Lower = sharper dynamics.
-			// Effective VG = 1.88 × p[9]. Range: 0.94 to 1.88 L/kg.
+			// VG Multiplier — capped at 1.5 to break VG/Km0 local minimum.
 			lowerBound = 0.50
-			upperBound = 5.00
+			upperBound = 1.50
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			lowerBound = 0.001
