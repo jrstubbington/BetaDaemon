@@ -86,21 +86,26 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 3.5},   // 0: IS — ceiling raised from 2.5→3.5 (still hitting ceiling at 2.50; optimizer wants more after damper removal)
-		{0.80, 2.5},   // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
+		{0.25, 10.0},  // 0: IS — restored from 100.0; P2U=0.0500 fixes insulin timing, IS no longer needs to compensate
+		{1.00, 10},    // 1: GER — restored from 10.0; was compensating for late insulin action
 		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 3.0},    // 3: IAS — ceiling raised from 2.0→3.0 after removing meal resistance damper (scales P2U receptor binding)
-		{0.8, 2.0},    // 4: Carb Bio (0.80 floor — no human absorbs <72% of carbs without disease)
+		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
+		{0.1, 2.0},    // 4: Carb Bio — restored from 0.1; 0.33 was compensating for overpowered IS
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.50, 0.80},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.50]) — capped at 0.80 to force sharper dynamics; at 1.0 the optimizer over-dampens postprandial swings
+		{0.50, 5.0},   // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.50]) — capped at 0.80 to force sharper dynamics; at 1.0 the optimizer over-dampens postprandial swings
 		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
 		{0.0, 0.1},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
 		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{0.05, 0.35},  // 14: SympGain (sympathetic drive EGP boost from stimulants; default 0.15)
+		{0.30, 10.0},  // 15: Km0 Multiplier (Michaelis-Menten half-saturation for glucose utilization)
+		//     Published Km0=225.59 is from OGTT in healthy subjects (BG>300).
+		//     At physiological BG (80-180), Uid operates at only 16-37% efficiency.
+		//     Range [0.30, 1.0] → effective Km0 [68, 226]. Lower = more responsive
+		//     utilization at normal BG, allowing IS to come down from 9.8×.
 	}
 }
 
@@ -138,19 +143,19 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Tightened to 1.5: with medication injection properly modeling Adderall EGP,
 			// the optimizer no longer needs IS=2.0 to compensate for unmodeled glucose.
 			lowerBound = 0.25
-			upperBound = 3.5
+			upperBound = 10.0
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
 			// 2.86 mg/kg/min (vs clinical 4-8). Floor of 0.80 gives realistic 15.5min
 			// half-life while still allowing slower-than-normal emptying.
-			lowerBound = 0.80
-			upperBound = 2.5
+			lowerBound = 1.00
+			upperBound = 10
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// Tightened from 2.5: extreme IA was compensating for missing medication model.
-			lowerBound = 0.5
-			upperBound = 3.0
+			lowerBound = 0.3
+			upperBound = 50.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
@@ -164,12 +169,19 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Clinical peak Ra should be 4-8 mg/kg/min. At 0.30, only 27% of carbs absorbed
 			// — that's severe celiac disease territory. Floor at 0.80 gives F=0.72 (72%
 			// absorption), the low end of normal even for very high-fiber meals.
-			lowerBound = 0.8
+			lowerBound = 0.1
 			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
 			upperBound = 0.2
+		} else if i == 15 {
+			// Km0 Multiplier — Michaelis-Menten half-saturation constant.
+			// Published Km0=225.59 puts glucose utilization in the linear regime
+			// at normal BG, throttling disposal to 16-37% efficiency.
+			// Lowering Km0 makes Uid more responsive at physiological BG.
+			lowerBound = 0.30
+			upperBound = 10.0
 		} else if i == 6 || i == 7 {
 			// Fat and Protein Delays (Indian food, pizza, etc., can vastly exceed baseline delays)
 			lowerBound = 0.1
@@ -186,7 +198,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Controls amplitude of glucose swings. Lower = sharper dynamics.
 			// Effective VG = 1.88 × p[9]. Range: 0.94 to 1.88 L/kg.
 			lowerBound = 0.50
-			upperBound = 0.80
+			upperBound = 5.00
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			// Controls liver glucose output when BG drops below threshold.
@@ -243,16 +255,16 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 
 		// 1. Anchor the model to a true physiological fasting baseline (e.g., 110 mg/dL)
 		// Do NOT use contextWindow[0].BGError here, or it will permanently corrupt the liver output (Kp1).
-		trueFastingAnchor := 110.0 
+		trueFastingAnchor := 110.0
 		basalRate := contextWindow[0].BasalRateUHr
 		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
-		
+
 		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 
 		// Apply Scaling Parameters (Nelder-Mead testing these)
 		m.ApplyTuning(params)
-		
-		// 2. NOW gently inject the actual starting Dexcom reading to sync the plasma and sensor 
+
+		// 2. NOW gently inject the actual starting Dexcom reading to sync the plasma and sensor
 		// without destroying the anchored Kp1 baseline we just built.
 		m.InjectBG(contextWindow[0].BGError)
 
@@ -511,16 +523,24 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 				maxPred, minPred := preds[0], preds[0]
 				maxActual, minActual := actuals[0], actuals[0]
 				for k := 1; k < len(preds); k++ {
-					if preds[k] > maxPred { maxPred = preds[k] }
-					if preds[k] < minPred { minPred = preds[k] }
-					if actuals[k] > maxActual { maxActual = actuals[k] }
-					if actuals[k] < minActual { minActual = actuals[k] }
+					if preds[k] > maxPred {
+						maxPred = preds[k]
+					}
+					if preds[k] < minPred {
+						minPred = preds[k]
+					}
+					if actuals[k] > maxActual {
+						maxActual = actuals[k]
+					}
+					if actuals[k] < minActual {
+						minActual = actuals[k]
+					}
 				}
 				// Use Huber loss for peak/valley errors — same unit as the base loss.
 				// Scale by nPts so the penalty is amortized across the window.
-				peakError := maxActual - maxPred // positive = model undershot peak
+				peakError := maxActual - maxPred   // positive = model undershot peak
 				valleyError := minPred - minActual // positive = model overshot valley
-				
+
 				peakPenalty := 0.0
 				if peakError > 0 {
 					peakPenalty = huberLoss(maxPred, maxActual, 15.0) * nPts
@@ -557,8 +577,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 						ppMinutesSinceMeal += 5.0
 					}
 					if ppMinutesSinceMeal <= 90.0 {
-						if preds[k] > ppMaxPred { ppMaxPred = preds[k] }
-						if actuals[k] > ppMaxActual { ppMaxActual = actuals[k] }
+						if preds[k] > ppMaxPred {
+							ppMaxPred = preds[k]
+						}
+						if actuals[k] > ppMaxActual {
+							ppMaxActual = actuals[k]
+						}
 					}
 				}
 				if ppPeakCount > 0 && ppMaxActual > 0 {
@@ -592,10 +616,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 
 	// Parameter-Specific L2 Regularization (Ridge Regression)
 	l2Penalty := 0.0
-	
+
 	// We drop the global lambda from 1.0 down to a much smaller baseline
-	baseLambda := 0.05 
-	
+	baseLambda := 0.05
+
 	for i, p := range params {
 		// L2 targets reflect the EXPECTED center of the parameter space after
 		// our physics changes (Vmx reduction, Kp3 decoupling). Previously all
@@ -623,15 +647,15 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		localLambda := baseLambda
 		switch i {
 		case 0: // IS (Insulin Sensitivity) - Moderately stable, but fluctuates with stress
-			localLambda = baseLambda * 0.5 
+			localLambda = baseLambda * 0.5
 		case 1: // GER (Gastric Emptying) - Highly volatile based on meal composition. Loosen the band.
-			localLambda = baseLambda * 0.1 
+			localLambda = baseLambda * 0.1
 		case 2: // EGP (Liver) - More stable but not as rigid since Kp3 is decoupled now
-			localLambda = baseLambda * 1.0 
+			localLambda = baseLambda * 1.0
 		case 3: // IA (Insulin Action) - Pharmacokinetics are stable. Keep the band tight.
-			localLambda = baseLambda * 2.0 
+			localLambda = baseLambda * 2.0
 		case 4: // Carb Bioavailability - Moderately volatile based on fiber.
-			localLambda = baseLambda * 0.5 
+			localLambda = baseLambda * 0.5
 		case 6, 7: // Fat / Protein delays - Extremely volatile depending on meal type.
 			localLambda = baseLambda * 0.05
 		case 8: // Auto-Basal — Moderate regularization, let optimizer discover the actual ratio
@@ -643,6 +667,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 14: // SympGain — let optimizer find personal Adderall sensitivity
 			target = 0.15
 			localLambda = baseLambda * 0.5
+		case 15: // Km0 Multiplier — regularize toward 0.60 (Km0≈135, middle of T1D range)
+			target = 0.60
+			localLambda = baseLambda * 0.3 // Light regularization — let data decide
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)

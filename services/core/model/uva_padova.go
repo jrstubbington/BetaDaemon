@@ -172,8 +172,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:                   0.6,
 		Kmax:                   0.0558,
 		Kmin:                   0.0080,
-		Kabs:                   0.12, // Increased from 0.057 — sharper gut absorption for faster peak formation
-		BaseKabs:               0.12, // Stored base value for dynamic per-meal Kabs adjustment
+		Kabs:                   0.057, // Published Dalla Man value — restored from 0.12 which was causing Bio=0.22 compensation
+		BaseKabs:               0.057, // Stored base value for dynamic per-meal Kabs adjustment
 		Kgri:                   0.0558,
 		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:                    2.7,
@@ -185,7 +185,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0:                    2.5,
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
-		P2U:                    0.0150, // τ=67 min — original value, the 5hr drop was from protein GNG not fast P2U
+		P2U:                    0.0500, // τ=20 min — Fiasp: higher Cmax drives faster receptor occupancy saturation.
+		                                // Published 0.0150 (τ=67m) was for regular insulin. Combined with 5-comp
+		                                // PK (Tpeak=20m), total action Tpeak = 20+20 = ~40m, matching Fiasp clinical
+		                                // glucose-lowering profiles (Heise 2017). Without this, insulin action arrived
+		                                // 20+ min late, forcing IS to 4-10× to compensate.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -371,12 +375,16 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
-	// p[0] = IS (Insulin Sensitivity) — peripheral tissue utilization only.
-	// Kp3 (hepatic insulin sensitivity) is NOT scaled by IS because:
+	// p[0] = IS (Insulin Sensitivity) — peripheral AND hepatic (partial).
+	// Vmx (peripheral uptake) scales linearly with IS.
+	// Kp3 (hepatic suppression) scales with sqrt(IS) — sublinear because:
 	// 1. Hepatic and peripheral IS are regulated by different pathways
-	// 2. Diagnostic showed IS=2.37 crushed EGP to zero (Kp3*2.37 too strong)
-	// 3. The EGP multiplier (p[2]) already controls liver behavior independently
+	// 2. Linear Kp3 scaling crushed EGP to zero at IS=2.37 (old diagnostic)
+	// 3. sqrt gives moderate hepatic boost (IS=5.0 → Kp3 at 2.24×, not 5.0×)
+	//    preventing the optimizer from pushing IS to absurd values just to
+	//    compensate for an unscaled liver pathway.
 	m.Params.Vmx *= params[0]
+	m.Params.Kp3 *= math.Sqrt(params[0])
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
@@ -407,7 +415,18 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 		m.Params.F *= params[4]
 	}
 
-	// Re-initialize fasting state so Kp1 is correctly balanced against the new Kp3 and Vmx to maintain steady-state
+	// p[15] = Km0 Multiplier (Michaelis-Menten half-saturation constant)
+	// Controls how responsive glucose utilization is at physiological BG levels.
+	// Published Km0=225.59 was calibrated for OGTT studies (BG>300 mg/dL).
+	// For T1D with BG 70-250, this puts Uid in the linear (unsaturated) regime,
+	// throttling glucose disposal to only 16-37% of max capacity.
+	// Lowering Km0 makes the utilization pathway more efficient at normal BG,
+	// reducing the need for extreme IS values (was 9.8× to compensate).
+	if len(params) >= 16 {
+		m.Params.Km0 *= params[15]
+	}
+
+	// Re-initialize fasting state so Kp1 is correctly balanced against the new Kp3, Vmx, and Km0 to maintain steady-state
 	m.InitializeFastingState()
 
 	// p[2] = EGP (Endogenous Glucose Production)
@@ -1452,16 +1471,27 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			T_lymph = state[23]
 		}
 
-		// Two-phase transit chain ODEs:
+		// Subcutaneous insulin degradation: insulin-degrading enzyme (IDE) and
+		// cathepsins in the SC tissue proteolyze insulin before it reaches plasma.
+		// Published SC bioavailability: ~80% for aspart/Fiasp (Becker & Frick 2008),
+		// ~55-77% for regular insulin (Binder 1969, Lauritzen 1979).
+		// At kdeg=0.012 with kFast=0.20 (Fiasp): bioavail = (0.20/0.212)^3 = 84%
+		// At kdeg=0.012 with kFast=0.073 (conventional): bioavail = (0.073/0.085)^3 = 63%
+		// Without this, 100% of injected insulin reached plasma, causing the optimizer
+		// to crush Carb Bioavailability to 0.20-0.27 to compensate for insulin surplus.
+		kdeg := 0.012 // min⁻¹ — subcutaneous protease degradation rate
+
+		// Two-phase transit chain ODEs with degradation:
 		// Phase 1 (T1→T2→T3): Niacinamide-modulated monomer dissociation + diffusion
 		// Phase 2a (T4→T5): Fast capillary crossing (80% of flux from T3)
 		// Phase 2b (T_lymph): Slow lymphatic drainage (20% of flux from T3)
-		dT1dt = InsulinRate - kFast*T1
-		dT2dt = kFast*T1 - kFast*T2
-		dT3dt = kFast*T2 - kFast*T3
-		dT4dt = fFast*kFast*T3 - kCap*T4   // Only 80% of T3 flux enters fast path
+		// kdeg removes insulin at each pre-capillary compartment (proteolysis)
+		dT1dt = InsulinRate - kFast*T1 - kdeg*T1
+		dT2dt = kFast*T1 - kFast*T2 - kdeg*T2
+		dT3dt = kFast*T2 - kFast*T3 - kdeg*T3
+		dT4dt = fFast*kFast*T3 - kCap*T4   // Post-capillary: no degradation
 		dT5dt = kCap*T4 - kCap*T5
-		dTlymph_dt = fSlow*kFast*T3 - kLymph*T_lymph // 20% enters slow lymphatic pool
+		dTlymph_dt = fSlow*kFast*T3 - kLymph*T_lymph
 
 		// Insulin appears in plasma from BOTH pathways
 		RaI = (kCap*T5 + kLymph*T_lymph) / m.Params.BW
@@ -1886,11 +1916,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// v2 (threshold 1.0, half-sat 2.0): only 22% at Ra=1.69 — Uid overwhelmed Ra again
 	// v3 (threshold 0.5, half-sat 1.5): balanced — no fasting interference, strong at meal peaks
 	mealResistanceFactor := 1.0
-	if Ra > 0.5 {
-		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 0.75) // Peaks at 85%, half-sat at Ra=2.0
-		mealResistanceFactor = 1.0 - resistance
-	}
+	// DISABLED (May 2026): This 85% Uid suppression during meals was forcing the optimizer
+	// to crush Bio to 0.20. At Ra=3.0 + BG=220, combined with glucose toxicity below,
+	// insulin could only dispose 29% of normal — making it impossible to fit postprandial
+	// data without artificially reducing glucose input. The P2U-based damper (line 1535)
+	// was already disabled for similar reasons. Re-enable only after confirming Bio
+	// normalizes to >0.70 without it.
+	//
+	// if Ra > 0.5 {
+	// 	excessRa := Ra - 0.5
+	// 	resistance := 0.85 * excessRa / (excessRa + 0.75)
+	// 	mealResistanceFactor = 1.0 - resistance
+	// }
 	Uid *= mealResistanceFactor
 
 	// Glucose Toxicity: Hyperglycemia-Induced Insulin Resistance (Stateless)

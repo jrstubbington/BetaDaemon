@@ -81,6 +81,7 @@ func RunSystemIdPipeline(
 		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
 		1.0,  // p_tau_cgm (sensor lag)
 		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
+		0.40, // p_km0 (lower Km0 — more responsive utilization at normal BG)
 	}
 	challengerParams2, f2 := Optimize(f, baselineFast, opts)
 
@@ -101,11 +102,12 @@ func RunSystemIdPipeline(
 		0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
 		1.0,   // p_tau_cgm (sensor lag)
 		0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
+		0.80,  // p_km0 (conservative — closer to published)
 	}
 	challengerParams3, f3 := Optimize(f, baselineSlow, opts)
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 	challengerParams4, f4 := Optimize(f, baselineReset, opts)
 
 	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
@@ -330,7 +332,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	}
 
 	log.Println("[Diagnostic] === END MEAL WINDOW ===")
-	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, P2U=%.4f, IS_Vmx=%.4f, IS_Kp3=%.4f, VG=%.3f",
-		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.P2U, m.Params.Vmx, m.Params.Kp3, m.Params.VG)
+	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, P2U=%.4f, IS_Vmx=%.4f, IS_Kp3=%.4f, VG=%.3f, Km0=%.1f",
+		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.P2U, m.Params.Vmx, m.Params.Kp3, m.Params.VG, m.Params.Km0)
 	fmt.Println() // blank line for readability
 }
