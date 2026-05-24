@@ -2332,29 +2332,8 @@ function App() {
                             <ReferenceLine x={currentState.time_min} stroke="var(--accent-cyan)" strokeWidth={2} strokeOpacity={0.8} />
                           )}
 
-                          {/* Forecast Uncertainty Band */}
-                          <Area
-                            type="monotone"
-                            dataKey={['pred_min', 'pred_max'] as any}
-                            stroke="none"
-                            fill="var(--accent-secondary)"
-                            fillOpacity={0.15}
-                            name="Forecast Range"
-                            isAnimationActive={false}
-                            connectNulls={true}
-                          />
 
-                          <Line
-                            type="monotone"
-                            dataKey="pred_mean"
-                            stroke="var(--accent-secondary)"
-                            strokeWidth={2}
-                            dot={false}
-                            strokeDasharray="4 4"
-                            name="Historical Forecast Mean"
-                            isAnimationActive={false}
-                            connectNulls={true}
-                          />
+
 
                           <Line
                             type="monotone"

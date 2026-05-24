@@ -187,12 +187,13 @@ func OptimizeBolus(
 	// A plan is considered "near optimal" if its cost is within an acceptable margin of the minimum cost.
 	// Since evaluateCost heavily penalizes hypoglycemia, a small absolute margin (e.g., +50.0) safely bounds the curve.
 	margin := 50.0
-	minTotal := maxBolus
-	maxTotal := 0.0
-	minImmediate := maxBolus
-	maxImmediate := 0.0
-	minDelayed := maxBolus
-	maxDelayed := 0.0
+	bestTotal := bestPlan.ImmediateUnits + bestPlan.DelayedUnits
+	minTotal := bestTotal
+	maxTotal := bestTotal
+	minImmediate := bestPlan.ImmediateUnits
+	maxImmediate := bestPlan.ImmediateUnits
+	minDelayed := bestPlan.DelayedUnits
+	maxDelayed := bestPlan.DelayedUnits
 
 	for _, ep := range allPlans {
 		if ep.Cost <= minCost+margin {
