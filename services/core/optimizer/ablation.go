@@ -164,59 +164,26 @@ func RunAblationStudy(
 
 		startTime := time.Now()
 
-		// Optimize parameters for this ablation configuration using the SAME
-		// multi-start + CMA-ES pipeline as production SystemID (champion.go).
-		// A single NM run from the champion converges in ~500 iters and produces
-		// nearly identical params regardless of which feature is disabled.
-		f := func(p []float64) float64 {
-			return EvaluateSystemIdWithFlags(weight, p, fullHistory, medicationDoses, config.Flags)
-		}
+		// === DIRECT IMPACT MODE ===
+		// Use FIXED production champion parameters for all configs — no re-tuning.
+		// This measures each feature's DIRECT contribution at the current operating point.
+		//
+		// Why not re-tune? Because with 16 free parameters, the optimizer can absorb
+		// the impact of any single disabled feature by shifting IS, IA, VG, Km0.
+		// That masks real differences (all configs converge to ~58-59% CG-EGA).
+		//
+		// Fixed-param mode answers: "How much does this feature actually contribute
+		// to prediction accuracy RIGHT NOW?" — which produces the large, differentiated
+		// CG-EGA scores needed for valid feature importance ranking.
+		learnedParams := make([]float64, len(productionParams))
+		copy(learnedParams, productionParams)
+		clampToBounds(learnedParams)
 
-		opts := DefaultNelderMeadOptions()
-		opts.MaxIter = 2000
-		opts.Step = 0.2
-
-		// Run 1: Start from production champion
-		startParams := make([]float64, len(productionParams))
-		copy(startParams, productionParams)
-		clampToBounds(startParams)
-		p1, f1, _ := Optimize(f, startParams, opts)
-
-		// Run 2: Fast Metabolism baseline
-		baselineFast := []float64{
-			1.0, 1.5, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.85,
-			0.03, 0.05, 0.04, 1.0, 0.20, 0.30,
-		}
-		p2, f2, _ := Optimize(f, baselineFast, opts)
-
-		// Run 3: Slow Metabolism baseline
-		baselineSlow := []float64{
-			1.0, 0.8, 1.0, 0.5, 1.0, 0.0, 1.0, 1.0, 2.5, 0.75,
-			0.005, 0.01, 0.01, 1.0, 0.10, 0.80,
-		}
-		p3, f3, _ := Optimize(f, baselineSlow, opts)
-
-		// Run 4: Physiological Reset
-		baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		p4, f4, _ := Optimize(f, baselineReset, opts)
-
-		// Run 5: CMA-ES — population-based, covariance-adaptive optimizer
-		cmaOpts := DefaultCMAESOptions()
-		cmaOpts.Bounds = getParameterBounds()
-		p5, f5 := OptimizeCMAES(f, startParams, cmaOpts)
-
-		// Select best across all runs
-		learnedParams, bestLoss := p1, f1
-		bestRun := "Champion"
-		if f2 < bestLoss { learnedParams, bestLoss, bestRun = p2, f2, "Fast" }
-		if f3 < bestLoss { learnedParams, bestLoss, bestRun = p3, f3, "Slow" }
-		if f4 < bestLoss { learnedParams, bestLoss, bestRun = p4, f4, "Reset" }
-		if f5 < bestLoss { learnedParams, bestLoss, bestRun = p5, f5, "CMA-ES" }
-
-		// Compute open-loop RMSE (not the penalized loss)
+		// Compute open-loop RMSE with production params + this config's feature flags
 		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
+		bestLoss := ablationRMSE
 
-		// Compute parameter divergence from production
+		// Compute parameter divergence (will be zero in fixed-param mode — that's expected)
 		divergence := computeDivergence(productionParams, learnedParams)
 
 		// Generate prediction trajectory + actual CGM for the first case study (for UI overlay)
@@ -238,9 +205,8 @@ func RunAblationStudy(
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
 		}
 
-		// Compute CG-EGA clinical accuracy using RE-TUNED learnedParams.
-		// Each config gets its own optimized params (with one feature disabled),
-		// then we compute CG-EGA per-window and average — matching leaderboard methodology.
+		// Compute CG-EGA clinical accuracy using FIXED production params.
+		// This directly measures each feature's contribution without optimizer compensation.
 		if cgegaFunc != nil {
 			result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
 				computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc)
@@ -258,8 +224,8 @@ func RunAblationStudy(
 		}
 
 		elapsed := time.Since(startTime)
-		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f Best=%s [%s]",
-			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, bestRun, elapsed.Round(time.Second))
+		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f [%s]",
+			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, elapsed.Round(time.Second))
 	}
 
 	ablationProgress.Running = false
