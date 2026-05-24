@@ -138,7 +138,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Tightened to 1.5: with medication injection properly modeling Adderall EGP,
 			// the optimizer no longer needs IS=2.0 to compensate for unmodeled glucose.
 			lowerBound = 0.25
-			upperBound = 1.5
+			upperBound = 2.5
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
@@ -150,7 +150,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// Tightened from 2.5: extreme IA was compensating for missing medication model.
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 3.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
