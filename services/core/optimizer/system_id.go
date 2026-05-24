@@ -86,7 +86,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 2.5},   // 0: IS — ceiling raised from 1.5→2.5 after removing meal resistance damper (damper was suppressing 85% of P2U)
+		{0.25, 3.5},   // 0: IS — ceiling raised from 2.5→3.5 (still hitting ceiling at 2.50; optimizer wants more after damper removal)
 		{0.80, 2.5},   // 1: GER (floor raised from 0.50 — at 0.50, 50% of carbs still in stomach at t=90min)
 		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 3.0},    // 3: IAS — ceiling raised from 2.0→3.0 after removing meal resistance damper (scales P2U receptor binding)
@@ -95,7 +95,7 @@ func getParameterBounds() [][2]float64 {
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.50, 1.0},   // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.88])
+		{0.50, 0.80},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.50]) — capped at 0.80 to force sharper dynamics; at 1.0 the optimizer over-dampens postprandial swings
 		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
 		{0.0, 0.1},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
 		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
@@ -138,7 +138,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Tightened to 1.5: with medication injection properly modeling Adderall EGP,
 			// the optimizer no longer needs IS=2.0 to compensate for unmodeled glucose.
 			lowerBound = 0.25
-			upperBound = 2.5
+			upperBound = 3.5
 		} else if i == 1 {
 			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
 			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
@@ -186,7 +186,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Controls amplitude of glucose swings. Lower = sharper dynamics.
 			// Effective VG = 1.88 × p[9]. Range: 0.94 to 1.88 L/kg.
 			lowerBound = 0.50
-			upperBound = 1.0
+			upperBound = 0.80
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			// Controls liver glucose output when BG drops below threshold.
