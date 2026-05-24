@@ -690,8 +690,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, tempClone))
 	}
 
-	// Save the predicted trajectory for historical comparison
-	SavePrediction(trajectory)
+	// Save a RAW prediction (no MPC corrections) for the dashboard.
+	// The dashboard should show "what will happen given everything currently in
+	// the system" — not what WOULD happen if we applied a planned correction.
+	// Only the optimizer UI should show the MPC-corrected trajectory.
+	rawPlan := mpc.BolusPlan{} // Zero bolus = pure physics forward projection
+	rawModelCopy := physModel.Clone()
+	rawTrajectory, _ := mpc.PredictTrajectory(rawModelCopy, rawPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+	SavePrediction(rawTrajectory)
 
 	resp := OptimizeResponse{
 		BolusPlan:         bestPlan,
