@@ -1,0 +1,196 @@
+package model
+
+import (
+	"betadaemon/core/solver"
+	"math"
+	"testing"
+)
+
+// TestGiToSpeedInterpolation verifies the piecewise linear GI→Kabs multiplier mapping.
+func TestGiToSpeedInterpolation(t *testing.T) {
+	tests := []struct {
+		name     string
+		gi       float64
+		expected float64
+	}{
+		// Tier anchor points
+		{"very slow floor (GI 10)", 10, 0.45},
+		{"very slow ceiling (GI 30)", 30, 0.45},
+		{"slow midpoint (GI 37)", 37, 0.65},
+		{"medium floor (GI 45)", 45, 1.00},
+		{"medium midpoint (GI 55)", 55, 1.00},
+		{"fast floor (GI 65)", 65, 1.50},
+		{"fast midpoint (GI 75)", 75, 1.50},
+		{"rapid floor (GI 85)", 85, 2.20},
+		{"rapid ceiling (GI 100)", 100, 2.20},
+
+		// Edge cases
+		{"below minimum (GI 0)", 0, 0.45},
+		{"above maximum (GI 120)", 120, 2.20},
+
+		// Interpolation points (between anchors)
+		{"interpolation slow→medium (GI 41)", 41, 0.825}, // midpoint between 0.65 and 1.0
+		{"interpolation medium→fast (GI 60)", 60, 1.25},  // midpoint between 1.0 and 1.5
+		{"interpolation fast→rapid (GI 80)", 80, 1.85},   // midpoint between 1.5 and 2.2
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := giToSpeed(tt.gi)
+			if math.Abs(got-tt.expected) > 0.01 {
+				t.Errorf("giToSpeed(%.1f) = %.3f, want %.3f", tt.gi, got, tt.expected)
+			}
+		})
+	}
+}
+
+// TestGiTierToIndex verifies the tier string → representative GI mapping.
+func TestGiTierToIndex(t *testing.T) {
+	tests := []struct {
+		tier     string
+		expected float64
+	}{
+		{"rapid", 90.0},
+		{"fast", 75.0},
+		{"medium", 55.0},
+		{"slow", 37.0},
+		{"very_slow", 22.0},
+		{"", 0.0},      // empty → legacy fallback
+		{"unknown", 0.0}, // unknown → legacy fallback
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.tier, func(t *testing.T) {
+			got := GiTierToIndex(tt.tier)
+			if got != tt.expected {
+				t.Errorf("GiTierToIndex(%q) = %.1f, want %.1f", tt.tier, got, tt.expected)
+			}
+		})
+	}
+}
+
+// TestAddMealGIModulatesKabs verifies that the GI parameter actually changes
+// the intestinal absorption rate constant (Kabs), which is the whole point
+// of the GI integration.
+func TestAddMealGIModulatesKabs(t *testing.T) {
+	baseKabs := 0.12 // Default BaseKabs
+
+	tests := []struct {
+		name        string
+		gi          float64
+		expectedMul float64 // Expected Kabs multiplier relative to BaseKabs
+	}{
+		{"rapid GI (90) → 2.2× Kabs", 90, 2.20},
+		{"fast GI (75) → 1.5× Kabs", 75, 1.50},
+		{"medium GI (55) → 1.0× Kabs", 55, 1.00},
+		{"slow GI (37) → 0.65× Kabs", 37, 0.65},
+		{"very slow GI (22) → 0.45× Kabs", 22, 0.45},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+			model.AddMeal(50.0, 10.0, 5.0, 15.0, 3.0, tt.gi)
+
+			expectedKabs := baseKabs * tt.expectedMul
+			if math.Abs(model.Params.Kabs-expectedKabs) > 0.001 {
+				t.Errorf("After AddMeal with GI=%.0f: Kabs=%.4f, want %.4f (%.2f× base)",
+					tt.gi, model.Params.Kabs, expectedKabs, tt.expectedMul)
+			}
+		})
+	}
+}
+
+// TestAddMealGIZeroUsesLegacyHeuristic verifies that GI=0 triggers the
+// legacy sugar/fiber ratio heuristic, maintaining backward compatibility
+// with historical meals that don't have GI data.
+func TestAddMealGIZeroUsesLegacyHeuristic(t *testing.T) {
+	model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+
+	// High sugar ratio meal: 50g carbs, 40g sugars → sugar_ratio = 0.8
+	// Legacy heuristic: 1.0 + (0.8-0.15)*3.0 - 0*1.5 = 2.95, clamped to 2.5
+	model.AddMeal(50.0, 40.0, 5.0, 10.0, 0.0, 0.0) // GI=0 → legacy
+
+	expectedKabs := 0.12 * 2.5 // Clamped max
+	if math.Abs(model.Params.Kabs-expectedKabs) > 0.001 {
+		t.Errorf("Legacy heuristic: Kabs=%.4f, want %.4f", model.Params.Kabs, expectedKabs)
+	}
+}
+
+// TestGIVsLegacyKabsDifference demonstrates that the GI system produces
+// meaningfully different absorption kinetics from the legacy heuristic
+// for the same meal composition. This is a case-study test showing that
+// the GI system is actually doing something.
+func TestGIVsLegacyKabsDifference(t *testing.T) {
+	// A pizza meal: 50g carbs, 5g sugar, 20g fat, 15g protein, 2g fiber
+	carbs, sugars, fat, protein, fiber := 50.0, 5.0, 20.0, 15.0, 2.0
+
+	// Legacy (GI=0): sugar_ratio=0.10, fiber_ratio=0.04
+	// heuristic = 1.0 + (0.10-0.15)*3.0 - 0.04*1.5 = 1.0 - 0.15 - 0.06 = 0.79
+	legacyModel := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+	legacyModel.AddMeal(carbs, sugars, fat, protein, fiber, 0.0)
+	legacyKabs := legacyModel.Params.Kabs
+
+	// GI=75 (Fast tier, pizza): speed=1.5×
+	giModel := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+	giModel.AddMeal(carbs, sugars, fat, protein, fiber, 75.0)
+	giKabs := giModel.Params.Kabs
+
+	// The GI system should give pizza a FASTER absorption than the legacy heuristic
+	// because the legacy system over-weights the low sugar ratio, while the GI system
+	// correctly identifies pizza dough as a high-GI refined flour product.
+	if giKabs <= legacyKabs {
+		t.Errorf("GI system should give pizza (GI=75) faster absorption than legacy heuristic.\n"+
+			"  GI Kabs=%.4f, Legacy Kabs=%.4f", giKabs, legacyKabs)
+	}
+
+	t.Logf("Pizza absorption comparison:")
+	t.Logf("  Legacy heuristic (GI=0): Kabs=%.4f (%.2f× base)", legacyKabs, legacyKabs/0.12)
+	t.Logf("  GI system (GI=75):       Kabs=%.4f (%.2f× base)", giKabs, giKabs/0.12)
+	t.Logf("  Difference: %.1f%% faster with GI system", (giKabs-legacyKabs)/legacyKabs*100)
+}
+
+// TestGIAffectsGlucoseTrajectory runs a short forward simulation to verify that
+// different GI values produce meaningfully different glucose trajectories —
+// the end-to-end validation that the GI system changes actual predictions.
+func TestGIAffectsGlucoseTrajectory(t *testing.T) {
+	simulateMeal := func(gi float64) float64 {
+		model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+		model.AddMeal(50.0, 10.0, 5.0, 15.0, 2.0, gi)
+
+		state := model.GetStateVector()
+		dt := 1.0
+		for time := 0.0; time < 60.0; time += dt { // 60-minute simulation
+			state = solver.Integrate(time, state, dt, model.Equations)
+			model.SetStateVector(state)
+		}
+		return model.GetBG()
+	}
+
+	rapidBG := simulateMeal(90.0)  // ⚡ Rapid (Gatorade)
+	mediumBG := simulateMeal(55.0) // ⚖️ Medium (Oatmeal)
+	slowBG := simulateMeal(37.0)   // 🐢 Slow (Lentils)
+
+	// At 60 minutes, rapid GI food should have produced a higher glucose spike
+	// than slow GI food because more carbs have been absorbed.
+	t.Logf("BG at t=60min:")
+	t.Logf("  Rapid  (GI=90): %.1f mg/dL", rapidBG)
+	t.Logf("  Medium (GI=55): %.1f mg/dL", mediumBG)
+	t.Logf("  Slow   (GI=37): %.1f mg/dL", slowBG)
+
+	if rapidBG <= mediumBG {
+		t.Errorf("Rapid GI (%.1f) should produce higher BG than Medium GI (%.1f) at t=60min",
+			rapidBG, mediumBG)
+	}
+	if mediumBG <= slowBG {
+		t.Errorf("Medium GI (%.1f) should produce higher BG than Slow GI (%.1f) at t=60min",
+			mediumBG, slowBG)
+	}
+
+	// The spread should be clinically meaningful (>5 mg/dL difference)
+	spread := rapidBG - slowBG
+	if spread < 5.0 {
+		t.Errorf("Expected clinically meaningful spread between rapid and slow GI (>5 mg/dL), got %.1f mg/dL", spread)
+	}
+	t.Logf("  Spread (rapid-slow): %.1f mg/dL", spread)
+}

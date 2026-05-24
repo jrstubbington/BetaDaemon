@@ -29,17 +29,18 @@ var (
 )
 
 type OptimizeRequest struct {
-	Weight       float64 `json:"weight"`
-	CarbsG       float64 `json:"carbs_g"`
-	SugarG       float64 `json:"sugar_g"`
-	FatG         float64 `json:"fat_g"`
-	ProteinG     float64 `json:"protein_g"`
-	FiberG       float64 `json:"fiber_g"`
-	InfusionSite string  `json:"infusion_site"`
-	ModelType    string  `json:"model_type"`
-	EnableLSTM   bool    `json:"enable_lstm"`
-	SimulateOnly bool    `json:"simulate_only"`
-	ManualBolus  float64 `json:"manual_bolus"`
+	Weight         float64 `json:"weight"`
+	CarbsG         float64 `json:"carbs_g"`
+	SugarG         float64 `json:"sugar_g"`
+	FatG           float64 `json:"fat_g"`
+	ProteinG       float64 `json:"protein_g"`
+	FiberG         float64 `json:"fiber_g"`
+	GlycemicIndex  float64 `json:"glycemic_index"`
+	InfusionSite   string  `json:"infusion_site"`
+	ModelType      string  `json:"model_type"`
+	EnableLSTM     bool    `json:"enable_lstm"`
+	SimulateOnly   bool    `json:"simulate_only"`
+	ManualBolus    float64 `json:"manual_bolus"`
 }
 
 type TrajectoryState struct {
@@ -393,7 +394,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -471,7 +472,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -646,19 +647,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			ImmediateUnits: req.ManualBolus,
 		}
 		physModelForSim := physModel.Clone()
-		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
+		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 		// No confidence metrics for manual simulation
 	} else {
 		log.Printf("[MPC Input] BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
-		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.EnableLSTM)
+		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
 		log.Printf("[MPC Result] Immediate=%.1fU Delayed=%.1fU PreBolus=%dmin Delay=%dmin",
 			bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.PreBolusMin, bestPlan.DelayMin)
 	}
 
 	// Now re-run physics with bestPlan to get the state trajectory
 	physModelCopy := physModel.Clone()
-	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG)
+	_, futureStates := mpc.PredictTrajectory(physModelCopy, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 
 	for i, s := range futureStates {
 		if i == 0 {
@@ -903,12 +904,13 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 }
 
 type LogMealRequest struct {
-	Name     string  `json:"name"`
-	CarbsG   float64 `json:"carbs_g"`
-	FatG     float64 `json:"fat_g"`
-	ProteinG float64 `json:"protein_g"`
-	SugarG   float64 `json:"sugar_g"`
-	FiberG   float64 `json:"fiber_g"`
+	Name          string  `json:"name"`
+	CarbsG        float64 `json:"carbs_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	SugarG        float64 `json:"sugar_g"`
+	FiberG        float64 `json:"fiber_g"`
+	GlycemicIndex int     `json:"glycemic_index"`
 }
 
 func handleLogMeal(w http.ResponseWriter, r *http.Request) {
@@ -922,7 +924,7 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG); err != nil {
+	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

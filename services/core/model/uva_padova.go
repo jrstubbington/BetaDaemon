@@ -526,8 +526,99 @@ func (m *UvaPadovaModel) GetBG() float64 {
 	return m.State[13]
 }
 
-// Update signature to include sugars and fiber
-func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fiber_g float64) {
+// giToSpeed converts a glycemic index value (0-100+) to a Kabs speed multiplier
+// using piecewise linear interpolation across 5 literature-backed tiers.
+// References: Foster-Powell et al. 2002, Atkinson et al. 2008
+//
+// GI Tiers:
+//
+//	⚡ Rapid   (GI 85+):  2.2× — glucose tabs, juice, white bread, instant rice
+//	🔥 Fast    (GI 65-84): 1.5× — white rice, potato, cornflakes, crackers
+//	⚖️ Medium  (GI 45-64): 1.0× — pasta, oatmeal, banana, whole wheat bread
+//	🐢 Slow    (GI 30-44): 0.65× — legumes, lentils, most fruits, dairy
+//	🪨 Very Slow (GI <30): 0.45× — nuts, seeds, non-starchy vegetables, hummus
+func giToSpeed(gi float64) float64 {
+	// Piecewise linear interpolation between tier anchor points
+	type anchor struct {
+		gi    float64
+		speed float64
+	}
+	anchors := []anchor{
+		{15, 0.45}, // Very Slow floor
+		{30, 0.45}, // Very Slow ceiling
+		{37, 0.65}, // Slow midpoint
+		{45, 1.00}, // Medium floor
+		{55, 1.00}, // Medium midpoint (baseline)
+		{65, 1.50}, // Fast floor
+		{75, 1.50}, // Fast midpoint
+		{85, 2.20}, // Rapid floor
+		{100, 2.20}, // Rapid ceiling
+	}
+
+	if gi <= anchors[0].gi {
+		return anchors[0].speed
+	}
+	if gi >= anchors[len(anchors)-1].gi {
+		return anchors[len(anchors)-1].speed
+	}
+
+	for i := 1; i < len(anchors); i++ {
+		if gi <= anchors[i].gi {
+			// Linear interpolation between anchors[i-1] and anchors[i]
+			t := (gi - anchors[i-1].gi) / (anchors[i].gi - anchors[i-1].gi)
+			return anchors[i-1].speed + t*(anchors[i].speed-anchors[i-1].speed)
+		}
+	}
+	return 1.0 // should never reach here
+}
+
+// GiTierToIndex converts a GI tier string to a representative GI index value.
+// Used when a food has a tier but no precise GI number.
+func GiTierToIndex(tier string) float64 {
+	switch tier {
+	case "rapid":
+		return 90.0
+	case "fast":
+		return 75.0
+	case "medium":
+		return 55.0
+	case "slow":
+		return 37.0
+	case "very_slow":
+		return 22.0
+	default:
+		return 0.0 // Unknown/empty → fall back to sugar/fiber heuristic
+	}
+}
+
+// CategoryToDefaultGiTier maps a food category to its default GI tier.
+// Used when a food has no explicit GI tier set.
+func CategoryToDefaultGiTier(category string) string {
+	switch category {
+	case "Beverages":
+		return "rapid"
+	case "Breakfast":
+		return "fast"
+	case "Grains & Pasta":
+		return "medium"
+	case "Fruits":
+		return "slow"
+	case "Vegetables":
+		return "very_slow"
+	case "Dairy":
+		return "slow"
+	case "Snacks":
+		return "medium"
+	case "Rescue/Fast Sugar":
+		return "rapid"
+	default:
+		return "" // Uncategorized → use sugar/fiber heuristic
+	}
+}
+
+// AddMeal adds a meal bolus to the stomach compartments and adjusts absorption kinetics.
+// glycemicIndex: GI value (0 = use legacy sugar/fiber heuristic, >0 = direct GI lookup)
+func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fiber_g, glycemicIndex float64) {
 	// 0. Capture fasting state at moment of meal intake for gastric acceleration
 	if m.CurrentTimeSinceMeal > 180.0 {
 		m.FastingDurationAtMeal = m.CurrentTimeSinceMeal
@@ -574,27 +665,33 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	// They will immediately begin flowing into the gut and blood.
 	m.State[5] += sugars_g * 1000.0
 
-	// 4. Dynamic Kabs: adjust intestinal absorption rate based on meal composition.
-	// Simple sugars (glucose, fructose, sucrose) are absorbed rapidly in the jejunum via
-	// SGLT1/GLUT2 transporters without needing enzymatic breakdown. Complex starches require
-	// pancreatic amylase hydrolysis (30-60 min delay). Fiber creates a viscous gel matrix
-	// that physically slows diffusion to the brush border.
+	// 4. Dynamic Kabs: adjust intestinal absorption rate based on glycemic index.
+	// When GI data is available, it directly drives absorption speed via piecewise
+	// interpolation across 5 literature-backed tiers (Foster-Powell 2002, Atkinson 2008):
+	//   GI 85+ (Rapid): 2.2× — glucose tabs, juice, white bread
+	//   GI 65-84 (Fast): 1.5× — white rice, potato, cornflakes
+	//   GI 45-64 (Medium): 1.0× — pasta, oatmeal, banana (baseline)
+	//   GI 30-44 (Slow): 0.65× — legumes, lentils, most fruits
+	//   GI <30 (Very Slow): 0.45× — nuts, seeds, non-starchy veg
 	//
-	// Examples: glucose tablet (100% sugar) → 2.5× Kabs, granola bar (33% sugar) → 1.54×,
-	//           brown rice pasta (5% sugar, 15% fiber) → 0.52×
+	// When GI=0 (legacy meals without GI data), falls back to the sugar/fiber
+	// ratio heuristic that predates this system.
 	if total_carbs_g > 0 {
-		sugarRatio := sugars_g / total_carbs_g
-		fiberRatio := fiber_g / total_carbs_g
-
-		// Center at 1.0 for a typical complex meal (~15% sugar, e.g. pasta/rice).
-		// At 33% sugar (granola bar): 1.54×, at 100% sugar (glucose tablet): 2.5×
-		// Fiber slows absorption by creating viscous gel in the small intestine.
-		glycemicSpeed := 1.0 + (sugarRatio-0.15)*3.0 - fiberRatio*1.5
-		if glycemicSpeed < 0.5 {
-			glycemicSpeed = 0.5
-		}
-		if glycemicSpeed > 2.5 {
-			glycemicSpeed = 2.5
+		var glycemicSpeed float64
+		if glycemicIndex > 0 {
+			// Direct GI → speed mapping via piecewise linear interpolation
+			glycemicSpeed = giToSpeed(glycemicIndex)
+		} else {
+			// Legacy fallback: sugar/fiber ratio heuristic
+			sugarRatio := sugars_g / total_carbs_g
+			fiberRatio := fiber_g / total_carbs_g
+			glycemicSpeed = 1.0 + (sugarRatio-0.15)*3.0 - fiberRatio*1.5
+			if glycemicSpeed < 0.5 {
+				glycemicSpeed = 0.5
+			}
+			if glycemicSpeed > 2.5 {
+				glycemicSpeed = 2.5
+			}
 		}
 
 		newKabs := m.Params.BaseKabs * glycemicSpeed

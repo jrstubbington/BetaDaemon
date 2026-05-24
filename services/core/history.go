@@ -96,6 +96,24 @@ func configureDB(conn *sql.DB) {
 		// This will commonly error if the column already exists, which is fine
 	}
 
+	// Add migration for "gi_tier" column in foods if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE foods ADD COLUMN gi_tier TEXT NOT NULL DEFAULT ''`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
+	// Add migration for "glycemic_index" column in foods if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE foods ADD COLUMN glycemic_index INTEGER NOT NULL DEFAULT 0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
+	// Add migration for "glycemic_index" column in meals if it doesn't exist
+	_, err = conn.Exec(`ALTER TABLE meals ADD COLUMN glycemic_index INTEGER NOT NULL DEFAULT 0`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		created_at DATETIME NOT NULL,
@@ -510,8 +528,8 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber)
+		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`,
@@ -572,6 +590,9 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		}
 		if sumFiber.Valid {
 			history[i].FiberG = sumFiber.Float64
+		}
+		if weightedGI.Valid {
+			history[i].GlycemicIndex = weightedGI.Float64
 		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
@@ -635,8 +656,8 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		var avgBg sql.NullFloat64
 		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
 
-		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g) FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber)
+		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGIExt sql.NullFloat64
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGIExt)
 
 		var sumInsulin sql.NullFloat64
 		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`,
@@ -697,6 +718,9 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		if sumFiber.Valid {
 			history[i].FiberG = sumFiber.Float64
 		}
+		if weightedGIExt.Valid {
+			history[i].GlycemicIndex = weightedGIExt.Float64
+		}
 		if sumInsulin.Valid {
 			history[i].ActiveInsulin = sumInsulin.Float64
 		}
@@ -750,7 +774,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	return historyWithSpread
 }
 
-func LogMeal(name string, carbs, fat, protein, sugar, fiber float64) error {
+func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
 	conn := getDB()
 	if conn == nil {
 		return fmt.Errorf("database unavailable")
@@ -758,8 +782,8 @@ func LogMeal(name string, carbs, fat, protein, sugar, fiber float64) error {
 
 	ts := time.Now().UTC()
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar, fiber)
+		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex)
 		if err != nil {
 			log.Printf("[LogMeal] FAILED to insert %s (%.0fg carbs): %v", name, carbs, err)
 			if attempt == 0 {
@@ -1392,15 +1416,17 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 }
 
 type FoodItem struct {
-	ID          int     `json:"id"`
-	Name        string  `json:"name"`
-	Category    string  `json:"category"`
-	ServingDesc string  `json:"serving_desc"`
-	CarbsG      float64 `json:"carbs_g"`
-	FatG        float64 `json:"fat_g"`
-	ProteinG    float64 `json:"protein_g"`
-	SugarG      float64 `json:"sugar_g"`
-	FiberG      float64 `json:"fiber_g"`
+	ID            int     `json:"id"`
+	Name          string  `json:"name"`
+	Category      string  `json:"category"`
+	ServingDesc   string  `json:"serving_desc"`
+	CarbsG        float64 `json:"carbs_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	SugarG        float64 `json:"sugar_g"`
+	FiberG        float64 `json:"fiber_g"`
+	GiTier        string  `json:"gi_tier"`
+	GlycemicIndex int     `json:"glycemic_index"`
 }
 
 func FetchFoods() ([]FoodItem, error) {
@@ -1410,7 +1436,7 @@ func FetchFoods() ([]FoodItem, error) {
 		return nil, fmt.Errorf("database not initialized")
 	}
 
-	rows, err := db.Query(`SELECT id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g FROM foods ORDER BY category ASC, name ASC`)
+	rows, err := db.Query(`SELECT id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index FROM foods ORDER BY category ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1419,7 +1445,7 @@ func FetchFoods() ([]FoodItem, error) {
 	var foods []FoodItem
 	for rows.Next() {
 		var f FoodItem
-		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.ServingDesc, &f.CarbsG, &f.FatG, &f.ProteinG, &f.SugarG, &f.FiberG); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.ServingDesc, &f.CarbsG, &f.FatG, &f.ProteinG, &f.SugarG, &f.FiberG, &f.GiTier, &f.GlycemicIndex); err != nil {
 			log.Printf("[DB] Error scanning food row: %v", err)
 			continue
 		}
@@ -1440,9 +1466,9 @@ func AddFood(f FoodItem) error {
 	}
 
 	_, err := db.Exec(`
-		INSERT INTO foods (name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG)
+		INSERT INTO foods (name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG, f.GiTier, f.GlycemicIndex)
 	return err
 }
 
@@ -1470,9 +1496,9 @@ func EditFood(id int, f FoodItem) error {
 
 	_, err := db.Exec(`
 		UPDATE foods
-		SET name = ?, category = ?, serving_desc = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?
+		SET name = ?, category = ?, serving_desc = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?, gi_tier = ?, glycemic_index = ?
 		WHERE id = ?
-	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG, id)
+	`, f.Name, f.Category, f.ServingDesc, f.CarbsG, f.FatG, f.ProteinG, f.SugarG, f.FiberG, f.GiTier, f.GlycemicIndex, id)
 	return err
 }
 

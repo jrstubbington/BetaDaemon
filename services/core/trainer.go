@@ -67,7 +67,7 @@ func StartAutonomousTrainer() {
 
 					for _, step := range contextHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)
@@ -101,7 +101,7 @@ func StartAutonomousTrainer() {
 					var targetResiduals []float64
 					for _, step := range targetHistory {
 						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 						}
 						if step.ActiveInsulin > 0 {
 							physModel.AddInsulin(step.ActiveInsulin)

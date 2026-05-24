@@ -33,6 +33,7 @@ func OptimizeBolus(
 	mealFatG float64,
 	mealProteinG float64,
 	mealFiberG float64,
+	mealGlycemicIndex float64,
 	enableLSTM bool,
 ) (BolusPlan, []float64, ConfidenceMetrics) {
 	
@@ -84,7 +85,7 @@ func OptimizeBolus(
 			for pb := 0; pb <= maxPreBolus; pb += 5 {
 				if r == 1.0 {
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
-					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 					if cost < coarseMinCost {
 						coarseMinCost = cost
 						coarseBestPlan = plan
@@ -100,7 +101,7 @@ func OptimizeBolus(
 						continue
 					}
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
-					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 					if cost < coarseMinCost {
 						coarseMinCost = cost
 						coarseBestPlan = plan
@@ -148,7 +149,7 @@ func OptimizeBolus(
 			for pb := minPb; pb <= maxPb; pb++ {
 				if rIdx >= 10 { // ratio == 1.0
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
-					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
 					if cost < minCost {
 						minCost = cost
@@ -166,7 +167,7 @@ func OptimizeBolus(
 						continue
 					}
 					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
-					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
 					if cost < minCost {
 						minCost = cost
@@ -220,10 +221,10 @@ func OptimizeBolus(
 	return bestPlan, bestTrajectory, metrics
 }
 
-func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residuals []float64, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG float64) (float64, []float64) {
+func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residuals []float64, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64) (float64, []float64) {
 	// Generate the deterministic physics trajectory for this specific plan
 	modelCopy := physModel.Clone()
-	physicsTrajectory, _ := PredictTrajectory(modelCopy, plan, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG)
+	physicsTrajectory, _ := PredictTrajectory(modelCopy, plan, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 
 	// Merge with the learned ML residuals
 	predictedTrajectory := MergePredictions(physicsTrajectory, residuals)

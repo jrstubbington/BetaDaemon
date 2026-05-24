@@ -21,19 +21,20 @@ type BolusPlan struct {
 
 // TimeStep represents a 5-minute interval for ML residual prediction
 type TimeStep struct {
-	Timestamp     string  `json:"timestamp"`
-	BGError       float64 `json:"bg_error"`
-	CarbsG        float64 `json:"carbs_g"`
-	SugarsG       float64 `json:"sugars_g"`
-	FatG          float64 `json:"fat_g"`
-	ProteinG      float64 `json:"protein_g"`
-	FiberG        float64 `json:"fiber_g"`
-	ActiveInsulin float64 `json:"active_insulin"`
-	BasalRateUHr  float64 `json:"basal_rate_u_hr"`
-	TimeSin       float64 `json:"time_sin"`
-	TimeCos       float64 `json:"time_cos"`
-	TimeSinceMeal float64 `json:"time_since_meal"`
-	StepRate      float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
+	Timestamp      string  `json:"timestamp"`
+	BGError        float64 `json:"bg_error"`
+	CarbsG         float64 `json:"carbs_g"`
+	SugarsG        float64 `json:"sugars_g"`
+	FatG           float64 `json:"fat_g"`
+	ProteinG       float64 `json:"protein_g"`
+	FiberG         float64 `json:"fiber_g"`
+	GlycemicIndex  float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
+	ActiveInsulin  float64 `json:"active_insulin"`
+	BasalRateUHr   float64 `json:"basal_rate_u_hr"`
+	TimeSin        float64 `json:"time_sin"`
+	TimeCos        float64 `json:"time_cos"`
+	TimeSinceMeal  float64 `json:"time_since_meal"`
+	StepRate       float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
 }
 
 type PredictRequest struct {
@@ -47,7 +48,7 @@ type PredictResponse struct {
 // PredictTrajectory runs the RK4 solver forward for a given horizon (in minutes).
 // It returns an array of Blood Glucose (mg/dL) predictions at 5-minute intervals,
 // along with the full physiological state at each interval.
-func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG float64) ([]float64, [][]float64) {
+func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64) ([]float64, [][]float64) {
 	// A horizon of 240 mins divided by 5 min intervals = 48 steps + 1 for t=0.
 	var bgPredictions []float64
 	var statePredictions [][]float64
@@ -78,7 +79,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		
 		if int(t) >= plan.PreBolusMin && int(t) < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
-			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction)
+			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute

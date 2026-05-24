@@ -300,7 +300,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			m.SetActivityLevel(activityLevel)
 
 			if step.CarbsG > 0 {
-				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 			}
 			if step.ActiveInsulin > 0 {
 				m.AddInsulin(step.ActiveInsulin)
@@ -375,7 +375,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 
 			// Apply discrete events for this 5-minute bucket
 			if step.CarbsG > 0 {
-				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 			}
 			if step.ActiveInsulin > 0 {
 				m.AddInsulin(step.ActiveInsulin)

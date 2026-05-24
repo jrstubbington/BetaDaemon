@@ -237,7 +237,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 		}
 
 		if step.CarbsG > 0 {
-			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 		}
 		if step.ActiveInsulin > 0 {
 			m.AddInsulin(step.ActiveInsulin)
@@ -299,7 +299,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 		}
 
 		if step.CarbsG > 0 {
-			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG)
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 		}
 		if step.ActiveInsulin > 0 {
 			m.AddInsulin(step.ActiveInsulin)

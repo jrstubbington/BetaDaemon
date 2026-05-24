@@ -16,7 +16,29 @@ interface FoodItem {
   protein_g: number;
   sugar_g: number;
   fiber_g: number;
+  gi_tier: string;
+  glycemic_index: number;
 }
+
+const GI_TIERS = [
+  { value: '', label: 'Auto (from macros)', badge: '🔄', color: 'var(--text-muted)' },
+  { value: 'rapid', label: '⚡ Rapid (GI 85+)', badge: '⚡', color: '#ef4444', examples: 'Glucose tabs, juice, white bread, instant rice, Gatorade, candy, jelly beans' },
+  { value: 'fast', label: '🔥 Fast (GI 65-84)', badge: '🔥', color: '#f59e0b', examples: 'White rice, potato, cornflakes, crackers, pizza dough, bagels, waffles, pretzels' },
+  { value: 'medium', label: '⚖️ Medium (GI 45-64)', badge: '⚖️', color: '#10b981', examples: 'Pasta, oatmeal, banana, whole wheat bread, sweet potato, ice cream, mango, pineapple' },
+  { value: 'slow', label: '🐢 Slow (GI 30-44)', badge: '🐢', color: '#0ea5e9', examples: 'Lentils, black beans, chickpeas, apples, oranges, pears, milk, yogurt, carrots' },
+  { value: 'very_slow', label: '🪨 Very Slow (GI <30)', badge: '🪨', color: '#8b5cf6', examples: 'Nuts, seeds, hummus, broccoli, avocado, cheese, eggs, meat, leafy greens' },
+];
+
+const giTierToIndex = (tier: string): number => {
+  switch (tier) {
+    case 'rapid': return 90;
+    case 'fast': return 75;
+    case 'medium': return 55;
+    case 'slow': return 37;
+    case 'very_slow': return 22;
+    default: return 0;
+  }
+};
 
 interface MealComponent {
   foodId: number;
@@ -590,7 +612,7 @@ function App() {
   const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
   const [newFoodForm, setNewFoodForm] = useState({
-    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0
+    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0
   });
 
   // Leaderboard State
@@ -700,11 +722,12 @@ function App() {
           protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
           sugar_g: parseFloat(newFoodForm.sugar_g.toString()) || 0,
           fiber_g: parseFloat(newFoodForm.fiber_g.toString()) || 0,
+          glycemic_index: newFoodForm.gi_tier ? giTierToIndex(newFoodForm.gi_tier) : (newFoodForm.glycemic_index || 0),
         })
       });
       if (res.ok) {
         showNotification(editingFoodId ? "Food updated" : "Food added to library", "success");
-        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0 });
         setEditingFoodId(null);
         loadFoods();
       }
@@ -815,9 +838,12 @@ function App() {
         let finalProtein = logFormData.protein_g;
         let finalSugar = logFormData.sugar_g;
         let finalFiber = logFormData.fiber_g;
+        let finalGI = 0;
 
         if (mealComponents.length > 0) {
           finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
+          let giWeightedSum = 0;
+          let carbsForGI = 0;
           mealComponents.forEach(mc => {
             const f = foods.find(x => x.id === mc.foodId);
             if (f) {
@@ -826,10 +852,18 @@ function App() {
               finalProtein += f.protein_g * mc.servings;
               finalSugar += f.sugar_g * mc.servings;
               finalFiber += f.fiber_g * mc.servings;
+              const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
+              if (foodGI > 0 && f.carbs_g > 0) {
+                giWeightedSum += foodGI * f.carbs_g * mc.servings;
+                carbsForGI += f.carbs_g * mc.servings;
+              }
             }
           });
+          if (carbsForGI > 0) {
+            finalGI = Math.round(giWeightedSum / carbsForGI);
+          }
         }
-        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber };
+        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGI };
       } else {
         endpoint = '/api/log/insulin';
         body = { units: logFormData.units, type: logFormData.type };
@@ -921,8 +955,12 @@ function App() {
       let finalSugar = formData.sugar_g;
       let finalFiber = formData.fiber_g;
 
+      let finalGlycemicIndex = 0;
+
       if (optimizeMealComponents.length > 0) {
         finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
+        let giWeightedSum = 0;
+        let carbsForGI = 0;
         optimizeMealComponents.forEach(mc => {
           const f = foods.find(x => x.id === mc.foodId);
           if (f) {
@@ -931,11 +969,20 @@ function App() {
             finalProtein += f.protein_g * mc.servings;
             finalSugar += f.sugar_g * mc.servings;
             finalFiber += f.fiber_g * mc.servings;
+            // Compute carb-weighted average GI
+            const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
+            if (foodGI > 0 && f.carbs_g > 0) {
+              giWeightedSum += foodGI * f.carbs_g * mc.servings;
+              carbsForGI += f.carbs_g * mc.servings;
+            }
           }
         });
+        if (carbsForGI > 0) {
+          finalGlycemicIndex = Math.round(giWeightedSum / carbsForGI);
+        }
       }
 
-      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber };
+      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
 
       const response = await fetch('http://localhost:8080/api/optimize', {
         method: 'POST',
@@ -2436,14 +2483,14 @@ function App() {
                   {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).map(f => (
                     <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
                       <div>
-                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br />
+                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span>{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: tier.color }}>{tier.badge} {f.gi_tier.replace('_', ' ')}</span> : null; })()}<br />
                         <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g | Fib: {f.fiber_g}g</span>
                       </div>
                       <div style={{ display: 'flex', gap: '0.5rem' }}>
                         <button onClick={() => {
                           setEditingFoodId(f.id);
                           setNewFoodForm({
-                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g
+                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g, gi_tier: f.gi_tier || '', glycemic_index: f.glycemic_index || 0
                           });
                         }} style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
                         <button onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
@@ -2471,12 +2518,23 @@ function App() {
                 <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({ ...newFoodForm, protein_g: parseFloat(e.target.value) || 0 })} /></div>
                 <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({ ...newFoodForm, fiber_g: parseFloat(e.target.value) || 0 })} /></div>
               </div>
+              <div style={{ marginTop: '0.5rem' }}>
+                <div className="input-group">
+                  <label>Glycemic Speed</label>
+                  <select value={newFoodForm.gi_tier} onChange={e => setNewFoodForm({ ...newFoodForm, gi_tier: e.target.value })} style={{ width: '100%', padding: '0.5rem', background: 'var(--bg-color)', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
+                    {GI_TIERS.map(tier => (
+                      <option key={tier.value} value={tier.value}>{tier.label}</option>
+                    ))}
+                  </select>
+                  {newFoodForm.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === newFoodForm.gi_tier); return tier && 'examples' in tier ? <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>Examples: {tier.examples}</div> : null; })()}
+                </div>
+              </div>
               <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
                 <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
                 {editingFoodId && (
                   <button type="button" onClick={() => {
                     setEditingFoodId(null);
-                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0 });
                   }} style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
                 )}
               </div>
@@ -2552,7 +2610,7 @@ function App() {
                           onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent-primary)'}
                           onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border-color)'}
                         >
-                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '1rem' }}>{f.name}</span>
+                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '1rem' }}>{f.name}{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.4rem', fontSize: '0.8rem' }} title={tier.label}>{tier.badge}</span> : null; })()}</span>
                           <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.serving_desc}</span>
                           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', fontSize: '0.8rem', width: '100%', justifyContent: 'space-between' }}>
                             <span style={{ color: 'var(--accent-secondary)' }}>C: {f.carbs_g}g</span>
