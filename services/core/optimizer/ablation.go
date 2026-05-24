@@ -168,8 +168,15 @@ func RunAblationStudy(
 		}
 
 		opts := DefaultNelderMeadOptions()
-		opts.MaxIter = 1500 // Slightly fewer than production (speed vs accuracy tradeoff for ablation)
-		opts.Step = 0.2
+		opts.MaxIter = 2000 // Deep exploration — each ablated config needs room to find its own optimum
+		opts.Step = 1.0     // WIDE initial simplex (was 0.2). With a disabled feature, the loss landscape
+		                    // shifts significantly — the optimizer needs a large enough simplex to detect
+		                    // the gradient and move away from the champion's local minimum.
+		opts.TolX = 1e-2    // Looser spatial convergence (was 1e-4). Prevents premature collapse when
+		                    // the simplex is near-flat around the champion point.
+		opts.TolF = 1e-2    // Looser functional convergence (was 1e-4). The loss differences between
+		                    // ablated configs are small (~0.1-1.0 RMSE), so 1e-4 was treating real
+		                    // gradients as noise.
 
 		// Start from production champion as initial point
 		startParams := make([]float64, len(productionParams))
@@ -203,14 +210,11 @@ func RunAblationStudy(
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
 		}
 
-		// Compute CG-EGA clinical accuracy using FIXED production params.
-		// This isolates the pure feature impact: same params, different flags
-		// → different trajectories → measurably different CG-EGA scores.
-		// Using re-tuned params (learnedParams) was producing identical CG-EGA
-		// because the optimizer converges back to nearly the same params regardless
-		// of which feature is disabled.
+		// Compute CG-EGA clinical accuracy using RE-TUNED learnedParams.
+		// Each config gets its own optimized params (with one feature disabled),
+		// then we evaluate clinical accuracy with those params across ALL case studies.
 		if cgegaFunc != nil {
-			allPreds, allActuals := collectAllPredictions(weight, productionParams, fullHistory, medicationDoses, config.Flags)
+			allPreds, allActuals := collectAllPredictions(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
 			if len(allPreds) > 1 && len(allPreds) == len(allActuals) {
 				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper = cgegaFunc(allPreds, allActuals, 5.0)
 			}
