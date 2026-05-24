@@ -88,7 +88,7 @@ func getParameterBounds() [][2]float64 {
 	return [][2]float64{
 		{0.25, 10.0},  // 0: IS — restored from 100.0; P2U=0.0500 fixes insulin timing, IS no longer needs to compensate
 		{1.00, 10},    // 1: GER — restored from 10.0; was compensating for late insulin action
-		{0.60, 1.5},   // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
+		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
 		{0.1, 2.0},    // 4: Carb Bio — restored from 0.1; 0.33 was compensating for overpowered IS
 		{0.0, 0.2},    // 5: Fasting EGP Decay
@@ -96,11 +96,11 @@ func getParameterBounds() [][2]float64 {
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
 		{0.50, 5.0},   // 9: VG Multiplier (effective VG = 1.88 × p[9]; range [0.94, 1.50]) — capped at 0.80 to force sharper dynamics; at 1.0 the optimizer over-dampens postprandial swings
-		{0.001, 0.05}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold)
-		{0.0, 0.1},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate)
-		{0.0, 0.1},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response)
+		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold) — was maxed at 0.05
+		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
+		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
-		{0.05, 0.35},  // 14: SympGain (sympathetic drive EGP boost from stimulants; default 0.15)
+		{0.01, 1.0},   // 14: SympGain (sympathetic drive EGP boost from stimulants) — was floored at 0.05
 		{0.30, 10.0},  // 15: Km0 Multiplier (Michaelis-Menten half-saturation for glucose utilization)
 		//     Published Km0=225.59 is from OGTT in healthy subjects (BG>300).
 		//     At physiological BG (80-180), Uid operates at only 16-37% efficiency.
@@ -162,7 +162,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// T1D livers don't produce 75% less glucose — they lack portal insulin
 			// for effective suppression. Floor at 0.60 gives Kp1=1.62.
 			lowerBound = 0.60
-			upperBound = 1.5
+			upperBound = 10.0
 		} else if i == 4 {
 			// Carb Bioavailability — how much glucose actually reaches the blood from food.
 			// Diagnostic showed F=0.270 (Carb Bio=0.30) produced Ra=1.33 for a 44g meal.
@@ -201,29 +201,24 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			upperBound = 5.00
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
-			// Controls liver glucose output when BG drops below threshold.
 			lowerBound = 0.001
-			upperBound = 0.05
+			upperBound = 0.50
 		} else if i == 11 {
 			// Glucagon Rate Response (Kg2) — counter-regulatory rate response.
-			// Controls liver glucose output proportional to BG drop rate.
 			lowerBound = 0.0
-			upperBound = 0.1
+			upperBound = 1.0
 		} else if i == 12 {
 			// T1D Paradoxical Glucagon (Kg4) — meal-stimulated alpha cell response.
-			// In T1D, dead beta cells can't suppress alpha cells during meals.
 			lowerBound = 0.0
-			upperBound = 0.1
+			upperBound = 1.0
 		} else if i == 13 {
-			// Sensor Lag (TauCGM) — physiological delay between plasma and ISF glucose.
-			// Default is 15.0 mins. Range 0.2 to 2.0 -> 3.0 mins to 30.0 mins.
+			// Sensor Lag (TauCGM)
 			lowerBound = 0.2
 			upperBound = 2.0
 		} else if i == 14 {
-			// SympGain — fractional EGP boost from sympathetic drive (stimulant medications).
-			// User-calibrated: Adderall effect is ~1-1.5U, so 0.10-0.20 range.
-			lowerBound = 0.05
-			upperBound = 0.35
+			// SympGain — widened from [0.05, 0.35] to let optimizer find its level.
+			lowerBound = 0.01
+			upperBound = 1.0
 		}
 
 		if p < lowerBound {
