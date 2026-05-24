@@ -185,11 +185,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0:                    2.5,
 		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:                    225.59,
-		P2U:                    0.0500, // τ=20 min — Fiasp: higher Cmax drives faster receptor occupancy saturation.
-		                                // Published 0.0150 (τ=67m) was for regular insulin. Combined with 5-comp
-		                                // PK (Tpeak=20m), total action Tpeak = 20+20 = ~40m, matching Fiasp clinical
-		                                // glucose-lowering profiles (Heise 2017). Without this, insulin action arrived
-		                                // 20+ min late, forcing IS to 4-10× to compensate.
+		P2U:                    0.2000, // τ=5 min — intracellular signaling only (IRS-1→PI3K→Akt→GLUT4).
+		                                // Previous 0.0500 (τ=20m) was REDUNDANT with the 5-comp SC chain
+		                                // (Tpeak=20m), giving total ~40m action delay. The optimizer compensated
+		                                // by cranking IAS to 11.77 (effective τ=1.7m), eliminating the redundancy.
+		                                // At 0.20, total action delay = 20m (PK) + 5m (PD) = ~25m, matching Fiasp
+		                                // clinical onset. IAS should now converge to ~2-3 instead of 12.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
