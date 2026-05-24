@@ -162,28 +162,54 @@ func RunAblationStudy(
 
 		startTime := time.Now()
 
-		// Optimize parameters for this ablation configuration
+		// Optimize parameters for this ablation configuration using the SAME
+		// multi-start + CMA-ES pipeline as production SystemID (champion.go).
+		// A single NM run from the champion converges in ~500 iters and produces
+		// nearly identical params regardless of which feature is disabled.
 		f := func(p []float64) float64 {
 			return EvaluateSystemIdWithFlags(weight, p, fullHistory, medicationDoses, config.Flags)
 		}
 
 		opts := DefaultNelderMeadOptions()
-		opts.MaxIter = 2000 // Deep exploration — each ablated config needs room to find its own optimum
-		opts.Step = 1.0     // WIDE initial simplex (was 0.2). With a disabled feature, the loss landscape
-		                    // shifts significantly — the optimizer needs a large enough simplex to detect
-		                    // the gradient and move away from the champion's local minimum.
-		opts.TolX = 1e-2    // Looser spatial convergence (was 1e-4). Prevents premature collapse when
-		                    // the simplex is near-flat around the champion point.
-		opts.TolF = 1e-2    // Looser functional convergence (was 1e-4). The loss differences between
-		                    // ablated configs are small (~0.1-1.0 RMSE), so 1e-4 was treating real
-		                    // gradients as noise.
+		opts.MaxIter = 2000
+		opts.Step = 0.2
 
-		// Start from production champion as initial point
+		// Run 1: Start from production champion
 		startParams := make([]float64, len(productionParams))
 		copy(startParams, productionParams)
 		clampToBounds(startParams)
+		p1, f1, _ := Optimize(f, startParams, opts)
 
-		learnedParams, bestLoss, nmIters := Optimize(f, startParams, opts)
+		// Run 2: Fast Metabolism baseline
+		baselineFast := []float64{
+			1.0, 1.5, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 1.5, 0.85,
+			0.03, 0.05, 0.04, 1.0, 0.20, 0.30,
+		}
+		p2, f2, _ := Optimize(f, baselineFast, opts)
+
+		// Run 3: Slow Metabolism baseline
+		baselineSlow := []float64{
+			1.0, 0.8, 1.0, 0.5, 1.0, 0.0, 1.0, 1.0, 2.5, 0.75,
+			0.005, 0.01, 0.01, 1.0, 0.10, 0.80,
+		}
+		p3, f3, _ := Optimize(f, baselineSlow, opts)
+
+		// Run 4: Physiological Reset
+		baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
+		p4, f4, _ := Optimize(f, baselineReset, opts)
+
+		// Run 5: CMA-ES — population-based, covariance-adaptive optimizer
+		cmaOpts := DefaultCMAESOptions()
+		cmaOpts.Bounds = getParameterBounds()
+		p5, f5 := OptimizeCMAES(f, startParams, cmaOpts)
+
+		// Select best across all runs
+		learnedParams, bestLoss := p1, f1
+		bestRun := "Champion"
+		if f2 < bestLoss { learnedParams, bestLoss, bestRun = p2, f2, "Fast" }
+		if f3 < bestLoss { learnedParams, bestLoss, bestRun = p3, f3, "Slow" }
+		if f4 < bestLoss { learnedParams, bestLoss, bestRun = p4, f4, "Reset" }
+		if f5 < bestLoss { learnedParams, bestLoss, bestRun = p5, f5, "CMA-ES" }
 
 		// Compute open-loop RMSE (not the penalized loss)
 		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
@@ -212,12 +238,10 @@ func RunAblationStudy(
 
 		// Compute CG-EGA clinical accuracy using RE-TUNED learnedParams.
 		// Each config gets its own optimized params (with one feature disabled),
-		// then we evaluate clinical accuracy with those params across ALL case studies.
+		// then we compute CG-EGA per-window and average — matching leaderboard methodology.
 		if cgegaFunc != nil {
-			allPreds, allActuals := collectAllPredictions(weight, learnedParams, fullHistory, medicationDoses, config.Flags)
-			if len(allPreds) > 1 && len(allPreds) == len(allActuals) {
-				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper = cgegaFunc(allPreds, allActuals, 5.0)
-			}
+			result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
+				computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc)
 		}
 
 		results = append(results, result)
@@ -232,8 +256,8 @@ func RunAblationStudy(
 		}
 
 		elapsed := time.Since(startTime)
-		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f NM=%d/%d [%s]",
-			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, nmIters, opts.MaxIter, elapsed.Round(time.Second))
+		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f Best=%s [%s]",
+			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, bestRun, elapsed.Round(time.Second))
 	}
 
 	ablationProgress.Running = false
@@ -490,20 +514,26 @@ func computeRMSE(preds, actuals []float64) float64 {
 	return math.Sqrt(sumSq / float64(len(preds)))
 }
 
-// collectAllPredictions runs the model across ALL case studies and returns
-// concatenated predicted and actual BG values. This provides a comprehensive
-// sample for CG-EGA scoring (not just one overlay window).
-func collectAllPredictions(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags) ([]float64, []float64) {
+// computeAveragedCGEGA runs the model across ALL case studies and computes
+// CG-EGA per-window, then averages the percentages — matching the leaderboard
+// methodology. This gives each evaluation window equal weight regardless of
+// length, preventing fasting periods from diluting meal-response signal.
+func computeAveragedCGEGA(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, flags model.FeatureFlags,
+	cgegaFunc func(predictions, actuals []float64, dtMinutes float64) (overall, benign, hypo, eu, hyper float64),
+) (overall, benign, hypo, eu, hyper float64) {
 	paramsCopy := make([]float64, len(params))
 	copy(paramsCopy, params)
 	clampToBounds(paramsCopy)
 
 	studies := extractCaseStudies(history)
-	if len(studies) == 0 {
-		return nil, nil
+	if len(studies) == 0 || cgegaFunc == nil {
+		return 0, 0, 0, 0, 0
 	}
 
-	var allPreds, allActuals []float64
+	var sumOverall, sumBenign float64
+	var sumHypo, sumEu, sumHyper float64
+	var hypoWindows, euWindows, hyperWindows int
+	validWindows := 0
 
 	for _, study := range studies {
 		contextWindow := study.ContextWindow
@@ -592,7 +622,8 @@ func collectAllPredictions(weight float64, params []float64, history []mpc.TimeS
 		m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 		m.EGPOffset = 0.0
 
-		// Evaluation phase — collect predictions + actuals
+		// Evaluation phase — collect per-window predictions + actuals
+		var windowPreds, windowActuals []float64
 		for _, step := range evalWindow {
 			m.SetBasalRate(step.BasalRateUHr)
 			m.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -641,14 +672,52 @@ func collectAllPredictions(weight float64, params []float64, history []mpc.TimeS
 			}
 
 			if step.BGError > 0 {
-				allPreds = append(allPreds, m.GetBG())
-				allActuals = append(allActuals, step.BGError)
+				windowPreds = append(windowPreds, m.GetBG())
+				windowActuals = append(windowActuals, step.BGError)
 			}
+		}
+
+		// Compute CG-EGA for THIS window (matching leaderboard methodology)
+		if len(windowPreds) > 1 {
+			wOverall, wBenign, wHypo, wEu, wHyper := cgegaFunc(windowPreds, windowActuals, 5.0)
+			sumOverall += wOverall
+			sumBenign += wBenign
+			// Only count region scores when that region has data points
+			if wHypo > 0 {
+				sumHypo += wHypo
+				hypoWindows++
+			}
+			if wEu > 0 {
+				sumEu += wEu
+				euWindows++
+			}
+			if wHyper > 0 {
+				sumHyper += wHyper
+				hyperWindows++
+			}
+			validWindows++
 		}
 	}
 
-	return allPreds, allActuals
+	if validWindows == 0 {
+		return 0, 0, 0, 0, 0
+	}
+
+	n := float64(validWindows)
+	overall = sumOverall / n
+	benign = sumBenign / n
+	if hypoWindows > 0 {
+		hypo = sumHypo / float64(hypoWindows)
+	}
+	if euWindows > 0 {
+		eu = sumEu / float64(euWindows)
+	}
+	if hyperWindows > 0 {
+		hyper = sumHyper / float64(hyperWindows)
+	}
+	return overall, benign, hypo, eu, hyper
 }
+
 
 // generateTrajectoryWithActuals runs the model once to produce a prediction
 // overlay for the UI. Returns both predicted and actual BG values at each evaluation step.
