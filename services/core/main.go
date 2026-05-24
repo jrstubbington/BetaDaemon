@@ -77,16 +77,30 @@ type StabilityAssessment struct {
 	SensorAnomaly  bool    `json:"sensor_anomaly"`   // True if CGM reading was flagged as noise
 }
 
+// ClinicalRecommendation provides a parallel dose calculation based on the user's
+// known insulin-to-carb ratio (ICR) and correction factor (CF). This serves as a
+// sanity check while the physics model calibrates with more data.
+type ClinicalRecommendation struct {
+	CarbDose       float64 `json:"carb_dose"`       // Carbs / ICR
+	CorrectionDose float64 `json:"correction_dose"` // (BG - Target) / CF, floored at 0
+	TotalDose      float64 `json:"total_dose"`       // CarbDose + CorrectionDose
+	ICR            float64 `json:"icr"`              // User's ICR setting
+	CF             float64 `json:"cf"`               // User's CF setting
+	TargetBG       float64 `json:"target_bg"`        // User's target BG
+	CurrentBG      float64 `json:"current_bg"`       // BG used for correction calc
+}
+
 type OptimizeResponse struct {
-	BolusPlan         mpc.BolusPlan         `json:"bolus_plan"`
-	BgCurve           []float64             `json:"bg_curve"`
-	History           []mpc.TimeStep        `json:"history"`
-	States            []TrajectoryState     `json:"states"`
-	ConfidenceMetrics mpc.ConfidenceMetrics `json:"confidence_metrics"`
-	IsCoherent        bool                  `json:"is_coherent"`
-	CoherenceReason   string                `json:"coherence_reason"`
-	Stability         StabilityAssessment   `json:"stability"`
-	SensorAnomaly     bool                  `json:"-"` // Internal flag, surfaced via Stability
+	BolusPlan              mpc.BolusPlan            `json:"bolus_plan"`
+	BgCurve                []float64                `json:"bg_curve"`
+	History                []mpc.TimeStep           `json:"history"`
+	States                 []TrajectoryState        `json:"states"`
+	ConfidenceMetrics      mpc.ConfidenceMetrics    `json:"confidence_metrics"`
+	IsCoherent             bool                     `json:"is_coherent"`
+	CoherenceReason        string                   `json:"coherence_reason"`
+	Stability              StabilityAssessment      `json:"stability"`
+	ClinicalRecommendation ClinicalRecommendation   `json:"clinical_recommendation"`
+	SensorAnomaly          bool                     `json:"-"` // Internal flag, surfaced via Stability
 }
 
 func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
@@ -699,6 +713,22 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	rawTrajectory, _ := mpc.PredictTrajectory(rawModelCopy, rawPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 	SavePrediction(rawTrajectory)
 
+	// Compute clinical recommendation from user's known ICR/CF ratios
+	userSettings := GetUserSettings()
+	carbDose := 0.0
+	if userSettings.ICR > 0 {
+		carbDose = totalCarbs / userSettings.ICR
+	}
+	correctionDose := 0.0
+	if userSettings.CF > 0 && latestBG > userSettings.TargetBG {
+		correctionDose = (latestBG - userSettings.TargetBG) / userSettings.CF
+	}
+	clinicalTotal := carbDose + correctionDose
+	// Round to nearest 0.1
+	carbDose = math.Round(carbDose*10) / 10
+	correctionDose = math.Round(correctionDose*10) / 10
+	clinicalTotal = math.Round(clinicalTotal*10) / 10
+
 	resp := OptimizeResponse{
 		BolusPlan:         bestPlan,
 		BgCurve:           trajectory,
@@ -708,6 +738,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		IsCoherent:        isCoherent,
 		CoherenceReason:   coherenceReason,
 		SensorAnomaly:     sensorFlagged,
+		ClinicalRecommendation: ClinicalRecommendation{
+			CarbDose:       carbDose,
+			CorrectionDose: correctionDose,
+			TotalDose:      clinicalTotal,
+			ICR:            userSettings.ICR,
+			CF:             userSettings.CF,
+			TargetBG:       userSettings.TargetBG,
+			CurrentBG:      latestBG,
+		},
 	}
 
 	return &resp, nil
@@ -1285,6 +1324,33 @@ func main() {
 	mux.HandleFunc("/api/casestudies/autodetect", handleAutoDetectCaseStudies)
 	mux.HandleFunc("/api/casestudies/star", handleCaseStudyStar)
 	mux.HandleFunc("/api/casestudies/notes", handleCaseStudyNotes)
+	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		switch r.Method {
+		case "GET":
+			settings := GetUserSettings()
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(settings)
+		case "PUT":
+			var settings UserSettings
+			if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := SaveUserSettings(settings); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(settings)
+		case "OPTIONS":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
 	mux.HandleFunc("/api/foods", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case "GET":

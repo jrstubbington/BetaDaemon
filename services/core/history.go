@@ -247,6 +247,77 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create case_studies table: %v", err)
 	}
+
+	// User clinical settings — known ICR, correction factor, target BG from lived experience
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS user_settings (
+		key TEXT PRIMARY KEY,
+		value REAL NOT NULL
+	)`)
+	if err != nil {
+		log.Printf("Failed to create user_settings table: %v", err)
+	}
+
+	// Seed defaults if not already set
+	for k, v := range map[string]float64{
+		"icr":       10.0,  // 1U per 10g carbs
+		"cf":        40.0,  // 1U per 40 mg/dL above target
+		"target_bg": 110.0, // Target BG in mg/dL
+	} {
+		conn.Exec(`INSERT OR IGNORE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
+	}
+}
+
+// UserSettings holds the user's clinical ratios
+type UserSettings struct {
+	ICR      float64 `json:"icr"`       // Insulin-to-carb ratio (grams per unit)
+	CF       float64 `json:"cf"`        // Correction factor (mg/dL per unit)
+	TargetBG float64 `json:"target_bg"` // Target blood glucose
+}
+
+func GetUserSettings() UserSettings {
+	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0}
+	conn := getDB()
+	if conn == nil {
+		return settings
+	}
+	rows, err := conn.Query(`SELECT key, value FROM user_settings`)
+	if err != nil {
+		return settings
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var value float64
+		if err := rows.Scan(&key, &value); err == nil {
+			switch key {
+			case "icr":
+				settings.ICR = value
+			case "cf":
+				settings.CF = value
+			case "target_bg":
+				settings.TargetBG = value
+			}
+		}
+	}
+	return settings
+}
+
+func SaveUserSettings(s UserSettings) error {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database not available")
+	}
+	for k, v := range map[string]float64{
+		"icr":       s.ICR,
+		"cf":        s.CF,
+		"target_bg": s.TargetBG,
+	} {
+		_, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RecommendationLogEntry represents a single logbook entry

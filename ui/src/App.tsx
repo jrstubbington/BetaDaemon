@@ -108,6 +108,15 @@ interface ResultsData {
     is_stable: boolean;
     sensor_anomaly: boolean;
   };
+  clinical_recommendation?: {
+    carb_dose: number;
+    correction_dose: number;
+    total_dose: number;
+    icr: number;
+    cf: number;
+    target_bg: number;
+    current_bg: number;
+  };
 }
 
 const CustomTooltip = ({ active, payload, label }: any) => {
@@ -627,6 +636,29 @@ function App() {
   const [physiologyData, setPhysiologyData] = useState<any>(null);
   const [isPhysiologyLoading, setIsPhysiologyLoading] = useState(false);
 
+  // Clinical Settings State (ICR, CF, Target BG)
+  const [clinicalSettings, setClinicalSettings] = useState({ icr: 10, cf: 40, target_bg: 110 });
+
+  const loadClinicalSettings = async () => {
+    try {
+      const res = await fetch('/api/settings');
+      if (res.ok) {
+        const data = await res.json();
+        setClinicalSettings(data);
+      }
+    } catch (e) { /* silent */ }
+  };
+
+  const saveClinicalSettings = async () => {
+    try {
+      await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(clinicalSettings)
+      });
+    } catch (e) { /* silent */ }
+  };
+
   // Meals State
   const [mealsList, setMealsList] = useState<any[]>([]);
   const [editingMealId, setEditingMealId] = useState<number | null>(null);
@@ -753,6 +785,8 @@ function App() {
       loadHistoricalRecords();
     } else if (activeTab === 'leaderboard') {
       loadLeaderboard();
+    } else if (activeTab === 'physiology') {
+      loadClinicalSettings();
     }
   }, [activeTab]);
 
@@ -1498,6 +1532,47 @@ function App() {
                   </div>
                 </div>
               )}
+
+              <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>
+                <h3 style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Clinical Ratios</h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem', lineHeight: 1.5 }}>
+                  Your proven insulin ratios from clinical experience. These are shown alongside the physics model's recommendation as a parallel reference.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  <div className="input-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.8rem' }}>Insulin-to-Carb Ratio (grams per unit)</label>
+                    <input type="number" step="0.5" min="1" value={clinicalSettings.icr}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value) || 10;
+                        setClinicalSettings(prev => ({ ...prev, icr: val }));
+                      }}
+                      onBlur={() => saveClinicalSettings()}
+                    />
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>1U per {clinicalSettings.icr}g carbs</span>
+                  </div>
+                  <div className="input-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.8rem' }}>Correction Factor (mg/dL per unit)</label>
+                    <input type="number" step="1" min="1" value={clinicalSettings.cf}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value) || 40;
+                        setClinicalSettings(prev => ({ ...prev, cf: val }));
+                      }}
+                      onBlur={() => saveClinicalSettings()}
+                    />
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>1U drops BG by {clinicalSettings.cf} mg/dL</span>
+                  </div>
+                  <div className="input-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.8rem' }}>Target Blood Glucose (mg/dL)</label>
+                    <input type="number" step="5" min="70" max="180" value={clinicalSettings.target_bg}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value) || 110;
+                        setClinicalSettings(prev => ({ ...prev, target_bg: val }));
+                      }}
+                      onBlur={() => saveClinicalSettings()}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           ) : activeTab === 'logbook' ? (
             <div className="controls-form">
@@ -1968,6 +2043,49 @@ function App() {
                   </div>
                 </div>
               </div>
+
+              {/* Clinical ICR Recommendation */}
+              {results.clinical_recommendation && results.clinical_recommendation.total_dose > 0 && (
+                <div style={{
+                  background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.06), rgba(139, 92, 246, 0.03))',
+                  border: '1px solid rgba(168, 85, 247, 0.25)',
+                  borderRadius: '16px',
+                  padding: '1rem 1.25rem',
+                  marginBottom: '0rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '1rem',
+                  flexWrap: 'wrap'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: '0 0 auto' }}>
+                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'linear-gradient(135deg, #a855f7, #7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.1rem' }}>
+                      📋
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: '#a855f7' }}>Your ICR Suggests</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)' }}>Based on your clinical ratios (1:{results.clinical_recommendation.icr})</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '1rem', flex: 1, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    {results.clinical_recommendation.carb_dose > 0 && (
+                      <div style={{ textAlign: 'center', minWidth: '80px' }}>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>Carb Cover</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#c084fc' }}>{results.clinical_recommendation.carb_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
+                      </div>
+                    )}
+                    {results.clinical_recommendation.correction_dose > 0 && (
+                      <div style={{ textAlign: 'center', minWidth: '80px' }}>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>Correction</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#c084fc' }}>{results.clinical_recommendation.correction_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
+                      </div>
+                    )}
+                    <div style={{ textAlign: 'center', minWidth: '80px', borderLeft: '1px solid rgba(168, 85, 247, 0.2)', paddingLeft: '1rem' }}>
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>ICR Total</div>
+                      <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#a855f7' }}>{results.clinical_recommendation.total_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
                 {results.confidence_metrics && (
