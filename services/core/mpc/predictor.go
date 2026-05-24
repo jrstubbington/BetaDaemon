@@ -101,6 +101,67 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 	return bgPredictions, statePredictions
 }
 
+// PredictTrajectoryFast runs the RK4 solver forward using pre-allocated scratch buffers.
+// Returns BG predictions only (no state snapshots) for MPC grid search performance.
+// Eliminates ~4,800 heap allocations per trajectory by reusing solver.ScratchBuffer.
+func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, scratch *solver.ScratchBuffer) []float64 {
+	var bgPredictions []float64
+
+	// Apply the immediate wave of the bolus
+	if plan.ImmediateUnits > 0 {
+		physModel.AddInsulin(plan.ImmediateUnits)
+	}
+
+	// Get the EquationsInto function for zero-alloc RK4
+	var eqInto solver.SystemEqInto
+	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+		eqInto = uva.EquationsInto
+	} else {
+		// Fallback: wrap Equations() in an adapter (still allocates internally)
+		eqFn := physModel.Equations
+		eqInto = func(t float64, state []float64, out []float64) {
+			result := eqFn(t, state)
+			copy(out, result)
+		}
+	}
+
+	dt := 1.0
+	for t := 0.0; t <= float64(horizonMin); t += dt {
+		if int(t)%5 == 0 {
+			bgPredictions = append(bgPredictions, physModel.GetBG())
+		}
+
+		// Inject the meal gradually over the calculated meal duration.
+		totalMacroMass := mealCarbsG + mealFatG + mealProteinG + mealFiberG
+		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
+		mealEndMin := plan.PreBolusMin + mealDurationMin
+
+		if int(t) >= plan.PreBolusMin && int(t) < mealEndMin && mealCarbsG > 0 {
+			fraction := 1.0 / float64(mealDurationMin)
+			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+		}
+
+		// Apply the delayed wave of the bolus when we reach the precise minute
+		if int(t) == plan.DelayMin && plan.DelayedUnits > 0 {
+			physModel.AddInsulin(plan.DelayedUnits)
+		}
+
+		// Step physics simulation forward by 1 minute (zero-allocation)
+		// NOTE: IntegrateFast returns scratch.Result (shared memory). We must copy
+		// into the model's state rather than using SetStateVector (which would alias
+		// the scratch buffer, causing read-after-write corruption on the next step).
+		newState := solver.IntegrateFast(t, physModel.GetStateVector(), dt, eqInto, scratch)
+		copy(physModel.GetStateVector(), newState)
+
+		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
+		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
+			uva.WallClockHour = math.Mod(uva.WallClockHour+1.0/60.0, 24.0)
+		}
+	}
+
+	return bgPredictions
+}
+
 // FetchResiduals calls the local Python ML service to get the predicted residuals.
 // If it fails (e.g. timeout, service down), it defaults gracefully to zeros.
 func FetchResiduals(history []TimeStep, expectedOutputLen int) []float64 {

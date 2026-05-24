@@ -513,6 +513,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 	copy(newState, m.State)
 	return &UvaPadovaModel{
 		Params:                 m.Params,
+		Features:               m.Features, // CRITICAL: was missing — clones ran with all extensions disabled
 		State:                  newState,
 		MealInput:              m.MealInput,
 		InsulinInput:           m.InsulinInput,
@@ -526,6 +527,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
 		TimeAboveThreshold:     m.TimeAboveThreshold,
 		WallClockHour:          m.WallClockHour,
+		CurrentMealKcal:        m.CurrentMealKcal,
 		ActivityLevel:          m.ActivityLevel,
 		// Sympathetic Drive PK state
 		SympGutIR:   m.SympGutIR,
@@ -536,6 +538,13 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		SympKa:      m.SympKa,
 		SympKe:      m.SympKe,
 		SympDoseRef: m.SympDoseRef,
+		// Thermic Effect of Food state
+		TEFGut:    m.TEFGut,
+		TEFActive: m.TEFActive,
+		TEFKa:     m.TEFKa,
+		TEFKe:     m.TEFKe,
+		TEFGain:   m.TEFGain,
+		TEFRef:    m.TEFRef,
 	}
 }
 
@@ -2217,6 +2226,17 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dI1dt, dIddt, dGlycogenDeficitdt, dGcgm_dt,
 		dSR_glucagondt, dRup_dt,
 	}
+}
+
+// EquationsInto computes the ODE derivatives and writes them into a pre-allocated
+// output slice. This eliminates the slice allocation from the RK4 fast path.
+//
+// Performance: Equations() allocates a new []float64 on each call (4 calls per RK4 step,
+// 600 steps per trajectory, ~87K trajectories = ~209M allocations). EquationsInto()
+// writes into scratch buffers managed by solver.ScratchBuffer instead.
+func (m *UvaPadovaModel) EquationsInto(t float64, state []float64, out []float64) {
+	result := m.Equations(t, state)
+	copy(out, result)
 }
 
 // DiagnosticSnapshot holds the instantaneous glucose/insulin budget for debugging

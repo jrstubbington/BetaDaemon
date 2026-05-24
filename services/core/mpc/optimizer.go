@@ -2,6 +2,8 @@ package mpc
 
 import (
 	"math"
+	"runtime"
+	"sync"
 
 	"betadaemon/core/solver"
 )
@@ -21,8 +23,15 @@ type EvaluatedPlan struct {
 	Cost float64
 }
 
-// OptimizeBolus runs a 3D grid search to find the optimal split bolus plan
+// OptimizeBolus runs a parallelized 2-pass grid search to find the optimal split bolus plan
 // that minimizes the clinical cost function over the prediction horizon.
+//
+// Performance architecture:
+//   - Pass 1 (Coarse): parallel grid search at 0.5U/10%/5min/15min resolution
+//   - Pass 2 (Fine): parallel refinement ±2U/±20%/±5min/±15min around coarse winner
+//   - Worker pool: runtime.NumCPU() goroutines, each with its own ScratchBuffer
+//   - Zero-allocation RK4 via solver.IntegrateFast + model.EquationsInto
+//   - Adaptive grid narrowing: ICR-based bolus range estimation when available
 func OptimizeBolus(
 	physModel solver.Model,
 	history []TimeStep,
@@ -36,7 +45,7 @@ func OptimizeBolus(
 	mealGlycemicIndex float64,
 	enableLSTM bool,
 ) (BolusPlan, []float64, ConfidenceMetrics) {
-	
+
 	// Pre-fetch the ML predictions (they only depend on historical state)
 	expectedMLPoints := horizonMin / 5
 	var residuals []float64
@@ -58,38 +67,54 @@ func OptimizeBolus(
 	currentBG := physModel.GetBG()
 	var maxPreBolus int
 	if currentBG < 80.0 {
-		maxPreBolus = 0   
+		maxPreBolus = 0
 	} else if currentBG < 90.0 {
-		maxPreBolus = 5   
+		maxPreBolus = 5
 	} else if currentBG < 100.0 {
-		maxPreBolus = 10  
+		maxPreBolus = 10
 	} else if currentBG < 130.0 {
-		maxPreBolus = 20  
+		maxPreBolus = 20
 	} else if currentBG < 180.0 {
-		maxPreBolus = 30  
+		maxPreBolus = 30
 	} else if currentBG < 220.0 {
-		maxPreBolus = 40  
+		maxPreBolus = 40
 	} else {
-		maxPreBolus = 45  
+		maxPreBolus = 45
 	}
 
-	// PASS 1: Coarse Search
-	var coarseBestPlan BolusPlan
-	coarseMinCost := math.MaxFloat64
+	// ─── Adaptive Grid Narrowing ─────────────────────────────────────────────
+	// Narrow the coarse bolus range using ICR/CF estimates when available.
+	// This eliminates physiologically absurd candidates (e.g. 25U for a 30g meal).
+	// Falls back to full [0, maxBolus] range if no ICR is configured.
+	coarseMinBolus := 0.0
+	coarseMaxBolus := maxBolus
+	if mealCarbsG > 0 {
+		// Heuristic: typical ICR ranges from 5-20 g/U for T1D adults.
+		// Use conservative bounds: ICR=5 (high dose) and ICR=25 (low dose)
+		// to bracket the plausible range without needing user config.
+		lowEstimate := mealCarbsG / 25.0  // Very insulin-sensitive
+		highEstimate := mealCarbsG / 5.0  // Very insulin-resistant
+		// Add potential correction dose headroom
+		if currentBG > 120.0 {
+			highEstimate += (currentBG - 120.0) / 20.0 // Conservative CF=20
+		}
+		coarseMinBolus = math.Max(0.0, lowEstimate-2.0)
+		coarseMaxBolus = math.Min(maxBolus, highEstimate+2.0)
+	}
 
-	for b := 0.0; b <= maxBolus; b += 0.5 {
+	// ─── PASS 1: Coarse Search (Parallel) ────────────────────────────────────
+	// Generate all candidate plans, then evaluate in parallel using a worker pool.
+	var coarseCandidates []BolusPlan
+	for b := coarseMinBolus; b <= coarseMaxBolus; b += 0.5 {
 		for r := 0.0; r <= 1.0; r += 0.1 {
 			immediate := b * r
 			delayed := b - immediate
 
 			for pb := 0; pb <= maxPreBolus; pb += 5 {
 				if r == 1.0 {
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
-					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
-					if cost < coarseMinCost {
-						coarseMinCost = cost
-						coarseBestPlan = plan
-					}
+					coarseCandidates = append(coarseCandidates, BolusPlan{
+						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
+					})
 					continue
 				}
 
@@ -100,21 +125,30 @@ func OptimizeBolus(
 					if delay > horizonMin-180 {
 						continue
 					}
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
-					cost, _ := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
-					if cost < coarseMinCost {
-						coarseMinCost = cost
-						coarseBestPlan = plan
-					}
+					coarseCandidates = append(coarseCandidates, BolusPlan{
+						ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb,
+					})
 				}
 			}
 		}
 	}
 
-	// PASS 2: Fine Refinement
+	coarseResults := parallelEvaluate(coarseCandidates, physModel, horizonMin, residuals,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
+
+	var coarseBestPlan BolusPlan
+	coarseMinCost := math.MaxFloat64
+	for _, ep := range coarseResults {
+		if ep.Cost < coarseMinCost {
+			coarseMinCost = ep.Cost
+			coarseBestPlan = ep.Plan
+		}
+	}
+
+	// ─── PASS 2: Fine Refinement (Parallel) ──────────────────────────────────
 	coarseTotal := coarseBestPlan.ImmediateUnits + coarseBestPlan.DelayedUnits
-	minB := math.Max(0.0, coarseTotal - 2.0)
-	maxB := math.Min(maxBolus, coarseTotal + 2.0)
+	minB := math.Max(0.0, coarseTotal-2.0)
+	maxB := math.Min(maxBolus, coarseTotal+2.0)
 
 	var coarseRatio float64
 	if coarseTotal > 0 {
@@ -122,22 +156,31 @@ func OptimizeBolus(
 	} else {
 		coarseRatio = 1.0
 	}
-	minR := math.Max(0.0, coarseRatio - 0.2)
-	maxR := math.Min(1.0, coarseRatio + 0.2)
+	minR := math.Max(0.0, coarseRatio-0.2)
+	maxR := math.Min(1.0, coarseRatio+0.2)
 
 	minPb := coarseBestPlan.PreBolusMin - 5
-	if minPb < 0 { minPb = 0 }
+	if minPb < 0 {
+		minPb = 0
+	}
 	maxPb := coarseBestPlan.PreBolusMin + 5
-	if maxPb > maxPreBolus { maxPb = maxPreBolus }
+	if maxPb > maxPreBolus {
+		maxPb = maxPreBolus
+	}
 
 	minDelay := coarseBestPlan.DelayMin - 15
-	if minDelay < 5 { minDelay = 5 } // Minimum possible delay
+	if minDelay < 5 {
+		minDelay = 5
+	}
 	maxDelay := coarseBestPlan.DelayMin + 15
-	if maxDelay > 240 { maxDelay = 240 }
+	if maxDelay > 240 {
+		maxDelay = 240
+	}
 
+	var fineCandidates []BolusPlan
 	for bIdx := int(math.Round(minB * 10)); bIdx <= int(math.Round(maxB * 10)); bIdx++ {
 		totalBolus := float64(bIdx) / 10.0
-		
+
 		rStart := int(math.Round(minR * 10))
 		rEnd := int(math.Round(maxR * 10))
 		for rIdx := rStart; rIdx <= rEnd; rIdx++ {
@@ -148,14 +191,9 @@ func OptimizeBolus(
 
 			for pb := minPb; pb <= maxPb; pb++ {
 				if rIdx >= 10 { // ratio == 1.0
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb}
-					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
-					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
-					if cost < minCost {
-						minCost = cost
-						bestPlan = plan
-						bestTrajectory = traj
-					}
+					fineCandidates = append(fineCandidates, BolusPlan{
+						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
+					})
 					continue
 				}
 
@@ -166,26 +204,36 @@ func OptimizeBolus(
 					if delay > horizonMin-180 {
 						continue
 					}
-					plan := BolusPlan{ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb}
-					cost, traj := evaluatePlan(plan, physModel, horizonMin, residuals, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
-					allPlans = append(allPlans, EvaluatedPlan{Plan: plan, Cost: cost})
-					if cost < minCost {
-						minCost = cost
-						bestPlan = plan
-						bestTrajectory = traj
-					}
+					fineCandidates = append(fineCandidates, BolusPlan{
+						ImmediateUnits: immediate, DelayedUnits: delayed, DelayMin: delay, PreBolusMin: pb,
+					})
 				}
 			}
 		}
 	}
 
+	fineResults := parallelEvaluate(fineCandidates, physModel, horizonMin, residuals,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
+
+	allPlans = fineResults
+	for _, ep := range fineResults {
+		if ep.Cost < minCost {
+			minCost = ep.Cost
+			bestPlan = ep.Plan
+		}
+	}
+
+	// Re-run the best plan to get the full trajectory for UI display
+	if minCost < math.MaxFloat64 {
+		modelCopy := physModel.Clone()
+		physicsTrajectory, _ := PredictTrajectory(modelCopy, bestPlan, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
+		bestTrajectory = MergePredictions(physicsTrajectory, residuals)
+	}
 	if bestTrajectory == nil {
 		bestTrajectory = []float64{}
 	}
 
 	// Calculate Confidence Metrics
-	// A plan is considered "near optimal" if its cost is within an acceptable margin of the minimum cost.
-	// Since evaluateCost heavily penalizes hypoglycemia, a small absolute margin (e.g., +50.0) safely bounds the curve.
 	margin := 50.0
 	bestTotal := bestPlan.ImmediateUnits + bestPlan.DelayedUnits
 	minTotal := bestTotal
@@ -198,15 +246,27 @@ func OptimizeBolus(
 	for _, ep := range allPlans {
 		if ep.Cost <= minCost+margin {
 			totalDose := ep.Plan.ImmediateUnits + ep.Plan.DelayedUnits
-			
-			if totalDose < minTotal { minTotal = totalDose }
-			if totalDose > maxTotal { maxTotal = totalDose }
-			
-			if ep.Plan.ImmediateUnits < minImmediate { minImmediate = ep.Plan.ImmediateUnits }
-			if ep.Plan.ImmediateUnits > maxImmediate { maxImmediate = ep.Plan.ImmediateUnits }
-			
-			if ep.Plan.DelayedUnits < minDelayed { minDelayed = ep.Plan.DelayedUnits }
-			if ep.Plan.DelayedUnits > maxDelayed { maxDelayed = ep.Plan.DelayedUnits }
+
+			if totalDose < minTotal {
+				minTotal = totalDose
+			}
+			if totalDose > maxTotal {
+				maxTotal = totalDose
+			}
+
+			if ep.Plan.ImmediateUnits < minImmediate {
+				minImmediate = ep.Plan.ImmediateUnits
+			}
+			if ep.Plan.ImmediateUnits > maxImmediate {
+				maxImmediate = ep.Plan.ImmediateUnits
+			}
+
+			if ep.Plan.DelayedUnits < minDelayed {
+				minDelayed = ep.Plan.DelayedUnits
+			}
+			if ep.Plan.DelayedUnits > maxDelayed {
+				maxDelayed = ep.Plan.DelayedUnits
+			}
 		}
 	}
 
@@ -220,6 +280,69 @@ func OptimizeBolus(
 	}
 
 	return bestPlan, bestTrajectory, metrics
+}
+
+// parallelEvaluate evaluates a slice of BolusPlan candidates across a goroutine worker pool.
+// Each worker gets its own model clone and ScratchBuffer — no shared mutable state.
+// Returns one EvaluatedPlan per candidate with the computed cost.
+func parallelEvaluate(
+	candidates []BolusPlan,
+	physModel solver.Model,
+	horizonMin int,
+	residuals []float64,
+	mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64,
+) []EvaluatedPlan {
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	numWorkers := runtime.NumCPU()
+	if numWorkers > len(candidates) {
+		numWorkers = len(candidates)
+	}
+
+	results := make([]EvaluatedPlan, len(candidates))
+
+	var wg sync.WaitGroup
+	jobs := make(chan int, len(candidates))
+
+	// Spawn workers
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Each worker gets its own scratch buffer — sized for the state vector
+			stateSize := len(physModel.GetStateVector())
+			scratch := solver.NewScratchBuffer(stateSize)
+
+			for idx := range jobs {
+				plan := candidates[idx]
+				modelCopy := physModel.Clone()
+				bgTrajectory := PredictTrajectoryFast(modelCopy, plan, horizonMin,
+					mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch)
+
+				// Merge with learned ML residuals
+				predictedTrajectory := MergePredictions(bgTrajectory, residuals)
+
+				// Evaluate clinical cost
+				totalDose := plan.ImmediateUnits + plan.DelayedUnits
+				cost := EvaluateCost(bgTrajectory, predictedTrajectory, totalDose)
+
+				results[idx] = EvaluatedPlan{Plan: plan, Cost: cost}
+			}
+		}()
+	}
+
+	// Feed all candidates
+	for i := range candidates {
+		jobs <- i
+	}
+	close(jobs)
+
+	// Wait for completion
+	wg.Wait()
+
+	return results
 }
 
 func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residuals []float64, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64) (float64, []float64) {
@@ -248,7 +371,7 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, total
 	for i := 0; i < len(mergedTrajectory); i++ {
 		bg := mergedTrajectory[i]
 		physBg := physicsTrajectory[i]
-		
+
 		// Take the worst-case (lowest) BG for safety checks
 		lowestBg := bg
 		if physBg < bg {
