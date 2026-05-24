@@ -1501,6 +1501,100 @@ func main() {
 		json.NewEncoder(w).Encode(points)
 	})
 
+	// Ablation Study API
+	mux.HandleFunc("/api/ablation/run", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		progress := optimizer.GetAblationProgress()
+		if progress.Running {
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":  "already_running",
+				"current": progress.CurrentConfig,
+				"done":    progress.CompletedNum,
+				"total":   progress.TotalConfigs,
+			})
+			return
+		}
+
+		// Launch ablation study in background goroutine
+		go func() {
+			weight := 81.87 // Default weight
+			history := FetchExtendedHistoryFromDB(28 * 24)
+			productionParams := FetchChampionParameters()
+
+			rawMedDoses, _ := GetRecentMedicationDoses(28*24 + 48)
+			var medDoses []optimizer.MedicationDose
+			for _, d := range rawMedDoses {
+				medDoses = append(medDoses, optimizer.MedicationDose{
+					ID:         d.ID,
+					Timestamp:  d.Timestamp,
+					Medication: d.Medication,
+					DoseMg:     d.DoseMg,
+					Notes:      d.Notes,
+				})
+			}
+
+			// Clear previous results before running
+			ClearAblationResults()
+
+			results := optimizer.RunAblationStudy(weight, history, productionParams, medDoses)
+
+			// Persist results to database
+			for _, r := range results {
+				SaveAblationResult(AblationResult{
+					ConfigName:  r.ConfigName,
+					Description: r.Description,
+					ExtRef:      r.ExtRef,
+					EvalRMSE:    r.RMSE,
+					Params:      r.LearnedParams,
+					Divergence:  r.Divergence,
+					Predictions: r.Predictions,
+				})
+			}
+
+			log.Printf("[Ablation] Study complete. %d results saved.", len(results))
+		}()
+
+		json.NewEncoder(w).Encode(map[string]string{"status": "started"})
+	})
+
+	mux.HandleFunc("/api/ablation/progress", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		json.NewEncoder(w).Encode(optimizer.GetAblationProgress())
+	})
+
+	mux.HandleFunc("/api/ablation/results", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			results, err := FetchAllAblationResults()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if results == nil {
+				results = []AblationResult{}
+			}
+			json.NewEncoder(w).Encode(results)
+		case http.MethodDelete:
+			if err := ClearAblationResults(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("healthy"))

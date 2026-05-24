@@ -265,6 +265,23 @@ func configureDB(conn *sql.DB) {
 	} {
 		conn.Exec(`INSERT OR IGNORE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
 	}
+
+	// Ablation study results — stores per-config learned parameters and RMSE
+	// for leave-one-out feature ablation studies (paper defense)
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS ablation_results (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at DATETIME NOT NULL,
+		config_name TEXT NOT NULL,
+		config_description TEXT NOT NULL DEFAULT '',
+		ext_ref TEXT NOT NULL DEFAULT '',
+		eval_rmse REAL NOT NULL DEFAULT 0.0,
+		params_json TEXT NOT NULL DEFAULT '[]',
+		divergence_json TEXT NOT NULL DEFAULT '{}',
+		predictions_json TEXT NOT NULL DEFAULT '[]'
+	)`)
+	if err != nil {
+		log.Printf("Failed to create ablation_results table: %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios
@@ -2122,3 +2139,100 @@ func sortFloats(a []float64) {
 		a[j+1] = key
 	}
 }
+
+// AblationResult stores the outcome of a single ablation configuration run.
+type AblationResult struct {
+	ID              int                `json:"id"`
+	CreatedAt       string             `json:"createdAt"`
+	ConfigName      string             `json:"configName"`
+	Description     string             `json:"description"`
+	ExtRef          string             `json:"extRef"`
+	EvalRMSE        float64            `json:"evalRmse"`
+	Params          []float64          `json:"params"`
+	Divergence      map[string]float64 `json:"divergence"`      // param_name → % change from production
+	Predictions     []float64          `json:"predictions"`     // predicted BG trajectory for overlay
+}
+
+// SaveAblationResult stores a single ablation run result.
+func SaveAblationResult(result AblationResult) error {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	paramsJSON, _ := json.Marshal(result.Params)
+	divJSON, _ := json.Marshal(result.Divergence)
+	predsJSON, _ := json.Marshal(result.Predictions)
+
+	_, err := conn.Exec(`
+		INSERT INTO ablation_results (created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), result.ConfigName, result.Description, result.ExtRef, result.EvalRMSE, string(paramsJSON), string(divJSON), string(predsJSON))
+
+	if err != nil {
+		log.Printf("[DB] Error saving ablation result: %v", err)
+		return err
+	}
+
+	log.Printf("[Ablation] Saved result for '%s': RMSE=%.2f", result.ConfigName, result.EvalRMSE)
+	return nil
+}
+
+// FetchAllAblationResults retrieves all stored ablation study results, ordered by config name.
+func FetchAllAblationResults() ([]AblationResult, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+
+	rows, err := conn.Query(`
+		SELECT id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+		FROM ablation_results
+		ORDER BY config_name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []AblationResult
+	for rows.Next() {
+		var r AblationResult
+		var paramsStr, divStr, predsStr string
+		err := rows.Scan(&r.ID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+		if err != nil {
+			log.Printf("[DB] Error scanning ablation result: %v", err)
+			continue
+		}
+		json.Unmarshal([]byte(paramsStr), &r.Params)
+		json.Unmarshal([]byte(divStr), &r.Divergence)
+		json.Unmarshal([]byte(predsStr), &r.Predictions)
+		results = append(results, r)
+	}
+
+	return results, nil
+}
+
+// ClearAblationResults removes all stored ablation results (for re-running studies).
+func ClearAblationResults() error {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	_, err := conn.Exec(`DELETE FROM ablation_results`)
+	if err != nil {
+		log.Printf("[DB] Error clearing ablation results: %v", err)
+		return err
+	}
+
+	log.Printf("[Ablation] Cleared all ablation results")
+	return nil
+}
+

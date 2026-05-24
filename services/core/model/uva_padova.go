@@ -113,6 +113,7 @@ type UvaPadovaParameters struct {
 
 type UvaPadovaModel struct {
 	Params                 UvaPadovaParameters
+	Features               FeatureFlags // Ablation study toggles — controls which extensions are active
 	State                  []float64
 	MealInput              func(t float64) float64
 	InsulinInput           func(t float64) float64
@@ -280,6 +281,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0 // U/hr -> U/min -> pmol/min
 	model := &UvaPadovaModel{
 		Params:                 params,
+		Features:               AllFeaturesEnabled(), // All Stubbington extensions active by default
 		State:                  make([]float64, 24),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
@@ -361,6 +363,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 
 	baselineModel := &UvaPadovaModel{
 		Params:               params,
+		Features:             BaselineDallaMan(), // All extensions disabled for scientific control
 		State:                make([]float64, 16),
 		BasalRateUHr:         basalRateUHr,
 		MealDelayFactor:      1.0,
@@ -1173,7 +1176,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		//
 		// Reactive auto-basal (Virtual Omnipod 5): at BG > 180, the pump increases
 		// delivery via micro-boluses. Below 80, it reduces/suspends.
-		multiplier := m.reactiveBasalMultiplier(G)
+		multiplier := 1.0
+		if m.Features.ReactiveBasal {
+			multiplier = m.reactiveBasalMultiplier(G)
+		}
 		dynamicBasalPmolMin := (m.BasalRateUHr / 60.0) * 6000.0 * multiplier
 		InsulinRate += dynamicBasalPmolMin
 	} else {
@@ -1188,7 +1194,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	effectiveKmin := m.Params.Kmin
 	effectiveKgri := m.Params.Kgri
 
-	if m.MealDelayFactor > 0 {
+	if m.Features.MacronutrientDelay && m.MealDelayFactor > 0 {
 		effectiveKmax *= m.MealDelayFactor
 		effectiveKmin *= m.MealDelayFactor
 		effectiveKgri *= m.MealDelayFactor
@@ -1198,7 +1204,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Gastric emptying slows 40-60% during sleep due to reduced contraction
 	// frequency/amplitude and parasympathetic shift. Cosine function gives
 	// smooth transition: full speed at ~3pm, 50% reduction at 3am nadir.
-	if m.Params.CircadianAmplitude > 0 && m.WallClockHour >= 0 {
+	if m.Features.CircadianMotility && m.Params.CircadianAmplitude > 0 && m.WallClockHour >= 0 {
 		hourDiff := m.WallClockHour - m.Params.CircadianNadir
 		circadianFactor := 1.0 - m.Params.CircadianAmplitude*(1.0-math.Cos(2.0*math.Pi*hourDiff/24.0))/2.0
 		effectiveKmax *= circadianFactor
@@ -1214,7 +1220,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//
 	// Uses FastingDurationAtMeal (captured in AddMeal) so the boost persists
 	// across multiple ODE steps, decaying over 30 minutes as the stomach fills.
-	if m.FastingDurationAtMeal > 180.0 && (state[4]+state[5]) > 100.0 {
+	if m.Features.FastingGastricAccel && m.FastingDurationAtMeal > 180.0 && (state[4]+state[5]) > 100.0 {
 		// How long were we fasting before this meal?
 		fastingHours := m.FastingDurationAtMeal / 60.0
 		if fastingHours > 6.0 {
@@ -1256,7 +1262,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   Dinner (40g fat, 30g protein):      480 kcal → brake = 0.63 (moderate)
 	//   Feast (80g fat, 50g protein):       920 kcal → brake = 0.47 (strong)
 	Qsto := Qsto1 + Qsto2
-	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
+	if m.Features.DuodenalBrake && m.CurrentMealKcal > 0 && Qsto > 100.0 {
 		caloricBrake := 800.0 / (800.0 + m.CurrentMealKcal)
 
 		// Duodenal brake onset delay: CCK/GLP-1 secretion takes ~15-20 minutes
@@ -1283,18 +1289,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   BG = 180 mg/dL: 1.00 (threshold — slowing begins)
 	//   BG = 300 mg/dL: 0.70 (30% slower — hyperglycemic brake)
 	currentBG := Gp / m.Params.VG
-	if currentBG > 180.0 {
-		// Linear ramp: 1.0 at 180, 0.7 at 300
-		hyperBrake := math.Max(0.7, 1.0-0.30*(currentBG-180.0)/120.0)
-		effectiveKmax *= hyperBrake
-		effectiveKmin *= hyperBrake
-		effectiveKgri *= hyperBrake
-	} else if currentBG < 70.0 {
-		// Hypoglycemic acceleration: speed up to 120%
-		hypoAccel := math.Min(1.2, 1.0+0.20*(70.0-currentBG)/70.0)
-		effectiveKmax *= hypoAccel
-		effectiveKmin *= hypoAccel
-		effectiveKgri *= hypoAccel
+	if m.Features.GlycemicGastricMod {
+		if currentBG > 180.0 {
+			// Linear ramp: 1.0 at 180, 0.7 at 300
+			hyperBrake := math.Max(0.7, 1.0-0.30*(currentBG-180.0)/120.0)
+			effectiveKmax *= hyperBrake
+			effectiveKmin *= hyperBrake
+			effectiveKgri *= hyperBrake
+		} else if currentBG < 70.0 {
+			// Hypoglycemic acceleration: speed up to 120%
+			hypoAccel := math.Min(1.2, 1.0+0.20*(70.0-currentBG)/70.0)
+			effectiveKmax *= hypoAccel
+			effectiveKmin *= hypoAccel
+			effectiveKgri *= hypoAccel
+		}
 	}
 
 	// Step B: Calculate non-linear emptying rate for liquid stomach
@@ -1314,7 +1322,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Smart 2013: fat+protein effects are additive — heavy meals can reduce by 40%+.
 	// Michaelis-Menten: 45% max reduction, half-saturation at 400 kcal (fat+protein).
 	effectiveKabs := m.Params.Kabs
-	if m.CurrentMealKcal > 0 && Qsto > 100.0 {
+	if m.Features.IntestinalDampening && m.CurrentMealKcal > 0 && Qsto > 100.0 {
 		fatKabsBrake := 1.0 - 0.45*(m.CurrentMealKcal/(m.CurrentMealKcal+400.0))
 		effectiveKabs *= fatKabsBrake
 	}
@@ -1340,7 +1348,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   Fromentin et al. 2013: amino acid-derived glucose peaks at 3-4 hours
 	var dP1dt, dP2dt, dP3dt float64
 	Ra_protein := 0.0
-	if m.EnableGlucagonResponse && len(state) >= 23 {
+	if m.Features.ProteinGNG && m.EnableGlucagonResponse && len(state) >= 23 {
 		P1, P2, P3 := state[20], state[21], state[22]
 		Kpgng := m.Params.KprotGNG
 
@@ -1358,7 +1366,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Dynamic Niacinamide (Fiasp Vasodilation) — only present in Stubbington model (state[16])
 	Nia_sc := 0.0
 	dNia_sc_dt := 0.0
-	if len(state) >= 17 {
+	if m.Features.NiacinamideVasodilation && len(state) >= 17 {
 		Nia_sc = state[16]
 		dNia_sc_dt = InsulinRate - m.Params.Kn*Nia_sc
 	}
@@ -1391,40 +1399,32 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		T5 := state[19]
 
 		// Total depot for square-cube law penalty
-		// Clinical Fiasp data (Heise 2017): 10U absorbs ~15% slower than 1U.
-		// Previous threshold of 5000 pmol (~0.83U) was way too low — it meant
-		// even a 2U correction got penalized to 58% absorption, and 13U got 40%.
-		// This let the MPC optimizer pile on insulin because the model predicted
-		// it would absorb slowly (no hypo risk), but in reality it all absorbs.
 		totalDepot := T1 + T2 + T3 + T4 + T5
 		depotPenalty := 1.0
-		if totalDepot > 30000.0 { // 30,000 pmol = ~5U — only penalize genuinely large depots
+		if m.Features.DepotPenalty && totalDepot > 30000.0 { // 30,000 pmol = ~5U — only penalize genuinely large depots
 			depotPenalty = math.Pow(totalDepot/30000.0, -0.15) // Mild: 10U→0.90, 15U→0.85, 30U→0.78
 		}
 
 		// Niacinamide vasodilation negation of depot penalty (preserved from Extension 1)
-		vasoNegate := 0.8 * Nia_sc / (Nia_sc + 2000.0)
+		vasoNegate := 0.0
+		if m.Features.NiacinamideVasodilation {
+			vasoNegate = 0.8 * Nia_sc / (Nia_sc + 2000.0)
+		}
 		adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
 
 		// Transit rate: niacinamide interpolates between conventional and Fiasp rates
-		// baseKtr: conventional aspart hexamer dissociation + diffusion + capillary crossing
-		//   Tpeak = (N-1)/Ktr = 4/0.073 = 55 min (matches IAsp Tmax literature)
-		// fiaspKtr: niacinamide-accelerated monomer dissociation + vasodilation
-		//   Tpeak = 4/0.20 = 20 min. After depot penalty (~0.88 for large boluses),
-		//   effective Tpeak ≈ 22-25 min, matching clinical Fiasp Tmax of ~20-26 min
-		//   (Haahr 2017, Heise 2017). Duration of action: 3-5 hours.
-		//
-		//   Previously 0.50 (Tpeak=8min) — caused IOB to clear in <30 minutes,
-		//   making the model "forget" recent boluses during MPC forward prediction.
 		baseKtr := 0.073
 		fiaspKtr := 0.20
-		niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
-		kFast := baseKtr + niaMix*(fiaspKtr-baseKtr)
+		var kFast float64
+		if m.Features.NiacinamideVasodilation {
+			niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
+			kFast = baseKtr + niaMix*(fiaspKtr-baseKtr)
+		} else {
+			kFast = baseKtr // Conventional aspart rate when niacinamide disabled
+		}
 
 		// Extension 27: Exercise-Induced SC Blood Flow Acceleration
-		// Walking increases subcutaneous perfusion by 50-200% (Henriksen 1993).
-		// This directly accelerates insulin transit through the compartment chain.
-		if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+		if m.Features.ExerciseSCBloodFlow && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 			exerciseKtrBoost := 1.0 + 1.0*m.ActivityLevel // Up to 2× at max exercise
 			kFast *= exerciseKtrBoost
 		}
@@ -1437,14 +1437,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		kCap := 0.25 // ~4 min time constant for capillary crossing
 
 		// Extension 32: Dual-Pathway Absorption (Fast Capillary + Slow Lymphatic)
-		// Literature describes two independent SC absorption pathways:
-		//   Fast (~80%): Direct capillary diffusion — rapid, niacinamide-enhanced
-		//   Slow (~20%): Lymphatic drainage — much slower, creates the 5-7hr "tail"
-		// Without the slow pathway, the depot empties by ~90 min and the model
-		// "forgets" about insulin too early, failing to capture 5-hour drops.
 		kLymph := 0.012     // ~58 min time constant for lymphatic drainage
-		fFast := 0.80       // 80% of insulin enters fast capillary pathway
-		fSlow := 1.0 - fFast // 20% enters slow lymphatic pathway
+		var fFast, fSlow float64
+		if m.Features.DualPathwayAbsorption {
+			fFast = 0.80       // 80% of insulin enters fast capillary pathway
+			fSlow = 0.20       // 20% enters slow lymphatic pathway
+		} else {
+			fFast = 1.0        // All insulin via fast pathway (no lymphatic split)
+			fSlow = 0.0
+		}
 
 		// Lymphatic compartment state
 		var T_lymph float64
@@ -1536,10 +1537,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// action onset is FASTER, not just stronger — the translocation step
 	// that normally takes 15-20 min is partially pre-completed.
 	// Rup of 2.0 → 50% faster P2U → τ drops from 27 min to 18 min.
-	if m.EnableGlucagonResponse {
+	if m.Features.FastingReceptorUpReg && m.EnableGlucagonResponse {
 		Rup := state[15]
 		if Rup > 1.0 {
-			p2uBoost := 1.0 + 0.5*(Rup-1.0) // 50% faster per unit of Rup above 1
+			p2uBoost := 1.0 + 0.5*(Rup-1.0)
 			effectiveP2U *= p2uBoost
 		}
 	}
@@ -1552,7 +1553,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// glucose disposal. This is a documented pharmacodynamic effect of Fiasp:
 	// the higher early Cmax drives not just more, but FASTER glucose lowering.
 	// At 5× basal insulin: P2U increases ~40% (τ drops from ~18 to ~13 min)
-	if m.EnableGlucagonResponse {
+	if m.Features.ConcentrationP2U && m.EnableGlucagonResponse {
 		insulinExcess := I/m.Params.Ipb - 1.0
 		if insulinExcess > 0 {
 			p2uConcBoost := 0.5 * insulinExcess / (insulinExcess + 3.0)
@@ -1565,8 +1566,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// priming GLUT4 vesicles for faster translocation on insulin binding.
 	// Effect persists 2-24h post-exercise (Richter & Hargreaves 2013).
 	// At moderate walking (ActivityLevel ≈ 0.4): P2U boosted ~16%.
-	if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
-		exerciseP2UBoost := 0.4 * m.ActivityLevel // Up to 40% at max exercise
+	if m.Features.ExerciseInsulinSens && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+		exerciseP2UBoost := 0.4 * m.ActivityLevel
 		effectiveP2U *= (1.0 + exerciseP2UBoost)
 	}
 
@@ -1598,7 +1599,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// PK Model: One-compartment oral with first-order absorption/elimination.
 	// XR formulation: dual-pulse (50% immediate + 50% delayed at +4hr).
 	// Literature: Rizza et al. 1980, Sacca et al. 1982 — catecholamines increase EGP 20-50%.
-	if m.SympGain > 0 && (m.SympGutIR > 0.001 || m.SympGutXR > 0.001 || m.SympPlasma > 0.001) {
+	if m.SympGain > 0 && m.Features.SympatheticDrive && (m.SympGutIR > 0.001 || m.SympGutXR > 0.001 || m.SympPlasma > 0.001) {
 		dt := 1.0 // Equations() is called per-minute by the RK4 solver
 
 		// XR delayed-release timer: beads don't dissolve until timer expires
@@ -1655,7 +1656,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// drops at BG=130, well above the glucagon threshold (80 mg/dL).
 	// Hepatic autoregulation is one of the last intact counter-regulatory
 	// defenses in T1D (Cryer 2002).
-	if m.EnableGlucagonResponse && m.Params.KAutoreg > 0 && len(state) >= 25 {
+	if m.Features.HepaticAutoregulation && m.EnableGlucagonResponse && m.Params.KAutoreg > 0 && len(state) >= 25 {
 		G_portal := state[24]
 		// Portal glucose rate: negative means portal glucose is falling
 		// Use instantaneous portal compartment dynamics as a proxy for the
@@ -1685,9 +1686,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// spikes in minutes). At I-Ipb = 400 pmol/L (typical 13.8U bolus at peak):
 	//   Fast suppression = 0.008 × 400 = 3.2 mg/kg/min (~130% of baseline EGP)
 	//   Matching Edgerton 2006: portal insulin suppresses EGP by 75-90% in 15 min.
-	fastEGPSuppression := 0.008 * (I - m.Params.Ipb)
-	if fastEGPSuppression < 0 {
-		fastEGPSuppression = 0 // Only suppress when insulin is above basal
+	fastEGPSuppression := 0.0
+	if m.Features.FastEGPSuppression {
+		fastEGPSuppression = 0.008 * (I - m.Params.Ipb)
+		if fastEGPSuppression < 0 {
+			fastEGPSuppression = 0
+		}
 	}
 
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
@@ -1804,7 +1808,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//             Porcellati et al. 2013 (SC insulin absorption varies with skin blood flow).
 	// Cosine function: peak at 10 AM (hour 10), nadir at 10 PM (hour 22).
 	// Amplitude: ±15% — conservative mid-range of 20-30% literature values.
-	if m.EnableGlucagonResponse && m.WallClockHour >= 0 {
+	if m.Features.CircadianInsulinSens && m.EnableGlucagonResponse && m.WallClockHour >= 0 {
 		circadianISPeak := 10.0  // 10 AM = peak insulin sensitivity
 		circadianISAmp := 0.15   // ±15% modulation
 		hourDiff := m.WallClockHour - circadianISPeak
@@ -1821,7 +1825,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// flux regardless of the insulin signaling pathway.
 	// At 5× basal insulin: Vm0 increases by 50% (2.5 → 3.75 mg/kg/min)
 	effectiveVm0 := m.Params.Vm0
-	if m.EnableGlucagonResponse {
+	if m.Features.InsulinEnhancedVm0 && m.EnableGlucagonResponse {
 		uidInsulinRatio := I / m.Params.Ipb
 		if uidInsulinRatio > 1.0 {
 			vm0Boost := 0.5 * (uidInsulinRatio - 1.0) / ((uidInsulinRatio - 1.0) + 3.0)
@@ -1849,7 +1853,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// 2-4 mg/kg/min of glucose at moderate exercise intensity (Richter 2013).
 	// This is ADDITIVE to insulin-mediated Uid — muscles eat glucose with
 	// or without insulin present, explaining exercise-induced hypoglycemia.
-	if m.EnableGlucagonResponse && m.ActivityLevel > 0 {
+	if m.Features.ExerciseContractionUptake && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 		Vm_exercise := 2.5   // mg/kg/min at max activity (literature: 2-4)
 		Km_exercise := 200.0 // Half-saturation (mg/dL) — Michaelis-Menten
 		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (Km_exercise + Gt)
@@ -1864,7 +1868,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   TEFGut → TEFActive → eliminated
 	//   Peak at ~2.3 hours post-meal, ~90% gone by 6 hours.
 	// Literature: Westerterp 2004, Tappy 1996 (protein TEF increases hepatic glucose uptake)
-	if m.TEFGut > 0.01 || m.TEFActive > 0.01 {
+	if m.Features.TEF && (m.TEFGut > 0.01 || m.TEFActive > 0.01) {
 		dt := 1.0 // per-minute (Equations called per-minute by solver)
 
 		// Transit: TEFGut → TEFActive (activation of metabolic processing)
@@ -1937,7 +1941,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// bolus recommendations (12U at BG=130 with no food).
 	//
 	// References: OUP Endocrine Reviews 2024, NIH glucose toxicity literature.
-	if m.EnableGlucagonResponse && G > 180.0 {
+	if m.Features.GlucoseToxicity && m.EnableGlucagonResponse && G > 180.0 {
 		maxImpairment := 0.50 // Up to 50% reduction in Uid at BG≥300
 		// GLUT4 translocation studies show 40-60% reduced insulin-mediated glucose
 		// disposal at sustained hyperglycemia (OUP Endocrine Reviews 2024).
@@ -1957,7 +1961,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// 2-4 hours after the hypoglycemic event resolves (downstream cAMP/PKA cascades
 	// outlast the hormone itself), explaining clinical "rebound hyperglycemia".
 	var Epi_effect float64
-	if m.EnableGlucagonResponse && len(state) >= 26 {
+	if m.Features.EpinephrineResponse && m.EnableGlucagonResponse && len(state) >= 26 {
 		Epi_effect = state[25]
 		if Epi_effect > 0.01 {
 			Uid *= (1.0 - m.Params.EpiIR*Epi_effect)
@@ -2019,7 +2023,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	fpiaBoost := 0.0
-	if Ra > 0.5 && m.EnableGlucagonResponse && bgGating > 0 {
+	if m.Features.FPIA && Ra > 0.5 && m.EnableGlucagonResponse && bgGating > 0 {
 		// The liver adds glucose proportional to meal absorption rate.
 		// Saturates at Ra=8 to prevent runaway at very large meals.
 		liverResponse := 0.40 * Ra / (Ra + 2.0)
@@ -2050,7 +2054,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Ra_protein is also NOT subject to portal extraction (produced by liver GNG).
 	var dG_portal_dt float64
 	var effectiveRa float64
-	if m.EnableGlucagonResponse && len(state) >= 25 {
+	if m.Features.PortalGlucose && m.EnableGlucagonResponse && len(state) >= 25 {
 		G_portal := state[24]
 
 		// Dynamic insulin-dependent extraction fraction
@@ -2090,7 +2094,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// keeping glucose concentrated in plasma (sharper spike) while preserving
 	// full K1 during fasting (correct 6-hour dynamics).
 	effectiveK1 := m.Params.K1
-	if Ra > 0.5 && bgGating > 0 {
+	if m.Features.MITL && Ra > 0.5 && bgGating > 0 {
 		// Reduce K1 proportionally to absorption rate, gated by BG.
 		// At normal BG + Ra=3: reduction = 0.50 * 2.5/3.25 = 38%
 		// At high BG (>200): no reduction — tissue uptake proceeds normally.
@@ -2113,7 +2117,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Fasting-Induced Insulin Sensitivity (FIIS) Kinetics
 	// Receptors up-regulate when fasting (low Ra, low Ip) and down-regulate quickly when fed/bolused.
 	dRup_dt := 0.0
-	if m.EnableGlucagonResponse {
+	if m.Features.FastingReceptorUpReg && m.EnableGlucagonResponse {
 		targetRup := 1.0
 		tauRup := 60.0 // Down-regulation when fed (60 min — receptors internalize slowly)
 		// Rup triggers on Ra (nutrient absorption), NOT on Ip (insulin level).
@@ -2147,7 +2151,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   1. EGP boost: additive to EGP_raw (applied in EGP calculation section)
 	//   2. Peripheral IR: Uid reduced by up to EpiIR (25%) at full activation
 	var dEpi_effect_dt float64
-	if m.EnableGlucagonResponse && len(state) >= 26 {
+	if m.Features.EpinephrineResponse && m.EnableGlucagonResponse && len(state) >= 26 {
 		// Stimulus: static (low BG) + rate (falling BG)
 		staticEpi := 0.0
 		if G < m.Params.BGThresholdGlucagon {
