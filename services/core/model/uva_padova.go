@@ -1848,7 +1848,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
-	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+	// Clamp insulin action to non-negative for Uid computation.
+	// The P2U ODE drives X negative when I < Ipb (insulin below basal), but
+	// GLUT4 translocation can only be upregulated (≥0), not "anti-stimulated."
+	// Without this clamp, X reaches -11 during fasting, then swings to +155 on
+	// bolus — a 166-point range that forces VG to inflate to 2.6× to dampen.
+	// X can still go negative in the ODE (tracking insulin deficit), but Uid
+	// only sees the non-negative portion.
+	effectiveX := X
+	if effectiveX < 0 {
+		effectiveX = 0
+	}
+
+	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (m.Params.Km0 + Gt)
 
 	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
 	// Skeletal muscle contraction activates AMPK independently of insulin,
@@ -2332,7 +2344,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 			effectiveVm0 *= (1.0 + vm0Boost)
 		}
 	}
-	Uid := (effectiveVm0 + effectiveVmx*X) * Gt / (m.Params.Km0 + Gt)
+	effectiveX := X
+	if effectiveX < 0 {
+		effectiveX = 0
+	}
+	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (m.Params.Km0 + Gt)
 
 	// TEF boost (matching Equations() Extension 30)
 	if m.TEFActive > 0.01 && m.TEFRef > 0 {
