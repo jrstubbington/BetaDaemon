@@ -85,7 +85,7 @@ const AblationTab: React.FC = () => {
   const [isRunning, setIsRunning] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
-  const [view, setView] = useState<'chart' | 'table' | 'heatmap'>('chart');
+  const [view, setView] = useState<'chart' | 'table' | 'heatmap' | 'scorecard'>('chart');
   const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega' | 'deltaCgega'>('deltaCgega');
   const [depthFilter, setDepthFilter] = useState<'singles' | 'pairs' | 'triples' | 'all'>('singles');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -278,6 +278,86 @@ const AblationTab: React.FC = () => {
   const heatmapConfigs = filteredResults.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
   const paramNames = heatmapConfigs.length > 0 ? Object.keys(heatmapConfigs[0].divergence) : [];
 
+  // Feature Scorecard: aggregate per-feature stats across ALL depths
+  interface FeatureScore {
+    name: string;
+    appearances: number;          // total configs involving this feature
+    avgDeltaRmse: number;         // mean ΔRMSE across all configs
+    avgDeltaCgega: number;        // mean ΔCG-EGA across all configs
+    stdDeltaRmse: number;         // stddev of ΔRMSE (consistency measure)
+    topHarmful: number;           // times in top-15 most harmful (removing hurts)
+    topBeneficial: number;        // times in bottom-15 most beneficial (removing helps)
+    singleDelta: number | null;   // ΔRMSE from the single leave-one-out (if exists)
+    verdict: 'valuable' | 'harmful' | 'mixed' | 'neutral';
+  }
+
+  const featureScorecard: FeatureScore[] = React.useMemo(() => {
+    if (results.length === 0) return [];
+
+    // Extract individual feature names from config name: "No X + Y + Z" → ["X", "Y", "Z"]
+    const parseFeatures = (name: string): string[] => {
+      if (!name.startsWith('w/o ') && !name.startsWith('No ')) return [];
+      const stripped = name.replace(/^(w\/o |No )/, '');
+      return stripped.split(' + ').map(s => s.trim()).filter(Boolean);
+    };
+
+    // Get all unique feature names from singles
+    const singleConfigs = results.filter(r => r.configName.startsWith('w/o ') || r.configName.startsWith('No '));
+    const allFeatureNames = new Set<string>();
+    singleConfigs.forEach(r => parseFeatures(r.configName).forEach(f => allFeatureNames.add(f)));
+
+    // For top/bottom tails: use the full sorted arrays (sorted by ΔRMSE descending)
+    const allAblationResults = results.filter(r =>
+      r.configName.startsWith('w/o ') || r.configName.startsWith('No ')
+    );
+    const sortedByDelta = [...allAblationResults].sort((a, b) =>
+      (b.evalRmse - productionRMSE) - (a.evalRmse - productionRMSE)
+    );
+    const tailN = Math.min(25, Math.floor(sortedByDelta.length * 0.1) || 15);
+    const topHarmfulSet = new Set(sortedByDelta.slice(0, tailN).map(r => r.configName));
+    const topBeneficialSet = new Set(sortedByDelta.slice(-tailN).map(r => r.configName));
+
+    const scores: FeatureScore[] = [];
+    allFeatureNames.forEach(featureName => {
+      // Find all configs that involve removing this feature
+      const involving = allAblationResults.filter(r => parseFeatures(r.configName).includes(featureName));
+      if (involving.length === 0) return;
+
+      const deltas = involving.map(r => r.evalRmse - productionRMSE);
+      const cgegaDeltas = involving.filter(r => r.cgegaOverall > 0).map(r => productionCGEGA - r.cgegaOverall);
+      const avg = deltas.reduce((s, d) => s + d, 0) / deltas.length;
+      const avgCgega = cgegaDeltas.length > 0 ? cgegaDeltas.reduce((s, d) => s + d, 0) / cgegaDeltas.length : 0;
+      const variance = deltas.reduce((s, d) => s + (d - avg) ** 2, 0) / deltas.length;
+      const std = Math.sqrt(variance);
+
+      // Count appearances in top/bottom tails
+      const harmful = involving.filter(r => topHarmfulSet.has(r.configName)).length;
+      const beneficial = involving.filter(r => topBeneficialSet.has(r.configName)).length;
+
+      // Single leave-one-out delta (check both naming conventions)
+      const singleResult = results.find(r =>
+        r.configName === `No ${featureName}` || r.configName === `w/o ${featureName}`
+      );
+      const singleDelta = singleResult ? singleResult.evalRmse - productionRMSE : null;
+
+      // Verdict
+      let verdict: FeatureScore['verdict'] = 'neutral';
+      if (avg > 0.3 && beneficial <= harmful * 0.3) verdict = 'valuable';
+      else if (avg < -0.3 && harmful <= beneficial * 0.3) verdict = 'harmful';
+      else if (harmful > 0 && beneficial > 0) verdict = 'mixed';
+
+      scores.push({
+        name: featureName, appearances: involving.length,
+        avgDeltaRmse: avg, avgDeltaCgega: avgCgega, stdDeltaRmse: std,
+        topHarmful: harmful, topBeneficial: beneficial,
+        singleDelta, verdict,
+      });
+    });
+
+    // Sort by average delta descending (most valuable features first)
+    return scores.sort((a, b) => b.avgDeltaRmse - a.avgDeltaRmse);
+  }, [results, productionRMSE, productionCGEGA]);
+
   const selectedResult = results.find(r => r.configName === selectedConfig);
 
   return (
@@ -367,7 +447,7 @@ const AblationTab: React.FC = () => {
       {/* View Toggle */}
       {results.length > 0 && (
         <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.15)', padding: '4px', borderRadius: '12px', alignSelf: 'flex-start' }}>
-          {(['chart', 'table', 'heatmap'] as const).map(v => (
+          {(['chart', 'table', 'scorecard', 'heatmap'] as const).map(v => (
             <button key={v} onClick={() => setView(v)} style={{
               padding: '0.5rem 1rem', borderRadius: '8px', border: 'none',
               background: view === v ? 'var(--panel-bg)' : 'transparent',
@@ -376,7 +456,7 @@ const AblationTab: React.FC = () => {
               boxShadow: view === v ? '0 2px 8px rgba(0,0,0,0.2)' : 'none',
               textTransform: 'capitalize',
             }}>
-              {v === 'chart' ? '📊 ΔRMSE Chart' : v === 'table' ? '📋 Results Table' : '🔥 Divergence'}
+              {v === 'chart' ? '📊 Charts' : v === 'table' ? '📋 Results Table' : v === 'scorecard' ? '🧬 Feature Scorecard' : '🔥 Divergence'}
             </button>
           ))}
         </div>
@@ -687,8 +767,117 @@ const AblationTab: React.FC = () => {
         </div>
       )}
 
+      {/* Feature Scorecard View */}
+      {view === 'scorecard' && featureScorecard.length > 0 && (
+        <div style={{ flex: 1, overflow: 'auto' }} className="custom-scroll">
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: '0.75rem' }}>
+            Aggregate feature importance across <strong style={{ color: 'var(--text-main)' }}>{results.filter(r => r.configName.startsWith('w/o ') || r.configName.startsWith('No ')).length}</strong> configs
+            (singles + pairs + triples). Features that consistently degrade accuracy when removed are
+            <span style={{ color: '#34d399', fontWeight: 700 }}> valuable</span>;
+            features where removal consistently <em>improves</em> accuracy may be
+            <span style={{ color: '#ef4444', fontWeight: 700 }}> overfitting</span>.
+          </p>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+            <thead>
+              <tr style={{ borderBottom: '2px solid rgba(255,255,255,0.1)', position: 'sticky', top: 0, background: 'var(--panel-bg)', zIndex: 2 }}>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Feature</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Verdict</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="ΔRMSE from single leave-one-out">Solo Δ</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="Average ΔRMSE across all configs involving this feature">Avg Δ</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="Standard deviation of ΔRMSE — low = consistent effect">σ</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="Average ΔCG-EGA when this feature is removed">Avg ΔCG-EGA</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="Times this feature appears in the top-N most harmful configs (removing hurts)">🔺 Harmful</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }} title="Times this feature appears in the bottom-N most beneficial configs (removing helps)">🟢 Beneficial</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Configs</th>
+              </tr>
+            </thead>
+            <tbody>
+              {featureScorecard.map((f, i) => {
+                const verdictConfig = {
+                  valuable: { bg: 'rgba(52, 211, 153, 0.15)', color: '#34d399', icon: '✅', label: 'Valuable' },
+                  harmful:  { bg: 'rgba(239, 68, 68, 0.15)', color: '#ef4444', icon: '⚠️', label: 'Overfitting' },
+                  mixed:    { bg: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24', icon: '🔀', label: 'Mixed' },
+                  neutral:  { bg: 'rgba(148, 163, 184, 0.1)', color: '#94a3b8', icon: '➖', label: 'Neutral' },
+                }[f.verdict];
+                return (
+                  <tr key={f.name} style={{
+                    borderBottom: '1px solid rgba(255,255,255,0.04)',
+                    background: i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.015)',
+                    transition: 'background 0.15s',
+                  }}
+                  onMouseEnter={e => (e.currentTarget.style.background = 'rgba(45, 212, 191, 0.05)')}
+                  onMouseLeave={e => (e.currentTarget.style.background = i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.015)')}
+                  >
+                    <td style={{ padding: '0.6rem 0.75rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                      {f.name}
+                    </td>
+                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
+                      <span style={{
+                        display: 'inline-flex', alignItems: 'center', gap: '4px',
+                        padding: '2px 10px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 700,
+                        background: verdictConfig.bg, color: verdictConfig.color,
+                      }}>
+                        {verdictConfig.icon} {verdictConfig.label}
+                      </span>
+                    </td>
+                    <td style={{
+                      padding: '0.6rem 0.75rem', textAlign: 'right', fontFamily: 'var(--font-mono, monospace)', fontSize: '0.75rem',
+                      color: f.singleDelta === null ? 'var(--text-muted)' : f.singleDelta > 0.5 ? '#fbbf24' : f.singleDelta < -0.5 ? '#34d399' : 'var(--text-muted)',
+                    }}>
+                      {f.singleDelta !== null ? `${f.singleDelta >= 0 ? '+' : ''}${f.singleDelta.toFixed(2)}` : '—'}
+                    </td>
+                    <td style={{
+                      padding: '0.6rem 0.75rem', textAlign: 'right', fontFamily: 'var(--font-mono, monospace)', fontSize: '0.75rem', fontWeight: 700,
+                      color: f.avgDeltaRmse > 0.5 ? '#fbbf24' : f.avgDeltaRmse < -0.5 ? '#34d399' : 'var(--text-muted)',
+                    }}>
+                      {f.avgDeltaRmse >= 0 ? '+' : ''}{f.avgDeltaRmse.toFixed(2)}
+                    </td>
+                    <td style={{
+                      padding: '0.6rem 0.75rem', textAlign: 'right', fontFamily: 'var(--font-mono, monospace)', fontSize: '0.75rem',
+                      color: f.stdDeltaRmse > 1.5 ? '#fbbf24' : 'var(--text-muted)',
+                    }}>
+                      {f.stdDeltaRmse.toFixed(2)}
+                    </td>
+                    <td style={{
+                      padding: '0.6rem 0.75rem', textAlign: 'right', fontFamily: 'var(--font-mono, monospace)', fontSize: '0.75rem',
+                      color: f.avgDeltaCgega > 0.5 ? '#fbbf24' : f.avgDeltaCgega < -0.5 ? '#34d399' : 'var(--text-muted)',
+                    }}>
+                      {f.avgDeltaCgega >= 0 ? '+' : ''}{f.avgDeltaCgega.toFixed(2)}%
+                    </td>
+                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
+                      {f.topHarmful > 0 ? (
+                        <span style={{
+                          display: 'inline-block', minWidth: '28px', padding: '2px 8px', borderRadius: '999px',
+                          background: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24', fontWeight: 700, fontSize: '0.75rem',
+                        }}>
+                          {f.topHarmful}
+                        </span>
+                      ) : <span style={{ color: 'rgba(255,255,255,0.15)' }}>—</span>}
+                    </td>
+                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
+                      {f.topBeneficial > 0 ? (
+                        <span style={{
+                          display: 'inline-block', minWidth: '28px', padding: '2px 8px', borderRadius: '999px',
+                          background: 'rgba(52, 211, 153, 0.15)', color: '#34d399', fontWeight: 700, fontSize: '0.75rem',
+                        }}>
+                          {f.topBeneficial}
+                        </span>
+                      ) : <span style={{ color: 'rgba(255,255,255,0.15)' }}>—</span>}
+                    </td>
+                    <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+                      {f.appearances}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* Parameter Divergence Heatmap */}
-      {view === 'heatmap' && heatmapConfigs.length > 0 && (
+      {view === 'heatmap' && (
+        heatmapConfigs.length > 0 && heatmapConfigs.some(r => Object.values(r.divergence).some(v => Math.abs(v) > 0.01)) ? (
         <div style={{ flex: 1, overflow: 'auto' }} className="custom-scroll">
           <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: '0.75rem' }}>
             How much each learned parameter shifts when a feature is disabled. Large shifts indicate the optimizer is compensating for missing physics.
@@ -744,6 +933,29 @@ const AblationTab: React.FC = () => {
             </table>
           </div>
         </div>
+        ) : (
+        <div style={{
+          flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', color: 'var(--text-muted)', gap: '1rem', padding: '3rem',
+        }}>
+          <div style={{ fontSize: '2.5rem' }}>🔒</div>
+          <h3 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', margin: 0, fontSize: '1rem' }}>
+            Divergence Not Available
+          </h3>
+          <p style={{ maxWidth: '500px', textAlign: 'center', lineHeight: 1.6, fontSize: '0.85rem' }}>
+            The ablation study uses <strong style={{ color: 'var(--accent-cyan)' }}>Direct Impact Mode</strong> — production champion
+            parameters are held fixed for all configurations. Since parameters aren't re-tuned per config,
+            divergence is always 0%.
+          </p>
+          <p style={{ maxWidth: '500px', textAlign: 'center', lineHeight: 1.6, fontSize: '0.8rem', opacity: 0.7 }}>
+            This is by design: re-tuning allows the optimizer to absorb feature removals by shifting other parameters,
+            masking the real impact. Fixed-param mode reveals each feature's <em>true direct contribution</em>.
+          </p>
+          <p style={{ maxWidth: '500px', textAlign: 'center', lineHeight: 1.6, fontSize: '0.8rem', opacity: 0.7 }}>
+            Use the <strong>🧬 Feature Scorecard</strong> tab instead for aggregate feature importance analysis.
+          </p>
+        </div>
+        )
       )}
 
       {/* Selected Config Detail Panel */}

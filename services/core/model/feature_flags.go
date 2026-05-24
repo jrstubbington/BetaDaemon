@@ -220,7 +220,7 @@ func featureDescriptors() []featureDescriptor {
 		{"Glucagon Response", "Ext 3", func(f *FeatureFlags) { f.GlucagonResponse = false }},
 		{"Fast EGP Suppression", "Ext 18", func(f *FeatureFlags) { f.FastEGPSuppression = false }},
 		{"Sympathetic Drive", "Ext 29", func(f *FeatureFlags) { f.SympatheticDrive = false }},
-		{"Hepatic Autoreg", "Ext 34", func(f *FeatureFlags) { f.HepaticAutoregulation = false }},
+		{"Hepatic Autoregulation", "Ext 34", func(f *FeatureFlags) { f.HepaticAutoregulation = false }},
 		{"Portal Glucose", "Ext 33", func(f *FeatureFlags) { f.PortalGlucose = false }},
 		{"Glucose Toxicity", "Ext 10", func(f *FeatureFlags) { f.GlucoseToxicity = false }},
 		{"FPIA", "Ext 7", func(f *FeatureFlags) { f.FPIA = false }},
