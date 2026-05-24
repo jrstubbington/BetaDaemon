@@ -700,35 +700,15 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	//
 	// When GI=0 (legacy meals without GI data), falls back to the sugar/fiber
 	// ratio heuristic that predates this system.
-	if total_carbs_g > 0 {
-		var glycemicSpeed float64
-		if glycemicIndex > 0 {
-			// Direct GI → speed mapping via piecewise linear interpolation
-			glycemicSpeed = giToSpeed(glycemicIndex)
-		} else {
-			// Legacy fallback: sugar/fiber ratio heuristic
-			sugarRatio := sugars_g / total_carbs_g
-			fiberRatio := fiber_g / total_carbs_g
-			glycemicSpeed = 1.0 + (sugarRatio-0.15)*3.0 - fiberRatio*1.5
-			if glycemicSpeed < 0.5 {
-				glycemicSpeed = 0.5
-			}
-			if glycemicSpeed > 2.5 {
-				glycemicSpeed = 2.5
-			}
-		}
-
-		newKabs := m.Params.BaseKabs * glycemicSpeed
-
-		// Mass-weighted average with any carbs already being absorbed in the gut,
-		// so a fast-carb rescue doesn't suddenly slow down ongoing complex carb absorption.
-		existingGut := m.State[6] / 1000.0 // Qgut in grams
-		if existingGut > 1.0 {
-			m.Params.Kabs = (m.Params.Kabs*existingGut + newKabs*total_carbs_g) / (existingGut + total_carbs_g)
-		} else {
-			m.Params.Kabs = newKabs
-		}
-	}
+	// DISABLED: Dynamic Kabs was pushing glycemicSpeed to 2.2× via sugar/fiber
+	// heuristic, making Kabs=0.127 (glucose drink speed). This caused 30-min
+	// stomach emptying instead of 2-3 hour mixed-meal absorption, which was THE
+	// root cause of VG inflation and Bio suppression. Using base Kabs=0.057.
+	// TODO: Re-enable once base model converges with correct absorption kinetics.
+	_ = glycemicIndex // suppress unused warning
+	// if total_carbs_g > 0 {
+	// 	...dynamic Kabs override...
+	// }
 
 	// 5. Dynamic Gastric Emptying Delay
 	// Fat and protein delay SHOULD ONLY apply to the complex carbs in the solid stomach
