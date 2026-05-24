@@ -61,14 +61,23 @@ var parameterNames = []string{
 	"Km0 (Michaelis-Menten)",
 }
 
+// SaveResultFunc is a callback to persist a single ablation result immediately.
+// This enables checkpointing — if the study is interrupted, completed configs
+// are already in the database and will be skipped on resume.
+type SaveResultFunc func(result AblationStudyResult) error
+
 // RunAblationStudy executes the leave-one-out ablation pipeline.
 // It re-optimizes parameters for each configuration and computes divergence.
+// completedConfigs: config names that already have results (will be skipped).
+// saveFunc: callback to persist each result immediately (nil = don't persist).
 // This runs synchronously (call from a goroutine for async).
 func RunAblationStudy(
 	weight float64,
 	fullHistory []mpc.TimeStep,
 	productionParams []float64,
 	medicationDoses []MedicationDose,
+	completedConfigs map[string]bool,
+	saveFunc SaveResultFunc,
 ) []AblationStudyResult {
 	configs := model.LeaveOneOutConfigs()
 
@@ -88,14 +97,32 @@ func RunAblationStudy(
 		Flags:       model.BaselineDallaMan(),
 	})
 
+	if completedConfigs == nil {
+		completedConfigs = make(map[string]bool)
+	}
+
+	// Count how many are already done
+	alreadyDone := 0
+	for _, c := range allConfigs {
+		if completedConfigs[c.Name] {
+			alreadyDone++
+		}
+	}
+
 	// Initialize progress tracking
 	ablationProgress = AblationStudyProgress{
 		Running:      true,
 		TotalConfigs: len(allConfigs),
+		CompletedNum: alreadyDone,
 		Results:      make([]AblationStudyResult, 0, len(allConfigs)),
 	}
 
-	log.Printf("[Ablation] Starting leave-one-out ablation study with %d configurations", len(allConfigs))
+	if alreadyDone > 0 {
+		log.Printf("[Ablation] Resuming study: %d/%d configs already completed, %d remaining",
+			alreadyDone, len(allConfigs), len(allConfigs)-alreadyDone)
+	} else {
+		log.Printf("[Ablation] Starting leave-one-out ablation study with %d configurations", len(allConfigs))
+	}
 
 	// Compute production RMSE as baseline
 	productionRMSE := EvaluateSystemIdWithFlags(weight, productionParams, fullHistory, medicationDoses, model.AllFeaturesEnabled())
@@ -104,8 +131,13 @@ func RunAblationStudy(
 	var results []AblationStudyResult
 
 	for i, config := range allConfigs {
+		// Skip already-completed configs (resumability)
+		if completedConfigs[config.Name] {
+			log.Printf("[Ablation] [%d/%d] SKIP (already completed): %s", i+1, len(allConfigs), config.Name)
+			continue
+		}
+
 		ablationProgress.CurrentConfig = config.Name
-		ablationProgress.CompletedNum = i
 		log.Printf("[Ablation] [%d/%d] Running: %s", i+1, len(allConfigs), config.Name)
 
 		startTime := time.Now()
@@ -152,6 +184,14 @@ func RunAblationStudy(
 
 		results = append(results, result)
 		ablationProgress.Results = append(ablationProgress.Results, result)
+		ablationProgress.CompletedNum++
+
+		// Checkpoint: persist immediately so interruption doesn't lose this result
+		if saveFunc != nil {
+			if err := saveFunc(result); err != nil {
+				log.Printf("[Ablation] WARNING: Failed to checkpoint '%s': %v", config.Name, err)
+			}
+		}
 
 		elapsed := time.Since(startTime)
 		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) Loss=%.2f [%s]",
@@ -162,7 +202,8 @@ func RunAblationStudy(
 	ablationProgress.CompletedNum = len(allConfigs)
 	ablationProgress.CurrentConfig = "Complete"
 
-	log.Printf("[Ablation] Study complete. %d configurations evaluated.", len(results))
+	log.Printf("[Ablation] Study complete. %d configurations evaluated (%d new, %d resumed).",
+		len(allConfigs), len(results), alreadyDone)
 	return results
 }
 

@@ -1520,6 +1520,9 @@ func main() {
 			return
 		}
 
+		// Check for ?fresh=true to force a full restart
+		fresh := r.URL.Query().Get("fresh") == "true"
+
 		// Launch ablation study in background goroutine
 		go func() {
 			weight := 81.87 // Default weight
@@ -1538,28 +1541,43 @@ func main() {
 				})
 			}
 
-			// Clear previous results before running
-			ClearAblationResults()
+			// Resumability: fetch configs already completed in the DB
+			var completedConfigs map[string]bool
+			if fresh {
+				ClearAblationResults()
+				completedConfigs = nil
+			} else {
+				completedConfigs = FetchCompletedAblationConfigs("default")
+			}
 
-			results := optimizer.RunAblationStudy(weight, history, productionParams, medDoses)
-
-			// Persist results to database
-			for _, r := range results {
-				SaveAblationResult(AblationResult{
-					ConfigName:  r.ConfigName,
-					Description: r.Description,
-					ExtRef:      r.ExtRef,
-					EvalRMSE:    r.RMSE,
-					Params:      r.LearnedParams,
-					Divergence:  r.Divergence,
-					Predictions: r.Predictions,
+			// SaveFunc callback: checkpoint each result immediately to DB
+			saveFunc := func(result optimizer.AblationStudyResult) error {
+				return SaveAblationResult(AblationResult{
+					StudyID:     "default",
+					ConfigName:  result.ConfigName,
+					Description: result.Description,
+					ExtRef:      result.ExtRef,
+					EvalRMSE:    result.RMSE,
+					Params:      result.LearnedParams,
+					Divergence:  result.Divergence,
+					Predictions: result.Predictions,
 				})
 			}
 
-			log.Printf("[Ablation] Study complete. %d results saved.", len(results))
+			optimizer.RunAblationStudy(weight, history, productionParams, medDoses, completedConfigs, saveFunc)
+
+			log.Printf("[Ablation] Study pipeline finished.")
 		}()
 
-		json.NewEncoder(w).Encode(map[string]string{"status": "started"})
+		if fresh {
+			json.NewEncoder(w).Encode(map[string]string{"status": "started_fresh"})
+		} else {
+			completed := FetchCompletedAblationConfigs("default")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":           "started",
+				"resuming_from":    len(completed),
+			})
+		}
 	})
 
 	mux.HandleFunc("/api/ablation/progress", func(w http.ResponseWriter, r *http.Request) {

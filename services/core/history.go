@@ -2143,6 +2143,7 @@ func sortFloats(a []float64) {
 // AblationResult stores the outcome of a single ablation configuration run.
 type AblationResult struct {
 	ID              int                `json:"id"`
+	StudyID         string             `json:"studyId"`
 	CreatedAt       string             `json:"createdAt"`
 	ConfigName      string             `json:"configName"`
 	Description     string             `json:"description"`
@@ -2154,6 +2155,7 @@ type AblationResult struct {
 }
 
 // SaveAblationResult stores a single ablation run result.
+// Uses upsert: if a result for this study_id + config_name already exists, it's replaced.
 func SaveAblationResult(result AblationResult) error {
 	conn := getDB()
 	if conn == nil {
@@ -2163,21 +2165,32 @@ func SaveAblationResult(result AblationResult) error {
 	dbMu.Lock()
 	defer dbMu.Unlock()
 
+	// Auto-migrate: add study_id column if it doesn't exist
+	conn.Exec(`ALTER TABLE ablation_results ADD COLUMN study_id TEXT NOT NULL DEFAULT 'default'`)
+
 	paramsJSON, _ := json.Marshal(result.Params)
 	divJSON, _ := json.Marshal(result.Divergence)
 	predsJSON, _ := json.Marshal(result.Predictions)
 
+	studyID := result.StudyID
+	if studyID == "" {
+		studyID = "default"
+	}
+
+	// Delete any existing result for this study_id + config_name (upsert)
+	conn.Exec(`DELETE FROM ablation_results WHERE study_id = ? AND config_name = ?`, studyID, result.ConfigName)
+
 	_, err := conn.Exec(`
-		INSERT INTO ablation_results (created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), result.ConfigName, result.Description, result.ExtRef, result.EvalRMSE, string(paramsJSON), string(divJSON), string(predsJSON))
+		INSERT INTO ablation_results (study_id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, studyID, time.Now().UTC(), result.ConfigName, result.Description, result.ExtRef, result.EvalRMSE, string(paramsJSON), string(divJSON), string(predsJSON))
 
 	if err != nil {
 		log.Printf("[DB] Error saving ablation result: %v", err)
 		return err
 	}
 
-	log.Printf("[Ablation] Saved result for '%s': RMSE=%.2f", result.ConfigName, result.EvalRMSE)
+	log.Printf("[Ablation] Checkpoint saved for '%s': RMSE=%.2f [study=%s]", result.ConfigName, result.EvalRMSE, studyID)
 	return nil
 }
 
@@ -2188,13 +2201,39 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 		return nil, fmt.Errorf("database unavailable")
 	}
 
+	// Try with study_id column first (post-migration), fallback to without
 	rows, err := conn.Query(`
-		SELECT id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+		SELECT id, COALESCE(study_id, 'default'), created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
 		FROM ablation_results
 		ORDER BY config_name ASC
 	`)
 	if err != nil {
-		return nil, err
+		// Fallback for pre-migration schema
+		rows, err = conn.Query(`
+			SELECT id, created_at, config_name, config_description, ext_ref, eval_rmse, params_json, divergence_json, predictions_json
+			FROM ablation_results
+			ORDER BY config_name ASC
+		`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		var results []AblationResult
+		for rows.Next() {
+			var r AblationResult
+			var paramsStr, divStr, predsStr string
+			err := rows.Scan(&r.ID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+			if err != nil {
+				continue
+			}
+			r.StudyID = "default"
+			json.Unmarshal([]byte(paramsStr), &r.Params)
+			json.Unmarshal([]byte(divStr), &r.Divergence)
+			json.Unmarshal([]byte(predsStr), &r.Predictions)
+			results = append(results, r)
+		}
+		return results, nil
 	}
 	defer rows.Close()
 
@@ -2202,7 +2241,7 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 	for rows.Next() {
 		var r AblationResult
 		var paramsStr, divStr, predsStr string
-		err := rows.Scan(&r.ID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
+		err := rows.Scan(&r.ID, &r.StudyID, &r.CreatedAt, &r.ConfigName, &r.Description, &r.ExtRef, &r.EvalRMSE, &paramsStr, &divStr, &predsStr)
 		if err != nil {
 			log.Printf("[DB] Error scanning ablation result: %v", err)
 			continue
@@ -2214,6 +2253,37 @@ func FetchAllAblationResults() ([]AblationResult, error) {
 	}
 
 	return results, nil
+}
+
+// FetchCompletedAblationConfigs returns a set of config names that already have
+// results for the given study_id. Used for resumability — the runner skips these.
+func FetchCompletedAblationConfigs(studyID string) map[string]bool {
+	conn := getDB()
+	if conn == nil {
+		return nil
+	}
+
+	if studyID == "" {
+		studyID = "default"
+	}
+
+	completed := make(map[string]bool)
+
+	rows, err := conn.Query(`SELECT config_name FROM ablation_results WHERE study_id = ?`, studyID)
+	if err != nil {
+		// Probably pre-migration, no study_id column yet
+		return completed
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil {
+			completed[name] = true
+		}
+	}
+
+	return completed
 }
 
 // ClearAblationResults removes all stored ablation results (for re-running studies).
