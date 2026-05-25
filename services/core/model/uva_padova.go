@@ -1501,14 +1501,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Apply depot penalty to fast transit rate
 		kFast *= adjustedPenalty
 
-		// Capillary crossing rate: fixed, represents endothelial transport.
-		// Insulin monomers (5.8 kDa) pass freely through capillary fenestrations
-		// (pore cutoff ~20 kDa, Rippe & Haraldsson 1994). The rate-limiting step
-		// is SC tissue diffusion (Phase 1), not capillary entry.
-		// Previous kCap=0.25 (τ=4 min/comp, 8 min total) added unjustified delay,
-		// forcing optimizer to compensate with IAS=7.81× (effective P2U τ=0.6 min).
-		kCap := 2.0 // ~0.5 min time constant — near-instant capillary crossing
-
 		// Extension 32: Dual-Pathway Absorption (Fast Capillary + Slow Lymphatic)
 		kLymph := 0.012     // ~58 min time constant for lymphatic drainage
 		var fFast, fSlow float64
@@ -1536,20 +1528,28 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// to crush Carb Bioavailability to 0.20-0.27 to compensate for insulin surplus.
 		kdeg := 0.012 // min⁻¹ — subcutaneous protease degradation rate
 
-		// Two-phase transit chain ODEs with degradation:
-		// Phase 1 (T1→T2→T3): Niacinamide-modulated monomer dissociation + diffusion
-		// Phase 2a (T4→T5): Fast capillary crossing (80% of flux from T3)
-		// Phase 2b (T_lymph): Slow lymphatic drainage (20% of flux from T3)
-		// kdeg removes insulin at each pre-capillary compartment (proteolysis)
+		// Uniform 5-compartment Erlang chain ODEs:
+		// ALL compartments use kFast for a true Erlang distribution:
+		//   Tpeak = (N-1)/kFast = 4/0.20 = 20 min (Fiasp, Haahr 2017)
+		//   CV = 1/√5 = 0.45 (sharp bell curve)
+		//
+		// Previous code split this into Phase 1 (T1-T3 at kFast) and Phase 2
+		// (T4-T5 at kCap=0.25), which broke the Erlang distribution.
+		// The comment on L1462 states Tpeak=(N-1)/Ktr — this only holds for a
+		// UNIFORM chain. With different rates, the peak shifts and the bell curve
+		// distorts, causing the optimizer to compensate with IAS=7.81-8.84×.
+		//
+		// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).
+		// T4-T5 are post-diffusion (interstitial → capillary entry) — no degradation.
 		dT1dt = InsulinRate - kFast*T1 - kdeg*T1
 		dT2dt = kFast*T1 - kFast*T2 - kdeg*T2
 		dT3dt = kFast*T2 - kFast*T3 - kdeg*T3
-		dT4dt = fFast*kFast*T3 - kCap*T4   // Post-capillary: no degradation
-		dT5dt = kCap*T4 - kCap*T5
+		dT4dt = fFast*kFast*T3 - kFast*T4   // Uniform rate: true Erlang chain
+		dT5dt = kFast*T4 - kFast*T5          // Uniform rate: true Erlang chain
 		dTlymph_dt = fSlow*kFast*T3 - kLymph*T_lymph
 
 		// Insulin appears in plasma from BOTH pathways
-		RaI = (kCap*T5 + kLymph*T_lymph) / m.Params.BW
+		RaI = (kFast*T5 + kLymph*T_lymph) / m.Params.BW
 
 	} else {
 		// =========================================================================
