@@ -110,6 +110,32 @@ func RunSystemIdPipeline(
 	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 	challengerParams4, f4, _ := Optimize(f, baselineReset, opts)
 
+	// Run 6: Clinical Profile — explore the insulin-resistant / high-bioavailability basin.
+	// All other seeds start at IS=1.0, causing convergence to IS≈1.0/F≈0.10/GDE≈0.30.
+	// This seed starts at IS=0.5 (insulin resistant), F=0.90 (full bioavailability),
+	// GDE=1.0 (published Km0), forcing the optimizer to explore the basin where
+	// disposal is lower but carb input is physiologically realistic.
+	// Derived from clinical data: ICR=1:7.5, ISF=40 → IS≈0.5.
+	baselineClinical := []float64{
+		0.5,  // p_is (Insulin Sensitivity — insulin resistant, matches ICR 1:7.5)
+		1.2,  // p_ger (moderate gastric emptying)
+		0.85, // p_egp (slightly reduced liver output)
+		1.0,  // p_ia (baseline insulin action speed)
+		0.90, // p_f (90% carb bioavailability — physiological norm)
+		0.0,  // p_fasting_egp_decay
+		1.0,  // p_fat
+		1.0,  // p_protein
+		2.0,  // p_autobasal
+		1.0,  // p_vg (published VG)
+		0.01, // p_glucagon_sens
+		0.02, // p_glucagon_rate
+		0.02, // p_kg4
+		1.0,  // p_tau_cgm
+		0.15, // p_symp_gain
+		1.0,  // p_km0 (published Km0 — GDE=1.0)
+	}
+	challengerParams6, f6, _ := Optimize(f, baselineClinical, opts)
+
 	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
 	// CMA-ES learns the correlation structure of the parameter space
 	// (e.g., IS and VG being negatively correlated) and searches along
@@ -120,11 +146,12 @@ func RunSystemIdPipeline(
 
 	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }
 	sympStr := func(p []float64) float64 { if len(p) > 14 { return p[14] }; return 0.0 }
-	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f1, challengerParams1[3], challengerParams1[0], challengerParams1[6], challengerParams1[7], challengerParams1[8], challengerParams1[9], 1.88*challengerParams1[9], challengerParams1[10], challengerParams1[11], kg4Str(challengerParams1), sympStr(challengerParams1))
-	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f2, challengerParams2[3], challengerParams2[0], challengerParams2[6], challengerParams2[7], challengerParams2[8], challengerParams2[9], 1.88*challengerParams2[9], challengerParams2[10], challengerParams2[11], kg4Str(challengerParams2), sympStr(challengerParams2))
-	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f3, challengerParams3[3], challengerParams3[0], challengerParams3[6], challengerParams3[7], challengerParams3[8], challengerParams3[9], 1.88*challengerParams3[9], challengerParams3[10], challengerParams3[11], kg4Str(challengerParams3), sympStr(challengerParams3))
-	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f4, challengerParams4[3], challengerParams4[0], challengerParams4[6], challengerParams4[7], challengerParams4[8], challengerParams4[9], 1.88*challengerParams4[9], challengerParams4[10], challengerParams4[11], kg4Str(challengerParams4), sympStr(challengerParams4))
-	log.Printf("[SystemID] Multi-Start Run 5 (CMA-ES)   Loss: %.2f | p_ia: %.2f | p_is: %.2f | p_fat: %.2f | p_prot: %.2f | p_abg: %.2f | p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", f5, challengerParams5[3], challengerParams5[0], challengerParams5[6], challengerParams5[7], challengerParams5[8], challengerParams5[9], 1.88*challengerParams5[9], challengerParams5[10], challengerParams5[11], kg4Str(challengerParams5), sympStr(challengerParams5))
+	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f1, challengerParams1[0], challengerParams1[1], challengerParams1[3], challengerParams1[4], challengerParams1[15], challengerParams1[9], 1.88*challengerParams1[9], sympStr(challengerParams1))
+	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f2, challengerParams2[0], challengerParams2[1], challengerParams2[3], challengerParams2[4], challengerParams2[15], challengerParams2[9], 1.88*challengerParams2[9], sympStr(challengerParams2))
+	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f3, challengerParams3[0], challengerParams3[1], challengerParams3[3], challengerParams3[4], challengerParams3[15], challengerParams3[9], 1.88*challengerParams3[9], sympStr(challengerParams3))
+	log.Printf("[SystemID] Multi-Start Run 4 (Reset)    Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f4, challengerParams4[0], challengerParams4[1], challengerParams4[3], challengerParams4[4], challengerParams4[15], challengerParams4[9], 1.88*challengerParams4[9], sympStr(challengerParams4))
+	log.Printf("[SystemID] Multi-Start Run 5 (CMA-ES)   Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f5, challengerParams5[0], challengerParams5[1], challengerParams5[3], challengerParams5[4], challengerParams5[15], challengerParams5[9], 1.88*challengerParams5[9], sympStr(challengerParams5))
+	log.Printf("[SystemID] Multi-Start Run 6 (Clinical) Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f6, challengerParams6[0], challengerParams6[1], challengerParams6[3], challengerParams6[4], challengerParams6[15], challengerParams6[9], 1.88*challengerParams6[9], sympStr(challengerParams6))
 
 	var challengerParams []float64
 	bestF := f1
@@ -150,6 +177,11 @@ func RunSystemIdPipeline(
 		bestF = f5
 		challengerParams = challengerParams5
 		logMsg = "CMA-ES"
+	}
+	if f6 < bestF {
+		bestF = f6
+		challengerParams = challengerParams6
+		logMsg = "Clinical Profile"
 	}
 
 	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_fat: %.2f | final p_abg: %.2f | final p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", logMsg, bestF, challengerParams[3], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9], challengerParams[10], challengerParams[11], kg4Str(challengerParams), sympStr(challengerParams))
