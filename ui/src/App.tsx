@@ -1175,8 +1175,8 @@ function App() {
         </button>
       </div>
 
-      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'no-sidebar' : ''}`}>
-        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'hidden' : ''}`}>
+      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'hidden' : ''}`}>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1483,100 +1483,6 @@ function App() {
                   </div>
                 </div>
               )}
-            </div>
-          ) : activeTab === 'physiology' ? (
-            <div className="controls-form">
-              <h3 style={{ fontSize: '1.2rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Physiological Profile</h3>
-              <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', lineHeight: 1.5 }}>
-                Your unique physiological parameters, derived via System Identification over the last 7 days of your actual CGM data. These multipliers modify the baseline UVA/Padova model to exactly match your metabolism.
-              </p>
-
-              {isPhysiologyLoading || !physiologyData ? (
-                <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading...</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(20, 184, 166, 0.1), transparent)', borderColor: 'var(--accent-primary)' }}>
-                    <span className="stat-label">Insulin Sensitivity Multiplier</span>
-                    <div className="stat-value">{physiologyData.insulin_sensitivity_multiplier.toFixed(2)}x</div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                      {physiologyData.insulin_sensitivity_multiplier > 1.0 ? "You are more sensitive to insulin than average." : "You are more resistant to insulin than average."}
-                    </div>
-                  </div>
-
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.1), transparent)', borderColor: 'var(--accent-secondary)' }}>
-                    <span className="stat-label">Gastric Emptying Multiplier</span>
-                    <div className="stat-value">{physiologyData.gastric_emptying_multiplier.toFixed(2)}x</div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                      {physiologyData.gastric_emptying_multiplier > 1.0 ? "Your digestion and carb absorption is faster than average." : "Your digestion and carb absorption is slower than average."}
-                    </div>
-                  </div>
-
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }}>
-                    <span className="stat-label">Endogenous Glucose Prod. (Liver)</span>
-                    <div className="stat-value">{physiologyData.egp_multiplier.toFixed(2)}x</div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                      {physiologyData.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average."}
-                    </div>
-                  </div>
-
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(236, 72, 153, 0.1), transparent)', borderColor: '#ec4899' }}>
-                    <span className="stat-label">Insulin Action Speed</span>
-                    <div className="stat-value">{physiologyData.insulin_action_speed_multiplier ? physiologyData.insulin_action_speed_multiplier.toFixed(2) : "1.00"}x</div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                      {physiologyData.insulin_action_speed_multiplier > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average."}
-                    </div>
-                  </div>
-
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.1), transparent)', borderColor: '#10b981' }}>
-                    <span className="stat-label">Carb Bioavailability</span>
-                    <div className="stat-value">{physiologyData.carb_bioavailability_multiplier ? physiologyData.carb_bioavailability_multiplier.toFixed(2) : "1.00"}x</div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                      {physiologyData.carb_bioavailability_multiplier > 1.0 ? "Carbs have a stronger glycemic impact than average." : "Carbs have a weaker glycemic impact than average."}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>
-                <h3 style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Clinical Ratios</h3>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1rem', lineHeight: 1.5 }}>
-                  Your proven insulin ratios from clinical experience. These are shown alongside the physics model's recommendation as a parallel reference.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  <div className="input-group" style={{ marginBottom: 0 }}>
-                    <label style={{ fontSize: '0.8rem' }}>Insulin-to-Carb Ratio (grams per unit)</label>
-                    <input type="number" step="0.5" min="1" value={clinicalSettings.icr}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 10;
-                        setClinicalSettings(prev => ({ ...prev, icr: val }));
-                      }}
-                      onBlur={() => saveClinicalSettings()}
-                    />
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>1U per {clinicalSettings.icr}g carbs</span>
-                  </div>
-                  <div className="input-group" style={{ marginBottom: 0 }}>
-                    <label style={{ fontSize: '0.8rem' }}>Correction Factor (mg/dL per unit)</label>
-                    <input type="number" step="1" min="1" value={clinicalSettings.cf}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 40;
-                        setClinicalSettings(prev => ({ ...prev, cf: val }));
-                      }}
-                      onBlur={() => saveClinicalSettings()}
-                    />
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>1U drops BG by {clinicalSettings.cf} mg/dL</span>
-                  </div>
-                  <div className="input-group" style={{ marginBottom: 0 }}>
-                    <label style={{ fontSize: '0.8rem' }}>Target Blood Glucose (mg/dL)</label>
-                    <input type="number" step="5" min="70" max="180" value={clinicalSettings.target_bg}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 110;
-                        setClinicalSettings(prev => ({ ...prev, target_bg: val }));
-                      }}
-                      onBlur={() => saveClinicalSettings()}
-                    />
-                  </div>
-                </div>
-              </div>
             </div>
           ) : activeTab === 'logbook' ? (
             <div className="controls-form">
@@ -1951,6 +1857,157 @@ function App() {
                   </div>
                 )}
               </div>
+            </div>
+          ) : activeTab === 'physiology' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%', gap: '2rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '1.5rem' }}>
+                <div>
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.8rem', margin: 0, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <Activity size={28} style={{ color: 'var(--accent-cyan)' }} />
+                    Physiological & Clinical Profile
+                  </h2>
+                  <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.25rem', display: 'block' }}>
+                    Personalized metabolic constants derived via System Identification alongside your clinical parameters.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                  <button className="action-btn primary" onClick={() => loadPhysiology()} disabled={isPhysiologyLoading}>
+                    {isPhysiologyLoading ? 'Refreshing...' : 'Refresh Multipliers'}
+                  </button>
+                </div>
+              </div>
+
+              {isPhysiologyLoading || !physiologyData ? (
+                <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '1.1rem' }}>
+                  <div className="spinner" style={{ marginBottom: '1rem' }}></div>
+                  Loading your physiological model...
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: '2.5fr 1.5fr', gap: '2rem' }}>
+                  {/* Left Column: Physiological Model Parameters */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                    <div className="glass-panel" style={{ padding: '2rem', background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '16px', boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)' }}>
+                      <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <Zap size={22} style={{ color: 'var(--accent-primary)' }} />
+                        Identified Model Multipliers
+                      </h3>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.6 }}>
+                        These multipliers scale the baseline UVA/Padova metabolic equations to customize the glucose-insulin dynamics specifically for your body. The Nelder-Mead optimizer automatically adjusts these daily based on your CGM response history.
+                      </p>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(20, 184, 166, 0.08), transparent)', borderColor: 'var(--accent-primary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Insulin Sensitivity Multiplier</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.insulin_sensitivity_multiplier.toFixed(2)}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.insulin_sensitivity_multiplier > 1.0 ? "You are more sensitive to insulin than average." : "You are more resistant to insulin than average."}
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.08), transparent)', borderColor: 'var(--accent-secondary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Gastric Emptying Multiplier</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.gastric_emptying_multiplier.toFixed(2)}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.gastric_emptying_multiplier > 1.0 ? "Your digestion and carb absorption is faster than average." : "Your digestion and carb absorption is slower than average."}
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.08), transparent)', borderColor: 'var(--accent-tertiary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Endogenous Glucose Prod. (Liver)</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.egp_multiplier.toFixed(2)}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average."}
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(236, 72, 153, 0.08), transparent)', borderColor: '#ec4899', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Insulin Action Speed</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.insulin_action_speed_multiplier ? physiologyData.insulin_action_speed_multiplier.toFixed(2) : "1.00"}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.insulin_action_speed_multiplier > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average."}
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.08), transparent)', borderColor: '#10b981', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Carb Bioavailability</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.carb_bioavailability_multiplier ? physiologyData.carb_bioavailability_multiplier.toFixed(2) : "1.00"}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.carb_bioavailability_multiplier > 1.0 ? "Carbs have a stronger glycemic impact than average." : "Carbs have a weaker glycemic impact than average."}
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(6, 182, 212, 0.08), transparent)', borderColor: 'var(--accent-cyan)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Glucose Disposal Efficiency (Km0)</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.km0_multiplier ? physiologyData.km0_multiplier.toFixed(2) : "0.60"}x</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {physiologyData.km0_multiplier < 1.0 ? "Your cells dispose of glucose more efficiently at normal BG ranges." : "Your cells dispose of glucose less efficiently at normal BG ranges."}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Column: Clinical Parameters */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                    <div className="glass-panel" style={{ padding: '2rem', background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '16px', boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)' }}>
+                      <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <BookOpen size={22} style={{ color: 'var(--accent-cyan)' }} />
+                        Clinical Parameters
+                      </h3>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.5 }}>
+                        Your established clinical settings. These represent your real-world settings used for comparison with the model predictions.
+                      </p>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                        <div className="input-group" style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Insulin-to-Carb Ratio (ICR)</label>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <input type="number" step="0.5" min="1" value={clinicalSettings.icr}
+                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 10;
+                                setClinicalSettings(prev => ({ ...prev, icr: val }));
+                              }}
+                              onBlur={() => saveClinicalSettings()}
+                            />
+                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>g/U (1U covers {clinicalSettings.icr}g carbs)</span>
+                          </div>
+                        </div>
+
+                        <div className="input-group" style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Correction Factor (ISF)</label>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <input type="number" step="1" min="1" value={clinicalSettings.cf}
+                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 40;
+                                setClinicalSettings(prev => ({ ...prev, cf: val }));
+                              }}
+                              onBlur={() => saveClinicalSettings()}
+                            />
+                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>mg/dL/U (1U drops BG by {clinicalSettings.cf} mg/dL)</span>
+                          </div>
+                        </div>
+
+                        <div className="input-group" style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Target Glucose</label>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <input type="number" step="5" min="70" max="180" value={clinicalSettings.target_bg}
+                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 110;
+                                setClinicalSettings(prev => ({ ...prev, target_bg: val }));
+                              }}
+                              onBlur={() => saveClinicalSettings()}
+                            />
+                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>mg/dL (optimal steady-state target)</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           ) : activeTab === 'casestudies' ? (
             <CaseStudiesTab theme={theme} />

@@ -919,11 +919,21 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	X := m.State[9]
 
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
-	a := m.Params.K2
-	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-	c := -m.Params.K1 * newGp * m.Params.Km0
+	var Gt float64
+	if m.EnableGlucagonResponse {
+		scaledKm0 := m.Params.Km0 * m.Params.VG
+		a := m.Params.K2
+		b := m.Params.K2*scaledKm0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		c := -m.Params.K1 * newGp * scaledKm0
+		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	} else {
+		a := m.Params.K2
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		c := -m.Params.K1 * newGp * m.Params.Km0
+		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	}
 
-	m.State[1] = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	m.State[1] = Gt
 
 	// Set CGM sensor to the actual reading (NOT the offset plasma value)
 	if len(m.State) > 13 {
@@ -1056,13 +1066,19 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
 
-	// At steady state: -Uid + K1*Gp - K2*Gt = 0
-	// Uid = Vm0*Gt / (Km0 + Gt)   since X=0
-	// K2*Gt^2 + (K2*Km0 + Vm0 - K1*Gp)*Gt - K1*Gp*Km0 = 0
-	a := m.Params.K2
-	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
-	c := -m.Params.K1 * Gp * m.Params.Km0
-	Gt := (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	var Gt float64
+	if m.EnableGlucagonResponse {
+		scaledKm0 := m.Params.Km0 * m.Params.VG
+		a := m.Params.K2
+		b := m.Params.K2*scaledKm0 + m.Params.Vm0 - m.Params.K1*Gp
+		c := -m.Params.K1 * Gp * scaledKm0
+		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	} else {
+		a := m.Params.K2
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+		c := -m.Params.K1 * Gp * m.Params.Km0
+		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
+	}
 
 	Ip := m.Params.Ipb * m.Params.VI
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
@@ -1896,7 +1912,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveX = 0
 	}
 
-	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (m.Params.Km0 + Gt)
+	effectiveKm0 := m.Params.Km0
+	if m.EnableGlucagonResponse {
+		effectiveKm0 = m.Params.Km0 * m.Params.VG
+	}
+
+	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
 	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
 	// Skeletal muscle contraction activates AMPK independently of insulin,
@@ -1907,7 +1928,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Features.ExerciseContractionUptake && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 		Vm_exercise := 2.5   // mg/kg/min at max activity (literature: 2-4)
 		Km_exercise := 200.0 // Half-saturation (mg/dL) — Michaelis-Menten
-		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (Km_exercise + Gt)
+		effectiveKmExercise := Km_exercise * m.Params.VG
+		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (effectiveKmExercise + Gt)
 		Uid += Uid_exercise
 	}
 
@@ -1941,7 +1963,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// For protein-heavy meals the effect is proportionally larger
 		if m.TEFRef > 0 {
 			tefNorm := m.TEFActive / m.TEFRef
-			Uid_tef := m.TEFGain * tefNorm * Gt / (m.Params.Km0 + Gt)
+			Uid_tef := m.TEFGain * tefNorm * Gt / (effectiveKm0 + Gt)
 			Uid += Uid_tef
 		}
 	}
@@ -2397,12 +2419,18 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if effectiveX < 0 {
 		effectiveX = 0
 	}
-	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (m.Params.Km0 + Gt)
+
+	effectiveKm0 := m.Params.Km0
+	if m.EnableGlucagonResponse {
+		effectiveKm0 = m.Params.Km0 * m.Params.VG
+	}
+
+	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
 	// TEF boost (matching Equations() Extension 30)
 	if m.TEFActive > 0.01 && m.TEFRef > 0 {
 		tefNorm := m.TEFActive / m.TEFRef
-		Uid_tef := m.TEFGain * tefNorm * Gt / (m.Params.Km0 + Gt)
+		Uid_tef := m.TEFGain * tefNorm * Gt / (effectiveKm0 + Gt)
 		Uid += Uid_tef
 	}
 

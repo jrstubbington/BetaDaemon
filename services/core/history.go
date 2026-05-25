@@ -187,6 +187,18 @@ func configureDB(conn *sql.DB) {
 		// This will commonly error if the column already exists, which is fine
 	}
 
+	// Add migration for Symp Gain
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL NOT NULL DEFAULT 0.15`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
+	// Add migration for Km0 Multiplier
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL NOT NULL DEFAULT 0.60`)
+	if err != nil {
+		// This will commonly error if the column already exists, which is fine
+	}
+
 	// Recommendation logbook — tracks what the model suggested vs what the user did
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS recommendation_log (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1583,20 +1595,31 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 // FetchChampionParameters fetches the current champion tuning parameters from the database.
 func FetchChampionParameters() []float64 {
-	defaultParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+	defaultParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 	if db == nil {
 		return defaultParams
 	}
 
-	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain float64
+	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0 float64
 	err := db.QueryRow(`
-		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain
+		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0
 		FROM patient_parameters 
 		WHERE is_champion = 1 
 		ORDER BY created_at DESC LIMIT 1
-	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain)
+	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0)
 
 	if err != nil {
+		// Fallback for previous schema (15 columns, no p_km0)
+		errFallback0d := db.QueryRow(`
+			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain
+			FROM patient_parameters 
+			WHERE is_champion = 1 
+			ORDER BY created_at DESC LIMIT 1
+		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain)
+		if errFallback0d == nil {
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, 0.60}
+		}
+
 		// Fallback for previous schema (14 columns, no p_symp_gain)
 		errFallback0c := db.QueryRow(`
 			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm
@@ -1605,7 +1628,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM)
 		if errFallback0c == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, 0.15, 0.60}
 		}
 
 		// Fallback for previous schema (13 columns, no p_tau_cgm)
@@ -1616,7 +1639,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4)
 		if errFallback0b == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, 1.0, 0.15, 0.60}
 		}
 
 		// Fallback for previous schema (12 columns, no p_kg4)
@@ -1627,7 +1650,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate)
 		if errFallback0a == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, 0.02, 1.0, 0.15, 0.60}
 		}
 
 		// Fallback for previous schema (10 columns, no glucagon)
@@ -1638,7 +1661,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG)
 		if errFallback0 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, 0.01, 0.02, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 		}
 
 		// Fallback for even older schema (8 columns, no p_autobasal)
@@ -1649,7 +1672,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein)
 		if errFallbackA == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 		}
 
 		// Fallback for even older schema (6 columns)
@@ -1660,7 +1683,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay)
 		if errFallback1 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 		}
 
 		// Fallback for 4-column schema
@@ -1671,7 +1694,7 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP, &pIA)
 		if errFallback2 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, pIA, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 		}
 		// Fallback for 3-column schema
 		errOlder := db.QueryRow(`
@@ -1681,12 +1704,12 @@ func FetchChampionParameters() []float64 {
 			ORDER BY created_at DESC LIMIT 1
 		`).Scan(&pIS, &pGER, &pEGP)
 		if errOlder == nil {
-			return []float64{pIS, pGER, pEGP, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15}
+			return []float64{pIS, pGER, pEGP, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 		}
 		return defaultParams
 	}
 
-	return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain}
+	return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0}
 }
 
 // SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
@@ -1759,16 +1782,21 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 14 {
 		pSympGain = params[14]
 	}
+	var pKm0 float64 = 0.60
+	if len(params) > 15 {
+		pKm0 = params[15]
+	}
 
 	// Auto-migrate: add new columns if they don't exist
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL DEFAULT 0.02`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_tau_cgm REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL DEFAULT 0.15`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL DEFAULT 0.60`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

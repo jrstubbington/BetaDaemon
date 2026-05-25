@@ -1232,6 +1232,7 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 		EndogenousGlucoseProd float64 `json:"egp_multiplier"`
 		InsulinActionSpeed    float64 `json:"insulin_action_speed_multiplier"`
 		CarbBioavailability   float64 `json:"carb_bioavailability_multiplier"`
+		Km0Multiplier         float64 `json:"km0_multiplier"`
 	}{
 		InsulinSensitivity:    params[0],
 		GastricEmptyingRate:   params[1],
@@ -1248,6 +1249,12 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 		resp.CarbBioavailability = params[4]
 	} else {
 		resp.CarbBioavailability = 1.0
+	}
+
+	if len(params) > 15 {
+		resp.Km0Multiplier = params[15]
+	} else {
+		resp.Km0Multiplier = 0.60
 	}
 
 	w.Header().Set("Content-Type", "application/json")
