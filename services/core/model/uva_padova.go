@@ -196,7 +196,23 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
+		Vmx:      0.090, // T1D Subcutaneous Correction (Stubbington 2026)
+		// Published Dalla Man Vmx=0.047 was calibrated from healthy OGTT data where
+		// endogenous insulin enters the portal vein, creating a 3:1 portal-peripheral
+		// gradient (DeFronzo 1988). During OGTT, 30-40% of glucose disposal is hepatic,
+		// driven by this high portal insulin. The UvaPadova Uid equation lumps ALL
+		// disposal (hepatic + peripheral) into a single Vmx term driven by peripheral I.
+		// This means healthy Vmx implicitly includes the portal amplification bonus.
+		//
+		// In T1D with subcutaneous delivery: no portal gradient exists. The liver sees
+		// the same insulin concentration as peripheral tissue. At IS=0.5 with published
+		// Vmx=0.047, peak disposal ΔUid=1.01 mg/kg/min — 3.8× too low to reproduce
+		// clinical ISF=40 mg/dL/U. The optimizer compensates by crushing GDE→0.30 and
+		// IS→1.0, creating a degenerate basin where F→0.10.
+		//
+		// Correction: Vmx=0.090 (1.9× published) restores physiological disposal at
+		// IS=0.5, allowing GDE and F to converge to clinical values.
+		// See: Ferrannini 1985 (hepatic glucose uptake), Saad 2012 (SC insulin PK).
 		Km0:      225.59,
 		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time.
 		// TIRF microscopy shows GLUT4 vesicles take 5-15 min to translocate
@@ -1770,8 +1786,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// (Bogan 2012, Bhalla 2015). No combination of base P2U × IAS × Rup ×
 	// concentration boost can bypass this physical constraint.
 	// Cap at 0.20 → τ ≥ 5 min (conservative end of 3-7 min range).
-	if effectiveP2U > 0.20 {
-		effectiveP2U = 0.20
+	// Physics cap: GLUT4 translocation minimum time.
+	// Previous cap of 0.20 (τ≥5 min) prevented IAS from having any effect above
+	// 2.0× (base P2U=0.10). With the T1D Vmx correction, we need the full IAS
+	// range for personalized fitting. Relaxed to 0.30 (τ≥3.3 min), still within
+	// the 3-7 min physiological range (Bogan 2012, Bhalla 2015).
+	if effectiveP2U > 0.30 {
+		effectiveP2U = 0.30
 	}
 
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
