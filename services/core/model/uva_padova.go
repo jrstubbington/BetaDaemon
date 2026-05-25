@@ -109,6 +109,15 @@ type UvaPadovaParameters struct {
 	KEpiDecay float64 // Effect compartment decay rate (1/min). τ ≈ 200 min for 3+ hour persistence.
 	KEpiEGP   float64 // Max EGP boost from epinephrine at full activation (mg/kg/min)
 	EpiIR     float64 // Max peripheral insulin resistance from epinephrine (fraction, e.g. 0.25 = 25%)
+
+	// IS-Controllable Vm0 (Phase 1 deflation fix, Stubbington 2026)
+	// Vm0 conflates truly insulin-independent GLUT1 transporters (~40% of basal
+	// glucose uptake) and basal GLUT4 (~60%). The GLUT4 portion should respond
+	// to the IS multiplier, but the original model treated all of Vm0 as fixed.
+	// This created an uncontrollable disposal floor (35-61% of Uid during meals)
+	// that forced the optimizer to deflate IS to compensate.
+	// Vm0ISFraction = 0.40 (GLUT1 fixed) + 0.60 * IS_multiplier (GLUT4 scaled)
+	Vm0ISFraction float64 // Fraction applied to Vm0 (default 1.0 = unmodified)
 }
 
 type UvaPadovaModel struct {
@@ -185,7 +194,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kp4:      0.0618,
 		Ki:       0.0079, // Reverted to standard to prevent over-suppression of liver EGP
 		Fcns:     1.0,
-		Vm0:      2.5,
+		Vm0:          2.5,
+		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
 		Vmx:      0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:      225.59,
 		P2U:      1.0000, // τ=1 min — receptor-mediated signaling only.
@@ -339,6 +349,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		Ki:                     0.0079, // Published delayed insulin action
 		Fcns:                   1.0,    // Published CNS glucose uptake
 		Vm0:                    2.5,    // Published peripheral utilization base
+		Vm0ISFraction:          1.0,    // Default: unmodified (baseline model doesn't use IS-split)
 		Vmx:                    0.047,  // Published peripheral utilization insulin-dependent
 		Km0:                    225.59, // Published Michaelis-Menten constant
 		P2U:                    0.0331, // Published insulin action rate (τ ≈ 30 min)
@@ -393,6 +404,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	//    compensate for an unscaled liver pathway.
 	m.Params.Vmx *= params[0]
 	m.Params.Kp3 *= math.Sqrt(params[0])
+
+	// Vm0 IS-Controllable (Phase 1 deflation fix):
+	// Split Vm0 into GLUT1 (40% fixed) and basal GLUT4 (60% IS-scaled).
+	// At IS=1.0: fraction = 0.40 + 0.60*1.0 = 1.0 (no change)
+	// At IS=0.34: fraction = 0.40 + 0.60*0.34 = 0.604 (Vm0 drops 40%)
+	// At IS=2.0: fraction = 0.40 + 0.60*2.0 = 1.60 (Vm0 rises 60%)
+	// This eliminates the "invisible disposal" problem where 35-61% of Uid
+	// was in a fixed pathway the optimizer couldn't control.
+	m.Params.Vm0ISFraction = 0.40 + 0.60*params[0]
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
@@ -1942,6 +1962,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			}
 		}
 
+		// Phase 3 deflation fix: Meal-state EGP floor reduction.
+		// During active meal absorption (Ra > 0.5), incretins (GLP-1, GIP)
+		// released by the gut suppress hepatic glucose output independently
+		// of insulin. This is partially preserved in T1D (Meier 2005).
+		// Without this, the EGP floor + FPIA + Ra creates a production baseline
+		// close to the disposal capacity at IS=1.0, forcing IS below 1.0.
+		// Max 20% reduction, saturating at Ra=6 mg/kg/min.
+		if Ra > 0.5 {
+			mealEGPReduction := 0.20 * Ra / (Ra + 2.0)
+			dynamicEGPMin *= (1.0 - mealEGPReduction)
+		}
+
 		EGP = EGP_raw + SR_glucagon
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin
@@ -1985,7 +2017,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// facilitated transporter — more transporters in the membrane = more glucose
 	// flux regardless of the insulin signaling pathway.
 	// At 5× basal insulin: Vm0 increases by 50% (2.5 → 3.75 mg/kg/min)
-	effectiveVm0 := m.Params.Vm0
+	effectiveVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
 	if m.Features.InsulinEnhancedVm0 && m.EnableGlucagonResponse {
 		uidInsulinRatio := I / m.Params.Ipb
 		if uidInsulinRatio > 1.0 {
@@ -2192,7 +2224,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Features.FPIA && Ra > 0.5 && m.EnableGlucagonResponse && bgGating > 0 {
 		// The liver adds glucose proportional to meal absorption rate.
 		// Saturates at Ra=8 to prevent runaway at very large meals.
-		liverResponse := 0.40 * Ra / (Ra + 2.0)
+		// Phase 2 deflation fix: Reduced from 0.40/2.0 to 0.25/3.0.
+		// Literature (Basu 2009): T1D hepatic glucose surges are 0.2-0.3 mg/kg/min
+		// above baseline, not 0.4. At Ra=4 (typical peak): 0.25 × 4/7 = 0.143 mg/kg/min
+		// (was 0.267). Still models the FPIA effect but at physiologically realistic magnitude.
+		liverResponse := 0.25 * Ra / (Ra + 3.0)
 
 		// Insulin suppression: as X rises (bolus insulin acts), the liver
 		// gradually shuts down. Half-suppression at X=50 (typical 30min post-bolus).
@@ -2468,6 +2504,8 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 	var EGP float64
+	// Pre-compute Ra for meal-state EGP floor (needed before utilization section)
+	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
 	if m.EnableGlucagonResponse {
 		// Dynamic EGP floor (matching Equations())
 		insulinRatio := I / m.Params.Ipb
@@ -2479,6 +2517,14 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 				dynamicEGPMin = 0.2
 			}
 		}
+
+		// Phase 3 deflation fix: Meal-state EGP floor reduction (matching Equations()).
+		// Incretin-mediated hepatic suppression during active absorption.
+		if Ra > 0.5 {
+			mealEGPReduction := 0.20 * Ra / (Ra + 2.0)
+			dynamicEGPMin *= (1.0 - mealEGPReduction)
+		}
+
 		EGP = EGP_raw + SR_glucagon
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin
@@ -2499,8 +2545,8 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		circadianISFactor := 1.0 + circadianISAmp*math.Cos(2.0*math.Pi*hourDiff/24.0)
 		effectiveVmx *= circadianISFactor
 	}
-	// Insulin-enhanced Vm0 (matching Equations())
-	effectiveVm0 := m.Params.Vm0
+	// Phase 1 deflation fix: IS-controllable Vm0 (matching Equations())
+	effectiveVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
 	if m.EnableGlucagonResponse {
 		insulinRatioDisp := I / m.Params.Ipb
 		if insulinRatioDisp > 1.0 {
@@ -2525,7 +2571,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	// Ra needed for MIIR below (also returned in snapshot)
-	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
+	// Ra already computed above (before EGP section) for meal-state floor
 
 	// Meal-Induced Insulin Resistance (matching Equations())
 	mealResistanceFactor := 1.0
