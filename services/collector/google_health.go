@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,14 +11,17 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const healthAPIBase = "https://health.googleapis.com/v4"
 
 // GoogleHealthClient wraps an authenticated HTTP client for the Google Health API v4.
 type GoogleHealthClient struct {
-	client *http.Client
-	db     *sql.DB
+	client  *http.Client
+	db      *sql.DB
+	limiter *rate.Limiter
 }
 
 // NewGoogleHealthClient creates a client using stored OAuth2 tokens.
@@ -28,8 +32,10 @@ func NewGoogleHealthClient(database *sql.DB) (*GoogleHealthClient, error) {
 	}
 
 	return &GoogleHealthClient{
-		client: client,
-		db:     database,
+		client:  client,
+		db:      database,
+		// 300 requests per minute = 5 req/sec. Limit to 4 to be safe.
+		limiter: rate.NewLimiter(rate.Limit(4.0), 10),
 	}, nil
 }
 
@@ -68,46 +74,49 @@ type heartRateListResponse struct {
 
 // FetchAndStoreSteps retrieves step data from the Google Health API and stores it in 5-min buckets.
 func (c *GoogleHealthClient) FetchAndStoreSteps(since, until time.Time) (int, error) {
-	// Build filter for time range
-	// Steps are interval data — filter on steps.interval.start_time
-	filter := fmt.Sprintf(`steps.interval.start_time >= "%s" AND steps.interval.start_time < "%s"`,
-		since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339))
-
-	endpoint := fmt.Sprintf("%s/users/me/dataTypes/steps/dataPoints?filter=%s",
-		healthAPIBase, url.QueryEscape(filter))
-
-	// Accumulate steps into 5-minute buckets
-	buckets := make(map[time.Time]int) // bucket start time → total steps
-
+	stored := 0
 	pageToken := ""
+
 	for {
-		reqURL := endpoint
+		// Use the correct filter string according to the discovery doc
+		filterStr := fmt.Sprintf(`steps.interval.start_time >= "%s" AND steps.interval.start_time < "%s"`, since.Format(time.RFC3339), until.Format(time.RFC3339))
+		
+		query := url.Values{}
+		query.Set("filter", filterStr)
+		query.Set("pageSize", "10000") // Set max page size to prevent rate limits
 		if pageToken != "" {
-			reqURL += "&pageToken=" + url.QueryEscape(pageToken)
+			query.Set("pageToken", pageToken)
 		}
 
-		resp, err := c.client.Get(reqURL)
+		endpoint := fmt.Sprintf("%s/users/me/dataTypes/steps/dataPoints?%s", healthAPIBase, query.Encode())
+
+		// Respect the API rate limits
+		_ = c.limiter.Wait(context.Background())
+
+		resp, err := c.client.Get(endpoint)
 		if err != nil {
-			return 0, fmt.Errorf("steps API request failed: %v", err)
+			return stored, fmt.Errorf("steps API request failed: %v", err)
 		}
 
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
 		if resp.StatusCode != 200 {
-			return 0, fmt.Errorf("steps API returned %d: %s", resp.StatusCode, string(body))
+			return stored, fmt.Errorf("steps API returned %d: %s", resp.StatusCode, string(body))
 		}
 
-		var result stepsListResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return 0, fmt.Errorf("failed to parse steps response: %v", err)
+		var res stepsListResponse
+		if err := json.Unmarshal(body, &res); err != nil {
+			return stored, fmt.Errorf("failed to parse steps response: %v", err)
 		}
 
+		if len(res.DataPoints) == 0 {
+			break
+		}
 
-		for _, dp := range result.DataPoints {
+		for _, dp := range res.DataPoints {
 			t, err := time.Parse(time.RFC3339, dp.Steps.Interval.StartTime)
 			if err != nil {
-				// Try alternative format
 				t, err = time.Parse("2006-01-02T15:04:05Z", dp.Steps.Interval.StartTime)
 				if err != nil {
 					continue
@@ -119,28 +128,29 @@ func (c *GoogleHealthClient) FetchAndStoreSteps(since, until time.Time) (int, er
 				continue
 			}
 
-			// Round down to 5-minute bucket
-			bucket := t.Truncate(5 * time.Minute)
-			buckets[bucket] += count
+			ts := t.Truncate(5 * time.Minute).UTC().Format(time.RFC3339)
+
+			// De-duplication logic: check if exact record already exists
+			var existingSteps int
+			err = c.db.QueryRow(`SELECT steps FROM activity_data WHERE timestamp = ?`, ts).Scan(&existingSteps)
+			if err == nil && existingSteps == count {
+				continue // Already persisted with same data
+			}
+
+			_, err = c.db.Exec(`INSERT INTO activity_data (timestamp, steps)
+				VALUES (?, ?) ON CONFLICT(timestamp) DO UPDATE SET steps = excluded.steps`,
+				ts, count)
+			if err != nil {
+				log.Printf("[GoogleHealth] DB insert error: %v", err)
+				continue
+			}
+			stored++
 		}
 
-		if result.NextPageToken == "" {
+		if res.NextPageToken == "" {
 			break
 		}
-		pageToken = result.NextPageToken
-	}
-
-	// Store buckets in DB
-	stored := 0
-	for bucket, steps := range buckets {
-		_, err := c.db.Exec(`INSERT OR REPLACE INTO activity_data (timestamp, steps, heart_rate_bpm)
-			VALUES (?, ?, COALESCE((SELECT heart_rate_bpm FROM activity_data WHERE timestamp = ?), NULL))`,
-			bucket.UTC().Format(time.RFC3339), steps, bucket.UTC().Format(time.RFC3339))
-		if err != nil {
-			log.Printf("[GoogleHealth] Failed to store steps for %s: %v", bucket.Format(time.RFC3339), err)
-			continue
-		}
-		stored++
+		pageToken = res.NextPageToken
 	}
 
 	return stored, nil
@@ -148,44 +158,47 @@ func (c *GoogleHealthClient) FetchAndStoreSteps(since, until time.Time) (int, er
 
 // FetchAndStoreHeartRate retrieves heart rate data and stores averaged values in 5-min buckets.
 func (c *GoogleHealthClient) FetchAndStoreHeartRate(since, until time.Time) (int, error) {
-	filter := fmt.Sprintf(`heart_rate.sample_time.physical_time >= "%s" AND heart_rate.sample_time.physical_time < "%s"`,
-		since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339))
-
-	endpoint := fmt.Sprintf("%s/users/me/dataTypes/heart-rate/dataPoints?filter=%s",
-		healthAPIBase, url.QueryEscape(filter))
-
-	// Accumulate HR readings per 5-minute bucket for averaging
-	type hrBucket struct {
-		sum   float64
-		count int
-	}
-	buckets := make(map[time.Time]*hrBucket)
-
+	stored := 0
 	pageToken := ""
+
 	for {
-		reqURL := endpoint
+		// Use the correct filter string according to the discovery doc
+		filterStr := fmt.Sprintf(`heart_rate.sample_time.physical_time >= "%s" AND heart_rate.sample_time.physical_time < "%s"`, since.Format(time.RFC3339), until.Format(time.RFC3339))
+		
+		query := url.Values{}
+		query.Set("filter", filterStr)
+		query.Set("pageSize", "10000") // Set max page size to prevent rate limits
 		if pageToken != "" {
-			reqURL += "&pageToken=" + url.QueryEscape(pageToken)
+			query.Set("pageToken", pageToken)
 		}
 
-		resp, err := c.client.Get(reqURL)
+		endpoint := fmt.Sprintf("%s/users/me/dataTypes/heart-rate/dataPoints?%s", healthAPIBase, query.Encode())
+
+		// Respect the API rate limits
+		_ = c.limiter.Wait(context.Background())
+
+		resp, err := c.client.Get(endpoint)
 		if err != nil {
-			return 0, fmt.Errorf("heart rate API request failed: %v", err)
+			return stored, fmt.Errorf("heart rate API request failed: %v", err)
 		}
 
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
 		if resp.StatusCode != 200 {
-			return 0, fmt.Errorf("heart rate API returned %d: %s", resp.StatusCode, string(body))
+			return stored, fmt.Errorf("heart rate API returned %d: %s", resp.StatusCode, string(body))
 		}
 
-		var result heartRateListResponse
-		if err := json.Unmarshal(body, &result); err != nil {
-			return 0, fmt.Errorf("failed to parse heart rate response: %v", err)
+		var res heartRateListResponse
+		if err := json.Unmarshal(body, &res); err != nil {
+			return stored, fmt.Errorf("failed to parse heart rate response: %v", err)
 		}
 
-		for _, dp := range result.DataPoints {
+		if len(res.DataPoints) == 0 {
+			break
+		}
+
+		for _, dp := range res.DataPoints {
 			t, err := time.Parse(time.RFC3339, dp.HeartRate.SampleTime.PhysicalTime)
 			if err != nil {
 				t, err = time.Parse("2006-01-02T15:04:05Z", dp.HeartRate.SampleTime.PhysicalTime)
@@ -199,35 +212,28 @@ func (c *GoogleHealthClient) FetchAndStoreHeartRate(since, until time.Time) (int
 				continue
 			}
 
-			bucket := t.Truncate(5 * time.Minute)
-			if _, exists := buckets[bucket]; !exists {
-				buckets[bucket] = &hrBucket{}
+			ts := t.Truncate(5 * time.Minute).UTC().Format(time.RFC3339)
+
+			var existingBpm float64
+			err = c.db.QueryRow(`SELECT heart_rate_bpm FROM activity_data WHERE timestamp = ?`, ts).Scan(&existingBpm)
+			if err == nil && existingBpm == bpm {
+				continue
 			}
-			buckets[bucket].sum += bpm
-			buckets[bucket].count++
+
+			_, err = c.db.Exec(`INSERT INTO activity_data (timestamp, heart_rate_bpm)
+				VALUES (?, ?) ON CONFLICT(timestamp) DO UPDATE SET heart_rate_bpm = excluded.heart_rate_bpm`,
+				ts, bpm)
+			if err != nil {
+				log.Printf("[GoogleHealth] DB insert error: %v", err)
+				continue
+			}
+			stored++
 		}
 
-		if result.NextPageToken == "" {
+		if res.NextPageToken == "" {
 			break
 		}
-		pageToken = result.NextPageToken
-	}
-
-	// Store averaged HR in DB
-	stored := 0
-	for bucket, hr := range buckets {
-		avgHR := hr.sum / float64(hr.count)
-		ts := bucket.UTC().Format(time.RFC3339)
-
-		_, err := c.db.Exec(`INSERT INTO activity_data (timestamp, steps, heart_rate_bpm)
-			VALUES (?, 0, ?)
-			ON CONFLICT(timestamp) DO UPDATE SET heart_rate_bpm = ?`,
-			ts, avgHR, avgHR)
-		if err != nil {
-			log.Printf("[GoogleHealth] Failed to store HR for %s: %v", ts, err)
-			continue
-		}
-		stored++
+		pageToken = res.NextPageToken
 	}
 
 	return stored, nil

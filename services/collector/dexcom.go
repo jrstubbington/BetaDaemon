@@ -161,8 +161,8 @@ func StartDexcomPolling() {
 	go func() {
 		firstFetch := true
 		for {
-			count := 1
-			minutes := 15
+			count := 36   // Fetch last 3 hours of readings (36 * 5 = 180 mins)
+			minutes := 180 // to capture any retroactive algorithmic smoothing by Dexcom
 			if firstFetch {
 				count = 288  // 24 hours of 5-min readings
 				minutes = 1440
