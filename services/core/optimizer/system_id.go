@@ -489,19 +489,38 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// This is the sole shape metric — directional derivative matching was
 			// removed because 5-min CGM deltas are too noisy to be reliable.
 			//
-			// Units: normalized to mg/dL² via avgHuber reference.
-			// (1-corr) ranges 0 (perfect) to 2 (inverse). At avgHuber=50 mg/dL²
-			// and corr=0, penalty ≈ 50 * 50 = 2500 per point — comparable to
-			// a 50 mg/dL Huber error, so the optimizer treats shape tracking
-			// as equally important to point accuracy.
+			// IMPORTANT: Scaled by ACTUAL BG range, NOT avgHuber.
+			// The previous formula (avgHuber * 50) gave flat predictions a double
+			// discount: low correlation AND low Huber error → low penalty. When
+			// F=0.10 produces a nearly flat prediction, avgHuber ≈ 8 (close to
+			// window mean), so the shape penalty was only ~320/point — insufficient
+			// to overcome 5.5 hours of perfect flat-line fit.
+			//
+			// By scaling with the actual BG range, flat predictions for dynamic
+			// signals get properly penalized regardless of model error level:
+			//   - 60 mg/dL swing + flat pred (corr=0.2): 0.8 * 60 * 10 = 480/pt
+			//   - 60 mg/dL swing + good fit (corr=0.8): 0.2 * 60 * 10 = 120/pt
+			//   - 10 mg/dL swing + flat pred (corr=0.2): 0.8 * 10 * 10 = 80/pt
+			// This breaks the F-crushing feedback loop: the optimizer can no longer
+			// reduce shape penalty by flattening predictions.
 			if nPts > 3 {
 				denom := math.Sqrt((nPts*sumP2 - sumP*sumP) * (nPts*sumA2 - sumA*sumA))
 				corr := 0.0
 				if denom > 1e-9 {
 					corr = (nPts*sumPA - sumP*sumA) / denom
 				}
-				avgHuber := windowError / nPts // mg/dL² per point
-				shapePenalty := math.Max(0, 1.0-corr) * avgHuber * 50.0
+				// Compute actual BG range for this window
+				actualMin, actualMax := actuals[0], actuals[0]
+				for _, a := range actuals {
+					if a < actualMin {
+						actualMin = a
+					}
+					if a > actualMax {
+						actualMax = a
+					}
+				}
+				actualRange := actualMax - actualMin
+				shapePenalty := math.Max(0, 1.0-corr) * actualRange * 10.0
 				windowError += shapePenalty * nPts
 			}
 
