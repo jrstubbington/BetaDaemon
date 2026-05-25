@@ -982,13 +982,15 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 		// Km0 used directly (mg/dL against mg/kg) — matches original Dalla Man
 		// parameterization. Previous Km0*VG scaling was a dimensional "fix" that
 		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
+		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		b := m.Params.K2*m.Params.Km0 + effVm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
 		c := -m.Params.K1 * newGp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
+		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		b := m.Params.K2*m.Params.Km0 + effVm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
 		c := -m.Params.K1 * newGp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
@@ -1129,12 +1131,14 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	var Gt float64
 	if m.EnableGlucagonResponse {
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
 		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
 		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
@@ -2573,13 +2577,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// Ra needed for MIIR below (also returned in snapshot)
 	// Ra already computed above (before EGP section) for meal-state floor
 
-	// Meal-Induced Insulin Resistance (matching Equations())
+	// Meal-Induced Insulin Resistance (matching Equations() — DISABLED)
 	mealResistanceFactor := 1.0
-	if Ra > 0.5 {
-		excessRa := Ra - 0.5
-		resistance := 0.85 * excessRa / (excessRa + 0.75)
-		mealResistanceFactor = 1.0 - resistance
-	}
+	// MIIR is disabled in Equations() (commented out), so it must be disabled here too.
+	// Previous code had 85% max active here while Equations() was at 0%, causing
+	// diagnostic Uid to be misleadingly low during meals.
 	Uid *= mealResistanceFactor
 
 	// Apply glucose toxicity (matching Equations() — stateless, concentration-dependent)
