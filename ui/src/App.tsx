@@ -2141,43 +2141,43 @@ function App() {
                   </div>
                 )}
 
-                {/* Save to Logbook */}
-                {results && (
-                  <div style={{ flex: 1, minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <div style={{ padding: '0.5rem', background: 'rgba(20, 184, 166, 0.1)', borderRadius: '8px', color: 'var(--accent-emerald)' }}>
-                        <BookOpen size={20} />
-                      </div>
-                      <div>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Save to Logbook</div>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Record these recommendations for future learning</div>
-                      </div>
+              {/* Take Action */}
+              {results && (
+                <div style={{ flex: 1, minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <div style={{ padding: '0.5rem', background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(20, 184, 166, 0.1))', borderRadius: '8px', color: 'var(--accent-emerald)' }}>
+                      <Zap size={20} />
                     </div>
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                      <input
-                        type="text"
-                        placeholder="Add a note (optional)..."
-                        id="logbook-note-input"
-                        style={{
-                          flex: 1, padding: '0.6rem 0.75rem', borderRadius: '10px',
-                          border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
-                          color: 'var(--text-main)', fontSize: '0.85rem'
-                        }}
-                      />
+                    <div>
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Execute & Log Plan</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Automatically record meal and bolus timings to your log data</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      placeholder="Add a note (optional)..."
+                      id="execute-note-input"
+                      style={{
+                        flex: 1, minWidth: '200px', padding: '0.6rem 0.75rem', borderRadius: '10px',
+                        border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
+                        color: 'var(--text-main)', fontSize: '0.85rem'
+                      }}
+                    />
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
                       <button
-                        className="action-btn primary"
+                        className="action-btn"
                         disabled={logbookSaving}
-                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem' }}
+                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem', background: 'rgba(255, 255, 255, 0.05)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', fontWeight: 600, cursor: 'pointer' }}
                         onClick={async () => {
                           setLogbookSaving(true);
-                          const noteEl = document.getElementById('logbook-note-input') as HTMLInputElement;
+                          const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
                           const note = noteEl?.value || null;
                           const modelNames: Record<string, string> = {
                             'uva_padova': 'Stubbington-Padova',
                             'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
                             'hovorka': 'Hovorka'
                           };
-                          // Compute actual macros same way the optimizer does
                           let logCarbs = formData.carbs_g;
                           let logFat = formData.fat_g;
                           let logProtein = formData.protein_g;
@@ -2213,19 +2213,100 @@ function App() {
                               body: JSON.stringify(entry)
                             });
                             if (noteEl) noteEl.value = '';
-                            alert('Saved to logbook!');
+                            alert('Saved to logbook (Simulation Only)');
                           } catch (e) {
-                            alert('Failed to save');
+                            alert('Failed to save to logbook');
                           }
                           setLogbookSaving(false);
                         }}
                       >
-                        {logbookSaving ? 'Saving...' : 'Save'}
+                        Save Only
+                      </button>
+                      <button
+                        className="action-btn primary"
+                        disabled={logbookSaving}
+                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem', background: 'var(--accent-emerald)', color: '#0f172a', border: 'none', borderRadius: '10px', fontWeight: 700, cursor: 'pointer', boxShadow: '0 0 10px rgba(16, 185, 129, 0.3)' }}
+                        onClick={async () => {
+                          setLogbookSaving(true);
+                          const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
+                          const note = noteEl?.value || null;
+                          const modelNames: Record<string, string> = {
+                            'uva_padova': 'Stubbington-Padova',
+                            'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
+                            'hovorka': 'Hovorka'
+                          };
+                          let logCarbs = formData.carbs_g;
+                          let logFat = formData.fat_g;
+                          let logProtein = formData.protein_g;
+                          let logSugar = formData.sugar_g;
+                          let logFiber = formData.fiber_g;
+                          let logName = formData.name || "Optimized Meal";
+                          if (optimizeMealComponents.length > 0) {
+                            logCarbs = 0; logFat = 0; logProtein = 0; logSugar = 0; logFiber = 0;
+                            const names: string[] = [];
+                            optimizeMealComponents.forEach((mc: any) => {
+                              const f = foods.find((x: any) => x.id === mc.foodId);
+                              if (f) {
+                                logCarbs += f.carbs_g * mc.servings;
+                                logFat += f.fat_g * mc.servings;
+                                logProtein += f.protein_g * mc.servings;
+                                logSugar += f.sugar_g * mc.servings;
+                                logFiber += f.fiber_g * mc.servings;
+                                names.push(`${mc.servings}x ${f.name}`);
+                              }
+                            });
+                            logName = names.join(" + ");
+                          }
+                          const logbookEntry = {
+                            starting_bg: results.bg_curve[0],
+                            model_name: modelNames[formData.model_type] || formData.model_type,
+                            lstm_enabled: formData.enable_lstm,
+                            meal_carbs_g: logCarbs,
+                            meal_fat_g: logFat,
+                            meal_protein_g: logProtein,
+                            recommended_immediate: results.bolus_plan.ImmediateUnits,
+                            recommended_delayed: results.bolus_plan.DelayedUnits,
+                            recommended_delay_min: results.bolus_plan.DelayMin,
+                            recommended_prebolus_min: results.bolus_plan.PreBolusMin,
+                            user_notes: note,
+                            predicted_trajectory: results.bg_curve,
+                          };
+                          const payload = {
+                            name: logName,
+                            carbs_g: logCarbs,
+                            fat_g: logFat,
+                            protein_g: logProtein,
+                            sugar_g: logSugar,
+                            fiber_g: logFiber,
+                            glycemic_index: formData.glycemic_index,
+                            immediate_units: results.bolus_plan.ImmediateUnits,
+                            delayed_units: results.bolus_plan.DelayedUnits,
+                            prebolus_min: results.bolus_plan.PreBolusMin,
+                            delay_min: results.bolus_plan.DelayMin,
+                            logbook_entry: logbookEntry,
+                          };
+                          try {
+                            const resp = await fetch('http://localhost:8080/api/log/execute', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify(payload)
+                            });
+                            if (!resp.ok) throw new Error("Server error");
+                            if (noteEl) noteEl.value = '';
+                            alert('Plan executed and logged successfully!');
+                          } catch (e) {
+                            alert('Failed to execute plan');
+                          }
+                          setLogbookSaving(false);
+                        }}
+                      >
+                        {logbookSaving ? 'Executing...' : 'Execute & Log'}
                       </button>
                     </div>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
+            </div>
 
               {results.bg_curve.some(bg => bg < 70) && (
                 <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#ef4444', fontWeight: 800 }}>

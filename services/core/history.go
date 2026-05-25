@@ -1131,13 +1131,12 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	return historyWithSpread
 }
 
-func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
+func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
 	conn := getDB()
 	if conn == nil {
 		return fmt.Errorf("database unavailable")
 	}
 
-	ts := time.Now().UTC()
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex)
@@ -1171,10 +1170,14 @@ func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicInd
 			return fmt.Errorf("meal write verification failed: %w", verifyErr)
 		}
 
-		log.Printf("[LogMeal] Recorded %s (%.0fg carbs, %.0fg fat, %.0fg protein) [verified id=%d]", name, carbs, fat, protein, verifyID)
+		log.Printf("[LogMeal] Recorded %s (%.0fg carbs, %.0fg fat, %.0fg protein) [verified id=%d] at %s", name, carbs, fat, protein, verifyID, ts.Format(time.RFC3339))
 		return nil
 	}
 	return fmt.Errorf("meal write failed after retry")
+}
+
+func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
+	return LogMealWithTime(time.Now().UTC(), name, carbs, fat, protein, sugar, fiber, glycemicIndex)
 }
 
 func GetMeals() ([]Meal, error) {
@@ -1216,13 +1219,12 @@ func DeleteMeal(id int) error {
 	return err
 }
 
-func LogInsulin(units float64, insulinType string) error {
+func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {
 	conn := getDB()
 	if conn == nil {
 		return fmt.Errorf("database unavailable")
 	}
 
-	ts := time.Now().UTC()
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
 			ts, units, insulinType)
@@ -1256,10 +1258,14 @@ func LogInsulin(units float64, insulinType string) error {
 			return fmt.Errorf("insulin write verification failed: %w", verifyErr)
 		}
 
-		log.Printf("[LogInsulin] Recorded %.2fU %s [verified id=%d]", units, insulinType, verifyID)
+		log.Printf("[LogInsulin] Recorded %.2fU %s [verified id=%d] at %s", units, insulinType, verifyID, ts.Format(time.RFC3339))
 		return nil
 	}
 	return fmt.Errorf("insulin write failed after retry")
+}
+
+func LogInsulin(units float64, insulinType string) error {
+	return LogInsulinWithTime(time.Now().UTC(), units, insulinType)
 }
 
 func SavePrediction(curve []float64) error {

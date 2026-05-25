@@ -1020,6 +1020,72 @@ func handleLogInsulin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+type ExecutePlanRequest struct {
+	Name           string  `json:"name"`
+	CarbsG         float64 `json:"carbs_g"`
+	FatG           float64 `json:"fat_g"`
+	ProteinG       float64 `json:"protein_g"`
+	SugarG         float64 `json:"sugar_g"`
+	FiberG         float64 `json:"fiber_g"`
+	GlycemicIndex  int     `json:"glycemic_index"`
+	ImmediateUnits float64 `json:"immediate_units"`
+	DelayedUnits   float64 `json:"delayed_units"`
+	PreBolusMin    int     `json:"prebolus_min"`
+	DelayMin       int     `json:"delay_min"`
+	LogbookEntry   RecommendationLogEntry `json:"logbook_entry"`
+}
+
+func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req ExecutePlanRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	now := time.Now().UTC()
+
+	// 1. Immediate Bolus
+	if req.ImmediateUnits > 0 {
+		if err := LogInsulinWithTime(now, req.ImmediateUnits, "rapid"); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// 2. Meal
+	mealTime := now.Add(time.Duration(req.PreBolusMin) * time.Minute)
+	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 {
+		if err := LogMealWithTime(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// 3. Delayed Bolus
+	if req.DelayedUnits > 0 {
+		delayedTime := mealTime.Add(time.Duration(req.DelayMin) * time.Minute)
+		if err := LogInsulinWithTime(delayedTime, req.DelayedUnits, "rapid"); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// 4. Save to Logbook
+	id, err := SaveRecommendationLog(req.LogbookEntry)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	lastCacheKey = "" // Invalidate cache on new data
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int64{"logbook_id": id})
+}
+
 func handleGetPastPrediction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1292,6 +1358,7 @@ func main() {
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
+	mux.HandleFunc("/api/log/execute", handleExecutePlan)
 	mux.HandleFunc("/api/log/medication", handleLogMedication)
 	mux.HandleFunc("/api/medications", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
