@@ -919,19 +919,10 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	X := m.State[9]
 
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
-	var Gt float64
-	if m.EnableGlucagonResponse {
-		scaledKm0 := m.Params.Km0 * m.Params.VG
-		a := m.Params.K2
-		b := m.Params.K2*scaledKm0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-		c := -m.Params.K1 * newGp * scaledKm0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	} else {
-		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-		c := -m.Params.K1 * newGp * m.Params.Km0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	}
+	a := m.Params.K2
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+	c := -m.Params.K1 * newGp * m.Params.Km0
+	Gt := (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	m.State[1] = Gt
 
@@ -1066,19 +1057,10 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
 
-	var Gt float64
-	if m.EnableGlucagonResponse {
-		scaledKm0 := m.Params.Km0 * m.Params.VG
-		a := m.Params.K2
-		b := m.Params.K2*scaledKm0 + m.Params.Vm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * scaledKm0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	} else {
-		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * m.Params.Km0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	}
+	a := m.Params.K2
+	b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+	c := -m.Params.K1 * Gp * m.Params.Km0
+	Gt := (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 
 	Ip := m.Params.Ipb * m.Params.VI
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
@@ -1913,9 +1895,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	effectiveKm0 := m.Params.Km0
-	if m.EnableGlucagonResponse {
-		effectiveKm0 = m.Params.Km0 * m.Params.VG
-	}
 
 	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
@@ -2421,9 +2400,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	effectiveKm0 := m.Params.Km0
-	if m.EnableGlucagonResponse {
-		effectiveKm0 = m.Params.Km0 * m.Params.VG
-	}
 
 	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
