@@ -868,7 +868,7 @@ func getLastMealTimeBefore(t time.Time) time.Time {
 		return t.Add(-12 * time.Hour)
 	}
 	var lastMealStr sql.NullString
-	_ = db.QueryRow(`SELECT timestamp FROM meals WHERE timestamp <= ? AND carbs_g > 0 ORDER BY timestamp DESC LIMIT 1`, t).Scan(&lastMealStr)
+	_ = db.QueryRow(`SELECT timestamp FROM meals WHERE datetime(timestamp) <= datetime(?) AND carbs_g > 0 ORDER BY datetime(timestamp) DESC LIMIT 1`, t.UTC().Format("2006-01-02 15:04:05")).Scan(&lastMealStr)
 	
 	if lastMealStr.Valid {
 		if pt, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", lastMealStr.String); err == nil {
@@ -894,22 +894,30 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
 		bucketEnd := bucketTime.Add(5 * time.Minute)
 
+		// CRITICAL: Use datetime() to normalize stored timestamps before comparison.
+		// The DB has mixed formats: BG readings use space-separated timestamps from
+		// the go-sqlite3 driver ("2006-01-02 15:04:05+00:00"), while manually-edited
+		// meals use RFC3339 ("2006-01-02T15:04:05Z"). datetime() normalizes both to
+		// canonical "YYYY-MM-DD HH:MM:SS" for correct string comparison.
+		bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
+		bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
+
 		var avgBg sql.NullFloat64
-		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
+		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&avgBg)
 
 		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
 
 		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`,
-			bucketTime, bucketEnd).Scan(&sumInsulin)
+		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+			bucketTimeStr, bucketEndStr).Scan(&sumInsulin)
 
 		var activeBasalRate sql.NullFloat64
-		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
+		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`, bucketEndStr).Scan(&activeBasalRate)
 
 		// Fetch activity data (steps in this 5-min bucket)
 		var sumSteps sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumSteps)
+		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumSteps)
 
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
@@ -1022,22 +1030,27 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
 		bucketEnd := bucketTime.Add(5 * time.Minute)
 
+		// CRITICAL: Use datetime() to normalize stored timestamps before comparison.
+		// See FetchHistoryIntervals comment for full explanation.
+		bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
+		bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
+
 		var avgBg sql.NullFloat64
-		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&avgBg)
+		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&avgBg)
 
 		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGIExt sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGIExt)
+		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGIExt)
 
 		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp >= ? AND timestamp < ?`,
-			bucketTime, bucketEnd).Scan(&sumInsulin)
+		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+			bucketTimeStr, bucketEndStr).Scan(&sumInsulin)
 
 		var activeBasalRate sql.NullFloat64
-		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`, bucketEnd).Scan(&activeBasalRate)
+		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`, bucketEndStr).Scan(&activeBasalRate)
 
 		// Fetch activity data (steps in this 5-min bucket)
 		var sumStepsExt sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE timestamp >= ? AND timestamp < ?`, bucketTime, bucketEnd).Scan(&sumStepsExt)
+		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumStepsExt)
 
 		bg := lastValidBG
 		if avgBg.Valid && avgBg.Float64 > 0 {
