@@ -1442,11 +1442,17 @@ type InsulinEvent struct {
 	Type      string  `json:"type"`
 }
 
+type ActivityEvent struct {
+	Timestamp string `json:"timestamp"`
+	Steps     int    `json:"steps"`
+}
+
 type HistoricalData struct {
 	StartTime    string           `json:"start_time"`
 	BGReadings   []BGReading      `json:"bg_readings"`
 	Meals        []MealEvent      `json:"meals"`
 	Insulin      []InsulinEvent   `json:"insulin"`
+	Activity     []ActivityEvent  `json:"activity"`
 	ForecastBand []ForecastBucket `json:"forecast_band"`
 }
 
@@ -1462,6 +1468,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 		BGReadings: []BGReading{},
 		Meals:      []MealEvent{},
 		Insulin:    []InsulinEvent{},
+		Activity:   []ActivityEvent{},
 	}
 
 	// Fetch BG Readings
@@ -1504,6 +1511,19 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 		var insType string
 		if err := insRows.Scan(&ts, &units, &insType); err == nil {
 			data.Insulin = append(data.Insulin, InsulinEvent{Timestamp: ts.Format(time.RFC3339), Units: units, Type: insType})
+		}
+	}
+
+	// Fetch Activity (step counts)
+	actRows, err := db.Query(`SELECT timestamp, steps FROM activity_data WHERE timestamp >= ? AND steps > 0 ORDER BY timestamp ASC`, startTime)
+	if err == nil {
+		defer actRows.Close()
+		for actRows.Next() {
+			var ts time.Time
+			var steps int
+			if err := actRows.Scan(&ts, &steps); err == nil {
+				data.Activity = append(data.Activity, ActivityEvent{Timestamp: ts.Format(time.RFC3339), Steps: steps})
+			}
 		}
 	}
 

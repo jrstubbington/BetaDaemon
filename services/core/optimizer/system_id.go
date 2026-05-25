@@ -1,6 +1,7 @@
 package optimizer
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -671,4 +672,118 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 	}
 
 	return blendedScore + penalty + l2Penalty
+}
+
+// CoherenceResult captures how physiologically plausible the current parameter set is.
+// Score ranges from 0 (extreme divergence) to 100 (all parameters at clinical norms).
+type CoherenceResult struct {
+	Score           float64         `json:"score"`           // 0-100, 100 = perfectly coherent
+	Rating          string          `json:"rating"`          // "Excellent", "Good", "Fair", "Poor"
+	Flags           []ParameterFlag `json:"flags"`           // parameters that are suspicious
+	TotalDivergence float64         `json:"totalDivergence"` // sum of log-scale distances
+}
+
+// ParameterFlag identifies a single parameter that deviates significantly from clinical norms.
+type ParameterFlag struct {
+	Name         string  `json:"name"`
+	Value        float64 `json:"value"`
+	ClinicalNorm float64 `json:"clinicalNorm"`
+	Divergence   float64 `json:"divergence"` // log2-scale distance (octaves)
+	Severity     string  `json:"severity"`   // "warning" or "critical"
+	Note         string  `json:"note"`       // human explanation
+}
+
+// coherenceParam defines a parameter for coherence checking — its index,
+// display name, clinical norm, and context-specific severity thresholds.
+type coherenceParam struct {
+	index        int
+	name         string
+	clinicalNorm float64
+	warnOctaves  float64 // log2 distance for "warning"
+	critOctaves  float64 // log2 distance for "critical"
+}
+
+// ComputeCoherenceScore evaluates how physiologically plausible the current
+// champion parameters are, using log-scale divergence from clinical norms.
+//
+// Log-scale ensures symmetric treatment: 0.5× and 2.0× are equally "bad"
+// (both are 1 octave from 1.0×). This prevents the score from being biased
+// by parameters that happen to be >1 vs <1.
+//
+// The clinical norms match the L2 regularization targets from the optimizer,
+// which represent the expected center of each parameter's physiological range.
+func ComputeCoherenceScore(params []float64) CoherenceResult {
+	// Parameters to evaluate with their clinical norms.
+	// We only check the 6 user-facing multipliers — the rest (glucagon gains,
+	// sensor lag, etc.) are internal tuning parameters not shown on the dashboard.
+	checks := []coherenceParam{
+		{0, "Insulin Sensitivity", 1.0, 1.5, 2.5},
+		{1, "Gastric Emptying Rate", 1.0, 1.5, 2.5},
+		{2, "Endogenous Glucose Prod.", 0.85, 1.5, 2.5},
+		{3, "Insulin Action Speed", 1.0, 1.5, 2.5},
+		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
+		{15, "Glucose Disposal Efficiency", 0.60, 1.5, 2.5},
+	}
+
+	var totalDiv float64
+	var flags []ParameterFlag
+
+	for _, c := range checks {
+		if c.index >= len(params) {
+			continue
+		}
+		val := params[c.index]
+
+		// Compute log2-scale distance (octaves from clinical norm).
+		// Guard against zero/negative values which would blow up log2.
+		var octaves float64
+		if val > 0 && c.clinicalNorm > 0 {
+			octaves = math.Abs(math.Log2(val / c.clinicalNorm))
+		} else {
+			octaves = 5.0 // treat zero as maximally divergent
+		}
+		totalDiv += octaves
+
+		if octaves >= c.warnOctaves {
+			severity := "warning"
+			if octaves >= c.critOctaves {
+				severity = "critical"
+			}
+
+			note := fmt.Sprintf("%.2f× is %.1f octaves from the clinical norm of %.2f×", val, octaves, c.clinicalNorm)
+			if severity == "critical" {
+				note += " — the optimizer may be compensating for missing or misaligned data"
+			}
+
+			flags = append(flags, ParameterFlag{
+				Name:         c.name,
+				Value:        val,
+				ClinicalNorm: c.clinicalNorm,
+				Divergence:   math.Round(octaves*100) / 100,
+				Severity:     severity,
+				Note:         note,
+			})
+		}
+	}
+
+	// Score: 100 at zero divergence, dropping ~15 points per octave of total divergence.
+	// 6 parameters × 0 octaves = 100; 6 parameters × 1 octave each = 10.
+	score := math.Max(0, 100-totalDiv*15)
+	score = math.Round(score*10) / 10
+
+	rating := "Excellent"
+	if score < 40 {
+		rating = "Poor"
+	} else if score < 65 {
+		rating = "Fair"
+	} else if score < 85 {
+		rating = "Good"
+	}
+
+	return CoherenceResult{
+		Score:           score,
+		Rating:          rating,
+		Flags:           flags,
+		TotalDivergence: math.Round(totalDiv*100) / 100,
+	}
 }

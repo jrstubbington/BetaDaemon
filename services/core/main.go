@@ -1226,17 +1226,22 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 
 	params := FetchChampionParameters()
 
+	// Compute coherence score against clinical norms
+	coherence := optimizer.ComputeCoherenceScore(params)
+
 	resp := struct {
-		InsulinSensitivity    float64 `json:"insulin_sensitivity_multiplier"`
-		GastricEmptyingRate   float64 `json:"gastric_emptying_multiplier"`
-		EndogenousGlucoseProd float64 `json:"egp_multiplier"`
-		InsulinActionSpeed    float64 `json:"insulin_action_speed_multiplier"`
-		CarbBioavailability   float64 `json:"carb_bioavailability_multiplier"`
-		Km0Multiplier         float64 `json:"km0_multiplier"`
+		InsulinSensitivity    float64                  `json:"insulin_sensitivity_multiplier"`
+		GastricEmptyingRate   float64                  `json:"gastric_emptying_multiplier"`
+		EndogenousGlucoseProd float64                  `json:"egp_multiplier"`
+		InsulinActionSpeed    float64                  `json:"insulin_action_speed_multiplier"`
+		CarbBioavailability   float64                  `json:"carb_bioavailability_multiplier"`
+		Km0Multiplier         float64                  `json:"km0_multiplier"`
+		Coherence             optimizer.CoherenceResult `json:"coherence"`
 	}{
 		InsulinSensitivity:    params[0],
 		GastricEmptyingRate:   params[1],
 		EndogenousGlucoseProd: params[2],
+		Coherence:             coherence,
 	}
 
 	if len(params) > 3 {

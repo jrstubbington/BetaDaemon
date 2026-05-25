@@ -36,6 +36,7 @@ export interface HistoricalData {
   bg_readings: { timestamp: string; value: number }[];
   meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number; fiber_g?: number }[];
   insulin: { timestamp: string; units: number; type: string }[];
+  activity?: { timestamp: string; steps: number }[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
 

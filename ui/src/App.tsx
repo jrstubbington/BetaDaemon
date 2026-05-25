@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
@@ -817,6 +817,14 @@ function App() {
       dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
     });
 
+    // Merge activity (step counts)
+    (historyData as any).activity?.forEach((a: any) => {
+      const ts = new Date(a.timestamp).getTime();
+      const roundedTs = Math.round(ts / 60000) * 60000;
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+      dataMap.get(roundedTs).steps = (dataMap.get(roundedTs).steps || 0) + a.steps;
+    });
+
     if (historyData.start_time && historyData.forecast_band) {
       const startMs = new Date(historyData.start_time).getTime();
       historyData.forecast_band.forEach((bucket, idx) => {
@@ -1537,6 +1545,14 @@ function App() {
                           fontSize={11}
                           hide={true}
                         />
+                        <YAxis
+                          yAxisId="steps"
+                          orientation="right"
+                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                          domain={[0, 'dataMax + 100']}
+                          fontSize={11}
+                          hide={true}
+                        />
                         <Tooltip
                           contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
                         />
@@ -1544,6 +1560,9 @@ function App() {
                         {/* Target ranges */}
                         <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
                         <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+
+                        {/* Activity step bars — rendered first so they sit beneath everything */}
+                        <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
 
                         {/* Forecast Uncertainty Band */}
                         <Area
@@ -1944,6 +1963,61 @@ function App() {
                           </div>
                         </div>
                       </div>
+
+                      {/* Coherence Gauge */}
+                      {physiologyData.coherence && (() => {
+                        const coh = physiologyData.coherence;
+                        const score = coh.score;
+                        const gaugeColor = score >= 85 ? '#10b981' : score >= 65 ? '#f59e0b' : score >= 40 ? '#f97316' : '#ef4444';
+                        const radius = 54;
+                        const circumference = 2 * Math.PI * radius;
+                        const progress = (score / 100) * circumference;
+                        return (
+                          <div style={{ marginTop: '2rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-color)' }}>
+                            <h4 style={{ fontSize: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                              <Activity size={18} style={{ color: gaugeColor }} />
+                              Model Coherence
+                            </h4>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '2rem' }}>
+                              {/* Circular gauge */}
+                              <div style={{ position: 'relative', width: '120px', height: '120px', flexShrink: 0 }}>
+                                <svg width="120" height="120" viewBox="0 0 130 130" style={{ transform: 'rotate(-90deg)' }}>
+                                  <circle cx="65" cy="65" r={radius} fill="none" stroke="var(--border-color)" strokeWidth="8" opacity={0.3} />
+                                  <circle cx="65" cy="65" r={radius} fill="none" stroke={gaugeColor} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${progress} ${circumference}`} style={{ transition: 'stroke-dasharray 1s ease-out' }} />
+                                </svg>
+                                <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center' }}>
+                                  <div style={{ fontSize: '1.6rem', fontWeight: 700, color: gaugeColor, fontFamily: 'var(--font-mono)' }}>{score.toFixed(0)}</div>
+                                  <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>/ 100</div>
+                                </div>
+                              </div>
+                              {/* Rating + description */}
+                              <div style={{ flex: 1 }}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.75rem', borderRadius: '999px', background: `${gaugeColor}20`, color: gaugeColor, fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.5rem' }}>
+                                  {score >= 85 ? '✓' : score >= 40 ? '⚠' : '⛔'} {coh.rating}
+                                </div>
+                                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, margin: 0 }}>
+                                  {score >= 85 ? 'All identified parameters are within clinically expected ranges. The model is physiologically plausible.' : score >= 65 ? 'Some parameters have drifted from clinical norms. Predictions remain usable but may lose accuracy in edge cases.' : 'Multiple parameters have diverged significantly from expected values. Model predictions may be unreliable.'}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Flagged parameters */}
+                            {coh.flags && coh.flags.length > 0 && (
+                              <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                {coh.flags.map((flag: any) => (
+                                  <div key={flag.name} style={{ padding: '0.75rem 1rem', borderRadius: '10px', background: flag.severity === 'critical' ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.08)', border: `1px solid ${flag.severity === 'critical' ? 'rgba(239, 68, 68, 0.25)' : 'rgba(245, 158, 11, 0.25)'}`, fontSize: '0.82rem' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.3rem' }}>
+                                      <span style={{ fontWeight: 600, color: flag.severity === 'critical' ? '#ef4444' : '#f59e0b', textTransform: 'uppercase', fontSize: '0.7rem', letterSpacing: '0.04em' }}>{flag.severity === 'critical' ? '⛔' : '⚠'} {flag.severity}</span>
+                                      <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>{flag.name}</span>
+                                    </div>
+                                    <div style={{ color: 'var(--text-muted)', lineHeight: 1.4 }}>{flag.note}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

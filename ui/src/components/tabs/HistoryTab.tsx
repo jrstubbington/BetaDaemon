@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { ComposedChart, Area, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 import { fetchHistory } from '../../api';
 import type { HistoricalData } from '../../types';
@@ -106,6 +106,13 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification }) => {
       dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
     });
 
+    // Merge activity (step counts)
+    historyData.activity?.forEach(a => {
+      const roundedTs = Math.round(new Date(a.timestamp).getTime() / 60000) * 60000;
+      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+      dataMap.get(roundedTs).steps = (dataMap.get(roundedTs).steps || 0) + a.steps;
+    });
+
     if (historyData.start_time && historyData.forecast_band) {
       const startMs = new Date(historyData.start_time).getTime();
       historyData.forecast_band.forEach((bucket, idx) => {
@@ -159,9 +166,12 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification }) => {
                   <XAxis dataKey="time" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} fontSize={11} minTickGap={30} />
                   <YAxis yAxisId="bg" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 50']} fontSize={11} />
                   <YAxis yAxisId="events" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 10']} fontSize={11} hide={true} />
+                  <YAxis yAxisId="steps" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 100']} fontSize={11} hide={true} />
                   <Tooltip contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }} />
                   <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
                   <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                  {/* Activity step bars — rendered first so they sit beneath everything */}
+                  <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
                   <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
                   <Line yAxisId="bg" type="monotone" dataKey="pred_mean" stroke="var(--accent-secondary)" strokeWidth={2} dot={false} strokeDasharray="4 4" name="Historical Forecast Mean" isAnimationActive={false} connectNulls={true} />
                   <Line yAxisId="bg" type="monotone" dataKey="bg" stroke="#94a3b8" strokeWidth={3} dot={{ r: 2, fill: '#94a3b8' }} name="Actual Blood Glucose" isAnimationActive={false} connectNulls={true} />
