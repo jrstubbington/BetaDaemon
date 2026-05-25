@@ -694,12 +694,31 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		complex_carbs_g = 0
 	}
 
-	// 2. Complex carbs go to the Solid Stomach (Qsto1) to be ground up
-	m.State[4] += complex_carbs_g * 1000.0
+	// 2. Biphasic Meal Partitioning (The "Pizza Effect")
+	// High-fat/high-protein meals don't just slow everything uniformly. They trap a portion
+	// of the complex carbs in a dense lipid/protein matrix (bound), while the rest (free)
+	// digest normally.
+	// We model this by putting bound carbs into Qsto1 (solid stomach, requires heavy grinding)
+	// and free carbs into Qsto2 (liquid stomach/slurry, empties faster via kempt).
+	boundFraction := 0.0
+	if total_carbs_g > 0 {
+		// 1g of fat or protein can bind ~0.5g of carbs into the matrix
+		boundCapacity := (fat_g + protein_g) * 0.5
+		boundFraction = boundCapacity / total_carbs_g
+		if boundFraction > 0.85 {
+			boundFraction = 0.85 // Max 85% of carbs can be bound in the matrix
+		}
+	}
 
-	// 3. Simple sugars bypass the solid stomach and go straight to the Liquid Stomach (Qsto2)
-	// They will immediately begin flowing into the gut and blood.
-	m.State[5] += sugars_g * 1000.0
+	bound_complex_g := complex_carbs_g * boundFraction
+	free_complex_g := complex_carbs_g - bound_complex_g
+
+	// Bound complex carbs go to the Solid Stomach (Qsto1) to be ground up
+	m.State[4] += bound_complex_g * 1000.0
+
+	// Simple sugars AND free complex carbs go to the Liquid Stomach (Qsto2)
+	// They bypass solid grinding but are still subject to the Duodenal Brake
+	m.State[5] += (sugars_g + free_complex_g) * 1000.0
 
 	// 4. Dynamic Kabs: adjust intestinal absorption rate based on glycemic index.
 	// When GI data is available, it directly drives absorption speed via piecewise
@@ -746,11 +765,20 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 			m.MealDelayFactor = newFactor
 		}
 	} else {
-		// Pure sugar rescue (no complex carbs).
-		// CRITICAL BUGFIX: Do NOT reset m.MealDelayFactor to 1.0 here!
-		// Doing so causes all the slowly-digesting complex carbs already in the stomach to suddenly dump at 5x speed!
+		// Pure sugar / liquid rescue (no complex carbs).
+		// Gastric Flush (Wash-down effect): Warm/clear liquids rapidly reduce the viscosity
+		// of delayed chyme, relaxing the pylorus and flushing trapped solids into the gut.
+		// Instead of a 100% reset (which dumps everything violently), we apply a proportional
+		// Viscosity Reduction, pulling the delay factor halfway back to 1.0.
 		existing_carbs := m.State[4] / 1000.0
-		if existing_carbs < 1.0 {
+		if existing_carbs > 1.0 {
+			flushFactor := 0.50
+			m.MealDelayFactor = m.MealDelayFactor + (1.0 - m.MealDelayFactor) * flushFactor
+			
+			// The liquid also washes fat/protein past the duodenal receptors,
+			// partially clearing the caloric brake so kempt can accelerate.
+			m.CurrentMealKcal *= 0.60
+		} else {
 			m.MealDelayFactor = 1.0
 		}
 	}
