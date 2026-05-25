@@ -218,8 +218,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kg2:    0.02, // Rate glucagon sensitivity (optimizable as p[11])
 		Kg3:    0.1,  // Glucagon clearance rate — fixed (t½ ≈ 7 min, literature value)
 		Kg4:    0.02, // Paradoxical meal-induced alpha-cell response (optimizable as p[12])
-		EGPMin: 1.0,  // T1D hepatic glucose production floor (mg/kg/min) — liver never fully shuts down
-		// because pump insulin arrives peripherally, not via portal vein. Literature: 0.8-1.0
+		EGPMin: 0.5,  // T1D hepatic glucose production floor (mg/kg/min)
+		// Edgerton 2006: maximally insulin-suppressed EGP in T1D drops to 0.3-0.5.
+		// Previous 1.0 was overly conservative — it forced GDE→0.30 because ~30%
+		// of disposal was wasted fighting the unsuppressable floor.
+		// At 0.5: dynamic floor still reduces further under high insulin (→0.2 min),
+		// giving the optimizer adequate net disposal at GDE≈1.0.
 		BGThresholdGlucagon: 80.0, // T1D counter-reg threshold (Cryer 2005): glucagon response
 		// is impaired and doesn't meaningfully fire until ~75-80 mg/dL.
 		// Previous value of 120 caused the model to "rescue" BG at 113,
@@ -1755,6 +1759,17 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Features.ExerciseInsulinSens && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 		exerciseP2UBoost := 0.4 * m.ActivityLevel
 		effectiveP2U *= (1.0 + exerciseP2UBoost)
+	}
+
+	// Physics cap: GLUT4 translocation minimum time.
+	// GLUT4 vesicles must physically translocate from the GSV pool to the
+	// plasma membrane via kinesin motor proteins along actin filaments.
+	// This takes a minimum of 3-7 minutes even at maximal insulin signaling
+	// (Bogan 2012, Bhalla 2015). No combination of base P2U × IAS × Rup ×
+	// concentration boost can bypass this physical constraint.
+	// Cap at 0.20 → τ ≥ 5 min (conservative end of 3-7 min range).
+	if effectiveP2U > 0.20 {
+		effectiveP2U = 0.20
 	}
 
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
