@@ -32,10 +32,10 @@ func NewGoogleHealthClient(database *sql.DB) (*GoogleHealthClient, error) {
 	}
 
 	return &GoogleHealthClient{
-		client:  client,
-		db:      database,
-		// 300 requests per minute = 5 req/sec. Limit to 4 to be safe.
-		limiter: rate.NewLimiter(rate.Limit(4.0), 10),
+		client: client,
+		db:     database,
+		// 60 requests per minute = 1 req/sec.
+		limiter: rate.NewLimiter(rate.Limit(1), 10),
 	}, nil
 }
 
@@ -80,7 +80,7 @@ func (c *GoogleHealthClient) FetchAndStoreSteps(since, until time.Time) (int, er
 	for {
 		// Use the correct filter string according to the discovery doc
 		filterStr := fmt.Sprintf(`steps.interval.start_time >= "%s" AND steps.interval.start_time < "%s"`, since.Format(time.RFC3339), until.Format(time.RFC3339))
-		
+
 		query := url.Values{}
 		query.Set("filter", filterStr)
 		query.Set("pageSize", "10000") // Set max page size to prevent rate limits
@@ -164,7 +164,7 @@ func (c *GoogleHealthClient) FetchAndStoreHeartRate(since, until time.Time) (int
 	for {
 		// Use the correct filter string according to the discovery doc
 		filterStr := fmt.Sprintf(`heart_rate.sample_time.physical_time >= "%s" AND heart_rate.sample_time.physical_time < "%s"`, since.Format(time.RFC3339), until.Format(time.RFC3339))
-		
+
 		query := url.Values{}
 		query.Set("filter", filterStr)
 		query.Set("pageSize", "10000") // Set max page size to prevent rate limits
