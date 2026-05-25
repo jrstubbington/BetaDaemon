@@ -97,18 +97,16 @@ func getParameterBounds() [][2]float64 {
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
 		{0.50, 1.50},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; max VG = 2.82 L/kg)
-		//     Capped at 1.5 to break VG/Km0 local minimum. At VG=4.25, Gt>>Km0 so Km0
-		//     is irrelevant and optimizer never discovers lower Km0 would help.
+		//     Capped at 1.5 to prevent extreme glucose dilution.
 		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold) — was maxed at 0.05
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{0.01, 1.0},   // 14: SympGain (sympathetic drive EGP boost from stimulants) — was floored at 0.05
 		{0.30, 10.0},  // 15: Km0 Multiplier (Michaelis-Menten half-saturation for glucose utilization)
-		//     Published Km0=225.59 is from OGTT in healthy subjects (BG>300).
-		//     At physiological BG (80-180), Uid operates at only 16-37% efficiency.
-		//     Range [0.30, 1.0] → effective Km0 [68, 226]. Lower = more responsive
-		//     utilization at normal BG, allowing IS to come down from 9.8×.
+		//     With VG scaling removed, Km0 is used directly against Gt (mg/kg).
+		//     GDE=1.0 means published Km0=225.59. Range [0.30, 10.0] lets optimizer
+		//     discover the effective half-saturation that fits this patient's data.
 	}
 }
 
@@ -197,7 +195,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.5
 			upperBound = 5.0
 		} else if i == 9 {
-			// VG Multiplier — capped at 1.5 to break VG/Km0 local minimum.
+			// VG Multiplier — capped at 1.5 to prevent extreme glucose dilution.
 			lowerBound = 0.50
 			upperBound = 1.50
 		} else if i == 10 {
@@ -666,10 +664,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 14: // SympGain — let optimizer find personal Adderall sensitivity
 			target = 0.15
 			localLambda = baseLambda * 0.5
-		case 15: // Km0 Multiplier — regularize toward 0.50 (Km0≈113). Optimizer consistently
-			//   wants lower Km0 because Gt/(Km0+Gt) is still linear at normal BG.
-			//   Target=0.50 meets optimizer halfway while maintaining physiological gradient.
-			target = 0.50
+		case 15: // Km0 Multiplier — with VG scaling removed, Km0 is used directly against Gt.
+			//   GDE=1.0 now means "use published Km0 as-is" (225.59).
+			//   Previous target of 0.50 was compensating for the VG inflation bug.
+			target = 1.0
 			localLambda = baseLambda * 0.15 // Very light — let data decide
 		}
 
@@ -727,7 +725,7 @@ func ComputeCoherenceScore(params []float64) CoherenceResult {
 		{2, "Endogenous Glucose Prod.", 0.85, 1.5, 2.5},
 		{3, "Insulin Action Speed", 1.0, 1.5, 2.5},
 		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
-		{15, "Glucose Disposal Efficiency", 0.50, 1.5, 2.5},
+		{15, "Glucose Disposal Efficiency", 1.0, 1.5, 2.5},
 	}
 
 	var totalDiv float64

@@ -937,13 +937,14 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	X := m.State[9]
 
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
-	// Km0 is in mg/dL (concentration) but Gt is in mg/kg (mass), so scale by VG (dL/kg)
 	var Gt float64
 	if m.EnableGlucagonResponse {
-		scaledKm0 := m.Params.Km0 * m.Params.VG
+		// Km0 used directly (mg/dL against mg/kg) — matches original Dalla Man
+		// parameterization. Previous Km0*VG scaling was a dimensional "fix" that
+		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
 		a := m.Params.K2
-		b := m.Params.K2*scaledKm0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-		c := -m.Params.K1 * newGp * scaledKm0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		c := -m.Params.K1 * newGp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		a := m.Params.K2
@@ -1087,10 +1088,9 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 
 	var Gt float64
 	if m.EnableGlucagonResponse {
-		scaledKm0 := m.Params.Km0 * m.Params.VG
 		a := m.Params.K2
-		b := m.Params.K2*scaledKm0 + m.Params.Vm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * scaledKm0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
+		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		a := m.Params.K2
@@ -1950,10 +1950,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveX = 0
 	}
 
+	// Km0 used directly — the original Dalla Man Km0=225.59 was co-calibrated
+	// with Gt (mg/kg) without VG conversion. The published value is internally
+	// consistent despite the nominal mg/dL vs mg/kg unit mismatch.
 	effectiveKm0 := m.Params.Km0
-	if m.EnableGlucagonResponse {
-		effectiveKm0 = m.Params.Km0 * m.Params.VG
-	}
 
 	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
@@ -1965,9 +1965,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// or without insulin present, explaining exercise-induced hypoglycemia.
 	if m.Features.ExerciseContractionUptake && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 		Vm_exercise := 2.5   // mg/kg/min at max activity (literature: 2-4)
-		Km_exercise := 200.0 // Half-saturation (mg/dL) — Michaelis-Menten
-		effectiveKmExercise := Km_exercise * m.Params.VG
-		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (effectiveKmExercise + Gt)
+		Km_exercise := 200.0 // Half-saturation — same convention as Km0
+		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (Km_exercise + Gt)
 		Uid += Uid_exercise
 	}
 
@@ -2459,9 +2458,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	effectiveKm0 := m.Params.Km0
-	if m.EnableGlucagonResponse {
-		effectiveKm0 = m.Params.Km0 * m.Params.VG
-	}
 
 	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
 
