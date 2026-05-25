@@ -1501,9 +1501,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Apply depot penalty to fast transit rate
 		kFast *= adjustedPenalty
 
-		// Capillary crossing rate: fixed, represents endothelial transport
-		// This is not niacinamide-dependent (capillary pore size is constant)
-		kCap := 0.25 // ~4 min time constant for capillary crossing
+		// Capillary crossing rate: fixed, represents endothelial transport.
+		// Insulin monomers (5.8 kDa) pass freely through capillary fenestrations
+		// (pore cutoff ~20 kDa, Rippe & Haraldsson 1994). The rate-limiting step
+		// is SC tissue diffusion (Phase 1), not capillary entry.
+		// Previous kCap=0.25 (τ=4 min/comp, 8 min total) added unjustified delay,
+		// forcing optimizer to compensate with IAS=7.81× (effective P2U τ=0.6 min).
+		kCap := 2.0 // ~0.5 min time constant — near-instant capillary crossing
 
 		// Extension 32: Dual-Pathway Absorption (Fast Capillary + Slow Lymphatic)
 		kLymph := 0.012     // ~58 min time constant for lymphatic drainage
