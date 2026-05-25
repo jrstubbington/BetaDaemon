@@ -2251,7 +2251,17 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
-	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
+	// Pool-size decoupling: VG inflates the Gp state variable (Gp = BG × VG), so
+	// additive glucose inputs produce BG changes proportional to 1/VG. Without
+	// correction, higher VG dampens meal BG response by VGRef/VG (~33% at VG=2.82),
+	// forcing the optimizer to crash F→0.31, IS→0.34, Km0→0.30 to compensate.
+	//
+	// Fix: scale meal-driven inputs (Ra, Ra_protein, rescue) by VG/VGRef so their
+	// BG effect is VG-independent: dBG_meal = poolScale×Ra/VG = Ra/VGRef.
+	// Fasting equilibrium terms (EGP, Uii, K2*Gt, E) are NOT scaled — they define
+	// the steady state and must balance naturally at the optimizer's chosen VG.
+	poolScale := m.Params.VG / VGRef
+	dGpdt := EGP + poolScale*(effectiveRa+Ra_protein+rescue) - Uii - E - effectiveK1*Gp + m.Params.K2*Gt
 	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
@@ -2541,7 +2551,9 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	rescue := 0.0 // Legacy — replaced by glucagon ODE
 	K1Gp := m.Params.K1 * vgRatio * Gp
 	K2Gt := m.Params.K2 * Gt
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
+	// Pool-size decoupled: meal inputs scaled by VG/VGRef (matching Equations())
+	poolScale := m.Params.VG / VGRef
+	NetdGp := EGP + poolScale*Ra - Uii - E - K1Gp + K2Gt
 
 	var gPortal float64
 	if len(s) >= 25 {
