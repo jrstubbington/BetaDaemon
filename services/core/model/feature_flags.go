@@ -21,6 +21,7 @@ type FeatureFlags struct {
 	GlycemicGastricMod  bool // Ext 9/A4: BG-dependent gastric emptying (hyper slows, hypo accelerates)
 	FastingGastricAccel bool // MMC phase III fasting gastric acceleration
 	IntestinalDampening bool // Ext C1: Fat-dependent intestinal absorption (Kabs) dampening
+	DynamicGlycemicIndex bool // Ext 36: Dynamic Kabs adjustment based on glycemic index
 
 	// Insulin Action Modifiers
 	FastingReceptorUpReg      bool // Ext 4: Fasting-induced receptor up-regulation (FIIS/Rup ODE)
@@ -72,6 +73,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		GlycemicGastricMod:        true,
 		FastingGastricAccel:        true,
 		IntestinalDampening:        true,
+		DynamicGlycemicIndex:       true,
 		FastingReceptorUpReg:       true,
 		ConcentrationP2U:           true,
 		CircadianInsulinSens:       true,
@@ -137,6 +139,8 @@ func LeaveOneOutConfigs() []AblationConfig {
 			Flags: withDisabled(all, func(f *FeatureFlags) { f.DuodenalBrake = false })},
 		{Name: "No Glycemic Gastric Mod", Description: "Disable BG-dependent gastric emptying feedback", ExtRef: "Ext 9",
 			Flags: withDisabled(all, func(f *FeatureFlags) { f.GlycemicGastricMod = false })},
+		{Name: "No Dynamic GI", Description: "Disable dynamic Kabs adjustment based on Glycemic Index", ExtRef: "Ext 36",
+			Flags: withDisabled(all, func(f *FeatureFlags) { f.DynamicGlycemicIndex = false })},
 
 		// Insulin Action Modifiers
 		{Name: "No Fasting Receptor UpReg", Description: "Disable fasting-induced insulin receptor up-regulation", ExtRef: "Ext 4",
@@ -214,6 +218,7 @@ func featureDescriptors() []featureDescriptor {
 		{"Circadian Motility", "Ext 14", func(f *FeatureFlags) { f.CircadianMotility = false }},
 		{"Duodenal Brake", "Ext 17", func(f *FeatureFlags) { f.DuodenalBrake = false }},
 		{"Glycemic Gastric Mod", "Ext 9", func(f *FeatureFlags) { f.GlycemicGastricMod = false }},
+		{"Dynamic GI", "Ext 36", func(f *FeatureFlags) { f.DynamicGlycemicIndex = false }},
 		{"Fasting Receptor UpReg", "Ext 4", func(f *FeatureFlags) { f.FastingReceptorUpReg = false }},
 		{"Concentration P2U", "Ext 24", func(f *FeatureFlags) { f.ConcentrationP2U = false }},
 		{"Circadian IS", "Ext 31", func(f *FeatureFlags) { f.CircadianInsulinSens = false }},

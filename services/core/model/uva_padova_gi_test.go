@@ -73,7 +73,7 @@ func TestGiTierToIndex(t *testing.T) {
 // the intestinal absorption rate constant (Kabs), which is the whole point
 // of the GI integration.
 func TestAddMealGIModulatesKabs(t *testing.T) {
-	baseKabs := 0.12 // Default BaseKabs
+	baseKabs := 0.057 // Default BaseKabs
 
 	tests := []struct {
 		name        string
@@ -90,6 +90,7 @@ func TestAddMealGIModulatesKabs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+			model.Features.DynamicGlycemicIndex = true
 			model.AddMeal(50.0, 10.0, 5.0, 15.0, 3.0, tt.gi)
 
 			expectedKabs := baseKabs * tt.expectedMul
@@ -101,53 +102,54 @@ func TestAddMealGIModulatesKabs(t *testing.T) {
 	}
 }
 
-// TestAddMealGIZeroUsesLegacyHeuristic verifies that GI=0 triggers the
-// legacy sugar/fiber ratio heuristic, maintaining backward compatibility
-// with historical meals that don't have GI data.
-func TestAddMealGIZeroUsesLegacyHeuristic(t *testing.T) {
+// TestAddMealGIZeroUsesBaseKabs verifies that GI=0 safely falls back to the
+// base absorption rate, maintaining backward compatibility while avoiding the
+// numerical instability of the former sugar/fiber heuristic.
+func TestAddMealGIZeroUsesBaseKabs(t *testing.T) {
 	model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+	model.Features.DynamicGlycemicIndex = true
 
-	// High sugar ratio meal: 50g carbs, 40g sugars → sugar_ratio = 0.8
-	// Legacy heuristic: 1.0 + (0.8-0.15)*3.0 - 0*1.5 = 2.95, clamped to 2.5
-	model.AddMeal(50.0, 40.0, 5.0, 10.0, 0.0, 0.0) // GI=0 → legacy
+	// High sugar ratio meal: 50g carbs, 40g sugars
+	// Legacy heuristic would have pushed this to 2.5x speed.
+	// Now it should safely remain at BaseKabs.
+	model.AddMeal(50.0, 40.0, 5.0, 10.0, 0.0, 0.0) // GI=0 → base Kabs
 
-	expectedKabs := 0.12 * 2.5 // Clamped max
+	expectedKabs := model.Params.BaseKabs
 	if math.Abs(model.Params.Kabs-expectedKabs) > 0.001 {
-		t.Errorf("Legacy heuristic: Kabs=%.4f, want %.4f", model.Params.Kabs, expectedKabs)
+		t.Errorf("GI=0 fallback: Kabs=%.4f, want %.4f (BaseKabs)", model.Params.Kabs, expectedKabs)
 	}
 }
 
-// TestGIVsLegacyKabsDifference demonstrates that the GI system produces
-// meaningfully different absorption kinetics from the legacy heuristic
+// TestGIVsBaseKabsDifference demonstrates that the GI system produces
+// meaningfully different absorption kinetics from the base rate (GI=0)
 // for the same meal composition. This is a case-study test showing that
 // the GI system is actually doing something.
-func TestGIVsLegacyKabsDifference(t *testing.T) {
+func TestGIVsBaseKabsDifference(t *testing.T) {
 	// A pizza meal: 50g carbs, 5g sugar, 20g fat, 15g protein, 2g fiber
 	carbs, sugars, fat, protein, fiber := 50.0, 5.0, 20.0, 15.0, 2.0
 
-	// Legacy (GI=0): sugar_ratio=0.10, fiber_ratio=0.04
-	// heuristic = 1.0 + (0.10-0.15)*3.0 - 0.04*1.5 = 1.0 - 0.15 - 0.06 = 0.79
-	legacyModel := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
-	legacyModel.AddMeal(carbs, sugars, fat, protein, fiber, 0.0)
-	legacyKabs := legacyModel.Params.Kabs
+	// Base (GI=0): Falls back to 1.0x BaseKabs
+	baseModel := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+	baseModel.Features.DynamicGlycemicIndex = true
+	baseModel.AddMeal(carbs, sugars, fat, protein, fiber, 0.0)
+	baseKabs := baseModel.Params.Kabs
 
 	// GI=75 (Fast tier, pizza): speed=1.5×
 	giModel := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+	giModel.Features.DynamicGlycemicIndex = true
 	giModel.AddMeal(carbs, sugars, fat, protein, fiber, 75.0)
 	giKabs := giModel.Params.Kabs
 
-	// The GI system should give pizza a FASTER absorption than the legacy heuristic
-	// because the legacy system over-weights the low sugar ratio, while the GI system
-	// correctly identifies pizza dough as a high-GI refined flour product.
-	if giKabs <= legacyKabs {
-		t.Errorf("GI system should give pizza (GI=75) faster absorption than legacy heuristic.\n"+
-			"  GI Kabs=%.4f, Legacy Kabs=%.4f", giKabs, legacyKabs)
+	// The GI system should give pizza a FASTER absorption than the base rate
+	if giKabs <= baseKabs {
+		t.Errorf("GI system should give pizza (GI=75) faster absorption than base rate.\n"+
+			"  GI Kabs=%.4f, Base Kabs=%.4f", giKabs, baseKabs)
 	}
 
 	t.Logf("Pizza absorption comparison:")
-	t.Logf("  Legacy heuristic (GI=0): Kabs=%.4f (%.2f× base)", legacyKabs, legacyKabs/0.12)
-	t.Logf("  GI system (GI=75):       Kabs=%.4f (%.2f× base)", giKabs, giKabs/0.12)
-	t.Logf("  Difference: %.1f%% faster with GI system", (giKabs-legacyKabs)/legacyKabs*100)
+	t.Logf("  Base rate (GI=0):  Kabs=%.4f (%.2f× base)", baseKabs, baseKabs/giModel.Params.BaseKabs)
+	t.Logf("  GI system (GI=75): Kabs=%.4f (%.2f× base)", giKabs, giKabs/giModel.Params.BaseKabs)
+	t.Logf("  Difference: %.1f%% faster with GI system", (giKabs-baseKabs)/baseKabs*100)
 }
 
 // TestGIAffectsGlucoseTrajectory runs a short forward simulation to verify that
@@ -156,6 +158,7 @@ func TestGIVsLegacyKabsDifference(t *testing.T) {
 func TestGIAffectsGlucoseTrajectory(t *testing.T) {
 	simulateMeal := func(gi float64) float64 {
 		model := NewUvaPadovaModel(82.0, 120.0, 1.4, 300.0)
+		model.Features.DynamicGlycemicIndex = true
 		model.AddMeal(50.0, 10.0, 5.0, 15.0, 2.0, gi)
 
 		state := model.GetStateVector()
