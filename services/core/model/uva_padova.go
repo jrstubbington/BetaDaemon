@@ -694,31 +694,12 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		complex_carbs_g = 0
 	}
 
-	// 2. Biphasic Meal Partitioning (The "Pizza Effect")
-	// High-fat/high-protein meals don't just slow everything uniformly. They trap a portion
-	// of the complex carbs in a dense lipid/protein matrix (bound), while the rest (free)
-	// digest normally.
-	// We model this by putting bound carbs into Qsto1 (solid stomach, requires heavy grinding)
-	// and free carbs into Qsto2 (liquid stomach/slurry, empties faster via kempt).
-	boundFraction := 0.0
-	if total_carbs_g > 0 {
-		// 1g of fat or protein can bind ~0.5g of carbs into the matrix
-		boundCapacity := (fat_g + protein_g) * 0.5
-		boundFraction = boundCapacity / total_carbs_g
-		if boundFraction > 0.85 {
-			boundFraction = 0.85 // Max 85% of carbs can be bound in the matrix
-		}
-	}
+	// 2. Complex carbs go to the Solid Stomach (Qsto1) to be ground up
+	m.State[4] += complex_carbs_g * 1000.0
 
-	bound_complex_g := complex_carbs_g * boundFraction
-	free_complex_g := complex_carbs_g - bound_complex_g
-
-	// Bound complex carbs go to the Solid Stomach (Qsto1) to be ground up
-	m.State[4] += bound_complex_g * 1000.0
-
-	// Simple sugars AND free complex carbs go to the Liquid Stomach (Qsto2)
-	// They bypass solid grinding but are still subject to the Duodenal Brake
-	m.State[5] += (sugars_g + free_complex_g) * 1000.0
+	// 3. Simple sugars bypass the solid stomach and go straight to the Liquid Stomach (Qsto2)
+	// They will immediately begin flowing into the gut and blood.
+	m.State[5] += sugars_g * 1000.0
 
 	// 4. Dynamic Kabs: adjust intestinal absorption rate based on glycemic index.
 	// When GI data is available, it directly drives absorption speed via piecewise
@@ -1236,9 +1217,21 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	effectiveKgri := m.Params.Kgri
 
 	if m.Features.MacronutrientDelay && m.MealDelayFactor > 0 {
-		effectiveKmax *= m.MealDelayFactor
-		effectiveKmin *= m.MealDelayFactor
-		effectiveKgri *= m.MealDelayFactor
+		// Biphasic Matrix Mechanics (The "Pizza Effect"):
+		// When a high-fat/protein meal is consumed, it doesn't digest at a uniform 25% speed.
+		// The "free" carbs digest relatively quickly in the first 30-40 minutes (Phase 1),
+		// leaving behind a dense lipid/protein matrix that digests extremely slowly (Phase 2).
+		// We model this by giving the MealDelayFactor an onset curve, allowing the free carbs
+		// to escape before the matrix solidifies and clamps down on the remaining carbs.
+		
+		// The matrix takes ~40 minutes to fully solidify as the stomach churns.
+		// Using m.CurrentTimeSinceMeal allows the first phase to empty at near-normal speed.
+		matrixOnset := math.Min(1.0, m.CurrentTimeSinceMeal/40.0)
+		effectiveDelay := 1.0 - matrixOnset*(1.0 - m.MealDelayFactor)
+
+		effectiveKmax *= effectiveDelay
+		effectiveKmin *= effectiveDelay
+		effectiveKgri *= effectiveDelay
 	}
 
 	// Step A2: Apply circadian gastric motility modifier
