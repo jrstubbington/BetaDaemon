@@ -90,7 +90,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		FPIA:                       true,
 		MITL:                       true,
 		SplanchnicExtraction:       true,
-		ProteinGNG:                 true,
+		ProteinGNG:                 false, // TEMPORARILY DISABLED: ablation shows overfitting (SOLO Δ=-2.11, 25 beneficial configs). Adds uncontrolled glucose bypassing F, forcing GDE→0.30.
 		EpinephrineResponse:        true,
 		TEF:                        true,
 		ReactiveBasal:              true,
