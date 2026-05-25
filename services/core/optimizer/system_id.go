@@ -642,14 +642,17 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		// Apply specific slack based on biological volatility
 		localLambda := baseLambda
 		switch i {
-		case 0: // IS (Insulin Sensitivity) - Moderately stable, but fluctuates with stress
-			localLambda = baseLambda * 0.5
+		case 0: // IS (Insulin Sensitivity) - Loosened: with P2U=1.0 and uniform Erlang,
+			//   IS should settle naturally. Heavy regularization was preventing the
+			//   optimizer from finding the true balance point with GDE/IAS.
+			localLambda = baseLambda * 0.1
 		case 1: // GER (Gastric Emptying) - Highly volatile based on meal composition. Loosen the band.
 			localLambda = baseLambda * 0.1
 		case 2: // EGP (Liver) - More stable but not as rigid since Kp3 is decoupled now
 			localLambda = baseLambda * 1.0
-		case 3: // IA (Insulin Action) - Pharmacokinetics are stable. Keep the band tight.
-			localLambda = baseLambda * 2.0
+		case 3: // IA (Insulin Action) - Relaxed from 2.0: IAS now scales P2U (PD, patient-specific)
+			//   not Kd/Ka (PK, drug-specific). P2U variation is well-documented (Becker 2016).
+			localLambda = baseLambda * 0.5
 		case 4: // Carb Bioavailability - Moderately volatile based on fiber.
 			localLambda = baseLambda * 0.5
 		case 6, 7: // Fat / Protein delays - Extremely volatile depending on meal type.
@@ -663,9 +666,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 14: // SympGain — let optimizer find personal Adderall sensitivity
 			target = 0.15
 			localLambda = baseLambda * 0.5
-		case 15: // Km0 Multiplier — regularize toward 0.60 (Km0≈135, middle of T1D range)
-			target = 0.60
-			localLambda = baseLambda * 0.3 // Light regularization — let data decide
+		case 15: // Km0 Multiplier — regularize toward 0.50 (Km0≈113). Optimizer consistently
+			//   wants lower Km0 because Gt/(Km0+Gt) is still linear at normal BG.
+			//   Target=0.50 meets optimizer halfway while maintaining physiological gradient.
+			target = 0.50
+			localLambda = baseLambda * 0.15 // Very light — let data decide
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)
@@ -722,7 +727,7 @@ func ComputeCoherenceScore(params []float64) CoherenceResult {
 		{2, "Endogenous Glucose Prod.", 0.85, 1.5, 2.5},
 		{3, "Insulin Action Speed", 1.0, 1.5, 2.5},
 		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
-		{15, "Glucose Disposal Efficiency", 0.60, 1.5, 2.5},
+		{15, "Glucose Disposal Efficiency", 0.50, 1.5, 2.5},
 	}
 
 	var totalDiv float64

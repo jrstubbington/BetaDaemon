@@ -130,6 +130,7 @@ type UvaPadovaModel struct {
 	CurrentMealKcal        float64 // Total caloric load of current meal(s) being processed (kcal) for duodenal brake
 	CurrentMealCarbs       float64 // Total carbohydrate mass of current meal(s) being processed (mg) for duodenal brake scaling
 	ActivityLevel          float64 // Normalized exercise intensity [0.0 = rest, 1.0 = max], from step count or HR
+	GIGastricBoost         float64 // GI-dependent gastric emptying modifier (1.0=neutral, >1.0=fast GI, <1.0=slow GI)
 
 	// Sympathetic Drive — Stimulant (Amphetamine) Pharmacokinetics (Stubbington extension)
 	// Models the effect of CNS stimulants on hepatic glucose production via sympathetic
@@ -584,15 +585,15 @@ func giToSpeed(gi float64) float64 {
 		speed float64
 	}
 	anchors := []anchor{
-		{15, 0.45}, // Very Slow floor
-		{30, 0.45}, // Very Slow ceiling
-		{37, 0.65}, // Slow midpoint
-		{45, 1.00}, // Medium floor
-		{55, 1.00}, // Medium midpoint (baseline)
-		{65, 1.50}, // Fast floor
-		{75, 1.50}, // Fast midpoint
-		{85, 2.20}, // Rapid floor
-		{100, 2.20}, // Rapid ceiling
+		{15, 0.35},  // Very Slow floor — nuts, seeds (widened from 0.45)
+		{30, 0.35},  // Very Slow ceiling
+		{37, 0.55},  // Slow midpoint — legumes, lentils (widened from 0.65)
+		{45, 1.00},  // Medium floor
+		{55, 1.00},  // Medium midpoint (baseline)
+		{65, 1.60},  // Fast floor — rice, potato (widened from 1.50)
+		{75, 1.80},  // Fast midpoint (steeper ramp from 1.50)
+		{85, 2.80},  // Rapid floor — glucose, juice (widened from 2.20)
+		{100, 2.80}, // Rapid ceiling
 	}
 
 	if gi <= anchors[0].gi {
@@ -729,6 +730,21 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 			m.Params.Kabs = (m.Params.Kabs*existingGut + newKabs*total_carbs_g) / (existingGut + total_carbs_g)
 		} else {
 			m.Params.Kabs = newKabs
+		}
+
+		// 4b. GI-Dependent Gastric Emptying Acceleration (Extension 36b)
+		// High-GI liquids (juice, glucose tabs, GI≥75) trigger osmoreceptor-mediated
+		// pyloric relaxation, accelerating gastric emptying. This is INDEPENDENT of the
+		// duodenal brake (which responds to fat/protein, not simple sugars).
+		// Low-GI foods (fiber-rich) form viscous chyme that slows gastric transit.
+		// Literature: Hunt & MacDonald 1968, Horowitz 1993.
+		if glycemicIndex >= 75 {
+			// 1.0× at GI=75, ramping to 1.6× at GI=100
+			m.GIGastricBoost = 1.0 + 0.6*(glycemicIndex-75.0)/25.0
+		} else {
+			// Low/medium GI: slight gastric slowing (viscous chyme)
+			// 1.0× at GI=75, down to 0.85× at GI=0
+			m.GIGastricBoost = 1.0 - 0.15*(75.0-glycemicIndex)/75.0
 		}
 	}
 
@@ -1259,6 +1275,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveKgri *= effectiveDelay
 	}
 
+	// Step A1b: GI-Dependent Gastric Emptying Speed (Extension 36b)
+	// High-GI foods (GI≥75) accelerate gastric emptying via osmoreceptor feedback.
+	// Low-GI foods (fiber-rich, complex) slow it via viscous chyme formation.
+	// This runs BEFORE the duodenal brake — the brake can still slow down high-GI
+	// meals that happen to have significant fat/protein alongside.
+	if m.Features.DynamicGlycemicIndex && m.GIGastricBoost != 0 && m.GIGastricBoost != 1.0 && (Qsto1+Qsto2) > 100.0 {
+		effectiveKmax *= m.GIGastricBoost
+		effectiveKmin *= m.GIGastricBoost
+		// Note: Kgri NOT scaled — grinding rate is mechanical, not osmotic.
+		// Only liquid emptying (Kmax/Kmin → kempt) responds to GI.
+	}
+
 	// Step A2: Apply circadian gastric motility modifier
 	// Gastric emptying slows 40-60% during sleep due to reduced contraction
 	// frequency/amplitude and parasympathetic shift. Cosine function gives
@@ -1336,12 +1364,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Features.DuodenalBrake && effectiveMealKcal > 0 && Qsto > 100.0 {
 		caloricBrake := 800.0 / (800.0 + effectiveMealKcal)
 
-		// Duodenal brake onset delay: CCK/GLP-1 secretion takes ~15-20 minutes
-		// to reach effective levels after nutrients first arrive at the duodenum.
-		// During the first 20 minutes, the pyloric sphincter is open — food flows
-		// freely, producing the sharp initial post-prandial glucose spike.
-		// After 20 min, the brake ramps to full strength (smooth sigmoid transition).
-		brakeOnset := math.Min(1.0, currentTimeSinceMeal/20.0)
+		// Duodenal brake onset delay: CCK/GLP-1 secretion requires:
+		//   1. Food to leave stomach and reach duodenum (~10-15 min)
+		//   2. I-cell CCK secretion and GLP-1 release (~10-15 min additional)
+		// Total onset ~25-30 min (Liddle 1985, Matzinger 2000).
+		// During the first 30 minutes, the pyloric sphincter is relatively open —
+		// food flows freely, producing the sharp initial post-prandial glucose spike.
+		// After 30 min, the brake ramps to full strength (smooth linear transition).
+		// Previous 20 min onset was too fast, suppressing the initial spike.
+		brakeOnset := math.Min(1.0, currentTimeSinceMeal/30.0)
 		effectiveBrake := 1.0 - brakeOnset*(1.0-caloricBrake)
 
 		effectiveKmax *= effectiveBrake
