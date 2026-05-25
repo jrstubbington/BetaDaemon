@@ -86,8 +86,8 @@ type UvaPadovaParameters struct {
 	// transit, with extraction rate dependent on the insulin-driven portal signal.
 	// Replaces the static SplanchnicExtraction with a dynamic portal transit model.
 	// Cherrington 1999, Moore et al. 2012, DeFronzo & Ferrannini 1987.
-	KPortal        float64 // Portal vein transit rate (1/min). τ ≈ 2 min for hepatic sinusoidal transit.
-	FBaseExtract   float64 // Baseline hepatic extraction fraction without insulin amplification
+	KPortal         float64 // Portal vein transit rate (1/min). τ ≈ 2 min for hepatic sinusoidal transit.
+	FBaseExtract    float64 // Baseline hepatic extraction fraction without insulin amplification
 	FInsulinExtract float64 // Insulin-dependent extraction amplification (saturating)
 
 	// Rate-Dependent Hepatic Autoregulation (Extension 34, Stubbington 2026)
@@ -137,14 +137,14 @@ type UvaPadovaModel struct {
 	// nervous system activation. Amphetamine → catecholamine release → glycogenolysis/GNG ↑ → EGP ↑
 	// One-compartment oral PK: gut absorption → plasma → elimination
 	// XR formulation: dual-pulse (50% IR beads + 50% delayed-release beads at +4hr)
-	SympGutIR    float64 // Amphetamine in immediate-release gut compartment (mg)
-	SympGutXR    float64 // Amphetamine in extended-release gut compartment (mg, released after delay)
-	SympPlasma   float64 // Amphetamine in plasma compartment (mg)
-	SympXRTimer  float64 // Countdown timer for XR bead release (minutes remaining, 0 = releasing)
-	SympGain     float64 // Fractional EGP boost at peak sympathetic tone (0.50 = +50% EGP). Literature: 20-50%
-	SympKa       float64 // Absorption rate constant (1/min). Default: 0.7/hr = 0.01167/min
-	SympKe       float64 // Elimination rate constant (1/min). Blended t½≈11hr → 0.063/hr = 0.00105/min
-	SympDoseRef  float64 // Reference dose for normalization (mg). Default: 20.0
+	SympGutIR   float64 // Amphetamine in immediate-release gut compartment (mg)
+	SympGutXR   float64 // Amphetamine in extended-release gut compartment (mg, released after delay)
+	SympPlasma  float64 // Amphetamine in plasma compartment (mg)
+	SympXRTimer float64 // Countdown timer for XR bead release (minutes remaining, 0 = releasing)
+	SympGain    float64 // Fractional EGP boost at peak sympathetic tone (0.50 = +50% EGP). Literature: 20-50%
+	SympKa      float64 // Absorption rate constant (1/min). Default: 0.7/hr = 0.01167/min
+	SympKe      float64 // Elimination rate constant (1/min). Blended t½≈11hr → 0.063/hr = 0.00105/min
+	SympDoseRef float64 // Reference dose for normalization (mg). Default: 20.0
 
 	// Thermic Effect of Food (TEF / Diet-Induced Thermogenesis) (Stubbington extension)
 	// Digestion, absorption, and metabolic processing of nutrients costs energy.
@@ -162,40 +162,40 @@ type UvaPadovaModel struct {
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
 func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr float64, initialTimeSinceMeal float64) *UvaPadovaModel {
 	params := UvaPadovaParameters{
-		BW:                     weight,
-		VG:                     1.88, // Published Dalla Man 2014 — optimizer scales via p[9] (VG Multiplier)
-		K1:                     0.065,
-		K2:                     0.079,
-		VI:                     0.05,
-		M1:                     0.190,
-		M2:                     0.284,
-		M4:                     0.214,
-		M5:                     0.0304,
-		M6:                     0.6471,
-		HEeq:                   0.6,
-		Kmax:                   0.0558,
-		Kmin:                   0.0080,
-		Kabs:                   0.057, // Published Dalla Man value — restored from 0.12 which was causing Bio=0.22 compensation
-		BaseKabs:               0.057, // Stored base value for dynamic per-meal Kabs adjustment
-		Kgri:                   0.0558,
-		F:                      1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
-		Kp1:                    2.7,
-		Kp2:                    0.0021,
-		Kp3:                    0.003, // T1D subcutaneous correction: Dalla Man=0.009 assumes portal insulin (3× systemic). Pump insulin arrives at liver at systemic levels only.
-		Kp4:                    0.0618,
-		Ki:                     0.0079, // Reverted to standard to prevent over-suppression of liver EGP
-		Fcns:                   1.0,
-		Vm0:                    2.5,
-		Vmx:                    0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
-		Km0:                    225.59,
-		P2U:                    1.0000, // τ=1 min — receptor-mediated signaling only.
-		                                // The uniform 5-comp Erlang chain provides ALL PK delay
-		                                // (Tpeak=20 min). P2U only covers the last-mile step:
-		                                // insulin binding → receptor endocytosis → GLUT4 translocation.
-		                                // With Fiasp's niacinamide enhancing NAD+/AMPK signaling,
-		                                // this step is near-instant. The optimizer CONSISTENTLY
-		                                // converges to effective P2U ≈ 1.5-1.8 (IAS=8-9x at base=0.20),
-		                                // confirming the PK chain alone accounts for the clinical delay.
+		BW:       weight,
+		VG:       1.88, // Published Dalla Man 2014 — optimizer scales via p[9] (VG Multiplier)
+		K1:       0.065,
+		K2:       0.079,
+		VI:       0.05,
+		M1:       0.190,
+		M2:       0.284,
+		M4:       0.214,
+		M5:       0.0304,
+		M6:       0.6471,
+		HEeq:     0.6,
+		Kmax:     0.0558,
+		Kmin:     0.0080,
+		Kabs:     0.057, // Published Dalla Man value — restored from 0.12 which was causing Bio=0.22 compensation
+		BaseKabs: 0.057, // Stored base value for dynamic per-meal Kabs adjustment
+		Kgri:     0.0558,
+		F:        1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
+		Kp1:      2.7,
+		Kp2:      0.0021,
+		Kp3:      0.003, // T1D subcutaneous correction: Dalla Man=0.009 assumes portal insulin (3× systemic). Pump insulin arrives at liver at systemic levels only.
+		Kp4:      0.0618,
+		Ki:       0.0079, // Reverted to standard to prevent over-suppression of liver EGP
+		Fcns:     1.0,
+		Vm0:      2.5,
+		Vmx:      0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
+		Km0:      225.59,
+		P2U:      1.0000, // τ=1 min — receptor-mediated signaling only.
+		// The uniform 5-comp Erlang chain provides ALL PK delay
+		// (Tpeak=20 min). P2U only covers the last-mile step:
+		// insulin binding → receptor endocytosis → GLUT4 translocation.
+		// With Fiasp's niacinamide enhancing NAD+/AMPK signaling,
+		// this step is near-instant. The optimizer CONSISTENTLY
+		// converges to effective P2U ≈ 1.5-1.8 (IAS=8-9x at base=0.20),
+		// confirming the PK chain alone accounts for the clinical delay.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -242,9 +242,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// τ = 1/KPortal = 2 min — hepatic sinusoidal transit time (Tofolo 2014)
 		// At basal insulin (Id ≈ Ipb): f_extract = 0.10 + 0.20 × 0.5 = 0.20
 		// This matches the previous static SplanchnicExtraction = 0.20
-		KPortal:         0.50,  // Portal transit rate (1/min), τ ≈ 2 min
-		FBaseExtract:    0.10,  // Baseline extraction without insulin amplification (10%)
-		FInsulinExtract: 0.20,  // Insulin-amplified extraction, saturating component (adds up to 20%)
+		KPortal:         0.50, // Portal transit rate (1/min), τ ≈ 2 min
+		FBaseExtract:    0.10, // Baseline extraction without insulin amplification (10%)
+		FInsulinExtract: 0.20, // Insulin-amplified extraction, saturating component (adds up to 20%)
 
 		// Rate-Dependent Hepatic Autoregulation (Extension 34)
 		// Cherrington 1999: liver senses portal glucose rate independently of hormones
@@ -254,11 +254,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// Rizza 1980: epinephrine increases EGP 20-50%, persists 2-4 hours
 		// Sacca 1982: epinephrine reduces peripheral glucose disposal 15-30%
 		// Cryer 2002: partially preserved in T1D (unlike glucagon)
-		KEpi1:     0.005,  // Static sensitivity (weaker than glucagon's Kg1=0.01)
-		KEpi2:     0.008,  // Rate sensitivity
-		KEpiDecay: 0.005,  // Effect decay rate (1/min), τ ≈ 200 min → ~3.3 hr persistence
-		KEpiEGP:   1.5,    // Max EGP boost at full activation (mg/kg/min, ~55% of baseline)
-		EpiIR:     0.25,   // Max peripheral insulin resistance (25% Uid reduction)
+		KEpi1:     0.005, // Static sensitivity (weaker than glucagon's Kg1=0.01)
+		KEpi2:     0.008, // Rate sensitivity
+		KEpiDecay: 0.005, // Effect decay rate (1/min), τ ≈ 200 min → ~3.3 hr persistence
+		KEpiEGP:   1.5,   // Max EGP boost at full activation (mg/kg/min, ~55% of baseline)
+		EpiIR:     0.25,  // Max peripheral insulin resistance (25% Uid reduction)
 	}
 
 	// Calculate steady-state fasting plasma insulin (Ipb) from basal rate
@@ -294,15 +294,15 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		MealResistanceCeiling:  0.0,  // Damper DISABLED (was 0.85). Sweep test showed monotonic PP RMSE improvement from 55.8→48.1 as ceiling→0.
 		EnableGlucagonResponse: true, // Stubbington extension enabled
 		// Sympathetic Drive PK defaults (Adderall XR 20mg)
-		SympGain:    0.15,     // 15% EGP boost at peak (user-calibrated: Adderall effect ~1-1.5U)
+		SympGain:    0.15,    // 15% EGP boost at peak (user-calibrated: Adderall effect ~1-1.5U)
 		SympKa:      0.01167, // 0.7/hr → per-minute: oral absorption rate (Tmax ~3hr for IR phase)
 		SympKe:      0.00105, // 0.063/hr → per-minute: blended d/l-amp elimination (t½ ≈ 11hr)
 		SympDoseRef: 20.0,    // 20mg reference dose for normalization
 		// Thermic Effect of Food defaults (Extension 30)
-		TEFKa:   0.012,  // Activation half-life ~58 min → peak TEF at ~2.3 hours
-		TEFKe:   0.004,  // Completion half-life ~173 min → ~90% gone by 6 hours
-		TEFGain: 0.40,   // mg/kg/min glucose utilization increase at normalized peak
-		TEFRef:  50.0,   // Reference thermic load (kcal): ~500 kcal mixed meal
+		TEFKa:   0.012, // Activation half-life ~58 min → peak TEF at ~2.3 hours
+		TEFKe:   0.004, // Completion half-life ~173 min → ~90% gone by 6 hours
+		TEFGain: 0.40,  // mg/kg/min glucose utilization increase at normalized peak
+		TEFRef:  50.0,  // Reference thermic load (kcal): ~500 kcal mixed meal
 	}
 	model.InitializeFastingState()
 	return model
@@ -366,13 +366,13 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 	params.InitBasalRatePmolMin = (safeBasalRate / 60.0) * 6000.0
 
 	baselineModel := &UvaPadovaModel{
-		Params:               params,
-		Features:             BaselineDallaMan(), // All extensions disabled for scientific control
-		State:                make([]float64, 24), // 24 states for compatibility with simulation loop (extra states stay at zero)
-		BasalRateUHr:         basalRateUHr,
-		MealDelayFactor:      1.0,
-		CurrentTimeSinceMeal: initialTimeSinceMeal,
-		AutoBasalGain:        2.0,
+		Params:                params,
+		Features:              BaselineDallaMan(),  // All extensions disabled for scientific control
+		State:                 make([]float64, 24), // 24 states for compatibility with simulation loop (extra states stay at zero)
+		BasalRateUHr:          basalRateUHr,
+		MealDelayFactor:       1.0,
+		CurrentTimeSinceMeal:  initialTimeSinceMeal,
+		AutoBasalGain:         2.0,
 		MealResistanceCeiling: 0.0,
 	}
 	baselineModel.InitializeFastingState()
@@ -797,8 +797,8 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 		existing_carbs := m.State[4] / 1000.0
 		if existing_carbs > 1.0 {
 			flushFactor := 0.50
-			m.MealDelayFactor = m.MealDelayFactor + (1.0 - m.MealDelayFactor) * flushFactor
-			
+			m.MealDelayFactor = m.MealDelayFactor + (1.0-m.MealDelayFactor)*flushFactor
+
 			// The liquid also washes fat/protein past the duodenal receptors,
 			// partially clearing the caloric brake so kempt can accelerate.
 			m.CurrentMealKcal *= 0.60
@@ -906,7 +906,6 @@ func (m *UvaPadovaModel) GetSympatheticTone() float64 {
 	}
 	return tone
 }
-
 
 func (m *UvaPadovaModel) SetWallClockHour(hour float64) {
 	m.WallClockHour = hour
@@ -1231,8 +1230,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	Qsto1 := state[4]
 	Qsto2 := state[5]
 	Qgut := state[6]
-	T1 := state[7]  // Transit compartment 1 (injection site) / Isc1 (legacy)
-	T2 := state[8]  // Transit compartment 2 / Isc2 (legacy)
+	T1 := state[7] // Transit compartment 1 (injection site) / Isc1 (legacy)
+	T2 := state[8] // Transit compartment 2 / Isc2 (legacy)
 	X := state[9]
 	I1 := state[10]
 	Id := state[11]
@@ -1285,11 +1284,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// leaving behind a dense lipid/protein matrix that digests extremely slowly (Phase 2).
 		// We model this by giving the MealDelayFactor an onset curve, allowing the free carbs
 		// to escape before the matrix solidifies and clamps down on the remaining carbs.
-		
+
 		// The matrix takes ~40 minutes to fully solidify as the stomach churns.
 		// Using currentTimeSinceMeal allows the first phase to empty at near-normal speed.
 		matrixOnset := math.Min(1.0, currentTimeSinceMeal/40.0)
-		effectiveDelay := 1.0 - matrixOnset*(1.0 - m.MealDelayFactor)
+		effectiveDelay := 1.0 - matrixOnset*(1.0-m.MealDelayFactor)
 
 		effectiveKmax *= effectiveDelay
 		effectiveKmin *= effectiveDelay
@@ -1428,6 +1427,42 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
+	// Step A5: Cumulative Gastric Emptying Floor (Physiological Limit)
+	// Multiple brakes above (macronutrient delay, GI-dependent, circadian, fasting accel,
+	// duodenal brake, hyperglycemic slowing) stack MULTIPLICATIVELY. In the worst case
+	// (high-fat dinner + elevated BG + late night), the cumulative product can reduce
+	// effective emptying to 12% of baseline — well into clinical gastroparesis territory
+	// (>60% retention at 2h; Camilleri 2006, AGA 2004).
+	//
+	// Scintigraphy data establishes the physiological range of gastric emptying:
+	//   - High-carb meal T50 ≈ 76–132 min (Clegg et al. 2013; Horowitz et al. 1993)
+	//   - High-fat meal T50  ≈ 92–188 min (Clegg et al. 2013)
+	//   - Worst-case ratio: 188/76 ≈ 2.5× longer T50, i.e., rate ≈ 40% of baseline
+	//   - Hyperglycemia adds ~30% further delay (Fraser et al. 1990; Horowitz 1993),
+	//     but this effect is BLUNTED in long-standing T1D (Horowitz et al. 2002)
+	//
+	// We enforce a floor of 40% of baseline rates to prevent the model from entering
+	// gastroparesis-like dynamics in a non-gastroparetic patient. This ensures:
+	//   1. The optimizer can't compensate for over-braking by crushing F/IS/GDE
+	//   2. Glucose appearance timing stays within the physiological 1–4 hour window
+	//   3. Individual brakes remain free to modulate within their physiological range
+	//
+	// References:
+	//   Clegg ME et al. (2013) Eur J Clin Nutr 67:180-184 — macronutrient T50 data
+	//   Horowitz M et al. (1993) J Clin Invest 92:2132-2140 — BG effects on GE
+	//   Horowitz M et al. (2002) Rev Diabet Stud 2:69-77 — blunted response in T1D
+	//   Camilleri M et al. (2006) Clin Gastroenterol Hepatol 4:726-738 — gastroparesis criteria
+	const gastricEmptyingFloor = 0.40 // 40% of baseline = slowest non-pathological rate
+	if effectiveKmax < gastricEmptyingFloor*m.Params.Kmax {
+		effectiveKmax = gastricEmptyingFloor * m.Params.Kmax
+	}
+	if effectiveKmin < gastricEmptyingFloor*m.Params.Kmin {
+		effectiveKmin = gastricEmptyingFloor * m.Params.Kmin
+	}
+	if effectiveKgri < gastricEmptyingFloor*m.Params.Kgri {
+		effectiveKgri = gastricEmptyingFloor * m.Params.Kgri
+	}
+
 	// Step B: Calculate non-linear emptying rate for liquid stomach
 	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
 	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
@@ -1475,9 +1510,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		P1, P2, P3 := state[20], state[21], state[22]
 		Kpgng := m.Params.KprotGNG
 
-		dP1dt = -Kpgng * P1 // Amino acid pool → hepatic processing
-		dP2dt = Kpgng*P1 - Kpgng*P2  // Hepatic processing → glucose release
-		dP3dt = Kpgng*P2 - Kpgng*P3  // Glucose release → plasma
+		dP1dt = -Kpgng * P1         // Amino acid pool → hepatic processing
+		dP2dt = Kpgng*P1 - Kpgng*P2 // Hepatic processing → glucose release
+		dP3dt = Kpgng*P2 - Kpgng*P3 // Glucose release → plasma
 
 		// Glucose appearance from protein GNG (mg/kg/min)
 		// No bioavailability factor needed — ProteinGNGFraction was already applied in AddMeal()
@@ -1556,13 +1591,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		kFast *= adjustedPenalty
 
 		// Extension 32: Dual-Pathway Absorption (Fast Capillary + Slow Lymphatic)
-		kLymph := 0.012     // ~58 min time constant for lymphatic drainage
+		kLymph := 0.012 // ~58 min time constant for lymphatic drainage
 		var fFast, fSlow float64
 		if m.Features.DualPathwayAbsorption {
-			fFast = 0.80       // 80% of insulin enters fast capillary pathway
-			fSlow = 0.20       // 20% enters slow lymphatic pathway
+			fFast = 0.80 // 80% of insulin enters fast capillary pathway
+			fSlow = 0.20 // 20% enters slow lymphatic pathway
 		} else {
-			fFast = 1.0        // All insulin via fast pathway (no lymphatic split)
+			fFast = 1.0 // All insulin via fast pathway (no lymphatic split)
 			fSlow = 0.0
 		}
 
@@ -1598,8 +1633,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		dT1dt = InsulinRate - kFast*T1 - kdeg*T1
 		dT2dt = kFast*T1 - kFast*T2 - kdeg*T2
 		dT3dt = kFast*T2 - kFast*T3 - kdeg*T3
-		dT4dt = fFast*kFast*T3 - kFast*T4   // Uniform rate: true Erlang chain
-		dT5dt = kFast*T4 - kFast*T5          // Uniform rate: true Erlang chain
+		dT4dt = fFast*kFast*T3 - kFast*T4 // Uniform rate: true Erlang chain
+		dT5dt = kFast*T4 - kFast*T5       // Uniform rate: true Erlang chain
 		dTlymph_dt = fSlow*kFast*T3 - kLymph*T_lymph
 
 		// Insulin appears in plasma from BOTH pathways
@@ -1624,7 +1659,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		fluxToIsc2 := effectiveKd * Isc1
 
 		dT1dt = InsulinRate - (fluxToIsc2 + fluxSlowToBlood) // dIsc1dt
-		dT2dt = fluxToIsc2 - effectiveKa2*Isc2                // dIsc2dt
+		dT2dt = fluxToIsc2 - effectiveKa2*Isc2               // dIsc2dt
 
 		RaI = (fluxSlowToBlood + effectiveKa2*Isc2) / m.Params.BW
 	}
@@ -1935,8 +1970,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Cosine function: peak at 10 AM (hour 10), nadir at 10 PM (hour 22).
 	// Amplitude: ±15% — conservative mid-range of 20-30% literature values.
 	if m.Features.CircadianInsulinSens && m.EnableGlucagonResponse && m.WallClockHour >= 0 {
-		circadianISPeak := 10.0  // 10 AM = peak insulin sensitivity
-		circadianISAmp := 0.15   // ±15% modulation
+		circadianISPeak := 10.0 // 10 AM = peak insulin sensitivity
+		circadianISAmp := 0.15  // ±15% modulation
 		hourDiff := m.WallClockHour - circadianISPeak
 		// Cosine: +1 at peak (10 AM), -1 at nadir (10 PM)
 		circadianISFactor := 1.0 + circadianISAmp*math.Cos(2.0*math.Pi*hourDiff/24.0)
