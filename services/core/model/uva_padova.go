@@ -128,6 +128,7 @@ type UvaPadovaModel struct {
 	TimeAboveThreshold     float64 // Accumulated minutes with BG > 180 mg/dL for glucose toxicity calculation
 	WallClockHour          float64 // Current wall-clock hour (0.0-24.0) for circadian modifiers
 	CurrentMealKcal        float64 // Total caloric load of current meal(s) being processed (kcal) for duodenal brake
+	CurrentMealCarbs       float64 // Total carbohydrate mass of current meal(s) being processed (mg) for duodenal brake scaling
 	ActivityLevel          float64 // Normalized exercise intensity [0.0 = rest, 1.0 = max], from step count or HR
 
 	// Sympathetic Drive — Stimulant (Amphetamine) Pharmacokinetics (Stubbington extension)
@@ -528,6 +529,7 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		TimeAboveThreshold:     m.TimeAboveThreshold,
 		WallClockHour:          m.WallClockHour,
 		CurrentMealKcal:        m.CurrentMealKcal,
+		CurrentMealCarbs:       m.CurrentMealCarbs,
 		ActivityLevel:          m.ActivityLevel,
 		// Sympathetic Drive PK state
 		SympGutIR:   m.SympGutIR,
@@ -674,9 +676,11 @@ func (m *UvaPadovaModel) AddMeal(total_carbs_g, sugars_g, fat_g, protein_g, fibe
 	// 30 min after dinner), calories accumulate.
 	if (m.State[4] + m.State[5]) < 100.0 {
 		m.CurrentMealKcal = 0.0
+		m.CurrentMealCarbs = 0.0
 	}
 	mealKcal := fat_g*9.0 + protein_g*4.0 // Carbs excluded: CCK-independent
 	m.CurrentMealKcal += mealKcal
+	m.CurrentMealCarbs += total_carbs_g * 1000.0 // in mg to match State units
 
 	// Extension 30: Charge Thermic Effect of Food (TEF)
 	// TEF represents the metabolic cost of digesting, absorbing, and processing nutrients.
@@ -1162,6 +1166,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
+	currentTimeSinceMeal := m.CurrentTimeSinceMeal + t
+
 	Gp := state[0]
 	Gt := state[1]
 	Ip := state[2]
@@ -1225,8 +1231,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// to escape before the matrix solidifies and clamps down on the remaining carbs.
 		
 		// The matrix takes ~40 minutes to fully solidify as the stomach churns.
-		// Using m.CurrentTimeSinceMeal allows the first phase to empty at near-normal speed.
-		matrixOnset := math.Min(1.0, m.CurrentTimeSinceMeal/40.0)
+		// Using currentTimeSinceMeal allows the first phase to empty at near-normal speed.
+		matrixOnset := math.Min(1.0, currentTimeSinceMeal/40.0)
 		effectiveDelay := 1.0 - matrixOnset*(1.0 - m.MealDelayFactor)
 
 		effectiveKmax *= effectiveDelay
@@ -1296,15 +1302,27 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   Dinner (40g fat, 30g protein):      480 kcal → brake = 0.63 (moderate)
 	//   Feast (80g fat, 50g protein):       920 kcal → brake = 0.47 (strong)
 	Qsto := Qsto1 + Qsto2
-	if m.Features.DuodenalBrake && m.CurrentMealKcal > 0 && Qsto > 100.0 {
-		caloricBrake := 800.0 / (800.0 + m.CurrentMealKcal)
+
+	// Dynamic CCK Duodenal Brake based on remaining stomach carb mass
+	effectiveMealKcal := 0.0
+	if m.CurrentMealCarbs > 0 {
+		effectiveMealKcal = m.CurrentMealKcal * (Qsto / m.CurrentMealCarbs)
+		if effectiveMealKcal > m.CurrentMealKcal {
+			effectiveMealKcal = m.CurrentMealKcal
+		}
+	} else if m.CurrentMealKcal > 0 {
+		effectiveMealKcal = m.CurrentMealKcal
+	}
+
+	if m.Features.DuodenalBrake && effectiveMealKcal > 0 && Qsto > 100.0 {
+		caloricBrake := 800.0 / (800.0 + effectiveMealKcal)
 
 		// Duodenal brake onset delay: CCK/GLP-1 secretion takes ~15-20 minutes
 		// to reach effective levels after nutrients first arrive at the duodenum.
 		// During the first 20 minutes, the pyloric sphincter is open — food flows
 		// freely, producing the sharp initial post-prandial glucose spike.
 		// After 20 min, the brake ramps to full strength (smooth sigmoid transition).
-		brakeOnset := math.Min(1.0, m.CurrentTimeSinceMeal/20.0)
+		brakeOnset := math.Min(1.0, currentTimeSinceMeal/20.0)
 		effectiveBrake := 1.0 - brakeOnset*(1.0-caloricBrake)
 
 		effectiveKmax *= effectiveBrake
@@ -1356,8 +1374,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Smart 2013: fat+protein effects are additive — heavy meals can reduce by 40%+.
 	// Michaelis-Menten: 45% max reduction, half-saturation at 400 kcal (fat+protein).
 	effectiveKabs := m.Params.Kabs
-	if m.Features.IntestinalDampening && m.CurrentMealKcal > 0 && Qsto > 100.0 {
-		fatKabsBrake := 1.0 - 0.45*(m.CurrentMealKcal/(m.CurrentMealKcal+400.0))
+	if m.Features.IntestinalDampening && effectiveMealKcal > 0 && Qsto > 100.0 {
+		fatKabsBrake := 1.0 - 0.45*(effectiveMealKcal/(effectiveMealKcal+400.0))
 		effectiveKabs *= fatKabsBrake
 	}
 
@@ -1616,7 +1634,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// We apply a decay to Kp1 if the time since meal is very large (e.g. > 4 hours / 240 mins)
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset // Add the slope-tracking offset (non-cumulative)
 	// The current time since meal increases by `t` (offset from the 5-min step)
-	currentTimeSinceMeal := m.CurrentTimeSinceMeal + t
 	if m.Params.FastingEGPDecay > 0 && currentTimeSinceMeal > 240.0 {
 		decayFactor := math.Exp(-m.Params.FastingEGPDecay * (currentTimeSinceMeal - 240.0) / 1000.0)
 		decayFactor = math.Max(0.5, decayFactor) // Cap the decay so EGP doesn't drop to 0
