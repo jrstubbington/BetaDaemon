@@ -548,7 +548,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// Dynamic threshold based on current metabolic state
 	// Base: Dexcom G6 MARD ~9%, plus sensor noise floor of ~8 mg/dL
-	sensorThreshold := 10.0
+	// At higher BGs, the absolute error allowed must be larger.
+	sensorThreshold := math.Max(10.0, latestBG*0.09)
 	sensorFlagged := false
 
 	if uva, ok := physModel.(*model.UvaPadovaModel); ok {

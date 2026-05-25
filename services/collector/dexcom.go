@@ -177,8 +177,8 @@ func StartDexcomPolling() {
 				for _, r := range readings {
 					t := parseDexcomDate(r.WT)
 					
-					var exists int
-					err := db.QueryRow("SELECT 1 FROM bg_readings WHERE timestamp = ?", t).Scan(&exists)
+					var existingValue float64
+					err := db.QueryRow("SELECT value_mgdl FROM bg_readings WHERE timestamp = ?", t).Scan(&existingValue)
 					if err == sql.ErrNoRows {
 						// Save to local SQLite
 						_, err = db.Exec("INSERT INTO bg_readings (timestamp, value_mgdl, trend) VALUES (?, ?, ?)",
@@ -187,6 +187,15 @@ func StartDexcomPolling() {
 							log.Printf("[Dexcom] Failed to save reading: %v", err)
 						} else {
 							log.Printf("[Dexcom] Saved BG: %d mg/dL at %v", r.Value, t)
+						}
+					} else if err == nil && existingValue != float64(r.Value) {
+						// Update existing to handle Dexcom retroactive algorithmic smoothing
+						_, err = db.Exec("UPDATE bg_readings SET value_mgdl = ?, trend = ? WHERE timestamp = ?",
+							float64(r.Value), fmt.Sprintf("%v", r.Trend), t)
+						if err != nil {
+							log.Printf("[Dexcom] Failed to update retroactive reading: %v", err)
+						} else {
+							log.Printf("[Dexcom] Retroactively updated BG: %.1f -> %d mg/dL at %v", existingValue, r.Value, t)
 						}
 					}
 				}
