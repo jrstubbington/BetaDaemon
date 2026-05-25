@@ -198,14 +198,16 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
 		Vmx:      0.047, // Published Dalla Man value — optimizer fine-tunes via IS multiplier
 		Km0:      225.59,
-		P2U:      1.0000, // τ=1 min — receptor-mediated signaling only.
-		// The uniform 5-comp Erlang chain provides ALL PK delay
-		// (Tpeak=20 min). P2U only covers the last-mile step:
-		// insulin binding → receptor endocytosis → GLUT4 translocation.
-		// With Fiasp's niacinamide enhancing NAD+/AMPK signaling,
-		// this step is near-instant. The optimizer CONSISTENTLY
-		// converges to effective P2U ≈ 1.5-1.8 (IAS=8-9x at base=0.20),
-		// confirming the PK chain alone accounts for the clinical delay.
+		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time.
+		// TIRF microscopy shows GLUT4 vesicles take 5-15 min to translocate
+		// from the GSV pool to the plasma membrane (Bogan 2012, Karylowski 2004).
+		// The 5-comp Erlang chain handles PK delay (Tpeak=20 min).
+		// P2U covers the PD step: receptor binding → IRS-1/PI3K/Akt →
+		// AS160 phosphorylation → GLUT4 vesicle docking/fusion.
+		// Previous P2U=1.0 (τ=1 min) made PD invisible, so the optimizer
+		// had no predicted spike duration → crushed F to 0.10.
+		// At 0.10: IAS=1.0 gives τ=10 min, IAS=2.0 gives τ=5 min (capped at 0.20).
+		// Total PK+PD delay at IAS=1.0: ~30 min (matching Fiasp clinical data).
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -2315,12 +2317,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// keeping glucose concentrated in plasma (sharper spike) while preserving
 	// full K1 during fasting (correct 6-hour dynamics).
 	effectiveK1 := m.Params.K1
-	if m.Features.MITL && Ra > 0.5 && bgGating > 0 {
-		// Reduce K1 proportionally to absorption rate, gated by BG.
-		// At normal BG + Ra=3: reduction = 0.50 * 2.5/3.25 = 38%
-		// At high BG (>200): no reduction — tissue uptake proceeds normally.
+	if m.Features.MITL && Ra > 0.5 {
+		// Reduce K1 proportionally to absorption rate.
+		// Transport limitation is PHYSICAL (capillary flow, GLUT saturation,
+		// interstitial mixing) and operates independently of BG level.
+		// Previously shared bgGating with FPIA, which shut MITL off at BG>130 —
+		// exactly during post-meal spikes when K1 reduction matters most.
+		// At Ra=3: reduction = 0.50 * 2.5/3.25 = 38%
+		// At Ra=6: reduction = 0.50 * 5.5/6.25 = 44%
 		excessRa := Ra - 0.5
-		transportLimit := 0.50 * excessRa / (excessRa + 0.75) * bgGating
+		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
