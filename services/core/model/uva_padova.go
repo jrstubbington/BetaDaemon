@@ -6,10 +6,18 @@ import (
 	"math"
 )
 
+// VGRef is the published Dalla Man (2007/2014) glucose distribution volume (dL/kg).
+// When VG is used as a free optimizer parameter, it controls the BG↔Gp MEASUREMENT
+// conversion (dampening BG swings). But the internal ODE dynamics (K1/K2 inter-compartment
+// transfer, Kp2 liver glucose sensing, renal excretion) must operate at the published
+// scale to prevent VG inflation from distorting the Gt compartment and forcing Km0
+// to compensate. See implementation_plan.md: "3-way VG↑/IS↓/Km0↓ coupling loop."
+const VGRef = 1.88
+
 // UvaPadovaParameters holds standard adult parameters for the Dalla Man 2014 UVA/Padova model.
 type UvaPadovaParameters struct {
 	BW   float64 // Body weight (kg)
-	VG   float64 // Distribution volume of glucose (dL/kg)
+	VG   float64 // Distribution volume of glucose (dL/kg) — optimizer-tunable for BG amplitude
 	K1   float64 // Rate parameter (1/min)
 	K2   float64 // Rate parameter (1/min)
 	VI   float64 // Distribution volume of insulin (L/kg)
@@ -942,14 +950,20 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 		// Km0 used directly (mg/dL against mg/kg) — matches original Dalla Man
 		// parameterization. Previous Km0*VG scaling was a dimensional "fix" that
 		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
+		// Use dynamic-VG-decoupled K1 flux: K1_eff × Gp = K1 × (VGRef/VG) × Gp
+		// This keeps the K1 flux at published levels regardless of optimizer VG.
+		vgRatio := VGRef / m.Params.VG
+		k1Gp := m.Params.K1 * vgRatio * newGp
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-		c := -m.Params.K1 * newGp * m.Params.Km0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - k1Gp
+		c := -k1Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
+		vgRatio := VGRef / m.Params.VG
+		k1Gp := m.Params.K1 * vgRatio * newGp
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
-		c := -m.Params.K1 * newGp * m.Params.Km0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 + (m.Params.Vmx * X) - k1Gp
+		c := -k1Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
 
@@ -1065,7 +1079,10 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 		// Convert slope (mg/dL/min) to EGP units (mg/kg/min)
 		// This is an ADDITIVE offset, not a multiplier. It represents the liver's
 		// real-time velocity response to fasting drift (dawn phenomenon, stress, etc.)
-		egpAdjustment := slope * m.Params.VG * 2.0
+		// Use VGRef for slope→EGP conversion: the slope is a BG rate (mg/dL/min),
+		// and the conversion to mass-rate uses the PHYSIOLOGICAL volume, not the
+		// optimizer's VG which may be inflated for measurement dampening.
+		egpAdjustment := slope * VGRef * 2.0
 
 		// Clamp the offset to prevent extreme divergence
 		// Max offset of ±2.0 mg/kg/min is roughly ±60% of baseline Kp1 (~2.7)
@@ -1086,16 +1103,22 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
 
+	// Dynamic-VG decoupling: K1 flux uses VGRef so Gt stays at published levels
+	// regardless of the optimizer's VG. This prevents VG inflation from distorting
+	// the Gt compartment and forcing compensatory Km0 reduction.
+	vgRatio := VGRef / m.Params.VG
+	k1Gp := m.Params.K1 * vgRatio * Gp
+
 	var Gt float64
 	if m.EnableGlucagonResponse {
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * m.Params.Km0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - k1Gp
+		c := -k1Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * m.Params.Km0
+		b := m.Params.K2*m.Params.Km0 + m.Params.Vm0 - k1Gp
+		c := -k1Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
 
@@ -1104,7 +1127,8 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 
 	// Enforce steady state for Gp:
 	// dGpdt + dGtdt = EGP - Uii - Uid = 0 => EGP = Uii + Uid
-	Uid_ss := m.Params.K1*Gp - m.Params.K2*Gt
+	// At steady state: dGt/dt = 0 → Uid = K1_eff×Gp - K2×Gt (using decoupled K1)
+	Uid_ss := k1Gp - m.Params.K2*Gt
 	EGP_ss := m.Params.Fcns + Uid_ss
 
 	decayFactor := 1.0
@@ -1119,7 +1143,9 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		initialRup = 2.0 - 1.0*math.Exp(-m.CurrentTimeSinceMeal/180.0)
 	}
 
-	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
+	// Kp2×Gp also uses the decoupled ratio: the liver senses CONCENTRATION
+	// (portal glucose), not the inflated mass pool from optimizer VG.
+	m.Params.Kp1 = (EGP_ss + m.Params.Kp2*vgRatio*Gp + m.Params.Kp3*m.Params.Ipb + m.Params.Kp4*Il) * m.Params.PEGPMultiplier / decayFactor
 
 	RaI_ss := (m.Params.M2+m.Params.M4)*Ip - m.Params.M1*Il
 
@@ -1215,6 +1241,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	X := state[9]
 	I1 := state[10]
 	Id := state[11]
+
+	// Dynamic-VG decoupling: compute the ratio once for all Gp-dependent dynamic terms.
+	// This ensures K1/K2 fluxes, Kp2 liver sensing, and renal excretion operate at
+	// published VGRef=1.88 scale, regardless of the optimizer's VG setting.
+	// Measurement conversions (G = Gp/VG) are NOT affected — they still use the
+	// optimizer's VG, which controls BG amplitude dampening.
+	vgRatio := VGRef / m.Params.VG
 
 	var CHO, InsulinRate float64
 	if m.MealInput != nil {
@@ -1766,7 +1799,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Portal glucose rate: negative means portal glucose is falling
 		// Use instantaneous portal compartment dynamics as a proxy for the
 		// rate of change that hepatic sensors actually detect
-		portalGlucoseRate := (Ra*m.Params.BW - m.Params.KPortal*G_portal) / m.Params.BW / m.Params.VG
+		portalGlucoseRate := (Ra*m.Params.BW - m.Params.KPortal*G_portal) / m.Params.BW / VGRef
 		if portalGlucoseRate < -0.3 { // Significant portal glucose drop (>0.3 mg/dL/min)
 			dropRate := -portalGlucoseRate - 0.3
 			autoregBoost := m.Params.KAutoreg * dropRate / (dropRate + 1.0) // Saturating
@@ -1799,7 +1832,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
+	// Kp2×Gp uses decoupled ratio: liver senses concentration, not inflated mass pool.
+	EGP_raw := dynamicKp1 - m.Params.Kp2*vgRatio*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 
 	// Counter-regulatory glucagon response (Stubbington extension only)
 	// The Dalla Man 2014 model has no glucagon dynamics — EGP simply clamps to ≥ 0.
@@ -1818,8 +1852,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 
 		// Rate component: proportional to BG drop rate
-		netGlucoseFlux := EGP_raw + Ra - m.Params.Fcns - m.Params.K1*Gp + m.Params.K2*Gt
-		bgRateApprox := netGlucoseFlux / m.Params.VG
+		// K1 flux in rate approximation uses decoupled ratio for consistent dynamics
+		netGlucoseFlux := EGP_raw + Ra - m.Params.Fcns - m.Params.K1*vgRatio*Gp + m.Params.K2*Gt
+		bgRateApprox := netGlucoseFlux / VGRef
 		rateGlucagon := 0.0
 		if bgRateApprox < 0 {
 			rateGlucagon = m.Params.Kg2 * (-bgRateApprox)
@@ -2080,7 +2115,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	E := 0.0
 	if G > 160.0 {
-		E = 0.003 * (G - 160.0) * m.Params.VG
+		// Renal excretion uses VGRef: the renal threshold/clearance was calibrated
+		// at published VG. Using optimizer VG would inflate renal glucose loss.
+		E = 0.003 * (G - 160.0) * VGRef
 	} // Renal
 
 	// Legacy rescue ramp replaced by proper glucagon ODE above
@@ -2203,7 +2240,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// This reduces effective K1 by up to 50% during active absorption,
 	// keeping glucose concentrated in plasma (sharper spike) while preserving
 	// full K1 during fasting (correct 6-hour dynamics).
-	effectiveK1 := m.Params.K1
+	// Apply dynamic-VG decoupling to K1: effectiveK1 operates at published scale
+	effectiveK1 := m.Params.K1 * vgRatio
 	if m.Features.MITL && Ra > 0.5 && bgGating > 0 {
 		// Reduce K1 proportionally to absorption rate, gated by BG.
 		// At normal BG + Ra=3: reduction = 0.50 * 2.5/3.25 = 38%
@@ -2271,7 +2309,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		rateEpi := 0.0
 		// Use the same bgRateApprox computed in the glucagon section
 		netGlucoseFluxEpi := EGP + effectiveRa + Ra_protein - m.Params.Fcns - effectiveK1*Gp + m.Params.K2*Gt
-		bgRateApproxEpi := netGlucoseFluxEpi / m.Params.VG
+		bgRateApproxEpi := netGlucoseFluxEpi / VGRef
 		if bgRateApproxEpi < 0 {
 			rateEpi = m.Params.KEpi2 * (-bgRateApproxEpi)
 		}
@@ -2394,6 +2432,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	G := Gp / m.Params.VG
 	I := Ip / m.Params.VI
+	vgRatio := VGRef / m.Params.VG
 
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
@@ -2410,7 +2449,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if fastEGPSuppression < 0 {
 		fastEGPSuppression = 0
 	}
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
+	EGP_raw := dynamicKp1 - m.Params.Kp2*vgRatio*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
 	var EGP float64
 	if m.EnableGlucagonResponse {
 		// Dynamic EGP floor (matching Equations())
@@ -2496,11 +2535,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// Renal
 	E := 0.0
 	if G > 160.0 {
-		E = 0.003 * (G - 160.0) * m.Params.VG
+		E = 0.003 * (G - 160.0) * VGRef
 	}
 
 	rescue := 0.0 // Legacy — replaced by glucagon ODE
-	K1Gp := m.Params.K1 * Gp
+	K1Gp := m.Params.K1 * vgRatio * Gp
 	K2Gt := m.Params.K2 * Gt
 	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
 
