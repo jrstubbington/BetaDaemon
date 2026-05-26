@@ -292,7 +292,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// the dual-compartment structure handles the disposal timing mismatch that previously
 		// required P2U=0.10. At IAS=1.0: τ=32 min. At IAS=5.0: P2U=0.155, τ=6.5 min.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
-		FracSlow: 0.40,  // Extension 41: 40% of disposal in slow pathway, 60% in fast GLUT4
+		FracSlow: 0.70,  // Extension 41: 70% of disposal in slow pathway (τ=67min), 30% fast (τ=8min).
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -1275,22 +1275,10 @@ func (m *UvaPadovaModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal floa
 func (m *UvaPadovaModel) InitializeFastingState() {
 	Gp := m.Params.Gpb * m.Params.VG
 
-	var Gt float64
-	if m.EnableGlucagonResponse {
-		a := m.Params.K2
-		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
-		// Fasting init: X=0, so GLUT4 saturation has no effect (vmxX=0)
-		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * m.Params.Km0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	} else {
-		a := m.Params.K2
-		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
-		// Fasting init: X=0, so GLUT4 saturation has no effect
-		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
-		c := -m.Params.K1 * Gp * m.Params.Km0
-		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
-	}
+	// Extension 44: With Uid acting on Gp (not Gt), the tissue compartment
+	// at steady state is simply dGtdt = K1*Gp - K2*Gt = 0 → Gt = K1*Gp/K2.
+	// No quadratic solve needed since Uid no longer drains Gt.
+	Gt := m.Params.K1 * Gp / m.Params.K2
 
 	// Store fasting tissue glucose for Extension 39 (Glucose Effectiveness).
 	// At fasting, SG*(Gt-Gtb) = 0, so the steady-state solution above is unchanged.
@@ -1300,8 +1288,11 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
 
 	// Enforce steady state for Gp:
-	// dGpdt + dGtdt = EGP - Uii - Uid = 0 => EGP = Uii + Uid
-	Uid_ss := m.Params.K1*Gp - m.Params.K2*Gt
+	// dGpdt = EGP - Uii - Uid - K1*Gp + K2*Gt = 0, and K1*Gp = K2*Gt, so:
+	// EGP = Uii + Uid (same constraint, different Uid formula)
+	// Uid_ss = Vm0 * Gp / (Km0 + Gp) (fasting X=0, no Vmx contribution)
+	effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+	Uid_ss := effVm0 * Gp / (m.Params.Km0 + Gp)
 	EGP_ss := m.Params.Fcns + Uid_ss
 
 	decayFactor := 1.0
@@ -2351,9 +2342,20 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
-	// Km0 used directly — the original Dalla Man Km0=225.59 was co-calibrated
-	// with Gt (mg/kg) without VG conversion. The published value is internally
-	// consistent despite the nominal mg/dL vs mg/kg unit mismatch.
+	// Extension 44: Uid substrate switched from Gt to Gp (Stubbington 2026).
+	// The published Uid equation uses Gt (tissue glucose), but Uid also drains Gt
+	// via dGt/dt = -Uid + K1*Gp - K2*Gt. This creates a self-depletion loop:
+	// high insulin → Uid pulls Gt down → low Gt/(Km0+Gt) → Uid collapses.
+	// At peak bolus (X≈700), Gt depletes so fast that the Michaelis-Menten
+	// fraction drops to <10%, making Uid nearly zero despite massive insulin.
+	// The optimizer's escape: inflate Km0 to 2256 (GDE=10×) to disable Uid.
+	//
+	// In reality, muscle glucose uptake is driven by ARTERIAL blood delivery (Gp):
+	// capillary beds receive plasma glucose at concentration Gp/VG, GLUT4 faces
+	// the capillary gradient, not the tissue interstitial pool.
+	// Km0=225.59 was calibrated in Gp-equivalent units (mg/kg) since fasting
+	// Gp ≈ 238 mg/kg vs fasting Gt ≈ 130 mg/kg — the published value is
+	// coincidentally close to the Gp scale.
 	effectiveKm0 := m.Params.Km0
 
 	// Extension 38: GLUT4 Translocation Saturation
@@ -2366,7 +2368,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Params.Kx > 0 {
 		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 	}
-	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt)
+	Uid := (effectiveVm0 + saturatedVmxX) * Gp / (effectiveKm0 + Gp)
 
 	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
 	// Skeletal muscle contraction activates AMPK independently of insulin,
@@ -2377,7 +2379,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	if m.Features.ExerciseContractionUptake && m.EnableGlucagonResponse && m.ActivityLevel > 0 {
 		Vm_exercise := 2.5   // mg/kg/min at max activity (literature: 2-4)
 		Km_exercise := 200.0 // Half-saturation — same convention as Km0
-		Uid_exercise := Vm_exercise * m.ActivityLevel * Gt / (Km_exercise + Gt)
+		Uid_exercise := Vm_exercise * m.ActivityLevel * Gp / (Km_exercise + Gp)
 		Uid += Uid_exercise
 	}
 
@@ -2675,11 +2677,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
-	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU - m.NHGU_disposal - renalExcretion
-	// Note: NHGU is NOT subtracted from dGtdt. The liver extracts glucose from
-	// portal/plasma blood (Gp), not from the peripheral tissue volume (Gt).
-	// Gt represents muscle/adipose tissue in the Dalla Man two-compartment model.
-	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
+	// Extension 44: Uid now subtracts from dGp/dt (not dGt/dt).
+	// Muscle glucose uptake is driven by arterial delivery (Gp). Gt is now
+	// purely interstitial glucose — a delayed follower of plasma glucose.
+	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU - m.NHGU_disposal - renalExcretion - Uid
+	// Gt = interstitial glucose. No longer drained by Uid (Extension 44).
+	// NHGU also not subtracted — liver extracts from portal/plasma (Gp).
+	dGtdt := effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
 	tau_cgm := m.Params.TauCGM
@@ -2971,7 +2975,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if m.Params.Kx > 0 {
 		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 	}
-	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt)
+	Uid := (effectiveVm0 + saturatedVmxX) * Gp / (effectiveKm0 + Gp) // Extension 44: Gp substrate
 
 	// TEF boost (matching Equations() Extension 30)
 	if m.TEFActive > 0.01 && m.TEFRef > 0 {
