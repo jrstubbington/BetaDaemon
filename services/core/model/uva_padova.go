@@ -1105,7 +1105,22 @@ func (m *UvaPadovaModel) InjectBG(bgMgDl float64) {
 func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64) {
 	// The "target" plasma BG that drives the sensor at the observed rate:
 	// Gp/VG = Gcgm + dBG/dt * τ_cgm
-	plasmaBG := bgMgDl + bgRateMgDlMin*m.Params.TauCGM
+	//
+	// CLAMP: With TauCGM=15 and rate=-2 mg/dL/min, the offset = -30 mg/dL,
+	// setting plasma to 27 when sensor reads 57. This non-physiological gap
+	// crashes the model at the start of eval windows, forcing ISM→0.25
+	// (the optimizer suppresses insulin disposal to avoid early BG crash).
+	// Physiological plasma-sensor lag is typically 5-15 mg/dL (Basu 2013).
+	rateOffset := bgRateMgDlMin * m.Params.TauCGM
+	if rateOffset > 20.0 {
+		rateOffset = 20.0
+	} else if rateOffset < -20.0 {
+		rateOffset = -20.0
+	}
+	plasmaBG := bgMgDl + rateOffset
+	if plasmaBG < 30.0 {
+		plasmaBG = 30.0 // Physiological floor — BG never goes below 30 in vivo
+	}
 	newGp := plasmaBG * m.Params.VG
 	m.State[0] = newGp
 
