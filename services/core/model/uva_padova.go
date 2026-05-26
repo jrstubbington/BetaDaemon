@@ -282,11 +282,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
 		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
 		Kx:       100, // GLUT4 saturation: finite vesicle pool caps disposal at high X (Dugani 2008, Klip 2009).
-		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
-		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
-		//     NIMGU = 0.01*(322-197) = 1.25 mg/kg/min — enough to help close tail gap.
-		//     SG=0.02 was too strong: constant NIMGU drain at BG>110 forced SympGain→1.0.
-		//     NOT optimizable: SG×p_sg created degeneracy with SympGain (see ApplyTuning).
+		SG:       0.005, // Extension 39: Glucose effectiveness (Bergman 1981).
+		//     SG=0.005: reduced from 0.01 to prevent NIMGU from displacing Uid as
+		//     the primary disposal pathway. At BG=200 (Gp=564): NIMGU=0.005*(564-Gpb)≈1.8.
+		//     With NHGU=3.0 Vmax, total non-insulin disposal stays ~3-4 mg/kg/min,
+		//     forcing the optimizer to use Uid (should be ~4-5 mg/kg/min) for the rest.
 		Km0:      225.59,
 		P2U:      0.0309, // Published Dalla Man 2007 (τ=32 min). With Extension 41 (slow pathway),
 		// the dual-compartment structure handles the disposal timing mismatch that previously
@@ -2222,15 +2222,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			}
 
 			if nhguDrive > 0 {
-				// Vmax_NHGU = 8.0 mg/kg/min (increased from 5.0 to address structural
-				// disposal deficit during multi-meal stacking. Cherrington 1999: portal
-				// glucose loading drives hepatic uptake to 5-6 mg/kg/min in dogs;
-				// Moore 2012: NHGU peaks 4-6 during OGTT. 8.0 accounts for the
-				// sustained portal glucose exposure from overlapping meals.)
+				// Vmax_NHGU = 3.0 mg/kg/min. Reduced from 8.0 — T1D patients lack
+				// portal insulin to fully activate hepatic glucokinase (Cherrington 1999).
+				// Moore 2012 values (4-6) are for healthy subjects WITH portal insulin.
+				// SubQ-delivered insulin reaches liver at ~50% systemic levels only.
+				// 3.0 caps hepatic uptake so Uid remains the dominant disposal pathway.
 				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
 				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
 				// uptake that is strongest when tissue glucose is elevated post-prandially.
-				nhguVmax := 8.0 * nhguDrive / (nhguDrive + 2.0)
+				nhguVmax := 3.0 * nhguDrive / (nhguDrive + 2.0)
 				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
 				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
 			} else {
