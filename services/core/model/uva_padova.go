@@ -2203,6 +2203,34 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 
 		EGP = EGP_raw + SR_glucagon
+
+		// Physiological EGP ceiling (Extension 42: Hepatic Output Capacity Limit)
+		//
+		// The liver's glucose output is physically constrained by:
+		//   - Glycogen phosphorylase activity (rate-limiting for glycogenolysis)
+		//   - Glucose-6-phosphatase capacity (rate-limiting for glucose export)
+		//   - Available glycogen stores (~80-100g in fed state, Rothman 1991)
+		//
+		// Even during severe hypoglycemia (BG=40) with MAXIMAL counter-regulatory
+		// hormone secretion (glucagon + epinephrine + cortisol + GH), measured
+		// hepatic glucose output does not exceed ~4-5 mg/kg/min:
+		//   - Rizza et al. 1979: peak EGP = 4.2 mg/kg/min during insulin-induced hypo
+		//   - Cryer 2003: counter-regulatory EGP ≈ 4-5 mg/kg/min at BG nadir
+		//   - Basu et al. 2009: EGP during hypo in T1D ≈ 3-4 mg/kg/min (impaired)
+		//
+		// Without this cap, SR_glucagon accumulates to 20+ mg/kg/min after a bolus-
+		// induced hypo (Kg2=0.44, Kg3=0.1 → SR_ss=20), causing predicted BG to diverge
+		// to 380 while actual BG stays at 130. This is the primary cause of case study
+		// tail divergence.
+		//
+		// The cap at 5.0 mg/kg/min is the HEALTHY maximum. In T1D, counter-regulation
+		// is impaired (Cryer 2002), so the effective ceiling may be lower (3-4 mg/kg/min).
+		// We use 5.0 as a generous upper bound.
+		const maxPhysiologicalEGP = 5.0 // mg/kg/min — Rizza 1979, Cryer 2003
+		if EGP > maxPhysiologicalEGP {
+			EGP = maxPhysiologicalEGP
+		}
+
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin
 		}
@@ -2819,6 +2847,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		// No longer modifies dynamicEGPMin — just read m.NHGU_disposal for diagnostics.
 
 		EGP = EGP_raw + SR_glucagon
+		// Extension 42: Physiological EGP ceiling (matching Equations())
+		const maxPhysiologicalEGP = 5.0
+		if EGP > maxPhysiologicalEGP {
+			EGP = maxPhysiologicalEGP
+		}
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin
 		}
