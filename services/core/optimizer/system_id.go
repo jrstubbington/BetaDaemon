@@ -87,7 +87,8 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 10.0},  // 0: IS — restored from 100.0; P2U=0.0500 fixes insulin timing, IS no longer needs to compensate
+		{0.25, 10.0},  // 0: IS — wide diagnostic range. Let the optimizer reveal physics issues
+		//     through non-physiological IS rather than masking them with tight bounds.
 		{0.80, 1.50},  // 1: GER — Kgri decoupled (Ext 38b), so GER only affects liquid emptying (Kmax/Kmin).
 		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
@@ -106,10 +107,9 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{0.01, 1.0},   // 14: SympGain (sympathetic drive EGP boost from stimulants) — was floored at 0.05
-		{0.30, 10.0},  // 15: Km0 Multiplier (Michaelis-Menten half-saturation for glucose utilization)
-		//     With VG scaling removed, Km0 is used directly against Gt (mg/kg).
-		//     GDE=1.0 means published Km0=225.59. Range [0.30, 10.0] lets optimizer
-		//     discover the effective half-saturation that fits this patient's data.
+		{0.30, 10.0},  // 15: Km0 Multiplier (GDE) — wide diagnostic range.
+		//     GDE=1.0 means published Km0=225.59. Wide range lets optimizer reveal
+		//     physics issues through non-physiological GDE.
 	}
 }
 
@@ -143,9 +143,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity — peripheral tissue utilization only.
-			// Tightened to 1.5: with medication injection properly modeling Adderall EGP,
-			// the optimizer no longer needs IS=2.0 to compensate for unmodeled glucose.
+			// Insulin Sensitivity — wide diagnostic range.
 			lowerBound = 0.25
 			upperBound = 10.0
 		} else if i == 1 {
@@ -181,10 +179,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.0
 			upperBound = 0.2
 		} else if i == 15 {
-			// Km0 Multiplier — Michaelis-Menten half-saturation constant.
-			// Published Km0=225.59 puts glucose utilization in the linear regime
-			// at normal BG, throttling disposal to 16-37% efficiency.
-			// Lowering Km0 makes Uid more responsive at physiological BG.
+			// Km0 Multiplier (GDE) — wide diagnostic range.
 			lowerBound = 0.30
 			upperBound = 10.0
 		} else if i == 6 || i == 7 {

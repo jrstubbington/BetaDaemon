@@ -197,6 +197,13 @@ type UvaPadovaModel struct {
 	TEFKe     float64 // Completion rate: active → eliminated (1/min)
 	TEFGain   float64 // Max glucose utilization boost (mg/kg/min per normalized TEF)
 	TEFRef    float64 // Reference thermic load for normalization (kcal)
+
+	// Hepatic Glycogen Repletion Signal (Extension 40b: NHGU Persistence)
+	// After a meal, hepatic glycogen synthesis continues for 4-6 hours even after
+	// gut absorption (Ra) has ceased. Taylor et al. 1996 (¹³C NMR) showed glycogen
+	// peaks at 5.3 hours post-meal. This decaying accumulator keeps NHGU active
+	// beyond the Ra>0.5 gate, preventing the 2.9 mg/kg/min disposal gap in the tail.
+	GlycogenRepletionSignal float64 // Decaying Ra accumulator driving persistent NHGU (dimensionless)
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -2079,16 +2086,44 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// Cherrington 2006: portal glucose signal drives NHGU independently.
 		// DeFronzo & Ferrannini 1987: splanchnic bed disposes 30% of oral glucose.
 		//
-		// Implementation: when Ra > 0.5 (portal glucose present), allow the
-		// EGP floor to go negative. Max NHGU capacity saturates at ~2.0 mg/kg/min.
-		// At fasting (Ra=0): no effect — floor stays positive (existing behavior).
-		// At Ra=3: NHGU capacity = 1.0 mg/kg/min
-		// At Ra=6: NHGU capacity = 1.5 mg/kg/min
-		if m.Features.HepaticGlucoseUptake && Ra > 0.5 {
-			excessRa := Ra - 0.5
-			nhguCapacity := 2.0 * excessRa / (excessRa + 2.0)
-			if -nhguCapacity < dynamicEGPMin {
-				dynamicEGPMin = -nhguCapacity
+		// Extension 40b: NHGU Persistence via Glycogen Repletion Signal
+		// Taylor et al. 1996 (¹³C NMR): hepatic glycogen synthesis peaks at
+		// 5.3 hours post-meal (318 ± 31 min). The liver doesn't stop absorbing
+		// glucose when gut absorption ends — it keeps synthesizing glycogen until
+		// stores are repleted. A decaying accumulator (GlycogenRepletionSignal)
+		// keeps NHGU active for hours after Ra drops below 0.5.
+		//
+		// During meal: NHGU driven by instantaneous Ra (fast, strong).
+		// After Ra drops: NHGU driven by decaying signal (τ ≈ 180 min).
+		// At fasting (no recent meals): signal decays to zero, no NHGU.
+		if m.Features.HepaticGlucoseUptake {
+			// Evolve the glycogen repletion signal (forward Euler, same pattern as TEF)
+			const (
+				nhguChargeRate = 0.5    // Charging rate: scales excessRa into signal units
+				nhguDecayRate  = 0.0055 // Decay rate: τ = 1/0.0055 ≈ 182 min (~3 hr half-life)
+			)
+			excessRa := 0.0
+			if Ra > 0.5 {
+				excessRa = Ra - 0.5
+			}
+			// Charge from current Ra, decay toward zero
+			dSignal := nhguChargeRate*excessRa - nhguDecayRate*m.GlycogenRepletionSignal
+			m.GlycogenRepletionSignal += dSignal // dt=1 (per-minute integration)
+			if m.GlycogenRepletionSignal < 0 {
+				m.GlycogenRepletionSignal = 0
+			}
+
+			// NHGU capacity from whichever is stronger: instantaneous Ra or persistent signal
+			nhguDrive := excessRa
+			if m.GlycogenRepletionSignal > nhguDrive {
+				nhguDrive = m.GlycogenRepletionSignal
+			}
+
+			if nhguDrive > 0 {
+				nhguCapacity := 2.0 * nhguDrive / (nhguDrive + 2.0)
+				if -nhguCapacity < dynamicEGPMin {
+					dynamicEGPMin = -nhguCapacity
+				}
 			}
 		}
 
