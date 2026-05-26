@@ -281,9 +281,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		//     SG=0.02 was too strong: constant NIMGU drain at BG>110 forced SympGain→1.0.
 		//     NOT optimizable: SG×p_sg created degeneracy with SympGain (see ApplyTuning).
 		Km0:      225.59,
-		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time (Bogan 2012).
-		// At IAS=1.0: τ=10 min. At IAS=3.69 (best RMSE): τ=2.7 min.
-		// Published 0.0309 (τ=32 min) was too slow — optimizer cranked IAS to compensate.
+		P2U:      0.0309, // Published Dalla Man 2007 (τ=32 min). With Extension 41 (slow pathway),
+		// the dual-compartment structure handles the disposal timing mismatch that previously
+		// required P2U=0.10. At IAS=1.0: τ=32 min. At IAS=5.0: P2U=0.155, τ=6.5 min.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
 		FracSlow: 0.40,  // Extension 41: 40% of disposal in slow pathway, 60% in fast GLUT4
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
@@ -1906,13 +1906,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// (Bogan 2012, Bhalla 2015). No combination of base P2U × IAS × Rup ×
 	// concentration boost can bypass this physical constraint.
 	// Cap at 0.20 → τ ≥ 5 min (conservative end of 3-7 min range).
-	// Physics cap: GLUT4 translocation minimum time.
-	// Previous cap of 0.20 (τ≥5 min) prevented IAS from having any effect above
-	// 2.0× (base P2U=0.10). With the T1D Vmx correction, we need the full IAS
-	// range for personalized fitting. Relaxed to 0.30 (τ≥3.3 min), still within
-	// the 3-7 min physiological range (Bogan 2012, Bhalla 2015).
-	if effectiveP2U > 0.30 {
-		effectiveP2U = 0.30
+	// With base P2U=0.0309 (published), the cap only binds at IAS ≥ 6.5×
+	// (well above the optimizer bound of 5.0), so it acts as a safety net.
+	if effectiveP2U > 0.20 {
+		effectiveP2U = 0.20
 	}
 
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
