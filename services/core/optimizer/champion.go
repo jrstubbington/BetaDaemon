@@ -49,6 +49,16 @@ func RunSystemIdPipeline(
 	// Clamp champion params to current bounds (prevents stale saved params from bypassing bound changes)
 	clampedChampion := make([]float64, len(currentChampion))
 	copy(clampedChampion, currentChampion)
+	// Extend or truncate champion vector to match current parameter count.
+	// Extend: new params get neutral/default multiplier (1.0).
+	// Truncate: removed params are dropped (e.g., p_sg was removed after degeneracy discovery).
+	expectedLen := len(getParameterBounds())
+	for len(clampedChampion) < expectedLen {
+		clampedChampion = append(clampedChampion, 1.0)
+	}
+	if len(clampedChampion) > expectedLen {
+		clampedChampion = clampedChampion[:expectedLen]
+	}
 	clampToBounds(clampedChampion)
 
 	// 1. Train Challenger using Nelder-Mead

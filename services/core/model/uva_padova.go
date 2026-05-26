@@ -255,7 +255,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// disposal, causing the model to over-dispose and forcing F→floor, GDE→0.30.
 		// Reverted to published: the IS multiplier handles patient-specific variation.
 		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS without fixing F/GDE.
-		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1979). T1D range: 0.008-0.015 min⁻¹.
+		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
+		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
+		//     NIMGU = 0.01*(322-197) = 1.25 mg/kg/min — enough to help close tail gap.
+		//     SG=0.02 was too strong: constant NIMGU drain at BG>110 forced SympGain→1.0.
+		//     NOT optimizable: SG×p_sg created degeneracy with SympGain (see ApplyTuning).
 		Km0:      225.59,
 		P2U:      0.0309, // Published Dalla Man 2007 insulin action rate constant.
 		// Previously inflated to 0.10 (3.2× published) based on GLUT4 translocation
@@ -619,6 +623,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) >= 15 {
 		m.SympGain = params[14]
 	}
+
+	// SG (Glucose Effectiveness) is NOT optimizable — kept fixed to avoid
+	// degeneracy with SympGain. At SG×p_sg, the optimizer discovered a degenerate
+	// basin where SympGain→1.0 (boosting EGP) fought NIMGU (draining Gp), shifting
+	// the entire BG curve up by 40+ mg/dL. SG is set in NewUvaPadovaModelT1D().
 }
 
 func (m *UvaPadovaModel) Clone() solver.Model {

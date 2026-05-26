@@ -106,7 +106,9 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
-		{0.01, 1.0},   // 14: SympGain (sympathetic drive EGP boost from stimulants) — was floored at 0.05
+		{0.01, 0.35},  // 14: SympGain (sympathetic EGP boost from stimulants)
+		//     Capped at 0.35: pharmacological ceiling for 20mg Adderall XR.
+		//     Optimizer found 0.170 naturally. Bound of 1.0 caused SympGain↔NIMGU degeneracy.
 		{0.30, 10.0},  // 15: Km0 Multiplier (GDE) — wide diagnostic range.
 		//     GDE=1.0 means published Km0=225.59. Wide range lets optimizer reveal
 		//     physics issues through non-physiological GDE.
@@ -215,9 +217,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.2
 			upperBound = 2.0
 		} else if i == 14 {
-			// SympGain — widened from [0.05, 0.35] to let optimizer find its level.
+			// SympGain — capped at 0.35 (pharmacological ceiling for 20mg Adderall XR).
+			// Optimizer naturally found 0.170 at SG=0.01. Upper bound of 1.0 allowed
+			// degenerate exploitation where SympGain→1.0 fought NIMGU disposal.
 			lowerBound = 0.01
-			upperBound = 1.0
+			upperBound = 0.35
 		}
 
 		if p < lowerBound {
