@@ -88,7 +88,7 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
 		{0.25, 10.0},  // 0: IS — restored from 100.0; P2U=0.0500 fixes insulin timing, IS no longer needs to compensate
-		{1.00, 10},    // 1: GER — restored from 10.0; was compensating for late insulin action
+		{0.80, 1.50},  // 1: GER — Kgri decoupled (Ext 38b), so GER only affects liquid emptying (Kmax/Kmin).
 		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
 		{0.1, 2.0},    // 4: Carb Bio — restored from 0.1; 0.33 was compensating for overpowered IS
@@ -146,12 +146,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.25
 			upperBound = 10.0
 		} else if i == 1 {
-			// Gastric Emptying — T1D patients lack amylin, but GER=0.50 was too slow:
-			// at 0.50, 50% of carbs remained in stomach at t=90min, suppressing Ra to
-			// 2.86 mg/kg/min (vs clinical 4-8). Floor of 0.80 gives realistic 15.5min
-			// half-life while still allowing slower-than-normal emptying.
-			lowerBound = 1.00
-			upperBound = 10
+			// Gastric Emptying — With Kgri decoupled (Extension 38b), GER only controls
+			// liquid emptying (Kmax/Kmin). Kgri (solid grinding, t½=12min) is now the
+			// rate-limiting step, making GER above ~1.5 a dead parameter. Tightened to
+			// remove phantom degree of freedom from the simplex.
+			// T1D without amylin: GER 1.0-1.3× (Horowitz 2002, Samsom 2003).
+			lowerBound = 0.80
+			upperBound = 1.50
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// Tightened from 2.5: extreme IA was compensating for missing medication model.

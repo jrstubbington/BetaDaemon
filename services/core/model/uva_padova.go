@@ -2080,6 +2080,31 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dynamicEGPMin *= (1.0 - mealEGPReduction)
 		}
 
+		// Extension 40: Net Hepatic Glucose Uptake (NHGU)
+		// During meal absorption, portal glucose activates hepatic glucokinase
+		// and, combined with elevated portal insulin, the liver switches from
+		// net glucose PRODUCTION to net glucose UPTAKE (glycogen synthesis).
+		// The Dalla Man model clamps EGP ≥ 0 — the liver can stop producing
+		// but never absorb glucose. This eliminates 25-35% of oral glucose
+		// disposal capacity, forcing the optimizer to clamp F=0.10.
+		//
+		// Moore 2012: NHGU peaks at 1.5-2.0 mg/kg/min during mixed meals.
+		// Cherrington 2006: portal glucose signal drives NHGU independently.
+		// DeFronzo & Ferrannini 1987: splanchnic bed disposes 30% of oral glucose.
+		//
+		// Implementation: when Ra > 0.5 (portal glucose present), allow the
+		// EGP floor to go negative. Max NHGU capacity saturates at ~2.0 mg/kg/min.
+		// At fasting (Ra=0): no effect — floor stays positive (existing behavior).
+		// At Ra=3: NHGU capacity = 1.0 mg/kg/min
+		// At Ra=6: NHGU capacity = 1.5 mg/kg/min
+		if m.Features.HepaticGlucoseUptake && Ra > 0.5 {
+			excessRa := Ra - 0.5
+			nhguCapacity := 2.0 * excessRa / (excessRa + 2.0)
+			if -nhguCapacity < dynamicEGPMin {
+				dynamicEGPMin = -nhguCapacity
+			}
+		}
+
 		EGP = EGP_raw + SR_glucagon
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin

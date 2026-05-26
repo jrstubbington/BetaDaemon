@@ -38,6 +38,7 @@ type FeatureFlags struct {
 	SympatheticDrive      bool // Ext 29: Stimulant PK → EGP modifier (amphetamine)
 	HepaticAutoregulation bool // Ext 34: Rate-dependent hepatic autoregulation
 	PortalGlucose         bool // Ext 33: Portal vein glucose transit compartment
+	HepaticGlucoseUptake  bool // Ext 40: Net hepatic glucose uptake during meals (liver absorbs glucose)
 
 	// Glucose Kinetics Modifiers
 	GlucoseToxicity bool // Ext 10: Hyperglycemia-induced insulin resistance (Uid reduction)
@@ -87,6 +88,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		SympatheticDrive:           true,
 		HepaticAutoregulation:      true,
 		PortalGlucose:              true,
+		HepaticGlucoseUptake:       true,
 		GlucoseToxicity:            true,
 		FPIA:                       true,
 		MITL:                       true,
@@ -229,6 +231,7 @@ func featureDescriptors() []featureDescriptor {
 		{"Sympathetic Drive", "Ext 29", func(f *FeatureFlags) { f.SympatheticDrive = false }},
 		{"Hepatic Autoregulation", "Ext 34", func(f *FeatureFlags) { f.HepaticAutoregulation = false }},
 		{"Portal Glucose", "Ext 33", func(f *FeatureFlags) { f.PortalGlucose = false }},
+		{"Hepatic Glucose Uptake", "Ext 40", func(f *FeatureFlags) { f.HepaticGlucoseUptake = false }},
 		{"Glucose Toxicity", "Ext 10", func(f *FeatureFlags) { f.GlucoseToxicity = false }},
 		{"FPIA", "Ext 7", func(f *FeatureFlags) { f.FPIA = false }},
 		{"Glucose Effectiveness", "Ext 39", func(f *FeatureFlags) { f.GlucoseEffectiveness = false }},
