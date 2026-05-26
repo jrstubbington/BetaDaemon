@@ -315,7 +315,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	m.EGPOffset = 0.0
 
 	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET ===")
-	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | NIMGU | NHGU  | GlySig | GTox | K1Gp  | K2Gt  | NetdGp | X     | Qsto  | Qgut  | Carbs | Bolus | SympT | EGPBst")
+	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | NIMGU | NHGU  | GlySig | GTox | K1Gp  | K2Gt  | NetdGp | X     | Xs    | Qsto  | Qgut  | Carbs | Bolus | SympT | EGPBst")
 
 	maxSteps := len(evalWindow)
 
@@ -367,14 +367,14 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 
 		diag := m.GetDiagnostics()
 		actual := step.BGError
-		log.Printf("[Diagnostic] %3d    | %5.1f  | %5.1f | %5.2f | %5.2f | %5.2f | %5.3f | %5.2f | %6.1f  | %.2f | %5.1f | %5.1f | %6.2f | %5.1f | %5.0f  | %5.0f  | %4.1f  | %4.1f  | %4.2f | %5.2f",
+		log.Printf("[Diagnostic] %3d    | %5.1f  | %5.1f | %5.2f | %5.2f | %5.2f | %5.3f | %5.2f | %6.1f  | %.2f | %5.1f | %5.1f | %6.2f | %5.1f | %5.1f | %5.0f  | %5.0f  | %4.1f  | %4.1f  | %4.2f | %5.2f",
 			(i+1)*5, actual, diag.BG, diag.Ra, diag.EGP, diag.Uid, diag.NIMGU, diag.NHGU, diag.NHGUSignal, diag.GlucTox,
-			diag.K1Gp, diag.K2Gt, diag.NetdGp, diag.X, diag.Qsto, diag.Qgut,
+			diag.K1Gp, diag.K2Gt, diag.NetdGp, diag.X, diag.Xs, diag.Qsto, diag.Qgut,
 			step.CarbsG, step.ActiveInsulin, diag.SympTone, diag.EGPBoost)
 	}
 
 	log.Println("[Diagnostic] === END MEAL WINDOW ===")
-	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, P2U=%.4f, IS_Vmx=%.4f, IS_Kp3=%.4f, VG=%.3f, Km0=%.1f, SympGain=%.3f, SympPlasma=%.2f",
-		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.P2U, m.Params.Vmx, m.Params.Kp3, m.Params.VG, m.Params.Km0, m.SympGain, m.SympPlasma)
+	log.Printf("[Diagnostic] Model params: F=%.3f, Kabs=%.3f, Kmax=%.4f, Kmin=%.4f, Kgri=%.4f, Kd=%.3f, Ka1=%.3f, P2U=%.4f, P2Us=%.4f, FracSlow=%.2f, IS_Vmx=%.4f, IS_Kp3=%.4f, VG=%.3f, Km0=%.1f, SympGain=%.3f, SympPlasma=%.2f",
+		m.Params.F, m.Params.Kabs, m.Params.Kmax, m.Params.Kmin, m.Params.Kgri, m.Params.Kd, m.Params.Ka1, m.Params.P2U, m.Params.P2U_slow, m.Params.FracSlow, m.Params.Vmx, m.Params.Kp3, m.Params.VG, m.Params.Km0, m.SympGain, m.SympPlasma)
 	fmt.Println() // blank line for readability
 }

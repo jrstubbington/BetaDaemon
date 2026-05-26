@@ -30,6 +30,7 @@ type FeatureFlags struct {
 	ExerciseInsulinSens       bool // Ext 27b: Exercise-induced insulin sensitivity amplification
 	InsulinEnhancedVm0        bool // Ext 23: Insulin-enhanced non-insulin-mediated glucose uptake
 	ExerciseContractionUptake bool // Ext 27c: AMPK/GLUT4 contraction-mediated glucose uptake
+	SlowInsulinAction         bool // Ext 41: Dual-compartment insulin action (fast GLUT4 + slow glycogen synthase)
 
 	// Hepatic / EGP Modifiers
 	GlucagonResponse      bool // Ext 3: Counter-regulatory glucagon ODE + EGP floor
@@ -82,6 +83,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		ExerciseInsulinSens:        true,
 		InsulinEnhancedVm0:         true,
 		ExerciseContractionUptake:  true,
+		SlowInsulinAction:          true,
 		GlucagonResponse:           true,
 		FastEGPSuppression:         true,
 		DynamicEGPFloor:            true,
@@ -153,6 +155,8 @@ func LeaveOneOutConfigs() []AblationConfig {
 			Flags: withDisabled(all, func(f *FeatureFlags) { f.ConcentrationP2U = false })},
 		{Name: "No Circadian IS", Description: "Disable circadian insulin sensitivity modulation", ExtRef: "Ext 31",
 			Flags: withDisabled(all, func(f *FeatureFlags) { f.CircadianInsulinSens = false })},
+		{Name: "No Slow Insulin Action", Description: "Disable dual-compartment insulin action (fast-only X)", ExtRef: "Ext 41",
+			Flags: withDisabled(all, func(f *FeatureFlags) { f.SlowInsulinAction = false })},
 
 		// Hepatic / EGP Modifiers
 		{Name: "No Glucagon Response", Description: "Disable counter-regulatory glucagon ODE + EGP floor", ExtRef: "Ext 3",
@@ -226,6 +230,7 @@ func featureDescriptors() []featureDescriptor {
 		{"Fasting Receptor UpReg", "Ext 4", func(f *FeatureFlags) { f.FastingReceptorUpReg = false }},
 		{"Concentration P2U", "Ext 24", func(f *FeatureFlags) { f.ConcentrationP2U = false }},
 		{"Circadian IS", "Ext 31", func(f *FeatureFlags) { f.CircadianInsulinSens = false }},
+		{"Slow Insulin Action", "Ext 41", func(f *FeatureFlags) { f.SlowInsulinAction = false }},
 		{"Glucagon Response", "Ext 3", func(f *FeatureFlags) { f.GlucagonResponse = false }},
 		{"Fast EGP Suppression", "Ext 18", func(f *FeatureFlags) { f.FastEGPSuppression = false }},
 		{"Sympathetic Drive", "Ext 29", func(f *FeatureFlags) { f.SympatheticDrive = false }},

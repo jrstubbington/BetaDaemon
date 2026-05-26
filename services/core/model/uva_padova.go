@@ -152,6 +152,29 @@ type UvaPadovaParameters struct {
 	// T1D literature: SG ≈ 0.008-0.015 min⁻¹ (reduced glucose effectiveness)
 	SG  float64 // Glucose effectiveness rate constant (1/min)
 	Gtb float64 // Fasting tissue glucose (mg/kg), set by InitializeFastingState (legacy, kept for init)
+
+	// Extension 41: Dual-Compartment Insulin Action (Stubbington 2026)
+	// The published UvaPadova model has ONE insulin action compartment (X) with
+	// a single time constant P2U. This captures fast GLUT4 translocation (~5-10 min)
+	// but misses the SLOW pathway: glycogen synthase activation, gene expression,
+	// and sustained GLUT4 recycling that keeps disposal elevated for 60-90+ minutes.
+	//
+	// The single-compartment X decays to 0 within ~70 minutes of a bolus, but
+	// carb absorption (Ra) continues for 2-3 hours. This temporal mismatch
+	// forces the optimizer to F=0.10 (absorb less carbs) because there's no
+	// insulin action left to dispose of the late-arriving glucose.
+	//
+	// Fix: Add a slow compartment Xs with its own ODE:
+	//   dXs/dt = -P2U_slow * Xs + P2U_slow * (I - Ipb)
+	// Effective insulin action = (1-FracSlow)*X + FracSlow*Xs
+	// At steady state: effectiveX = (I-Ipb) regardless of FracSlow.
+	// During transients: X peaks fast and decays fast; Xs rises slowly
+	// and stays elevated for hours, matching the Ra time course.
+	//
+	// Literature: Porcellati 2015 (insulin lispro action duration 4-5hr),
+	// Basu 2014 (glucose disposal returns to baseline 3-4hr post-bolus).
+	P2U_slow float64 // Slow insulin action rate constant (1/min). τ = 1/P2U_slow ≈ 60-90 min.
+	FracSlow float64 // Fraction of disposal in slow pathway [0.0-1.0]. 0.40 = 40% slow, 60% fast.
 }
 
 type UvaPadovaModel struct {
@@ -260,6 +283,8 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time (Bogan 2012).
 		// At IAS=1.0: τ=10 min. At IAS=3.69 (best RMSE): τ=2.7 min.
 		// Published 0.0309 (τ=32 min) was too slow — optimizer cranked IAS to compensate.
+		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
+		FracSlow: 0.40,  // Extension 41: 40% of disposal in slow pathway, 60% in fast GLUT4
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -354,7 +379,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 	model := &UvaPadovaModel{
 		Params:                 params,
 		Features:               AllFeaturesEnabled(), // All Stubbington extensions active by default
-		State:                  make([]float64, 24),
+		State:                  make([]float64, 27),
 		BasalRateUHr:           basalRateUHr,
 		MealDelayFactor:        1.0,
 		CurrentTimeSinceMeal:   initialTimeSinceMeal,
@@ -1046,6 +1071,20 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	// Retrieve active insulin (X) from the state vector
 	X := m.State[9]
 
+	// Extension 41: Combine fast and slow insulin action for Gt calculation
+	effectiveX := X
+	if effectiveX < 0 {
+		effectiveX = 0
+	}
+	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(m.State) > 26 {
+		Xs := m.State[26]
+		effectiveXs := Xs
+		if effectiveXs < 0 {
+			effectiveXs = 0
+		}
+		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
+	}
+
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
 	var Gt float64
 	if m.EnableGlucagonResponse {
@@ -1054,9 +1093,9 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
 		// Extension 38: saturate Vmx*X for GLUT4 pool limitation
-		vmxX := m.Params.Vmx * X
-		if m.Params.Kx > 0 && X > 0 {
-			vmxX = m.Params.Vmx * m.Params.Kx * X / (X + m.Params.Kx)
+		vmxX := m.Params.Vmx * effectiveX
+		if m.Params.Kx > 0 && effectiveX > 0 {
+			vmxX = m.Params.Vmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 		}
 		a := m.Params.K2
 		b := m.Params.K2*m.Params.Km0 + effVm0 + vmxX - m.Params.K1*newGp
@@ -1064,9 +1103,9 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
-		vmxX := m.Params.Vmx * X
-		if m.Params.Kx > 0 && X > 0 {
-			vmxX = m.Params.Vmx * m.Params.Kx * X / (X + m.Params.Kx)
+		vmxX := m.Params.Vmx * effectiveX
+		if m.Params.Kx > 0 && effectiveX > 0 {
+			vmxX = m.Params.Vmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 		}
 		a := m.Params.K2
 		b := m.Params.K2*m.Params.Km0 + effVm0 + vmxX - m.Params.K1*newGp
@@ -1859,6 +1898,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	dXdt := -effectiveP2U*X + effectiveP2U*(I-m.Params.Ipb)
+
+	// Extension 41: Slow Insulin Action Compartment (Stubbington 2026)
+	// Parallel slow pathway: glycogen synthase activation + sustained GLUT4 recycling.
+	// P2U_slow is NOT scaled by IAS — the slow pathway represents universal metabolic
+	// processes (gene expression, enzyme activation) not patient-variable GLUT4 kinetics.
+	var dXs_dt float64
+	var Xs float64
+	if m.Features.SlowInsulinAction && m.Params.P2U_slow > 0 && len(state) > 26 {
+		Xs = state[26]
+		dXs_dt = -m.Params.P2U_slow*Xs + m.Params.P2U_slow*(I-m.Params.Ipb)
+	}
+
 	dI1dt := -m.Params.Ki * (I1 - I)
 	dIddt := -m.Params.Ki * (Id - I1)
 
@@ -2196,6 +2247,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	effectiveX := X
 	if effectiveX < 0 {
 		effectiveX = 0
+	}
+
+	// Extension 41: Combine fast and slow insulin action compartments.
+	// At steady state: effectiveX = (1-FracSlow)*(I-Ipb) + FracSlow*(I-Ipb) = (I-Ipb).
+	// During transients: X peaks fast (~10 min) and decays fast; Xs rises slowly
+	// (~60 min) and stays elevated for hours, providing sustained disposal.
+	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
+		effectiveXs := Xs
+		if effectiveXs < 0 {
+			effectiveXs = 0
+		}
+		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
 	// Km0 used directly — the original Dalla Man Km0=225.59 was co-calibrated
@@ -2604,6 +2667,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dTlymph_dt,
 			dG_portal_dt,
 			dEpi_effect_dt,
+			dXs_dt,
 		}
 	}
 	// 16-state baseline Dalla Man 2014
@@ -2655,6 +2719,7 @@ type DiagnosticSnapshot struct {
 	EpiEffect  float64 // Epinephrine effect compartment (0-1) — Extension 35
 	SympTone   float64 // Normalized sympathetic drive [0.0-1.5] — Extension 28
 	EGPBoost   float64 // Multiplicative EGP boost from sympathetic drive (1.0 = no boost)
+	Xs         float64 // Slow insulin action compartment (Extension 41)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -2780,6 +2845,15 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if effectiveX < 0 {
 		effectiveX = 0
 	}
+	// Extension 41: Combine fast and slow insulin action (matching Equations())
+	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
+		Xs := s[26]
+		effectiveXs := Xs
+		if effectiveXs < 0 {
+			effectiveXs = 0
+		}
+		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
+	}
 
 	effectiveKm0 := m.Params.Km0
 
@@ -2864,6 +2938,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		epiEffect = s[25]
 	}
 
+	var xs float64
+	if len(s) > 26 {
+		xs = s[26]
+	}
+
 	return DiagnosticSnapshot{
 		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii,
 		NIMGU: Uid_NIMGU, NHGU: nhguCapacity, NHGUSignal: m.GlycogenRepletionSignal,
@@ -2875,5 +2954,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		TotalDepot: totalDepot, Rup: Rup, Nia: Nia,
 		GPortal: gPortal, EpiEffect: epiEffect,
 		SympTone: sympTone, EGPBoost: egpBoostFactor,
+		Xs: xs,
 	}
 }
