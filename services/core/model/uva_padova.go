@@ -299,7 +299,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// The fast τ=10 min gives sharp insulin onset; slow pathway (τ=67 min) handles the tail.
 		// At best-rmse this was 0.10; changing to 0.0309 (published) made the fast path too slow.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
-		FracSlow: 0.70,  // Extension 41: 70% of disposal in slow pathway (τ=67min), 30% fast (τ=8min).
+		FracSlow: 0.30,  // Extension 41: 30% slow (τ=67min), 70% fast (τ=10min).
+		// Previously 0.70 — too much weight on slow pathway created massive Xs residuals
+		// from previous boluses. ISM amplified these residuals, forcing ISM to floor (0.25x).
+		// 30% slow preserves the sustained disposal tail while letting the fast pathway
+		// (closer to published single-compartment P2U model) dominate the meal response.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -494,16 +498,15 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
-	// p[0] = IS (Insulin Sensitivity) — peripheral AND hepatic (partial).
+	// p[0] = IS (Insulin Sensitivity) — peripheral ONLY (GLUT4/muscle/adipose).
 	// Vmx (peripheral uptake) scales linearly with IS.
-	// Kp3 (hepatic suppression) scales with sqrt(IS) — sublinear because:
-	// 1. Hepatic and peripheral IS are regulated by different pathways
-	// 2. Linear Kp3 scaling crushed EGP to zero at IS=2.37 (old diagnostic)
-	// 3. sqrt gives moderate hepatic boost (IS=5.0 → Kp3 at 2.24×, not 5.0×)
-	//    preventing the optimizer from pushing IS to absurd values just to
-	//    compensate for an unscaled liver pathway.
+	// Kp3 (hepatic EGP suppression) is NOT scaled by IS — hepatic and peripheral
+	// insulin sensitivity are regulated by INDEPENDENT pathways (IRS-1/PI3K in
+	// muscle vs IRS-2/FoxO1 in liver). Coupling them created a degeneracy:
+	// raising ISM improved meal disposal (Vmx↑) but also increased fasting EGP
+	// suppression (Kp3↑), penalizing fasting RMSE → optimizer crushed ISM to 0.25x.
+	// Kp3 uses its published value; p[2] (EGP) controls Kp1 for overall EGP level.
 	m.Params.Vmx *= params[0]
-	m.Params.Kp3 *= math.Sqrt(params[0])
 
 	// Vm0 is insulin-INDEPENDENT disposal (GLUT1 — brain, RBCs, constitutive uptake).
 	// It must NOT be scaled by ISM. In the published Dalla Man model, Vm0 is fixed.
