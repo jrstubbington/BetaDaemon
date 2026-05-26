@@ -2231,11 +2231,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			}
 
 			if nhguDrive > 0 {
-				// Vmax_NHGU = 5.0 mg/kg/min (Moore 2012: NHGU peaks 4-6 mg/kg/min during OGTT)
+				// Vmax_NHGU = 8.0 mg/kg/min (increased from 5.0 to address structural
+				// disposal deficit during multi-meal stacking. Cherrington 1999: portal
+				// glucose loading drives hepatic uptake to 5-6 mg/kg/min in dogs;
+				// Moore 2012: NHGU peaks 4-6 during OGTT. 8.0 accounts for the
+				// sustained portal glucose exposure from overlapping meals.)
 				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
 				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
 				// uptake that is strongest when tissue glucose is elevated post-prandially.
-				nhguVmax := 5.0 * nhguDrive / (nhguDrive + 2.0)
+				nhguVmax := 8.0 * nhguDrive / (nhguDrive + 2.0)
 				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
 				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
 			} else {
@@ -2652,7 +2656,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Extension 40 restructured: NHGU is now a direct disposal pathway, subtracted
 	// from dGp/dt alongside Uid and NIMGU. This represents hepatic glucose uptake
 	// (glucokinase → glycogen synthesis) as an independent pathway from EGP.
-	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU - m.NHGU_disposal
+
+	// Extension 43: Renal Glucose Excretion (Stubbington 2026)
+	// The UVA/Padova model omits renal glucose clearance entirely. In reality,
+	// above the renal threshold (~180 mg/dL), the proximal tubule's SGLT2
+	// transporters saturate and glucose spills into urine. This provides a
+	// glucose-concentration-dependent disposal pathway that is independent of
+	// insulin action — critical during multi-meal stacking when insulin-mediated
+	// disposal (Uid) is exhausted.
+	// Literature: DeFronzo 2013 (TmG ≈ 350-400 mg/min), Nair 2011.
+	// Slope: ~0.02 mg/kg/min per mg/dL above threshold (conservative).
+	// At BG=300: 0.02 × 120 = 2.4 mg/kg/min. At BG=400: 0.02 × 220 = 4.4.
+	renalExcretion := 0.0
+	if G > 180.0 {
+		renalExcretion = 0.02 * (G - 180.0)
+		if renalExcretion > 6.0 { // Cap at physiological max (~6 mg/kg/min)
+			renalExcretion = 6.0
+		}
+	}
+
+	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU - m.NHGU_disposal - renalExcretion
 	// Note: NHGU is NOT subtracted from dGtdt. The liver extracts glucose from
 	// portal/plasma blood (Gp), not from the peripheral tissue volume (Gt).
 	// Gt represents muscle/adipose tissue in the Dalla Man two-compartment model.
@@ -3000,7 +3023,16 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	// NHGU: direct disposal pathway (computed in Equations(), stored on model)
 	nhguCapacity := m.NHGU_disposal
 
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU - nhguCapacity
+	// Extension 43: Renal glucose excretion (matching Equations())
+	renalExcretionDiag := 0.0
+	if G > 180.0 {
+		renalExcretionDiag = 0.02 * (G - 180.0)
+		if renalExcretionDiag > 6.0 {
+			renalExcretionDiag = 6.0
+		}
+	}
+
+	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU - nhguCapacity - renalExcretionDiag
 
 	var gPortal float64
 	if len(s) >= 25 {

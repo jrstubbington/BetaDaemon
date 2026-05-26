@@ -91,7 +91,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		HepaticAutoregulation:      true,
 		PortalGlucose:              true,
 		HepaticGlucoseUptake:       true,
-		GlucoseToxicity:            true,
+		GlucoseToxicity:            false, // Disabled: ablation shows 0 beneficial/25 harmful. Creates positive feedback loop from prediction errors.
 		FPIA:                       true,
 		MITL:                       true,
 		SplanchnicExtraction:       true,
