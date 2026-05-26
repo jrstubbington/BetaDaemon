@@ -247,14 +247,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.065, // 1.38× published Dalla Man 2007 (0.047).
-		// Published Vmx implicitly includes portal insulin gradient bonus (liver sees
-		// 3× peripheral insulin via portal vein). In T1D with subQ delivery, no portal
-		// gradient exists — the liver sees the same I as peripheral tissue. NHGU (Ext 40,
-		// Vmax=5.0) partially compensates via Ra-driven hepatic uptake, but Vmx still
-		// needs modest elevation for the insulin-driven component. Compromise between
-		// published (0.047, under-disposes → tail divergence) and previous 0.090
-		// (over-disposes → F→0.10 degeneracy).
+		Vmx:      0.090, // 1.9× published (0.047). Compensates for absent portal insulin
+		// gradient in T1D with subQ delivery. NHGU (Ext 40, Vmax=5.0) handles
+		// Ra-driven hepatic uptake; this covers insulin-driven peripheral+hepatic.
 		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS without fixing F/GDE.
 		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
@@ -262,12 +257,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		//     SG=0.02 was too strong: constant NIMGU drain at BG>110 forced SympGain→1.0.
 		//     NOT optimizable: SG×p_sg created degeneracy with SympGain (see ApplyTuning).
 		Km0:      225.59,
-		P2U:      0.0309, // Published Dalla Man 2007 insulin action rate constant.
-		// Previously inflated to 0.10 (3.2× published) based on GLUT4 translocation
-		// timing. But the optimizer consistently returned IAS=0.39 to pull effective
-		// P2U back to 0.039 (≈ published). The 5-compartment Fiasp transit chain
-		// already handles PK delay — P2U should reflect only receptor PD dynamics.
-		// At published P2U: IAS=1.0 gives τ=32 min (matching clinical insulin PD).
+		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time (Bogan 2012).
+		// At IAS=1.0: τ=10 min. At IAS=3.69 (best RMSE): τ=2.7 min.
+		// Published 0.0309 (τ=32 min) was too slow — optimizer cranked IAS to compensate.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption

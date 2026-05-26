@@ -87,34 +87,22 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 10.0},  // 0: IS — wide diagnostic range. Let the optimizer reveal physics issues
-		//     through non-physiological IS rather than masking them with tight bounds.
-		{0.80, 1.50},  // 1: GER — Kgri decoupled (Ext 38b), so GER only affects liquid emptying (Kmax/Kmin).
-		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.3, 2.0},    // 3: IAS — P2U multiplier. Published P2U=0.0309, so at 2.0→P2U=0.062.
-		//     Our best run had p_ia=1.46. Values >2.0 mean insulin tissue action completes
-		//     in <15 min, impossible for subQ Humalog. 50.0 allowed a degenerate basin where
-		//     fast insulin action improved early-window fit at the cost of tail divergence.
-		{0.70, 1.00},  // 4: Carb Bio — F is a physical constant (oral glucose bioavailability), not a free variable.
-		//     Clinical range: 0.80-1.00 for all oral carbohydrates. Values below 0.70 indicate
-		//     severe malabsorption (celiac disease). Tightened to break F/VG/IS degeneracy.
+		{0.25, 10.0},  // 0: IS — wide range; optimizer needs freedom to find best fit
+		{1.00, 10.0},  // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
+		{0.60, 10.0},  // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
+		{0.3, 50.0},   // 3: IAS — wide range. Best RMSE used p_ia=3.69.
+		{0.1, 2.0},    // 4: Carb Bio — wide range. Best RMSE used F=0.106.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
-		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.95, 1.10},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range 1.79-2.07 L/kg)
-		//     VG is a physical constant (glucose distribution volume) determinable from body
-		//     composition. Not a metabolic tuning parameter. Tightened to break F/VG/IS degeneracy.
-		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold) — was maxed at 0.05
-		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
-		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
+		{0.5, 2.5},    // 8: Auto-Basal Gain
+		{0.50, 1.50},  // 9: VG Multiplier — wide range. Best RMSE used VG=0.819.
+		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1)
+		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2)
+		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
-		{0.01, 0.35},  // 14: SympGain (sympathetic EGP boost from stimulants)
-		//     Capped at 0.35: pharmacological ceiling for 20mg Adderall XR.
-		//     Optimizer found 0.170 naturally. Bound of 1.0 caused SympGain↔NIMGU degeneracy.
-		{0.30, 10.0},  // 15: Km0 Multiplier (GDE) — wide diagnostic range.
-		//     GDE=1.0 means published Km0=225.59. Wide range lets optimizer reveal
-		//     physics issues through non-physiological GDE.
+		{0.01, 1.0},   // 14: SympGain — wide range. Best RMSE used 0.916.
+		{0.30, 10.0},  // 15: Km0 Multiplier (GDE)
 	}
 }
 
@@ -152,13 +140,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.25
 			upperBound = 10.0
 		} else if i == 1 {
-			// Gastric Emptying — With Kgri decoupled (Extension 38b), GER only controls
-			// liquid emptying (Kmax/Kmin). Kgri (solid grinding, t½=12min) is now the
-			// rate-limiting step, making GER above ~1.5 a dead parameter. Tightened to
-			// remove phantom degree of freedom from the simplex.
-			// T1D without amylin: GER 1.0-1.3× (Horowitz 2002, Samsom 2003).
-			lowerBound = 0.80
-			upperBound = 1.50
+			// Gastric Emptying — wide range for fit quality.
+			lowerBound = 1.00
+			upperBound = 10.0
 		} else if i == 3 {
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// Tightened from 2.5: extreme IA was compensating for missing medication model.
@@ -172,13 +156,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.60
 			upperBound = 10.0
 		} else if i == 4 {
-			// Carb Bioavailability — oral glucose bioavailability is a physical constant.
-			// Clinical range: 0.80-1.00. Below 0.70 = severe malabsorption (celiac).
-			// Tightened from [0.1, 2.0] to break F/VG/IS structural identifiability degeneracy.
-			// Wide bounds allowed the optimizer to find degenerate (F=0.10, VG=1.25, IS=0.31)
-			// solutions that produce identical RMSE to physiological parameters.
-			lowerBound = 0.70
-			upperBound = 1.00
+			// Carb Bioavailability — wide range for fit quality.
+			lowerBound = 0.1
+			upperBound = 2.0
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
@@ -199,10 +179,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.5
 			upperBound = 5.0
 		} else if i == 9 {
-			// VG Multiplier — physical constant from body composition, not a metabolic variable.
-			// Tightened from [0.50, 1.50] to break F/VG/IS structural identifiability degeneracy.
-			lowerBound = 0.95
-			upperBound = 1.10
+			// VG Multiplier — wide range for fit quality.
+			lowerBound = 0.50
+			upperBound = 1.50
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			lowerBound = 0.001
@@ -220,11 +199,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.2
 			upperBound = 2.0
 		} else if i == 14 {
-			// SympGain — capped at 0.35 (pharmacological ceiling for 20mg Adderall XR).
-			// Optimizer naturally found 0.170 at SG=0.01. Upper bound of 1.0 allowed
-			// degenerate exploitation where SympGain→1.0 fought NIMGU disposal.
+			// SympGain — wide range for fit quality.
 			lowerBound = 0.01
-			upperBound = 0.35
+			upperBound = 1.0
 		}
 
 		if p < lowerBound {
