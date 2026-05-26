@@ -133,6 +133,22 @@ type UvaPadovaParameters struct {
 	// Ziel 1988: glucose disposal saturates at ~5× basal insulin.
 	// Karlsson 2008: GLUT4 translocation plateaus at ~10 nM insulin (~5× basal).
 	Kx float64 // Half-saturation of insulin action X (pmol/L above basal)
+
+	// Non-Insulin-Mediated Glucose Uptake / Glucose Effectiveness (Extension 39)
+	// The Dalla Man model's glucose effectiveness is embedded in K1→Gt→Uid, but
+	// the Michaelis-Menten saturation (Km0) kills it when GDE<1.0. With Km0=68.9
+	// (GDE=0.31), Uid barely increases when Gt rises — disposal is saturated at
+	// fasting levels. This eliminates the model's ability to clear glucose via
+	// concentration-dependent mass action after insulin wears off.
+	//
+	// SG (glucose effectiveness) provides concentration-dependent NIMGU:
+	//   Uid_NIMGU = SG × max(0, Gt - Gtb)
+	// At fasting: Gt=Gtb → NIMGU=0 (no steady-state disruption)
+	// At BG=140 (Gt+50): NIMGU = 0.01 × 50 = 0.50 mg/kg/min
+	// Bergman 1979 minimal model: SG ≈ 0.01-0.03 min⁻¹ (healthy)
+	// T1D literature: SG ≈ 0.008-0.015 min⁻¹ (reduced glucose effectiveness)
+	SG  float64 // Glucose effectiveness rate constant (1/min)
+	Gtb float64 // Fasting tissue glucose (mg/kg), set by InitializeFastingState
 }
 
 type UvaPadovaModel struct {
@@ -238,6 +254,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS (0.53→2.35) without fixing F/GDE.
 		//     The optimizer compensates for reduced disposal by cranking IS. This proves
 		//     the F=0.10/GDE=0.30 degeneracy is NOT caused by unsaturated Vmx*X.
+		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1979). T1D range: 0.008-0.015 min⁻¹.
 		Km0:      225.59,
 		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time.
 		// TIRF microscopy shows GLUT4 vesicles take 5-15 min to translocate
@@ -399,6 +416,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		Vm0ISFraction:          1.0,    // Default: unmodified (baseline model doesn't use IS-split)
 		Vmx:                    0.047,  // Published peripheral utilization insulin-dependent
 		Kx:                     0,      // No GLUT4 saturation in original Dalla Man (linear Vmx*X)
+		SG:                     0,      // No explicit glucose effectiveness in original Dalla Man
 		Km0:                    225.59, // Published Michaelis-Menten constant
 		P2U:                    0.0331, // Published insulin action rate (τ ≈ 30 min)
 		Kd:                     0.0164, // Published regular insulin: subcutaneous degradation
@@ -1206,6 +1224,10 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
+
+	// Store fasting tissue glucose for Extension 39 (Glucose Effectiveness).
+	// At fasting, SG*(Gt-Gtb) = 0, so the steady-state solution above is unchanged.
+	m.Params.Gtb = Gt
 
 	Ip := m.Params.Ipb * m.Params.VI
 	Il := Ip * m.Params.M2 / (m.Params.M1 + m.Params.M6)
@@ -2403,8 +2425,22 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
+	// Extension 39: Non-Insulin-Mediated Glucose Uptake (NIMGU / Glucose Effectiveness)
+	// Concentration-dependent glucose disposal independent of insulin action X.
+	// When tissue glucose exceeds fasting (Gt > Gtb), GLUT1 and GLUT2 transporters
+	// drive additional mass-action uptake proportional to the elevation.
+	// Bergman 1979: SG provides ~50% of glucose disposal at BG=150 in healthy subjects.
+	// In T1D, glucose effectiveness is reduced but still present (Best 1996).
+	// This term prevents the "lazy tail" where BG stays elevated for hours after
+	// insulin action wears off, because the model has no other force returning Gt
+	// toward Gtb once X drops to zero.
+	Uid_NIMGU := 0.0
+	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gt > m.Params.Gtb {
+		Uid_NIMGU = m.Params.SG * (Gt - m.Params.Gtb)
+	}
+
 	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
-	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
+	dGtdt := -Uid - Uid_NIMGU + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
 	tau_cgm := m.Params.TauCGM

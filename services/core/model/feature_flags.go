@@ -44,6 +44,7 @@ type FeatureFlags struct {
 	FPIA            bool // Ext 7: First-phase insulin absence — hepatic glucose surge
 	MITL            bool // Ext 8: Meal-induced transport limitation (K1 reduction)
 	SplanchnicExtraction bool // Ext 16: Hepatic first-pass glucose extraction (used when PortalGlucose=false)
+	GlucoseEffectiveness bool // Ext 39: Non-insulin-mediated glucose uptake (Bergman SG)
 
 	// Protein & Macronutrient Processing
 	ProteinGNG bool // Ext 28: Protein gluconeogenesis transit chain
@@ -90,6 +91,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		FPIA:                       true,
 		MITL:                       true,
 		SplanchnicExtraction:       true,
+		GlucoseEffectiveness:       true,
 		ProteinGNG:                 false, // TEMPORARILY DISABLED: ablation shows overfitting (SOLO Δ=-2.11, 25 beneficial configs). Adds uncontrolled glucose bypassing F, forcing GDE→0.30.
 		EpinephrineResponse:        true,
 		TEF:                        true,
@@ -229,6 +231,7 @@ func featureDescriptors() []featureDescriptor {
 		{"Portal Glucose", "Ext 33", func(f *FeatureFlags) { f.PortalGlucose = false }},
 		{"Glucose Toxicity", "Ext 10", func(f *FeatureFlags) { f.GlucoseToxicity = false }},
 		{"FPIA", "Ext 7", func(f *FeatureFlags) { f.FPIA = false }},
+		{"Glucose Effectiveness", "Ext 39", func(f *FeatureFlags) { f.GlucoseEffectiveness = false }},
 		{"Protein GNG", "Ext 28", func(f *FeatureFlags) { f.ProteinGNG = false }},
 		{"Epinephrine", "Ext 35", func(f *FeatureFlags) { f.EpinephrineResponse = false }},
 		{"TEF", "Ext 30", func(f *FeatureFlags) { f.TEF = false }},
