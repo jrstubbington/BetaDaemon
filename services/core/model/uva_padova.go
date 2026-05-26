@@ -247,13 +247,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.047, // Published Dalla Man 2007 peripheral utilization parameter.
-		// Previously inflated to 0.090 to compensate for "missing portal insulin
-		// gradient in T1D." But Extension 40 (NHGU) now explicitly models hepatic
-		// glucose uptake during meals, and Extension 39 (SG) provides concentration-
-		// dependent disposal. With both active, Vmx=0.090 double-counts hepatic
-		// disposal, causing the model to over-dispose and forcing F→floor, GDE→0.30.
-		// Reverted to published: the IS multiplier handles patient-specific variation.
+		Vmx:      0.065, // 1.38× published Dalla Man 2007 (0.047).
+		// Published Vmx implicitly includes portal insulin gradient bonus (liver sees
+		// 3× peripheral insulin via portal vein). In T1D with subQ delivery, no portal
+		// gradient exists — the liver sees the same I as peripheral tissue. NHGU (Ext 40,
+		// Vmax=5.0) partially compensates via Ra-driven hepatic uptake, but Vmx still
+		// needs modest elevation for the insulin-driven component. Compromise between
+		// published (0.047, under-disposes → tail divergence) and previous 0.090
+		// (over-disposes → F→0.10 degeneracy).
 		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS without fixing F/GDE.
 		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
