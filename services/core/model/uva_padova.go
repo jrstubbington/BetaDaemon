@@ -281,7 +281,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:      0.090, // 1.9× published (0.047). Compensates for absent portal insulin
 		// gradient in T1D with subQ delivery. NHGU (Ext 40, Vmax=5.0) handles
 		// Ra-driven hepatic uptake; this covers insulin-driven peripheral+hepatic.
-		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS without fixing F/GDE.
+		Kx:       100, // GLUT4 saturation: finite vesicle pool caps disposal at high X (Dugani 2008, Klip 2009).
 		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
 		//     NIMGU = 0.01*(322-197) = 1.25 mg/kg/min — enough to help close tail gap.
