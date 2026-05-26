@@ -278,9 +278,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.090, // 1.9× published (0.047). Compensates for absent portal insulin
-		// gradient in T1D with subQ delivery. NHGU (Ext 40, Vmax=5.0) handles
-		// Ra-driven hepatic uptake; this covers insulin-driven peripheral+hepatic.
+		Vmx:      0.047, // Published Dalla Man 2007. Peripheral (muscle/adipose) insulin-mediated disposal.
+		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
+		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
 		Kx:       100, // GLUT4 saturation: finite vesicle pool caps disposal at high X (Dugani 2008, Klip 2009).
 		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.01 is low-end T1D (0.008-0.015, Best 1996). At BG=180 (Gp=322):
