@@ -2267,16 +2267,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
 				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
 				// uptake that is strongest when tissue glucose is elevated post-prandially.
-				// ISM scales NHGU Vmax: hepatic glucose uptake is insulin-mediated.
-				// Glucokinase activation requires insulin signaling (Cherrington 1999).
-				// At ISM=1.0: nhguVmax unchanged. At ISM=0.25: nhguVmax reduced 75%.
-				// This gives ISM leverage over hepatic disposal (~40% of meal disposal)
-				// in addition to peripheral Uid, preventing ISM from being invisible.
-				ismScale := m.Params.ISM
-				if ismScale <= 0 {
-					ismScale = 1.0
-				}
-				nhguVmax := 3.0 * ismScale * nhguDrive / (nhguDrive + 2.0)
+				nhguVmax := 3.0 * nhguDrive / (nhguDrive + 2.0)
 				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
 				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
 			} else {
