@@ -294,10 +294,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		//     With NHGU=3.0 Vmax, total non-insulin disposal stays ~3-4 mg/kg/min,
 		//     forcing the optimizer to use Uid (should be ~4-5 mg/kg/min) for the rest.
 		Km0:      225.59,
-		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time (Bogan 2012).
-		// With FracSlow=0.70, only 30% of disposal uses this fast pathway.
-		// The fast τ=10 min gives sharp insulin onset; slow pathway (τ=67 min) handles the tail.
-		// At best-rmse this was 0.10; changing to 0.0309 (published) made the fast path too slow.
+		P2U:      0.0309, // Published Dalla Man 2007: τ=32 min — GLUT4 vesicle translocation.
+		// Previously 0.10 (3.2× published), which combined with the P2U cap at 0.20
+		// meant ANY IAS ≥ 2.0 clamped effectiveP2U=0.20 → τ=5 min → X decayed in 15 min.
+		// This made ISM irrelevant (Vmx·ISM·X ≈ 0 for 95% of case studies) → ISM→0.25x.
+		// At 0.0309, IAS=1.0 gives τ=32 min; X stays elevated 90+ min so ISM matters.
+		// The slow pathway (FracSlow=0.30, τ=67 min) handles the sustained tail.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
 		FracSlow: 0.30,  // Extension 41: 30% slow (τ=67min), 70% fast (τ=10min).
 		// Previously 0.70 — too much weight on slow pathway created massive Xs residuals
