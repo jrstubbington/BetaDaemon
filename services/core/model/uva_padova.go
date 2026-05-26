@@ -142,13 +142,16 @@ type UvaPadovaParameters struct {
 	// concentration-dependent mass action after insulin wears off.
 	//
 	// SG (glucose effectiveness) provides concentration-dependent NIMGU:
-	//   Uid_NIMGU = SG × max(0, Gt - Gtb)
-	// At fasting: Gt=Gtb → NIMGU=0 (no steady-state disruption)
-	// At BG=140 (Gt+50): NIMGU = 0.01 × 50 = 0.50 mg/kg/min
-	// Bergman 1979 minimal model: SG ≈ 0.01-0.03 min⁻¹ (healthy)
+	//   Uid_NIMGU = SG × max(0, Gp - Gpb×VG)
+	// Acts on PLASMA glucose (Gp), not tissue glucose (Gt). This matches the
+	// Bergman 1981 minimal model: dG/dt = -SG*(G-Gb). GLUT1/GLUT2 respond to
+	// blood glucose concentration at the capillary surface.
+	// At fasting: Gp=Gpb×VG → NIMGU=0 (no steady-state disruption)
+	// At BG=180 (VG=1.79): Gp=322, Gpb*VG=238 → NIMGU = 0.01 × 84 = 0.84 mg/kg/min
+	// Bergman 1981 minimal model: SG ≈ 0.01-0.03 min⁻¹ (healthy)
 	// T1D literature: SG ≈ 0.008-0.015 min⁻¹ (reduced glucose effectiveness)
 	SG  float64 // Glucose effectiveness rate constant (1/min)
-	Gtb float64 // Fasting tissue glucose (mg/kg), set by InitializeFastingState
+	Gtb float64 // Fasting tissue glucose (mg/kg), set by InitializeFastingState (legacy, kept for init)
 }
 
 type UvaPadovaModel struct {
@@ -2474,20 +2477,27 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	// Extension 39: Non-Insulin-Mediated Glucose Uptake (NIMGU / Glucose Effectiveness)
 	// Concentration-dependent glucose disposal independent of insulin action X.
-	// When tissue glucose exceeds fasting (Gt > Gtb), GLUT1 and GLUT2 transporters
-	// drive additional mass-action uptake proportional to the elevation.
-	// Bergman 1979: SG provides ~50% of glucose disposal at BG=150 in healthy subjects.
+	// Bergman 1981: SG provides ~50% of glucose disposal at BG=150 in healthy subjects.
 	// In T1D, glucose effectiveness is reduced but still present (Best 1996).
-	// This term prevents the "lazy tail" where BG stays elevated for hours after
-	// insulin action wears off, because the model has no other force returning Gt
-	// toward Gtb once X drops to zero.
+	//
+	// Acts on PLASMA glucose (Gp), not tissue glucose (Gt). In the Bergman minimal
+	// model, SG appears as dG/dt = -SG*(G-Gb): a plasma-side force. GLUT1/GLUT2
+	// transporters respond to blood glucose concentration at the capillary surface.
+	//
+	// Critical: the previous Gt-based implementation was permanently disabled after
+	// any bolus because Uid drains Gt below fasting Gtb. At BG=180, NIMGU was 0.000
+	// because Gt never recovered — creating a circular trap where the optimizer
+	// crushed GDE to maximize Uid efficiency, further depleting Gt.
+	//
+	// Gp-based: at BG=180, Gp=321, Gpb=238 → NIMGU = 0.01 × 83 = 0.83 mg/kg/min.
+	GpFasting := m.Params.Gpb * m.Params.VG // Fasting plasma glucose in pool units (mg/kg)
 	Uid_NIMGU := 0.0
-	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gt > m.Params.Gtb {
-		Uid_NIMGU = m.Params.SG * (Gt - m.Params.Gtb)
+	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gp > GpFasting {
+		Uid_NIMGU = m.Params.SG * (Gp - GpFasting)
 	}
 
-	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue
-	dGtdt := -Uid - Uid_NIMGU + effectiveK1*Gp - m.Params.K2*Gt
+	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU
+	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
 	tau_cgm := m.Params.TauCGM
@@ -2812,10 +2822,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	K1Gp := m.Params.K1 * Gp
 	K2Gt := m.Params.K2 * Gt
 
-	// Extension 39: NIMGU (matching Equations())
+	// Extension 39: NIMGU (matching Equations() — acts on plasma glucose Gp, not tissue Gt)
+	GpFasting := m.Params.Gpb * m.Params.VG
 	Uid_NIMGU := 0.0
-	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gt > m.Params.Gtb {
-		Uid_NIMGU = m.Params.SG * (Gt - m.Params.Gtb)
+	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gp > GpFasting {
+		Uid_NIMGU = m.Params.SG * (Gp - GpFasting)
 	}
 
 	// NHGU: compute how much the floor was lowered (for display)
@@ -2834,7 +2845,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		}
 	}
 
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
+	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU
 
 	var gPortal float64
 	if len(s) >= 25 {
