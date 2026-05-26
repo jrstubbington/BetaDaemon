@@ -230,6 +230,7 @@ type UvaPadovaModel struct {
 	// peaks at 5.3 hours post-meal. This decaying accumulator keeps NHGU active
 	// beyond the Ra>0.5 gate, preventing the 2.9 mg/kg/min disposal gap in the tail.
 	GlycogenRepletionSignal float64 // Decaying Ra accumulator driving persistent NHGU (dimensionless)
+	NHGU_disposal           float64 // Direct hepatic glucose uptake (mg/kg/min), computed in Equations()
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -2131,28 +2132,40 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			dynamicEGPMin *= (1.0 - mealEGPReduction)
 		}
 
-		// Extension 40: Net Hepatic Glucose Uptake (NHGU)
-		// During meal absorption, portal glucose activates hepatic glucokinase
-		// and, combined with elevated portal insulin, the liver switches from
-		// net glucose PRODUCTION to net glucose UPTAKE (glycogen synthesis).
-		// The Dalla Man model clamps EGP ≥ 0 — the liver can stop producing
-		// but never absorb glucose. This eliminates 25-35% of oral glucose
-		// disposal capacity, forcing the optimizer to clamp F=0.10.
+		// Extension 40: Net Hepatic Glucose Uptake (NHGU) — Direct Disposal Pathway
 		//
-		// Moore 2012: NHGU peaks at 1.5-2.0 mg/kg/min during mixed meals.
-		// Cherrington 2006: portal glucose signal drives NHGU independently.
-		// DeFronzo & Ferrannini 1987: splanchnic bed disposes 30% of oral glucose.
+		// CRITICAL RESTRUCTURING (Stubbington 2026): NHGU is now a DIRECT glucose
+		// disposal pathway (subtracted from dGp/dt) rather than an EGP floor modifier.
+		//
+		// Physiology: Hepatic glucose uptake (glucokinase → glycogen synthase → glycogen)
+		// is biochemically INDEPENDENT of hepatic glucose production (glycogenolysis +
+		// gluconeogenesis). In the real liver, both pathways run simultaneously during meals:
+		//   - EGP (production): suppressed by insulin via Kp3*Id pathway
+		//   - NHGU (uptake): activated by portal glucose + insulin via glucokinase
+		// The NET hepatic glucose balance = EGP - NHGU.
+		//
+		// The previous implementation conflated these by lowering the EGP floor, which meant:
+		//   1. When insulin already suppressed EGP deeply, NHGU added NO extra disposal
+		//   2. NHGU was redundant with insulin's own EGP suppression mechanism
+		//   3. This left the model unable to handle physiological F values (0.5-1.0)
+		//
+		// Literature supporting direct disposal:
+		//   - Moore et al. 2012: NHGU peaks at 1.5-2.0 mg/kg/min during mixed meals
+		//   - Cherrington 2006: portal glucose signal drives hepatic glucokinase independently
+		//   - DeFronzo & Ferrannini 1987: splanchnic bed disposes 25-35% of oral glucose load
+		//   - Petersen et al. 2001 (¹³C NMR): hepatic glycogen synthesis accounts for ~50% of
+		//     post-prandial glucose disposal in healthy subjects (independent of peripheral Uid)
+		//   - Taylor et al. 1996 (¹³C NMR): hepatic glycogen synthesis peaks at 5.3 hours
+		//     post-meal (318 ± 31 min) — persists long after gut absorption ends
+		//   - Cherrington 1999: the liver extracts glucose from portal blood via glucokinase,
+		//     a high-Km enzyme (Km ≈ 8 mM ≈ 144 mg/dL) that provides concentration-dependent
+		//     uptake independent of the insulin-mediated suppression of glycogenolysis
 		//
 		// Extension 40b: NHGU Persistence via Glycogen Repletion Signal
-		// Taylor et al. 1996 (¹³C NMR): hepatic glycogen synthesis peaks at
-		// 5.3 hours post-meal (318 ± 31 min). The liver doesn't stop absorbing
-		// glucose when gut absorption ends — it keeps synthesizing glycogen until
-		// stores are repleted. A decaying accumulator (GlycogenRepletionSignal)
-		// keeps NHGU active for hours after Ra drops below 0.5.
-		//
-		// During meal: NHGU driven by instantaneous Ra (fast, strong).
-		// After Ra drops: NHGU driven by decaying signal (τ ≈ 180 min).
-		// At fasting (no recent meals): signal decays to zero, no NHGU.
+		// Taylor et al. 1996: hepatic glycogen synthesis peaks at 5.3 hours post-meal.
+		// A decaying accumulator (GlycogenRepletionSignal) keeps NHGU active for hours
+		// after Ra drops below 0.5.
+		m.NHGU_disposal = 0.0 // Reset before conditional computation
 		if m.Features.HepaticGlucoseUptake {
 			// Evolve the glycogen repletion signal (forward Euler, same pattern as TEF)
 			const (
@@ -2177,12 +2190,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			}
 
 			if nhguDrive > 0 {
-				// Vmax=5.0: hepatic first-pass extraction reaches 4-6 mg/kg/min during OGTT (Moore 2012).
-				// Previous Vmax=2.0 capped NHGU too early, leaving +5.2 mg/kg/min flux gap in tail.
-				nhguCapacity := 5.0 * nhguDrive / (nhguDrive + 2.0)
-				if -nhguCapacity < dynamicEGPMin {
-					dynamicEGPMin = -nhguCapacity
-				}
+				// Vmax_NHGU = 5.0 mg/kg/min (Moore 2012: NHGU peaks 4-6 mg/kg/min during OGTT)
+				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
+				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
+				// uptake that is strongest when tissue glucose is elevated post-prandially.
+				nhguVmax := 5.0 * nhguDrive / (nhguDrive + 2.0)
+				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
+				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
+			} else {
+				m.NHGU_disposal = 0.0
 			}
 		}
 
@@ -2564,7 +2580,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		Uid_NIMGU = m.Params.SG * (Gp - GpFasting)
 	}
 
-	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU
+	// Extension 40 restructured: NHGU is now a direct disposal pathway, subtracted
+	// from dGp/dt alongside Uid and NIMGU. This represents hepatic glucose uptake
+	// (glucokinase → glycogen synthesis) as an independent pathway from EGP.
+	dGpdt := EGP + effectiveRa + Ra_protein - Uii - E - effectiveK1*Gp + m.Params.K2*Gt + rescue - Uid_NIMGU - m.NHGU_disposal
+	// Note: NHGU is NOT subtracted from dGtdt. The liver extracts glucose from
+	// portal/plasma blood (Gp), not from the peripheral tissue volume (Gt).
+	// Gt represents muscle/adipose tissue in the Dalla Man two-compartment model.
 	dGtdt := -Uid + effectiveK1*Gp - m.Params.K2*Gt
 
 	// CGM Sensor Kinetics (First-order filter with a parameterized time constant)
@@ -2793,25 +2815,8 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 			dynamicEGPMin *= (1.0 - mealEGPReduction)
 		}
 
-		// Extension 40/40b: NHGU floor (matching Equations())
-		// Note: We don't evolve GlycogenRepletionSignal here — it's evolved in Equations().
-		// We just READ the current signal value for display.
-		if m.Features.HepaticGlucoseUptake {
-			excessRa := 0.0
-			if Ra > 0.5 {
-				excessRa = Ra - 0.5
-			}
-			nhguDrive := excessRa
-			if m.GlycogenRepletionSignal > nhguDrive {
-				nhguDrive = m.GlycogenRepletionSignal
-			}
-			if nhguDrive > 0 {
-				nhguCapacity := 5.0 * nhguDrive / (nhguDrive + 2.0)
-				if -nhguCapacity < dynamicEGPMin {
-					dynamicEGPMin = -nhguCapacity
-				}
-			}
-		}
+		// Extension 40/40b: NHGU is now a direct disposal pathway (computed in Equations()).
+		// No longer modifies dynamicEGPMin — just read m.NHGU_disposal for diagnostics.
 
 		EGP = EGP_raw + SR_glucagon
 		if EGP < dynamicEGPMin {
@@ -2912,23 +2917,10 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		Uid_NIMGU = m.Params.SG * (Gp - GpFasting)
 	}
 
-	// NHGU: compute how much the floor was lowered (for display)
-	nhguCapacity := 0.0
-	if m.Features.HepaticGlucoseUptake {
-		excessRa := 0.0
-		if Ra > 0.5 {
-			excessRa = Ra - 0.5
-		}
-		nhguDrive := excessRa
-		if m.GlycogenRepletionSignal > nhguDrive {
-			nhguDrive = m.GlycogenRepletionSignal
-		}
-		if nhguDrive > 0 {
-			nhguCapacity = 5.0 * nhguDrive / (nhguDrive + 2.0)
-		}
-	}
+	// NHGU: direct disposal pathway (computed in Equations(), stored on model)
+	nhguCapacity := m.NHGU_disposal
 
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU
+	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU - nhguCapacity
 
 	var gPortal float64
 	if len(s) >= 25 {
