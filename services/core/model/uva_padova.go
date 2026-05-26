@@ -691,8 +691,8 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 
 func (m *UvaPadovaModel) GetStateVector() []float64 { return m.State }
 func (m *UvaPadovaModel) SetStateVector(state []float64) {
-	if len(state) != 26 && len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
-		log.Printf("Warning: Expected state vector of length 26 (or 24/23/20/17/16 for legacy), got %d. State not updated.", len(state))
+	if len(state) != 27 && len(state) != 26 && len(state) != 24 && len(state) != 23 && len(state) != 20 && len(state) != 17 && len(state) != 16 {
+		log.Printf("Warning: Expected state vector of length 27 (or 26/24/23/20/17/16 for legacy), got %d. State not updated.", len(state))
 		return
 	}
 	m.State = state
@@ -1307,7 +1307,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	}
 
 	if m.EnableGlucagonResponse {
-		// Stubbington-Padova: 26-state vector with 5-compartment insulin transit + lymphatic + protein GNG + portal glucose + epinephrine
+		// Stubbington-Padova: 27-state vector with 5-compartment insulin transit + lymphatic + protein GNG + portal glucose + epinephrine + slow insulin action
 		m.State = []float64{
 			Gp,               // 0: Gp
 			Gt,               // 1: Gt
@@ -1335,6 +1335,7 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			0.0,              // 23: T_lymph (slow lymphatic absorption pool)
 			0.0,              // 24: G_portal (portal glucose mass — no food in transit at fasting)
 			0.0,              // 25: Epi_effect (epinephrine effect compartment — not activated at fasting)
+			0.0,              // 26: Xs (slow insulin action — zero at fasting steady state)
 		}
 	} else {
 		// Baseline Dalla Man 2014: 16-state vector with 2-compartment absorption
@@ -2655,7 +2656,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	if m.EnableGlucagonResponse {
-		// 26-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine
+		// 27-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine + slow insulin action
 		return []float64{
 			dGpdt, dGtdt, dIpdt, dIldt,
 			dQsto1dt, dQsto2dt, dQgutdt,
