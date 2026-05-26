@@ -2132,7 +2132,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			}
 
 			if nhguDrive > 0 {
-				nhguCapacity := 2.0 * nhguDrive / (nhguDrive + 2.0)
+				// Vmax=5.0: hepatic first-pass extraction reaches 4-6 mg/kg/min during OGTT (Moore 2012).
+				// Previous Vmax=2.0 capped NHGU too early, leaving +5.2 mg/kg/min flux gap in tail.
+				nhguCapacity := 5.0 * nhguDrive / (nhguDrive + 2.0)
 				if -nhguCapacity < dynamicEGPMin {
 					dynamicEGPMin = -nhguCapacity
 				}
@@ -2741,7 +2743,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 				nhguDrive = m.GlycogenRepletionSignal
 			}
 			if nhguDrive > 0 {
-				nhguCapacity := 2.0 * nhguDrive / (nhguDrive + 2.0)
+				nhguCapacity := 5.0 * nhguDrive / (nhguDrive + 2.0)
 				if -nhguCapacity < dynamicEGPMin {
 					dynamicEGPMin = -nhguCapacity
 				}
@@ -2850,7 +2852,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 			nhguDrive = m.GlycogenRepletionSignal
 		}
 		if nhguDrive > 0 {
-			nhguCapacity = 2.0 * nhguDrive / (nhguDrive + 2.0)
+			nhguCapacity = 5.0 * nhguDrive / (nhguDrive + 2.0)
 		}
 	}
 

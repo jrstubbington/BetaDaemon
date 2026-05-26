@@ -91,7 +91,10 @@ func getParameterBounds() [][2]float64 {
 		//     through non-physiological IS rather than masking them with tight bounds.
 		{0.80, 1.50},  // 1: GER — Kgri decoupled (Ext 38b), so GER only affects liquid emptying (Kmax/Kmin).
 		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
+		{0.3, 2.0},    // 3: IAS — P2U multiplier. Published P2U=0.0309, so at 2.0→P2U=0.062.
+		//     Our best run had p_ia=1.46. Values >2.0 mean insulin tissue action completes
+		//     in <15 min, impossible for subQ Humalog. 50.0 allowed a degenerate basin where
+		//     fast insulin action improved early-window fit at the cost of tail divergence.
 		{0.70, 1.00},  // 4: Carb Bio — F is a physical constant (oral glucose bioavailability), not a free variable.
 		//     Clinical range: 0.80-1.00 for all oral carbohydrates. Values below 0.70 indicate
 		//     severe malabsorption (celiac disease). Tightened to break F/VG/IS degeneracy.
