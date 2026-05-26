@@ -2653,6 +2653,8 @@ type DiagnosticSnapshot struct {
 	Nia        float64 // Niacinamide pool
 	GPortal    float64 // Portal glucose mass (mg) — Extension 33
 	EpiEffect  float64 // Epinephrine effect compartment (0-1) — Extension 35
+	SympTone   float64 // Normalized sympathetic drive [0.0-1.5] — Extension 28
+	EGPBoost   float64 // Multiplicative EGP boost from sympathetic drive (1.0 = no boost)
 }
 
 // GetDiagnostics returns the instantaneous glucose/insulin budget
@@ -2687,13 +2689,15 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// EGP with glucagon boost and floor (matching Equations())
 	dynamicKp1 := m.Params.Kp1 + m.EGPOffset
-	// Sympathetic Drive EGP boost (Extension 28, matching Equations())
+	sympTone := 0.0
+	egpBoostFactor := 1.0
 	if m.SympGain > 0 && m.SympPlasma > 0.001 && m.SympDoseRef > 0 {
-		sympatheticTone := m.SympPlasma / (m.SympDoseRef * 0.5)
-		if sympatheticTone > 1.5 {
-			sympatheticTone = 1.5
+		sympTone = m.SympPlasma / (m.SympDoseRef * 0.5)
+		if sympTone > 1.5 {
+			sympTone = 1.5
 		}
-		dynamicKp1 *= (1.0 + m.SympGain*sympatheticTone)
+		egpBoostFactor = 1.0 + m.SympGain*sympTone
+		dynamicKp1 *= egpBoostFactor
 	}
 	// Fast insulin-EGP suppression (Extension 18, matching Equations())
 	fastEGPSuppression := 0.008 * (I - m.Params.Ipb)
@@ -2870,5 +2874,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		TotalDepot: totalDepot, Rup: Rup, Nia: Nia,
 		GPortal: gPortal, EpiEffect: epiEffect,
+		SympTone: sympTone, EGPBoost: egpBoostFactor,
 	}
 }

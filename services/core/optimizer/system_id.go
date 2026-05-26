@@ -101,7 +101,7 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2)
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
-		{0.01, 1.0},   // 14: SympGain — wide range. Best RMSE used 0.916.
+		{0.01, 0.50},  // 14: SympGain — literature ceiling: catecholamines boost EGP 20-50% (Rizza 1980).
 		{0.30, 10.0},  // 15: Km0 Multiplier (GDE)
 	}
 }
@@ -199,9 +199,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.2
 			upperBound = 2.0
 		} else if i == 14 {
-			// SympGain — wide range for fit quality.
+			// SympGain — capped at 0.50 (literature: catecholamines boost EGP 20-50%).
+			// Adderall XR 20mg is mild sympathomimetic; 50% is generous ceiling.
 			lowerBound = 0.01
-			upperBound = 1.0
+			upperBound = 0.50
 		}
 
 		if p < lowerBound {
