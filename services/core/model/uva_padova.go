@@ -256,10 +256,11 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:     0.6,
 		Kmax:     0.0558,
 		Kmin:     0.0080,
-		Kabs:     0.057, // Published intestinal absorption rate (Dalla Man 2007).
-		//     Kabs represents SGLT1/GLUT2 transporter speed in the small intestine,
-		//     which is independent of food form (solid vs liquid). The solid food delay
-		//     is handled by Kgri (mechanical grinding in the stomach, Extension 38b).
+		Kabs:     0.10, // Increased from published 0.057 (Dalla Man 2007).
+		//     Published Kabs was calibrated for 75g OGTT (glucose solution) in healthy subjects.
+		//     Real-world absorption is faster: SGLT1 Vmax can sustain 0.10-0.15/min
+		//     (Wright 2011). 0.10 gives τ=10 min, reducing mean transit from 54→40 min.
+		//     This shifts Ra peak earlier, preventing food from cancelling insulin action.
 		//     Previous value of 0.025 double-counted solid food delay, adding 25 min
 		//     to total transit time and causing meal glucose to arrive AFTER insulin
 		//     action peaked — forcing F→0.10 to avoid a post-bolus BG crash.
@@ -517,7 +518,9 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// from "instantly liquefying" solid food to bypass the grinding bottleneck.
 	// At GER=2.10 with coupled Kgri, stomach empties in ~6 min (non-physical).
 	// With decoupled Kgri, solid grinding remains at t½=12.4 min regardless of GER.
-	// Kabs is also NOT scaled by GER — it controls intestinal brush border absorption.
+	// Kabs IS now scaled by GER — intestinal absorption speed varies by patient
+	// (brush border enzyme density, villus surface area, gut motility).
+	m.Params.Kabs *= params[1]
 
 	// p[3] = IA (Insulin Action Speed)
 	// Scales P2U — the rate at which insulin acts on glucose utilization receptors.
