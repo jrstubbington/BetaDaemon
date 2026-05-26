@@ -118,6 +118,21 @@ type UvaPadovaParameters struct {
 	// that forced the optimizer to deflate IS to compensate.
 	// Vm0ISFraction = 0.40 (GLUT1 fixed) + 0.60 * IS_multiplier (GLUT4 scaled)
 	Vm0ISFraction float64 // Fraction applied to Vm0 (default 1.0 = unmodified)
+
+	// GLUT4 Translocation Saturation (Stubbington 2026, Extension 38)
+	// The published Uid equation is LINEAR in X: Vmx*X grows without bound.
+	// In reality, muscle cells have a finite GLUT4 vesicle pool. Once all vesicles
+	// are translocated to the plasma membrane, additional insulin provides no further
+	// uptake increase. Published Dalla Man Vmx was calibrated from healthy OGTTs where
+	// X stays modest (30-50 pmol/L). In T1D with exogenous boluses, X reaches 100-150+,
+	// entering a regime the model was never tested in.
+	//
+	// Fix: Vmx*X → Vmx*X/(X + Kx), where Kx is the half-max insulin action.
+	// At X << Kx: approximately linear (preserves small correction behavior).
+	// At X >> Kx: saturates at Vmx (finite GLUT4 pool).
+	// Ziel 1988: glucose disposal saturates at ~5× basal insulin.
+	// Karlsson 2008: GLUT4 translocation plateaus at ~10 nM insulin (~5× basal).
+	Kx float64 // Half-saturation of insulin action X (pmol/L above basal)
 }
 
 type UvaPadovaModel struct {
@@ -213,6 +228,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// Correction: Vmx=0.090 (1.9× published) restores physiological disposal at
 		// IS=0.5, allowing GDE and F to converge to clinical values.
 		// See: Ferrannini 1985 (hepatic glucose uptake), Saad 2012 (SC insulin PK).
+		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS (0.53→2.35) without fixing F/GDE.
+		//     The optimizer compensates for reduced disposal by cranking IS. This proves
+		//     the F=0.10/GDE=0.30 degeneracy is NOT caused by unsaturated Vmx*X.
 		Km0:      225.59,
 		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time.
 		// TIRF microscopy shows GLUT4 vesicles take 5-15 min to translocate
@@ -373,6 +391,7 @@ func NewBaselineUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRate
 		Vm0:                    2.5,    // Published peripheral utilization base
 		Vm0ISFraction:          1.0,    // Default: unmodified (baseline model doesn't use IS-split)
 		Vmx:                    0.047,  // Published peripheral utilization insulin-dependent
+		Kx:                     0,      // No GLUT4 saturation in original Dalla Man (linear Vmx*X)
 		Km0:                    225.59, // Published Michaelis-Menten constant
 		P2U:                    0.0331, // Published insulin action rate (τ ≈ 30 min)
 		Kd:                     0.0164, // Published regular insulin: subcutaneous degradation
@@ -1005,14 +1024,23 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 		// parameterization. Previous Km0*VG scaling was a dimensional "fix" that
 		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		// Extension 38: saturate Vmx*X for GLUT4 pool limitation
+		vmxX := m.Params.Vmx * X
+		if m.Params.Kx > 0 && X > 0 {
+			vmxX = m.Params.Vmx * m.Params.Kx * X / (X + m.Params.Kx)
+		}
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + effVm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		b := m.Params.K2*m.Params.Km0 + effVm0 + vmxX - m.Params.K1*newGp
 		c := -m.Params.K1 * newGp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		vmxX := m.Params.Vmx * X
+		if m.Params.Kx > 0 && X > 0 {
+			vmxX = m.Params.Vmx * m.Params.Kx * X / (X + m.Params.Kx)
+		}
 		a := m.Params.K2
-		b := m.Params.K2*m.Params.Km0 + effVm0 + (m.Params.Vmx * X) - m.Params.K1*newGp
+		b := m.Params.K2*m.Params.Km0 + effVm0 + vmxX - m.Params.K1*newGp
 		c := -m.Params.K1 * newGp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	}
@@ -1154,12 +1182,14 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 	if m.EnableGlucagonResponse {
 		a := m.Params.K2
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		// Fasting init: X=0, so GLUT4 saturation has no effect (vmxX=0)
 		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
 		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
 	} else {
 		a := m.Params.K2
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
+		// Fasting init: X=0, so GLUT4 saturation has no effect
 		b := m.Params.K2*m.Params.Km0 + effVm0 - m.Params.K1*Gp
 		c := -m.Params.K1 * Gp * m.Params.Km0
 		Gt = (-b + math.Sqrt(b*b-4*a*c)) / (2 * a)
@@ -2085,7 +2115,17 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// consistent despite the nominal mg/dL vs mg/kg unit mismatch.
 	effectiveKm0 := m.Params.Km0
 
-	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
+	// Extension 38: GLUT4 Translocation Saturation
+	// Vmx*X → Vmx*X/(X+Kx) to model finite GLUT4 vesicle pool.
+	// At X=120 (4U bolus): saturation factor = 120/(120+100) = 0.545
+	// At X=30 (1U correction): saturation factor = 30/(30+100) = 0.231
+	// Preserves approximate linearity for small corrections while preventing
+	// unrealistic disposal at large boluses that forces F→0.10.
+	saturatedVmxX := effectiveVmx * effectiveX
+	if m.Params.Kx > 0 {
+		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
+	}
+	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt)
 
 	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
 	// Skeletal muscle contraction activates AMPK independently of insulin,
@@ -2607,7 +2647,12 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	effectiveKm0 := m.Params.Km0
 
-	Uid := (effectiveVm0 + effectiveVmx*effectiveX) * Gt / (effectiveKm0 + Gt)
+	// Extension 38: GLUT4 Translocation Saturation (matching Equations())
+	saturatedVmxX := effectiveVmx * effectiveX
+	if m.Params.Kx > 0 {
+		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
+	}
+	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt)
 
 	// TEF boost (matching Equations() Extension 30)
 	if m.TEFActive > 0.01 && m.TEFRef > 0 {
