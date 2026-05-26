@@ -476,7 +476,7 @@ func getParamBounds(i int) (float64, float64) {
 	case 12: return 0.0, 1.0     // Kg4
 	case 13: return 0.2, 2.0     // TauCGM
 	case 14: return 0.01, 1.0    // SympGain
-	case 15: return 0.30, 10.0   // Km0
+	case 15: return 1.0, 1.0     // Km0 FIXED — molecular constant, not patient-specific
 	default: return 0.90, 1.20
 	}
 }

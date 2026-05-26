@@ -1259,7 +1259,7 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 	if len(params) > 15 {
 		resp.Km0Multiplier = params[15]
 	} else {
-		resp.Km0Multiplier = 0.60
+		resp.Km0Multiplier = 1.0 // GDE fixed — molecular constant
 	}
 
 	w.Header().Set("Content-Type", "application/json")

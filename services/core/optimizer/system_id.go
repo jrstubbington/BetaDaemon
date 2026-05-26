@@ -102,7 +102,7 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{0.01, 0.50},  // 14: SympGain — literature ceiling: catecholamines boost EGP 20-50% (Rizza 1980).
-		{0.30, 10.0},  // 15: Km0 Multiplier (GDE)
+		{1.0, 1.0},    // 15: Km0 FIXED — molecular constant (GLUT4 affinity), not patient-specific
 	}
 }
 
@@ -164,9 +164,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.0
 			upperBound = 0.2
 		} else if i == 15 {
-			// Km0 Multiplier (GDE) — wide diagnostic range.
-			lowerBound = 0.30
-			upperBound = 10.0
+			// Km0 FIXED at 1.0 — molecular constant (GLUT4 affinity for glucose).
+			// Was causing ISM-GDE degeneracy: optimizer could suppress Uid via either.
+			lowerBound = 1.0
+			upperBound = 1.0
 		} else if i == 6 || i == 7 {
 			// Fat and Protein Delays (Indian food, pizza, etc., can vastly exceed baseline delays)
 			lowerBound = 0.1
@@ -669,14 +670,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 14: // SympGain — let optimizer find personal Adderall sensitivity
 			target = 0.15
 			localLambda = baseLambda * 0.5
-		case 15: // Km0 Multiplier — with VG scaling removed, Km0 is used directly against Gt.
-			//   GDE=1.0 now means "use published Km0 as-is" (225.59).
-			//   Previous target of 0.50 was compensating for the VG inflation bug.
-			//   Increased from 0.15 to 0.30: Extension 41 (slow insulin action) addresses the
-			//   timing mismatch that was forcing GDE→0.30. More regularization pressure now
-			//   appropriate to prevent the degenerate high-IAS/low-GDE basin.
-			target = 1.0
-			localLambda = baseLambda * 0.30
+		case 15: // Km0 FIXED at 1.0 — no regularization needed (bounds lock it)
+			localLambda = 0
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)

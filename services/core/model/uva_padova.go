@@ -282,7 +282,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vmx:      0.047, // Published Dalla Man 2007. Peripheral (muscle/adipose) insulin-mediated disposal.
 		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
 		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
-		Kx:       100, // GLUT4 saturation: finite vesicle pool caps disposal at high X (Dugani 2008, Klip 2009).
+		Kx:       0, // DISABLED: Adding ANY Kx (100 or 1000) pushes GDE from 8x→10x.
+		// GLUT4 saturation makes Uid non-tunable: peak disposal has a ceiling
+		// (Vmx·Kx) that ISM can't raise → optimizer can't shape Uid → disables it.
+		// The Michaelis-Menten Gt/(Km0+Gt) already provides glucose-side saturation.
+		// ISM implicitly captures patient-specific GLUT4 vesicle capacity.
+		// At Vmx=0.047, VmxX maxes at 33 < K1·Gp=37 — no Gt depletion death spiral.
 		SG:       0.005, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.005: reduced from 0.01 to prevent NIMGU from displacing Uid as
 		//     the primary disposal pathway. At BG=200 (Gp=564): NIMGU=0.005*(564-Gpb)≈1.8.
@@ -545,13 +550,12 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 		m.Params.F *= params[4]
 	}
 
-	// p[15] = Km0 Multiplier (Michaelis-Menten half-saturation constant)
-	// Controls how responsive glucose utilization is at physiological BG levels.
-	// Published Km0=225.59 was calibrated for OGTT studies (BG>300 mg/dL).
-	// For T1D with BG 70-250, this puts Uid in the linear (unsaturated) regime,
-	// throttling glucose disposal to only 16-37% of max capacity.
-	// Lowering Km0 makes the utilization pathway more efficient at normal BG,
-	// reducing the need for extreme IS values (was 9.8× to compensate).
+	// p[15] = Km0 Multiplier — FIXED at 1.0 (published value 225.59).
+	// Km0 is a molecular constant (GLUT4 transporter affinity for glucose).
+	// Making it tunable created a degeneracy with ISM: the optimizer could
+	// suppress Uid by either lowering ISM OR raising GDE, picking the
+	// combination that minimized Uid. Locking GDE=1.0 forces the optimizer
+	// to use ISM (which IS patient-specific) for insulin sensitivity.
 	if len(params) >= 16 {
 		m.Params.Km0 *= params[15]
 	}
