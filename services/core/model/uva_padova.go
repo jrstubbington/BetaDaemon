@@ -465,9 +465,14 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
 	m.Params.Kmin *= params[1]
-	m.Params.Kgri *= params[1] // Grinding rate must scale with emptying to prevent liquid stomach bottleneck
-	// NOTE: Kabs is NOT scaled by GER. Kabs controls intestinal absorption (peak height),
-	// while Kmax/Kmin/Kgri control stomach processing (peak timing). Different organs.
+	// NOTE: Kgri is NOT scaled by GER. Kgri controls mechanical/enzymatic solid→liquid
+	// grinding (pepsin, chewing, peristalsis) — these are constant and not hormonally
+	// regulated. Kmax/Kmin control pyloric valve opening (amylin, CCK, GLP-1) — these
+	// ARE patient-variable via GER. Decoupling Kgri from GER prevents the optimizer
+	// from "instantly liquefying" solid food to bypass the grinding bottleneck.
+	// At GER=2.10 with coupled Kgri, stomach empties in ~6 min (non-physical).
+	// With decoupled Kgri, solid grinding remains at t½=12.4 min regardless of GER.
+	// Kabs is also NOT scaled by GER — it controls intestinal brush border absorption.
 
 	// p[3] = IA (Insulin Action Speed)
 	// Scales P2U — the rate at which insulin acts on glucose utilization receptors.
