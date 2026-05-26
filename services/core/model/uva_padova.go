@@ -580,6 +580,22 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	m.Params.PEGPMultiplier = params[2]
 	m.Params.Kp1 *= params[2]
 
+	// Extension 42: Ensure fasting EGP respects physiological ceiling.
+	// After p_abg multiplication, the implied fasting EGP may exceed the 5.0 mg/kg/min
+	// ceiling enforced in Equations(). If so, cap Kp1 to prevent a steady-state mismatch:
+	// the steady state was calibrated for EGP ≈ 2.5 mg/kg/min, but p_abg=2.49 would
+	// push fasting EGP to ~8-9 mg/kg/min, immediately creating excess glucose from t=0.
+	{
+		Gp_fasting := m.Params.Gpb * m.Params.VG
+		Ip_fasting := m.Params.Ipb * m.Params.VI
+		Il_fasting := Ip_fasting * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+		fastingEGP := m.Params.Kp1 - m.Params.Kp2*Gp_fasting - m.Params.Kp3*m.Params.Ipb - m.Params.Kp4*Il_fasting
+		const maxPhysiologicalEGP = 5.0
+		if fastingEGP > maxPhysiologicalEGP {
+			m.Params.Kp1 -= (fastingEGP - maxPhysiologicalEGP)
+		}
+	}
+
 	// p[5] = Fasting EGP Decay Rate
 	if len(params) >= 6 {
 		m.Params.FastingEGPDecay = params[5]
