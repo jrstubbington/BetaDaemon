@@ -505,14 +505,13 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	m.Params.Vmx *= params[0]
 	m.Params.Kp3 *= math.Sqrt(params[0])
 
-	// Vm0 IS-Controllable (Phase 1 deflation fix):
-	// Split Vm0 into GLUT1 (40% fixed) and basal GLUT4 (60% IS-scaled).
-	// At IS=1.0: fraction = 0.40 + 0.60*1.0 = 1.0 (no change)
-	// At IS=0.34: fraction = 0.40 + 0.60*0.34 = 0.604 (Vm0 drops 40%)
-	// At IS=2.0: fraction = 0.40 + 0.60*2.0 = 1.60 (Vm0 rises 60%)
-	// This eliminates the "invisible disposal" problem where 35-61% of Uid
-	// was in a fixed pathway the optimizer couldn't control.
-	m.Params.Vm0ISFraction = 0.40 + 0.60*params[0]
+	// Vm0 is insulin-INDEPENDENT disposal (GLUT1 — brain, RBCs, constitutive uptake).
+	// It must NOT be scaled by ISM. In the published Dalla Man model, Vm0 is fixed.
+	// Previously, ISFraction = 0.40 + 0.60*ISM coupled Vm0 to ISM, creating a
+	// degeneracy: raising ISM to improve meal disposal ALSO raised fasting disposal,
+	// penalizing RMSE in fasting windows. The optimizer compensated by crushing
+	// ISM to 0.25x (floor). ISM should only control Vmx (GLUT4) and Kp3 (hepatic).
+	m.Params.Vm0ISFraction = 1.0 // FIXED: Vm0 is insulin-independent
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
