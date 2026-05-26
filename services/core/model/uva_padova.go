@@ -237,38 +237,22 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.090, // T1D Subcutaneous Correction (Stubbington 2026)
-		// Published Dalla Man Vmx=0.047 was calibrated from healthy OGTT data where
-		// endogenous insulin enters the portal vein, creating a 3:1 portal-peripheral
-		// gradient (DeFronzo 1988). During OGTT, 30-40% of glucose disposal is hepatic,
-		// driven by this high portal insulin. The UvaPadova Uid equation lumps ALL
-		// disposal (hepatic + peripheral) into a single Vmx term driven by peripheral I.
-		// This means healthy Vmx implicitly includes the portal amplification bonus.
-		//
-		// In T1D with subcutaneous delivery: no portal gradient exists. The liver sees
-		// the same insulin concentration as peripheral tissue. At IS=0.5 with published
-		// Vmx=0.047, peak disposal ΔUid=1.01 mg/kg/min — 3.8× too low to reproduce
-		// clinical ISF=40 mg/dL/U. The optimizer compensates by crushing GDE→0.30 and
-		// IS→1.0, creating a degenerate basin where F→0.10.
-		//
-		// Correction: Vmx=0.090 (1.9× published) restores physiological disposal at
-		// IS=0.5, allowing GDE and F to converge to clinical values.
-		// See: Ferrannini 1985 (hepatic glucose uptake), Saad 2012 (SC insulin PK).
-		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS (0.53→2.35) without fixing F/GDE.
-		//     The optimizer compensates for reduced disposal by cranking IS. This proves
-		//     the F=0.10/GDE=0.30 degeneracy is NOT caused by unsaturated Vmx*X.
+		Vmx:      0.047, // Published Dalla Man 2007 peripheral utilization parameter.
+		// Previously inflated to 0.090 to compensate for "missing portal insulin
+		// gradient in T1D." But Extension 40 (NHGU) now explicitly models hepatic
+		// glucose uptake during meals, and Extension 39 (SG) provides concentration-
+		// dependent disposal. With both active, Vmx=0.090 double-counts hepatic
+		// disposal, causing the model to over-dispose and forcing F→floor, GDE→0.30.
+		// Reverted to published: the IS multiplier handles patient-specific variation.
+		Kx:       0,  // DISABLED: GLUT4 saturation just reparameterizes IS without fixing F/GDE.
 		SG:       0.01, // Extension 39: Glucose effectiveness (Bergman 1979). T1D range: 0.008-0.015 min⁻¹.
 		Km0:      225.59,
-		P2U:      0.10, // τ=10 min — GLUT4 vesicle translocation time.
-		// TIRF microscopy shows GLUT4 vesicles take 5-15 min to translocate
-		// from the GSV pool to the plasma membrane (Bogan 2012, Karylowski 2004).
-		// The 5-comp Erlang chain handles PK delay (Tpeak=20 min).
-		// P2U covers the PD step: receptor binding → IRS-1/PI3K/Akt →
-		// AS160 phosphorylation → GLUT4 vesicle docking/fusion.
-		// Previous P2U=1.0 (τ=1 min) made PD invisible, so the optimizer
-		// had no predicted spike duration → crushed F to 0.10.
-		// At 0.10: IAS=1.0 gives τ=10 min, IAS=2.0 gives τ=5 min (capped at 0.20).
-		// Total PK+PD delay at IAS=1.0: ~30 min (matching Fiasp clinical data).
+		P2U:      0.0309, // Published Dalla Man 2007 insulin action rate constant.
+		// Previously inflated to 0.10 (3.2× published) based on GLUT4 translocation
+		// timing. But the optimizer consistently returned IAS=0.39 to pull effective
+		// P2U back to 0.039 (≈ published). The 5-compartment Fiasp transit chain
+		// already handles PK delay — P2U should reflect only receptor PD dynamics.
+		// At published P2U: IAS=1.0 gives τ=32 min (matching clinical insulin PD).
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
