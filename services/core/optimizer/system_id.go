@@ -91,13 +91,16 @@ func getParameterBounds() [][2]float64 {
 		{0.80, 1.50},  // 1: GER — Kgri decoupled (Ext 38b), so GER only affects liquid emptying (Kmax/Kmin).
 		{0.60, 10.0},  // 2: EGP — T1D liver doesn't produce 75% less glucose; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.3, 50.0},   // 3: IAS — tightened from 3.0; base P2U is now 3.3× higher so IA doesn't need to amplify as much
-		{0.1, 2.0},    // 4: Carb Bio — restored from 0.1; 0.33 was compensating for overpowered IS
+		{0.70, 1.00},  // 4: Carb Bio — F is a physical constant (oral glucose bioavailability), not a free variable.
+		//     Clinical range: 0.80-1.00 for all oral carbohydrates. Values below 0.70 indicate
+		//     severe malabsorption (celiac disease). Tightened to break F/VG/IS degeneracy.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
 		{0.5, 2.5},    // 8: Auto-Basal Gain (Omnipod 5 caps at 4× — gain=2.5 gives 3.5× at BG=220)
-		{0.50, 1.50},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; max VG = 2.82 L/kg)
-		//     Capped at 1.5 to prevent extreme glucose dilution.
+		{0.95, 1.10},  // 9: VG Multiplier (effective VG = 1.88 × p[9]; range 1.79-2.07 L/kg)
+		//     VG is a physical constant (glucose distribution volume) determinable from body
+		//     composition. Not a metabolic tuning parameter. Tightened to break F/VG/IS degeneracy.
 		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1 — static response to BG below threshold) — was maxed at 0.05
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2 — response to BG drop rate) — was maxed at 0.1
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4 — meal-stimulated alpha cell response) — was maxed at 0.1
@@ -166,13 +169,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.60
 			upperBound = 10.0
 		} else if i == 4 {
-			// Carb Bioavailability — how much glucose actually reaches the blood from food.
-			// Diagnostic showed F=0.270 (Carb Bio=0.30) produced Ra=1.33 for a 44g meal.
-			// Clinical peak Ra should be 4-8 mg/kg/min. At 0.30, only 27% of carbs absorbed
-			// — that's severe celiac disease territory. Floor at 0.80 gives F=0.72 (72%
-			// absorption), the low end of normal even for very high-fiber meals.
-			lowerBound = 0.1
-			upperBound = 2.0
+			// Carb Bioavailability — oral glucose bioavailability is a physical constant.
+			// Clinical range: 0.80-1.00. Below 0.70 = severe malabsorption (celiac).
+			// Tightened from [0.1, 2.0] to break F/VG/IS structural identifiability degeneracy.
+			// Wide bounds allowed the optimizer to find degenerate (F=0.10, VG=1.25, IS=0.31)
+			// solutions that produce identical RMSE to physiological parameters.
+			lowerBound = 0.70
+			upperBound = 1.00
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
@@ -196,9 +199,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.5
 			upperBound = 5.0
 		} else if i == 9 {
-			// VG Multiplier — capped at 1.5 to prevent extreme glucose dilution.
-			lowerBound = 0.50
-			upperBound = 1.50
+			// VG Multiplier — physical constant from body composition, not a metabolic variable.
+			// Tightened from [0.50, 1.50] to break F/VG/IS structural identifiability degeneracy.
+			lowerBound = 0.95
+			upperBound = 1.10
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			lowerBound = 0.001

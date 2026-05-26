@@ -215,15 +215,18 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		HEeq:     0.6,
 		Kmax:     0.0558,
 		Kmin:     0.0080,
-		Kabs:     0.025, // Extension 38b: Solid food correction. Published 0.057 was calibrated from
-		//     OGTT liquid glucose (t½=12min). Solid mixed meals have t½=25-40min intestinally
-		//     (Hunt 1985, Schirra 1996). At 0.025 (t½=28min), Ra is spread over ~90min instead
-		//     of ~36min, preventing the optimizer from crushing F→0.10 to compensate for an
-		//     artificially sharp carb spike. Dynamic GI already handles per-meal variation:
-		//       GI=85 (juice): 0.025 × 2.80 = 0.070 (≈ original OGTT value)
-		//       GI=55 (bread): 0.025 × 1.00 = 0.025 (solid food baseline)
-		//       GI=30 (lentils): 0.025 × 0.35 = 0.009 (very slow digestion)
-		BaseKabs: 0.025, // Must match Kabs — Dynamic GI multiplies this per-meal
+		Kabs:     0.057, // Published intestinal absorption rate (Dalla Man 2007).
+		//     Kabs represents SGLT1/GLUT2 transporter speed in the small intestine,
+		//     which is independent of food form (solid vs liquid). The solid food delay
+		//     is handled by Kgri (mechanical grinding in the stomach, Extension 38b).
+		//     Previous value of 0.025 double-counted solid food delay, adding 25 min
+		//     to total transit time and causing meal glucose to arrive AFTER insulin
+		//     action peaked — forcing F→0.10 to avoid a post-bolus BG crash.
+		//     Dynamic GI still scales per-meal:
+		//       GI=85 (juice): 0.057 × 2.80 = 0.160 (fast liquid absorption)
+		//       GI=55 (bread): 0.057 × 1.00 = 0.057 (published baseline)
+		//       GI=30 (lentils): 0.057 × 0.35 = 0.020 (very slow digestion)
+		BaseKabs: 0.057, // Must match Kabs — Dynamic GI multiplies this per-meal
 		Kgri:     0.0558,
 		F:        1.0, // 100% base bioavailability — Carb Bio multiplier fine-tunes down
 		Kp1:      2.7,
