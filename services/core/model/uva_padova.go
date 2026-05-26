@@ -231,6 +231,13 @@ type UvaPadovaModel struct {
 	// beyond the Ra>0.5 gate, preventing the 2.9 mg/kg/min disposal gap in the tail.
 	GlycogenRepletionSignal float64 // Decaying Ra accumulator driving persistent NHGU (dimensionless)
 	NHGU_disposal           float64 // Direct hepatic glucose uptake (mg/kg/min), computed in Equations()
+
+	// Glucagon rate signal: actual BG tracking (Extension 42c)
+	// The glucagon rate component needs the actual dBG/dt to fire correctly.
+	// Previously used netGlucoseFlux (including K1*Gp plasma→tissue transfer) as proxy,
+	// which was massively negative at high BG (K1*Gp dominates), causing SR_glucagon
+	// to accumulate even when BG was rising — pinning EGP at the 5.0 ceiling.
+	PrevBG float64 // Previous step's BG (mg/dL) for rate-of-change calculation
 }
 
 // NewUvaPadovaModel creates a standard adult UVA/Padova model
@@ -703,6 +710,11 @@ func (m *UvaPadovaModel) Clone() solver.Model {
 		TEFKe:     m.TEFKe,
 		TEFGain:   m.TEFGain,
 		TEFRef:    m.TEFRef,
+		// Hepatic glycogen and glucagon tracking
+		GlycogenRepletionSignal: m.GlycogenRepletionSignal,
+		NHGU_disposal:           m.NHGU_disposal,
+		GIGastricBoost:          m.GIGastricBoost,
+		PrevBG:                  m.PrevBG,
 	}
 }
 
@@ -1376,6 +1388,9 @@ func (m *UvaPadovaModel) InitializeFastingState() {
 			initialRup,       // 15: Rup
 		}
 	}
+
+	// Initialize PrevBG for glucagon rate signal (Extension 42c)
+	m.PrevBG = m.Params.Gpb // Fasting BG in mg/dL
 }
 
 func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
@@ -2065,11 +2080,24 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 
 		// Rate component: proportional to BG drop rate
-		netGlucoseFlux := EGP_raw + Ra - m.Params.Fcns - m.Params.K1*Gp + m.Params.K2*Gt
-		bgRateApprox := netGlucoseFlux / m.Params.VG
+		//
+		// Extension 42c: Use actual BG change instead of flux proxy.
+		// The old code computed netGlucoseFlux = EGP_raw + Ra - Fcns - K1*Gp + K2*Gt
+		// and used it as a proxy for dBG/dt. But K1*Gp (plasma→tissue transfer) is NOT
+		// glucose disappearing — it's moving to the tissue compartment. At high BG with
+		// the VG-decoupled K1 (doubled), K1*Gp dominates (~44 mg/kg/min at BG=360),
+		// making the flux proxy massively negative even when BG is rising. This
+		// continuously drove SR_glucagon, pinning EGP at the 5.0 ceiling for 300+ min.
+		//
+		// Fix: Track actual model BG change via PrevBG. The glucagon rate component
+		// should only fire when the model's OWN predicted BG is actually falling.
+		bgRate := 0.0
+		if m.PrevBG > 0 {
+			bgRate = G - m.PrevBG // mg/dL per minute (positive = rising)
+		}
 		rateGlucagon := 0.0
-		if bgRateApprox < 0 {
-			rateGlucagon = m.Params.Kg2 * (-bgRateApprox)
+		if bgRate < -0.5 { // BG falling > 0.5 mg/dL/min (dead zone prevents noise)
+			rateGlucagon = m.Params.Kg2 * (-bgRate - 0.5)
 		}
 
 		// Insulin-Mediated Glucagon Suppression (Cryer 2002, 2012)
@@ -2683,11 +2711,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 
 		rateEpi := 0.0
-		// Use the same bgRateApprox computed in the glucagon section
-		netGlucoseFluxEpi := EGP + effectiveRa + Ra_protein - m.Params.Fcns - effectiveK1*Gp + m.Params.K2*Gt
-		bgRateApproxEpi := netGlucoseFluxEpi / m.Params.VG
-		if bgRateApproxEpi < 0 {
-			rateEpi = m.Params.KEpi2 * (-bgRateApproxEpi)
+		// Extension 42c: Use actual BG change (same fix as glucagon rate component)
+		bgRateEpi := 0.0
+		if m.PrevBG > 0 {
+			bgRateEpi = G - m.PrevBG
+		}
+		if bgRateEpi < -0.5 {
+			rateEpi = m.Params.KEpi2 * (-bgRateEpi - 0.5)
 		}
 
 		// Insulin attenuation: epinephrine is less suppressed than glucagon
@@ -2717,6 +2747,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	} else {
 		dEpi_effect_dt = 0.0
 	}
+
+	// Update PrevBG for glucagon rate signal (Extension 42c).
+	// This tracks actual model BG changes for the rate-dependent glucagon component.
+	m.PrevBG = G
 
 	if m.EnableGlucagonResponse {
 		// 27-state Stubbington-Padova with insulin transit chain + lymphatic + protein GNG + portal glucose + epinephrine + slow insulin action
