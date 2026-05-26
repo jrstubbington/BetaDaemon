@@ -2620,6 +2620,9 @@ type DiagnosticSnapshot struct {
 	EGP        float64 // Endogenous glucose production (mg/kg/min)
 	Uid        float64 // Insulin-dependent glucose utilization (mg/kg/min)
 	Uii        float64 // Insulin-independent glucose utilization (mg/kg/min)
+	NIMGU      float64 // Non-insulin-mediated glucose uptake (Extension 39, mg/kg/min)
+	NHGU       float64 // Net hepatic glucose uptake capacity (Extension 40/40b, mg/kg/min, positive = uptake)
+	NHGUSignal float64 // Glycogen repletion signal (Extension 40b, dimensionless)
 	E          float64 // Renal excretion (mg/kg/min)
 	Rescue     float64 // Legacy rescue (mg/kg/min) — now always 0.0
 	SRGlucagon float64 // Glucagon-driven hepatic stimulation (mg/kg/min)
@@ -2706,6 +2709,26 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 			dynamicEGPMin *= (1.0 - mealEGPReduction)
 		}
 
+		// Extension 40/40b: NHGU floor (matching Equations())
+		// Note: We don't evolve GlycogenRepletionSignal here — it's evolved in Equations().
+		// We just READ the current signal value for display.
+		if m.Features.HepaticGlucoseUptake {
+			excessRa := 0.0
+			if Ra > 0.5 {
+				excessRa = Ra - 0.5
+			}
+			nhguDrive := excessRa
+			if m.GlycogenRepletionSignal > nhguDrive {
+				nhguDrive = m.GlycogenRepletionSignal
+			}
+			if nhguDrive > 0 {
+				nhguCapacity := 2.0 * nhguDrive / (nhguDrive + 2.0)
+				if -nhguCapacity < dynamicEGPMin {
+					dynamicEGPMin = -nhguCapacity
+				}
+			}
+		}
+
 		EGP = EGP_raw + SR_glucagon
 		if EGP < dynamicEGPMin {
 			EGP = dynamicEGPMin
@@ -2788,6 +2811,29 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	rescue := 0.0 // Legacy — replaced by glucagon ODE
 	K1Gp := m.Params.K1 * Gp
 	K2Gt := m.Params.K2 * Gt
+
+	// Extension 39: NIMGU (matching Equations())
+	Uid_NIMGU := 0.0
+	if m.Features.GlucoseEffectiveness && m.Params.SG > 0 && Gt > m.Params.Gtb {
+		Uid_NIMGU = m.Params.SG * (Gt - m.Params.Gtb)
+	}
+
+	// NHGU: compute how much the floor was lowered (for display)
+	nhguCapacity := 0.0
+	if m.Features.HepaticGlucoseUptake {
+		excessRa := 0.0
+		if Ra > 0.5 {
+			excessRa = Ra - 0.5
+		}
+		nhguDrive := excessRa
+		if m.GlycogenRepletionSignal > nhguDrive {
+			nhguDrive = m.GlycogenRepletionSignal
+		}
+		if nhguDrive > 0 {
+			nhguCapacity = 2.0 * nhguDrive / (nhguDrive + 2.0)
+		}
+	}
+
 	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt
 
 	var gPortal float64
@@ -2800,7 +2846,9 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	return DiagnosticSnapshot{
-		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii, E: E, Rescue: rescue,
+		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii,
+		NIMGU: Uid_NIMGU, NHGU: nhguCapacity, NHGUSignal: m.GlycogenRepletionSignal,
+		E: E, Rescue: rescue,
 		SRGlucagon: SR_glucagon,
 		GlucTox:    glucToxFactor,
 		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,

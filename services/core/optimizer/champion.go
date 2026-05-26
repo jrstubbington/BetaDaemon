@@ -304,8 +304,8 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 	m.EGPOffset = 0.0
 
-	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET (first 90 min) ===")
-	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | GTox | Rup   | K1Gp  | K2Gt  | NetdGp | X     | Qsto  | Qgut  | Carbs | Bolus")
+	log.Println("[Diagnostic] === MEAL WINDOW GLUCOSE BUDGET ===")
+	log.Println("[Diagnostic] t(min) | Actual | Pred  | Ra    | EGP   | Uid   | NIMGU | NHGU  | GlySig | GTox | K1Gp  | K2Gt  | NetdGp | X     | Qsto  | Qgut  | Carbs | Bolus")
 
 	maxSteps := len(evalWindow)
 
@@ -357,8 +357,8 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 
 		diag := m.GetDiagnostics()
 		actual := step.BGError
-		log.Printf("[Diagnostic] %3d    | %5.1f  | %5.1f | %5.2f | %5.2f | %5.2f | %.2f | %5.2f | %5.1f | %5.1f | %6.2f | %5.1f | %5.0f  | %5.0f  | %4.1f  | %4.1f",
-			(i+1)*5, actual, diag.BG, diag.Ra, diag.EGP, diag.Uid, diag.GlucTox, diag.Rup,
+		log.Printf("[Diagnostic] %3d    | %5.1f  | %5.1f | %5.2f | %5.2f | %5.2f | %5.3f | %5.2f | %6.1f  | %.2f | %5.1f | %5.1f | %6.2f | %5.1f | %5.0f  | %5.0f  | %4.1f  | %4.1f",
+			(i+1)*5, actual, diag.BG, diag.Ra, diag.EGP, diag.Uid, diag.NIMGU, diag.NHGU, diag.NHGUSignal, diag.GlucTox,
 			diag.K1Gp, diag.K2Gt, diag.NetdGp, diag.X, diag.Qsto, diag.Qgut,
 			step.CarbsG, step.ActiveInsulin)
 	}
