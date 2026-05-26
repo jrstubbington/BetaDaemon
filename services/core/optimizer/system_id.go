@@ -90,7 +90,7 @@ func getParameterBounds() [][2]float64 {
 		{0.25, 10.0},  // 0: IS — wide range; optimizer needs freedom to find best fit
 		{1.00, 10.0},  // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
 		{0.60, 10.0},  // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.3, 50.0},   // 3: IAS — wide range. Best RMSE used p_ia=3.69.
+		{0.3, 5.0},    // 3: IAS — capped at 5.0 (P2U=0.155 → τ=6.5 min, near GLUT4 physics limit)
 		{0.1, 2.0},    // 4: Carb Bio — wide range. Best RMSE used F=0.106.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
@@ -147,7 +147,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
 			// Tightened from 2.5: extreme IA was compensating for missing medication model.
 			lowerBound = 0.3
-			upperBound = 50.0
+			upperBound = 5.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
@@ -652,9 +652,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			localLambda = baseLambda * 0.1
 		case 2: // EGP (Liver) - More stable but not as rigid since Kp3 is decoupled now
 			localLambda = baseLambda * 1.0
-		case 3: // IA (Insulin Action) - Relaxed from 2.0: IAS now scales P2U (PD, patient-specific)
-			//   not Kd/Ka (PK, drug-specific). P2U variation is well-documented (Becker 2016).
-			localLambda = baseLambda * 0.5
+		case 3: // IA (Insulin Action) — Moderate pressure toward 1.0. Extension 41 (slow pathway)
+			//   handles late disposal, so IAS no longer needs extreme values to compensate
+			//   for the timing mismatch. Increased from 0.5 to 1.0.
+			localLambda = baseLambda * 1.0
 		case 4: // Carb Bioavailability - Moderately volatile based on fiber.
 			localLambda = baseLambda * 0.5
 		case 6, 7: // Fat / Protein delays - Extremely volatile depending on meal type.
@@ -671,8 +672,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 15: // Km0 Multiplier — with VG scaling removed, Km0 is used directly against Gt.
 			//   GDE=1.0 now means "use published Km0 as-is" (225.59).
 			//   Previous target of 0.50 was compensating for the VG inflation bug.
+			//   Increased from 0.15 to 0.30: Extension 41 (slow insulin action) addresses the
+			//   timing mismatch that was forcing GDE→0.30. More regularization pressure now
+			//   appropriate to prevent the degenerate high-IAS/low-GDE basin.
 			target = 1.0
-			localLambda = baseLambda * 0.15 // Very light — let data decide
+			localLambda = baseLambda * 0.30
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)
