@@ -33,6 +33,7 @@ type UvaPadovaParameters struct {
 	Vm0  float64 // Michaelis-Menten Vmax (mg/kg/min)
 	Vmx  float64 // Michaelis-Menten Vmax per insulin action (mg/kg/min per pmol/L)
 	Km0  float64 // Michaelis-Menten Km (mg/dL)
+	ISM  float64 // Insulin Sensitivity Multiplier (stored for NHGU scaling)
 	P2U  float64 // Insulin action on glucose utilization (1/min)
 	Kd   float64 // Subcutaneous insulin absorption rate (1/min)
 	Ka1  float64 // Subcutaneous insulin absorption rate 1 (1/min)
@@ -280,6 +281,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
 		Vmx:      0.047, // Published Dalla Man 2007. Peripheral (muscle/adipose) insulin-mediated disposal.
+		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
 		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
 		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
 		Kx:       0, // DISABLED: Adding ANY Kx (100 or 1000) pushes GDE from 8x→10x.
@@ -509,6 +511,7 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// suppression (Kp3↑), penalizing fasting RMSE → optimizer crushed ISM to 0.25x.
 	// Kp3 uses its published value; p[2] (EGP) controls Kp1 for overall EGP level.
 	m.Params.Vmx *= params[0]
+	m.Params.ISM = params[0] // Store for NHGU scaling
 
 	// Vm0 is insulin-INDEPENDENT disposal (GLUT1 — brain, RBCs, constitutive uptake).
 	// It must NOT be scaled by ISM. In the published Dalla Man model, Vm0 is fixed.
@@ -2264,7 +2267,16 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
 				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
 				// uptake that is strongest when tissue glucose is elevated post-prandially.
-				nhguVmax := 3.0 * nhguDrive / (nhguDrive + 2.0)
+				// ISM scales NHGU Vmax: hepatic glucose uptake is insulin-mediated.
+				// Glucokinase activation requires insulin signaling (Cherrington 1999).
+				// At ISM=1.0: nhguVmax unchanged. At ISM=0.25: nhguVmax reduced 75%.
+				// This gives ISM leverage over hepatic disposal (~40% of meal disposal)
+				// in addition to peripheral Uid, preventing ISM from being invisible.
+				ismScale := m.Params.ISM
+				if ismScale <= 0 {
+					ismScale = 1.0
+				}
+				nhguVmax := 3.0 * ismScale * nhguDrive / (nhguDrive + 2.0)
 				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
 				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
 			} else {
