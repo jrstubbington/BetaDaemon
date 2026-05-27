@@ -90,7 +90,9 @@ func getParameterBounds() [][2]float64 {
 		{0.10, 10.0},  // 0: IS — Stubbington recalibrated; ISM≈0.5 is clinical target
 		{1.00, 10.0},  // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
 		{0.60, 10.0},  // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.3, 5.0},    // 3: IAS — Stubbington 2-step cascade; wider range than UvaPadova
+		{0.5, 2.0},    // 3: IAS — Stubbington 2-step cascade. At IAS=2.0: KReceptor*IAS=0.12, τ≈8.3 min.
+		               //   With KGlut4 τ=25 min, ratio is 1:3 — true 2-step bell shape.
+		               //   Above 2.0, step 1 becomes too fast and the cascade collapses to single exponential.
 		{0.1, 2.0},    // 4: Carb Bio — wide range. Best RMSE used F=0.106.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
@@ -147,9 +149,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			upperBound = 3.0
 		} else if i == 3 {
 			// Insulin Action Speed — scales KReceptor (step 1 of 2-step cascade).
-			// Stubbington's cascade has different dynamics; wider range needed.
+			// With KReceptor=0.06 base, IAS=2.0 gives τ_receptor=8.3 min.
+			// Ratio with GLUT4 (τ=25 min) is 1:3 — maintains bell shape.
+			// Above 2.0, step 1 collapses to pass-through, destroying cascade.
 			lowerBound = 0.5
-			upperBound = 3.0
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
