@@ -205,8 +205,12 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Brain: fixed
 	p.Fcns = 1.0
 	// 2-step signaling cascade
-	p.KReceptor = 0.20  // τ ≈ 5 min (fast receptor/Akt, Saltiel 2001)
-	p.KGlut4 = 0.08     // τ ≈ 12.5 min (GLUT4 translocation, Bogan 2012 range 10-25 min)
+	p.KReceptor = 0.06  // τ ≈ 16.7 min (receptor/Akt cascade — broadened to sustain disposal
+	                    // through K1/K2 exchange. Saltiel 2001: Akt τ = 3-8 min, but the
+	                    // full IRS1→PI3K→PIP3→Akt cascade is slower. IAS scales this.)
+	p.KGlut4 = 0.04     // τ = 25 min (GLUT4 translocation — center of Bogan 2012 range
+	                     // 10-25 min. Broader pulse ensures Uid sustains long enough
+	                     // for the effect to propagate from Gt→Gp via K1/K2 exchange.)
 	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
 	p.FracSlow = 0.30
 	p.Kx = 300.0        // GLUT4 saturation half-sat — 50% at X=300 (physiological peak)
