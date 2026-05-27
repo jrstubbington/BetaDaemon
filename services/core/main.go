@@ -233,6 +233,73 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			Q1:            state[0] / 18.0182, // roughly scale Gp to mmol for display
 			Q2:            state[1] / 18.0182,
 		}
+	case *stubbington.StubbingtonModel:
+		sm := typedModel
+
+		// Total SC insulin depot (T1-T5 + lymphatic)
+		totalDepot := state[stubbington.StateT1] + state[stubbington.StateT2] +
+			state[stubbington.StateT3] + state[stubbington.StateT4] +
+			state[stubbington.StateT5] + state[stubbington.StateTLymph]
+
+		// Steady-state basal depot calculation (same niacinamide-aware formula)
+		I_in := sm.BasalRateUHr * 6000.0 / 60.0 // Convert U/hr → pmol/min
+		Kn := sm.Params.Kn
+		if Kn <= 0 {
+			Kn = 0.05
+		}
+		niaSS := I_in / Kn
+		niaMix := niaSS / (niaSS + 2000.0)
+		kFastSS := sm.Params.BaseKtr + niaMix*(sm.Params.FiaspKtr-sm.Params.BaseKtr)
+		kCap := 0.25
+		kLymph := 0.012
+		fSlow := 0.20
+		lymphSS := fSlow * I_in / kLymph
+		basalIOB := (3*(I_in/kFastSS) + 2*(I_in/kCap) + lymphSS) / 6000.0
+
+		subcutaneousIOB := (totalDepot / 6000.0) - basalIOB
+		if subcutaneousIOB < 0 {
+			subcutaneousIOB = 0
+		}
+
+		// Plasma insulin above basal
+		Ip_ss := sm.Params.Ipb * sm.Params.VI
+		Il_ss := Ip_ss * sm.Params.M2 / (sm.Params.M1 + sm.Params.M6)
+		plasmaExcess := (state[stubbington.StateIp] - Ip_ss) + (state[stubbington.StateIl] - Il_ss)
+		if plasmaExcess < 0 {
+			plasmaExcess = 0
+		}
+		plasmaIOB := plasmaExcess / 6000.0
+
+		// Insulin action chain above steady state
+		actionExcess := state[stubbington.StateX] + state[stubbington.StateXReceptor] +
+			(state[stubbington.StateI1] - sm.Params.Ipb) + (state[stubbington.StateId] - sm.Params.Ipb)
+		if actionExcess < 0 {
+			actionExcess = 0
+		}
+		actionIOB := actionExcess * sm.Params.VI / 6000.0
+
+		reportedIOB := subcutaneousIOB + plasmaIOB + actionIOB
+
+		// COB: all gut macronutrient pools
+		totalCOBmg := state[stubbington.StateQsto1Carb] + state[stubbington.StateQsto2Carb] +
+			state[stubbington.StateQgutCarb] + state[stubbington.StateQstoFat] +
+			state[stubbington.StateQgutFat] + state[stubbington.StateQstoProt]
+
+		return TrajectoryState{
+			TimeMin:       timeMin,
+			IOB:           reportedIOB,
+			COB:           totalCOBmg / 1000.0,
+			GutStomach:    (state[stubbington.StateQsto1Carb] + state[stubbington.StateQsto2Carb]) / 1000.0,
+			GutIntestine:  state[stubbington.StateQgutCarb] / 1000.0,
+			Subq1:         state[stubbington.StateT1] / 6000.0,
+			Subq2:         totalDepot / 6000.0,
+			PlasmaInsulin: state[stubbington.StateIp],
+			X1:            state[stubbington.StateXReceptor],
+			X2:            state[stubbington.StateX],
+			X3:            0,
+			Q1:            state[stubbington.StateGp] / 18.0182,
+			Q2:            state[stubbington.StateGt] / 18.0182,
+		}
 	default:
 		return TrajectoryState{}
 	}
