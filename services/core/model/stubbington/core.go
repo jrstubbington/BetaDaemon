@@ -286,7 +286,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 	m.Liver = LiverSubsystem{
 		VmaxGlycogenolysis: p.VmaxGlycogenolysis * p.EGP, // EGP tuning scales glycogenolysis
 		KmGlycogen:         p.KmGlycogen,
-		KGlycInsulin:       p.KGlycInsulin * p.ISM, // ISM modulates hepatic insulin sensitivity
+		KGlycInsulin:       p.KGlycInsulin, // Decoupled from ISM — hepatic insulin sensitivity is independent of peripheral
 		KGlycGlucagon:      p.KGlycGlucagon,
 		KmGlucagonGlyc:     p.KmGlucagonGlyc,
 		VmaxGNG:            p.VmaxGNG,
