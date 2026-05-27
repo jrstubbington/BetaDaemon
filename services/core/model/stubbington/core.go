@@ -216,7 +216,10 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	                     // for the effect to propagate from Gt→Gp via K1/K2 exchange.)
 	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
 	p.FracSlow = 0.30
-	p.Kx = 300.0        // GLUT4 saturation half-sat — 50% at X=300 (physiological peak)
+	p.Kx = 500.0        // GLUT4 saturation half-sat. At X=300: saturatedX=188 (37% cut).
+	                     // Legacy UvaPadova used Kx=100 but formula was Vmx*Kx*X/(X+Kx);
+	                     // Stubbington uses Kx*X/(X+Kx) then multiplies by VmxMuscle,
+	                     // so Kx=500 here gives comparable effective disposal ceiling.
 	p.SG = 0.005        // Glucose effectiveness — halved so insulin dominates disposal
 	// Exercise
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
