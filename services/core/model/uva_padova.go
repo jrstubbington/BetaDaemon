@@ -328,14 +328,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// At 0.0309, IAS=1.0 gives τ=32 min; X stays elevated 90+ min so ISM matters.
 		// The slow pathway (FracSlow=0.30, τ=67 min) handles the sustained tail.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
-		FracSlow: 0.50,  // Extension 41: 50% slow (τ=67min), 50% fast (τ=10min).
-		// At 0.30, 70% of disposal tracked the fast X pathway, creating peak-heavy
-		// insulin action: effectiveX at peak was 394 but only 14.7 in the tail.
-		// This forced the model to over-dispose at bolus peak and under-dispose in
-		// the 3-6 hour tail, causing a 39 mg/dL tail bias.
-		// At 0.50: peak effectiveX drops ~20% (394→315), tail rises ~67% (14.7→24.5).
-		// The original concern about Xs residuals (from FracSlow=0.70) is mitigated
-		// by Kx=100 saturation, which caps disposal from any residual Xs.
+		FracSlow: 0.80,  // Extension 41: 80% slow (τ=67min), 20% fast (τ=10min).
+		// At FracSlow=0.50, raising ISM penalizes peak 4× more than it benefits tail:
+		//   Peak effectiveX=308 → Uid increase=+0.97. Tail effectiveX=24.5 → +0.23.
+		// At FracSlow=0.80, the tail benefit exceeds peak cost:
+		//   Peak effectiveX=211 → +0.80. Tail effectiveX=39.2 → +0.33.
+		//   Plus Xs→EGP suppression adds +0.74 in tail → total tail=1.07 > peak=0.80.
+		// The original Xs residual concern (FracSlow=0.70 era) is mitigated by Kx=100:
+		// at Xs=100 residual, extra fasting disposal is only 0.16 mg/kg/min.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
@@ -2171,7 +2171,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs
+			// Michaelis-Menten gating: suppress EGP only when Xs is meaningfully
+			// elevated (active bolus tail, Xs=50+). Small residuals from previous
+			// boluses (Xs=10-20) are gated out to prevent over-suppressing fasting EGP.
+			// Without this: ISM=0.50 + Xs=20 residual → 0.60 mg/kg/min fasting suppression
+			// → 16 mg/dL underprediction → all multi-start runs converge back to ISM=0.25.
+			xsGating := Xs / (Xs + 30.0) // half-max at Xs=30
+			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs * xsGating
 		}
 	}
 
@@ -3015,7 +3021,8 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs
+			xsGating := Xs / (Xs + 30.0)
+			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs * xsGating
 		}
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
