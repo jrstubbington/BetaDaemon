@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"betadaemon/core/model"
 	"betadaemon/core/solver"
 )
 
@@ -92,9 +91,8 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		physModel.SetStateVector(newState)
 
 		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
-		// Uses modular arithmetic to wrap at 24.0
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-			uva.WallClockHour = math.Mod(uva.WallClockHour+1.0/60.0, 24.0)
+		if mm, ok := physModel.(solver.MetabolicModel); ok {
+			mm.AdvanceWallClock(1.0)
 		}
 	}
 
@@ -114,8 +112,8 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 
 	// Get the EquationsInto function for zero-alloc RK4
 	var eqInto solver.SystemEqInto
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		eqInto = uva.EquationsInto
+	if mm, ok := physModel.(solver.MetabolicModel); ok {
+		eqInto = mm.EquationsInto
 	} else {
 		// Fallback: wrap Equations() in an adapter (still allocates internally)
 		eqFn := physModel.Equations
@@ -154,8 +152,8 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 		copy(physModel.GetStateVector(), newState)
 
 		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-			uva.WallClockHour = math.Mod(uva.WallClockHour+1.0/60.0, 24.0)
+		if mm, ok := physModel.(solver.MetabolicModel); ok {
+			mm.AdvanceWallClock(1.0)
 		}
 	}
 
