@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
@@ -288,7 +289,24 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// 2. Initialize Model
 	var physModel solver.Model
-	if req.ModelType == "uva_padova" {
+	if req.ModelType == "uva_padova" || req.ModelType == "stubbington" || req.ModelType == "" {
+		initialTimeSinceMeal := 0.0
+		if len(contextHistory) > 0 {
+			initialTimeSinceMeal = contextHistory[0].TimeSinceMeal
+		} else {
+			initialTimeSinceMeal = history[0].TimeSinceMeal
+		}
+
+		trueFastingAnchor := 110.0
+		stubModel := stubbington.NewStubbingtonModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		champParams := FetchChampionParameters()
+		stubModel.ApplyTuning(champParams)
+
+		// Gently inject the actual starting Dexcom reading
+		stubModel.InjectBG(startingBG)
+
+		physModel = stubModel
+	} else if req.ModelType == "uva_padova_legacy" {
 		initialTimeSinceMeal := 0.0
 		if len(contextHistory) > 0 {
 			initialTimeSinceMeal = contextHistory[0].TimeSinceMeal
@@ -300,8 +318,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		uvaModel := model.NewUvaPadovaModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		champParams := FetchChampionParameters()
 		uvaModel.ApplyTuning(champParams)
-
-		// Gently inject the actual starting Dexcom reading
 		uvaModel.InjectBG(startingBG)
 
 		physModel = uvaModel
@@ -380,7 +396,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 
 		// Inject medication doses that fall within this 5-minute timestep
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok && !stepTime.IsZero() {
+		if mm, ok := physModel.(solver.MetabolicModel); ok && !stepTime.IsZero() {
 			for medDoseIdx < len(medicationDoses) {
 				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
 				if err != nil {
@@ -389,7 +405,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
 					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
-					uva.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					mm.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
 					log.Printf("[Replay] Injected %.0fmg %s at step %s (dose logged at %s)",
 						medicationDoses[medDoseIdx].DoseMg, medicationDoses[medDoseIdx].Medication,
 						stepTime.Format("15:04"), doseTime.Format("15:04"))
@@ -420,8 +436,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
 			}
-			if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-				uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
 			}
 		}
 
@@ -461,7 +477,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 
 		// Inject medication doses that fall within this evaluation timestep
-		if uva, ok := physModel.(*model.UvaPadovaModel); ok && !stepTime.IsZero() {
+		if mm, ok := physModel.(solver.MetabolicModel); ok && !stepTime.IsZero() {
 			for medDoseIdx < len(medicationDoses) {
 				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
 				if err != nil {
@@ -470,7 +486,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
 					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
-					uva.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					mm.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
 					medDoseIdx++
 				} else {
 					break
@@ -499,8 +515,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
 			}
-			if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-				uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
 			}
 		}
 
@@ -552,26 +568,22 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	sensorThreshold := math.Max(10.0, latestBG*0.09)
 	sensorFlagged := false
 
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		state := uva.GetStateVector()
-
-		// Insulin action (X at state[9]): when insulin is actively pulling BG down,
+	if mm, ok := physModel.(solver.MetabolicModel); ok {
+		// Insulin action: when insulin is actively pulling BG down,
 		// rapid changes are physiologically plausible → widen threshold
-		insulinAction := state[9]
+		insulinAction := mm.GetInsulinAction()
 		if insulinAction > 0.01 {
-			sensorThreshold += 10.0 // Allow ±20 mg/dL during active insulin absorption
+			sensorThreshold += 10.0
 		}
 
-		// Active digestion (Qsto1 + Qsto2 + Qgut > 500 mg): absorption spikes
-		// can cause rapid BG changes → widen threshold
-		activeFood := state[4] + state[5] + state[6]
+		// Active digestion: absorption spikes can cause rapid BG changes → widen threshold
+		activeFood := mm.GetActiveFood()
 		if activeFood > 500.0 {
-			sensorThreshold += 8.0 // Allow ±28 mg/dL during active digestion
+			sensorThreshold += 8.0
 		}
 
-		// Exercise (activity level from step rate): muscle uptake can cause
-		// rapid BG drops that are real, not sensor noise
-		if uva.ActivityLevel > 0.3 {
+		// Exercise: muscle uptake can cause rapid BG drops that are real, not sensor noise
+		if mm.GetActivityLevelValue() > 0.3 {
 			sensorThreshold += 5.0
 		}
 	}
@@ -650,8 +662,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		bg1 := actualBGs[len(actualBGs)-1]
 		bgRateMgDlMin = (bg1 - bg0) / 5.0
 	}
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		uva.InjectBGWithRate(latestBG, bgRateMgDlMin)
+	if mm, ok := physModel.(solver.MetabolicModel); ok {
+		mm.InjectBGWithRate(latestBG, bgRateMgDlMin)
 	} else {
 		physModel.InjectBG(latestBG)
 	}
