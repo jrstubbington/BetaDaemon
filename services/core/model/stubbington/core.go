@@ -709,6 +709,28 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 }
 
+// --- solver.MetabolicModel interface adapters ---
+
+func (m *StubbingtonModel) GetEGPOffset() float64       { return m.EGPOffset }
+func (m *StubbingtonModel) SetEGPOffset(offset float64)  { m.EGPOffset = offset }
+func (m *StubbingtonModel) GetWallClockHour() float64     { return m.WallClockHour }
+func (m *StubbingtonModel) AdvanceWallClock(dtMinutes float64) {
+	m.WallClockHour = math.Mod(m.WallClockHour+dtMinutes/60.0, 24.0)
+}
+func (m *StubbingtonModel) GetActivityLevelValue() float64 { return m.ActivityLevel }
+
+// GetActiveFood returns total active gut mass (mg) for sensor guard threshold adjustment.
+func (m *StubbingtonModel) GetActiveFood() float64 {
+	s := m.State
+	return s[StateQsto1Carb] + s[StateQsto2Carb] + s[StateQgutCarb] +
+		s[StateQstoFat] + s[StateQgutFat] +
+		s[StateQstoProt]
+}
+
+// GetInsulinAction returns the insulin action signal (XReceptor + X) for sensor guard.
+func (m *StubbingtonModel) GetInsulinAction() float64 {
+	return m.State[StateXReceptor] + m.State[StateX]
+}
+
 // Ensure math import is used
 var _ = math.Max
-

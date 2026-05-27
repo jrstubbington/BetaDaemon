@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
 )
@@ -251,7 +251,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		basalRate := contextWindow[0].BasalRateUHr
 		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 
-		m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		m := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 
 		// Apply Scaling Parameters (Nelder-Mead testing these)
 		m.ApplyTuning(params)
