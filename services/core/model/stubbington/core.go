@@ -195,22 +195,22 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Disposal (tissue-specific)
 	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
-	p.VmMuscle = 2.10    // mg/kg/min basal (70% of old Vm0=2.50)
-	p.VmxMuscle = 0.040  // Insulin-dependent scaling (bulk of old Vmx)
+	p.VmMuscle = 1.80    // mg/kg/min basal — reduced to shift balance toward insulin-mediated disposal
+	p.VmxMuscle = 0.055  // Insulin-dependent scaling — calibrated so ISM=1.0 matches UvaPadova disposal
 	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
 	// Adipose: ~10-15% of insulin-mediated disposal
 	p.VmAdipose = 0.35   // mg/kg/min basal (15% of old Vm0)
-	p.VmxAdipose = 0.007 // Smaller insulin scaling
+	p.VmxAdipose = 0.010 // Adipose insulin scaling — proportional increase with VmxMuscle
 	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed
 	p.Fcns = 1.0
 	// 2-step signaling cascade
 	p.KReceptor = 0.20  // τ ≈ 5 min (fast receptor/Akt, Saltiel 2001)
-	p.KGlut4 = 0.05     // τ ≈ 20 min (GLUT4 translocation, Bogan 2012)
+	p.KGlut4 = 0.08     // τ ≈ 12.5 min (GLUT4 translocation, Bogan 2012 range 10-25 min)
 	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
 	p.FracSlow = 0.30
-	p.Kx = 100.0
-	p.SG = 0.01
+	p.Kx = 300.0        // GLUT4 saturation half-sat — 50% at X=300 (physiological peak)
+	p.SG = 0.005        // Glucose effectiveness — halved so insulin dominates disposal
 	// Exercise
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
 	p.KmExercise = 200.0 // Exercise half-saturation (mg/kg)
