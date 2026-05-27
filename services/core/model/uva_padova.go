@@ -285,25 +285,24 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.090, // T1D correction: 1.9× published (0.047). Subcutaneous insulin delivery
-		// means the liver sees systemic insulin levels, not the 3× higher portal levels
-		// that healthy subjects have. Published Vmx was calibrated in healthy OGTTs where
-		// portal insulin drives hepatic+peripheral disposal. In T1D, peripheral GLUT4
-		// must compensate for the missing portal insulin gradient.
-		// NHGU (Ext 40) handles hepatic glucokinase uptake separately, but that's a
-		// concentration-dependent pathway (~1.4 mg/kg/min peak) — it doesn't replace
-		// the insulin-dependent peripheral disposal that the portal gradient provided.
-		// Kx=300 prevents the truly absurd disposal that Vmx=0.090 + Kx=0 allowed.
+		Vmx:      0.047, // Published Dalla Man 2007 value for peripheral insulin-mediated disposal.
+		// Previously raised to 0.090 (2×) to compensate for T1D lacking portal insulin.
+		// However, Extension 40 (NHGU) now provides hepatic glucose uptake separately
+		// via concentration-dependent glucokinase (~1.0-1.4 mg/kg/min post-prandially).
+		// Keeping Vmx=0.090 AND NHGU double-counted hepatic disposal:
+		//   Peak: Uid=1.72 + NHGU=1.14 = 2.86 total → model crashed BG 18 mg/dL below
+		//   actual, forcing ISM to 0.25 to prevent overshoot.
+		// With Vmx=0.047: peripheral disposal stays at published calibration (GLUT4/muscle)
+		// and NHGU handles the hepatic component that the portal gradient would provide.
+		// Kx=100 provides GLUT4 saturation at the published Vmx level.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
 		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.090·100 = 9.0 (finite GLUT4 pool).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·100 = 4.7 (finite GLUT4 pool).
 		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves small correction response).
 		//
-		// With Kx=300 + Vmx=0.090: ceiling was 27.0, making ISM=1.0 produce Uid=6.8
-		// at peak X=554 — the optimizer HAD to crush ISM to 0.25 to prevent the crash
-		// from overshooting actual BG. With Kx=100: ceiling is 9.0, so ISM=1.0
-		// gives peak Uid≈3.4 (reasonable). But tail disposal at X=38 rises from
-		// 1.07 to 1.69 — 58% more, matching the actual BG decline.
+		// With published Vmx=0.047 and Kx=100: at ISM=0.5, peak X=554:
+		//   saturated = 0.0235 * 100 * 554/654 = 1.99, Uid = (2.5+1.99)*0.33 = 1.48
+		//   NHGU adds ~1.0 separately → total ≈ 2.48 (reasonable for 5U bolus)
 		//
 		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
 		// inflated GDE to compensate for Kx-induced disposal ceiling. GDE is now FIXED at 1.0,
