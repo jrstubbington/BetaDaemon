@@ -1978,35 +1978,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveP2U *= (1.0 - resistance)
 	}
 
-	// Fasting-Enhanced Insulin Action Speed
-	// When insulin receptors are upregulated (Rup > 1), GLUT4 transporters
-	// are already pre-positioned near the cell membrane. This means insulin
-	// action onset is FASTER, not just stronger — the translocation step
-	// that normally takes 15-20 min is partially pre-completed.
-	// Rup of 2.0 → 50% faster P2U → τ drops from 27 min to 18 min.
-	if m.Features.FastingReceptorUpReg && m.EnableGlucagonResponse {
-		Rup := state[15]
-		if Rup > 1.0 {
-			p2uBoost := 1.0 + 0.5*(Rup-1.0)
-			effectiveP2U *= p2uBoost
-		}
-	}
+	// Fasting-Enhanced Insulin Action Speed — REMOVED (double-counting)
+	// Rup already multiplies effectiveVmx at line 2399 (disposal AMOUNT).
+	// Boosting P2U as well double-dipped: more receptors don't make each
+	// GLUT4 translocation event physically faster — they increase the number
+	// of events per insulin signal. Combined with IAS=4.73 and concentration
+	// boost, effectiveP2U hit the 0.20 cap at IAS≈3.5, making IAS insensitive.
 
-	// Extension 24: Concentration-Dependent Insulin Action Acceleration
-	// When plasma insulin is massively above basal (e.g., 5-7× from a 13.8U
-	// bolus), insulin receptor occupancy is high enough that intracellular
-	// signaling cascades (IRS-1 → PI3K → Akt → GLUT4 translocation) follow
-	// faster substrate-saturation kinetics. Higher Cmax → faster time-to-peak
-	// glucose disposal. This is a documented pharmacodynamic effect of Fiasp:
-	// the higher early Cmax drives not just more, but FASTER glucose lowering.
-	// At 5× basal insulin: P2U increases ~40% (τ drops from ~18 to ~13 min)
-	if m.Features.ConcentrationP2U && m.EnableGlucagonResponse {
-		insulinExcess := I/m.Params.Ipb - 1.0
-		if insulinExcess > 0 {
-			p2uConcBoost := 0.5 * insulinExcess / (insulinExcess + 3.0)
-			effectiveP2U *= (1.0 + p2uConcBoost)
-		}
-	}
+	// Extension 24: Concentration-Dependent Insulin Action Acceleration — REMOVED
+	// The X ODE (dX/dt = -P2U*X + P2U*(I-Ipb)) already captures insulin
+	// concentration: higher I → larger (I-Ipb) driving force → higher X.
+	// Boosting P2U on top of that double-counted: more insulin accelerated
+	// X dynamics AND increased X magnitude. Combined with Rup P2U boost and
+	// IAS=4.73, effectiveP2U hit the 0.20 cap at IAS≈3.5.
 
 	// Extension 27: Exercise-Induced Insulin Sensitivity Amplification
 	// Muscle contraction activates AMPK → AS160/TBC1D4 phosphorylation,
