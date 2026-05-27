@@ -105,14 +105,25 @@ func RunAblationStudy(
 	pairwise := model.CombinationConfigs(2)
 	triples := model.CombinationConfigs(3)
 
-	// Build full config list: production → singles → pairs → triples → baselines
-	allConfigs := make([]model.AblationConfig, 0, 1+len(configs)+len(pairwise)+len(triples)+2)
+	// Build full config list: production → Stubbington H2H → singles → pairs → triples → baselines
+	allConfigs := make([]model.AblationConfig, 0, 2+len(configs)+len(pairwise)+len(triples)+2)
 	allConfigs = append(allConfigs, model.AblationConfig{
 		Name:        "All Features (Production)",
 		Description: "Full Stubbington-Padova model — production baseline",
 		ExtRef:      "—",
 		Flags:       model.AllFeaturesEnabled(),
 		Depth:       0,
+	})
+	// === HEAD-TO-HEAD: Stubbington-Padova vs UvaPadova ===
+	// This config uses a completely different model (different ODEs, 34 states)
+	// with the same tuning vector for direct comparison.
+	allConfigs = append(allConfigs, model.AblationConfig{
+		Name:        "Stubbington-Padova (New Physics)",
+		Description: "Anatomically-decomposed model: multi-stream gut, dual-pathway liver, tissue-specific disposal, 2-step insulin cascade",
+		ExtRef:      "H2H",
+		Flags:       model.AllFeaturesEnabled(), // Not used for Stubbington, but keeps struct valid
+		Depth:       0,
+		IsStubbington: true, // Flag to use Stubbington evaluation path
 	})
 	allConfigs = append(allConfigs, configs...)
 	allConfigs = append(allConfigs, pairwise...)

@@ -117,6 +117,7 @@ type AblationConfig struct {
 	ExtRef               string       `json:"extRef"`               // Extension reference (e.g., "Ext 3")
 	Flags                FeatureFlags `json:"flags"`
 	UsePublishedBaseline bool         `json:"usePublishedBaseline"` // If true, use NewBaselineUvaPadovaModel with published params (no tuning)
+	IsStubbington        bool         `json:"isStubbington"`        // If true, use Stubbington-Padova model (different ODE system)
 	Depth                int          `json:"depth"`                // 0=reference, 1=single, 2=pair, 3=triple
 }
 
