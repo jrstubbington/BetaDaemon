@@ -296,14 +296,15 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// and NHGU handles the hepatic component that the portal gradient would provide.
 		// Kx=100 provides GLUT4 saturation at the published Vmx level.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		Kx:       50,  // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·50 = 2.35 (finite GLUT4 pool).
+		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·100 = 4.7 (finite GLUT4 pool).
 		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves correction response).
 		//
-		// Kx=50 vs Kx=100 allows ISM to DOUBLE while keeping peak disposal similar:
-		//   Kx=100, ISM=0.25, X=500: sat=0.98, Uid=1.15. Tail X=25: sat=0.24, Uid=0.90
-		//   Kx=50,  ISM=0.50, X=500: sat=1.07, Uid=1.18. Tail X=25: sat=0.78, Uid=1.08
-		// Peak disposal is similar (+3%) but tail disposal gains +20%.
+		// Kx=50 was tried but over-saturated: insulin-mediated disposal (ceiling=2.35)
+		// was barely higher than Vm0 (2.5), making ISM irrelevant in Uid.
+		// Kx=100 keeps insulin-mediated disposal meaningful while still capping
+		// the peak overshoot. ISM's primary gradient is now through Extension 41b
+		// (Xs→EGP suppression), not through Uid magnitude.
 		//
 		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
 		// inflated GDE to compensate for Kx-induced disposal ceiling. GDE is now FIXED at 1.0,
@@ -2159,17 +2160,18 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// These same sustained signals also suppress hepatic glucose output via prolonged
 	// FoxO1 phosphorylation and SREBP1c activation (Barthel & Schmoll 2003).
 	//
-	// Without this: at t=300 (110 min post-bolus), Xs=49.3 provides sustained
-	// peripheral disposal but EGP=2.74 (near baseline!) because the published
-	// Id pathway (τ=250 min) hasn't caught up. The model stays 40 mg/dL above
-	// actual BG in the tail because the liver keeps producing glucose.
+	// ISM-SCALED: At peak (t=200), EGP is already at its floor (~0.18) regardless
+	// of ISM. So ISM-scaled suppression ONLY affects the tail (where EGP has room
+	// to drop from 2.75 to ~1.0). This creates a UNIQUE gradient: only ISM can
+	// reduce the tail EGP → only ISM can fix the 33 mg/dL tail bias.
+	// IAS cannot replicate this effect (it controls X timing, not Xs magnitude).
 	//
-	// Coefficient: 0.015 mg/kg/min per unit Xs.
-	// At Xs=50: suppression = 0.75 mg/kg/min (~27% of baseline EGP).
+	// Coefficient: 0.06 * ISM. At ISM=0.25, Xs=50: 0.75 (current level).
+	// At ISM=0.50, Xs=50: 1.50 (tail EGP drops from 2.75 to 2.00).
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.015 * Xs
+			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs
 		}
 	}
 
@@ -3013,7 +3015,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.015 * Xs
+			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs
 		}
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
