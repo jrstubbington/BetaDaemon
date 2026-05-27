@@ -628,12 +628,12 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 
 	// p[6] = Fat Delay Multiplier
 	if len(params) >= 7 {
-		m.Gut.FatKGut *= params[6]
+		m.Gut.KabsFat *= params[6]
 	}
 
 	// p[7] = Protein Delay Multiplier
 	if len(params) >= 8 {
-		m.Gut.ProtKGut *= params[7]
+		m.Gut.KabsProt *= params[7]
 	}
 
 	// p[8] = Auto-Basal Gain
