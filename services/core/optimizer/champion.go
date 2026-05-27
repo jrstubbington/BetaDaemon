@@ -374,7 +374,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	}
 
 	log.Println("[Diagnostic] === END MEAL WINDOW ===")
-	log.Printf("[Diagnostic] Model params: VmxMuscle=%.4f, VmxAdipose=%.4f, KReceptor=%.4f, KGlut4=%.4f, VG=%.3f, KmMuscle=%.1f, SympGain=%.3f, VmaxGlyc=%.2f, VmaxGNG=%.2f, Glycogen=%.0f, F=%.3f, BaseKabs=%.4f",
-		m.Params.VmxMuscle, m.Params.VmxAdipose, m.Params.KReceptor, m.Params.KGlut4, m.Params.VG, m.Params.KmMuscle, m.SympGain, m.Params.VmaxGlycogenolysis, m.Params.VmaxGNG, m.State[stubbington.StateGlycogen], m.Params.F, m.Params.BaseKabs)
+	log.Printf("[Diagnostic] Model params: VmxMuscle=%.4f (ISM=%.2f), VmxAdipose=%.4f, KReceptor=%.4f (IAS=%.2f), KGlut4=%.4f, VG=%.3f, KmMuscle=%.1f, SympGain=%.3f, VmaxGlyc=%.2f, VmaxGNG=%.2f, Glycogen=%.0f, F=%.3f, BaseKabs=%.4f",
+		m.Disposal.VmxMuscle, m.Params.ISM, m.Disposal.VmxAdipose, m.Disposal.KReceptor, m.Params.IAS, m.Disposal.KGlut4, m.Params.VG, m.Disposal.KmMuscle, m.SympGain, m.Liver.VmaxGlycogenolysis, m.Liver.VmaxGNG, m.State[stubbington.StateGlycogen], m.Params.F, m.Params.BaseKabs)
 	fmt.Println() // blank line for readability
 }
