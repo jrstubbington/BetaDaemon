@@ -87,10 +87,10 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.25, 10.0},  // 0: IS — wide range; optimizer needs freedom to find best fit
+		{0.10, 10.0},  // 0: IS — Stubbington recalibrated; ISM≈0.5 is clinical target
 		{1.00, 10.0},  // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
 		{0.60, 10.0},  // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.3, 5.0},    // 3: IAS — capped at 5.0 (P2U=0.155 → τ=6.5 min, near GLUT4 physics limit)
+		{0.3, 5.0},    // 3: IAS — Stubbington 2-step cascade; wider range than UvaPadova
 		{0.1, 2.0},    // 4: Carb Bio — wide range. Best RMSE used F=0.106.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
@@ -136,10 +136,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
-			// Insulin Sensitivity — ISM=0.25 is the genuine optimum (not a local minimum).
-			// Forced diagnostic at ISM≥0.50 proved: RMSE worsened 2796→2960, IAS crashed
-			// to 0.50 floor (ISM×IAS degeneracy), and F inflated to 1.34 to compensate.
-			lowerBound = 0.25
+			// Insulin Sensitivity — Stubbington model recalibrated so ISM≈0.5 is clinical target.
+			// Floor at 0.10 to allow optimizer freedom without hard clamping.
+			lowerBound = 0.10
 			upperBound = 10.0
 		} else if i == 1 {
 			// Gastric Emptying — clamped to 3.0 to prevent artificial dumping syndrome.
@@ -147,14 +146,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.50
 			upperBound = 3.0
 		} else if i == 3 {
-			// Insulin Action Speed — scales P2U (receptor binding kinetics).
-			// Upper bound tightened from 5.0 to 2.0 to break ISM-IAS degeneracy:
-			// at IAS=3.25 (old optimum), P2U time constant = 9.3 min — faster than
-			// IV insulin (non-physical). The optimizer was inflating IAS to compensate
-			// for ISM=0.25, creating a degenerate product ISM*IAS that kept ISM pinned.
-			// At IAS=2.0: τ=15 min (plausible for subcutaneous, Cobelli 2014).
+			// Insulin Action Speed — scales KReceptor (step 1 of 2-step cascade).
+			// Stubbington's cascade has different dynamics; wider range needed.
 			lowerBound = 0.5
-			upperBound = 2.0
+			upperBound = 3.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
