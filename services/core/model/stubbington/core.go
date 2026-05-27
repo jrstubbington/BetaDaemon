@@ -73,15 +73,17 @@ type StubbingtonParameters struct {
 	KmNHGUPortal       float64 // Portal glucose half-sat for NHGU (mg/kg)
 	KNHGUInsulin       float64 // Insulin activation of NHGU
 
-	// Disposal
-	Vm0, Vmx, Km0 float64
-	Fcns          float64
-	P2U           float64
-	P2U_slow      float64
-	FracSlow      float64
-	Kx            float64
-	SG            float64
-	Vm0ISFraction float64
+	// Disposal (tissue-specific, Phase 3)
+	VmMuscle, VmxMuscle, KmMuscle   float64
+	VmAdipose, VmxAdipose, KmAdipose float64
+	Fcns                            float64
+	KReceptor                       float64 // Step 1: receptor→Akt (1/min)
+	KGlut4                          float64 // Step 2: Akt→GLUT4 translocation (1/min)
+	P2U_slow                        float64
+	FracSlow                        float64
+	Kx                              float64
+	SG                              float64
+	VmExercise, KmExercise          float64
 
 	// Insulin absorption
 	BaseKtr, FiaspKtr float64
@@ -181,17 +183,27 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KmNHGUPortal = 50.0        // mg/kg portal glucose half-saturation
 	p.KNHGUInsulin = 1.5         // Insulin activation gain
 
-	// Disposal
-	p.Vm0 = 2.50
-	p.Vmx = 0.047
-	p.Km0 = 225.59
+	// Disposal (tissue-specific)
+	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
+	p.VmMuscle = 2.10    // mg/kg/min basal (70% of old Vm0=2.50)
+	p.VmxMuscle = 0.040  // Insulin-dependent scaling (bulk of old Vmx)
+	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
+	// Adipose: ~10-15% of insulin-mediated disposal
+	p.VmAdipose = 0.35   // mg/kg/min basal (15% of old Vm0)
+	p.VmxAdipose = 0.007 // Smaller insulin scaling
+	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
+	// Brain: fixed
 	p.Fcns = 1.0
-	p.P2U = 0.0331
-	p.P2U_slow = 0.015
+	// 2-step signaling cascade
+	p.KReceptor = 0.20  // τ ≈ 5 min (fast receptor/Akt, Saltiel 2001)
+	p.KGlut4 = 0.05     // τ ≈ 20 min (GLUT4 translocation, Bogan 2012)
+	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
 	p.FracSlow = 0.30
 	p.Kx = 100.0
 	p.SG = 0.01
-	p.Vm0ISFraction = 1.0
+	// Exercise
+	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
+	p.KmExercise = 200.0 // Exercise half-saturation (mg/kg)
 
 	// Insulin absorption
 	p.BaseKtr = 0.073
@@ -281,16 +293,19 @@ func (m *StubbingtonModel) wireSubsystems() {
 	}
 
 	m.Disposal = DisposalSubsystem{
-		Vm0: p.Vm0 * p.Vm0ISFraction, Vmx: p.Vmx * p.ISM, Km0: p.Km0,
+		VmMuscle: p.VmMuscle, VmxMuscle: p.VmxMuscle * p.ISM, KmMuscle: p.KmMuscle,
+		VmAdipose: p.VmAdipose, VmxAdipose: p.VmxAdipose * p.ISM, KmAdipose: p.KmAdipose,
 		Fcns: p.Fcns, Kx: p.Kx,
-		P2U: p.P2U * p.IAS, P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
+		KReceptor: p.KReceptor * p.IAS, // IAS scales onset shape (step 1)
+		KGlut4:    p.KGlut4,            // Intrinsic tissue property (step 2)
+		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG: p.SG,
+		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
 		EnableFastingReceptorUpReg:      true,
 		EnableExerciseContractionUptake: true,
 		EnableExerciseInsulinSens:       true,
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           true,
-		EnableInsulinEnhancedVm0:        true,
 		TEFGain: p.TEFGain, TEFRef: p.TEFRef,
 	}
 
@@ -401,11 +416,8 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 		insOut, Gp, Gt, p.Gpb, p.VG, p.Ipb, gutOut.Ra, endoOut.EpiEffect)
 	mergeDerivs(out, dispDeriv)
 
-	// 5. Liver subsystem
-	effectiveX := state[StateX]
-	if p.FracSlow > 0 {
-		effectiveX = (1.0-p.FracSlow)*state[StateX] + p.FracSlow*state[StateXs]
-	}
+	// 5. Liver subsystem — use effective X from disposal output
+	effectiveX := dispOut.EffectiveX
 	liverOut, liverDeriv := m.Liver.ComputeDerivatives(state, ctx,
 		insOut, endoOut, gutOut, Gp, Gt, effectiveX, state[StateXs])
 	mergeDerivs(out, liverDeriv)
