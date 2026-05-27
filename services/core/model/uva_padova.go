@@ -295,9 +295,15 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// the insulin-dependent peripheral disposal that the portal gradient provided.
 		// Kx=300 prevents the truly absurd disposal that Vmx=0.090 + Kx=0 allowed.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		Kx:       300, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.090·300 = 27.0 (finite GLUT4 pool).
+		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.090·100 = 9.0 (finite GLUT4 pool).
 		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves small correction response).
+		//
+		// With Kx=300 + Vmx=0.090: ceiling was 27.0, making ISM=1.0 produce Uid=6.8
+		// at peak X=554 — the optimizer HAD to crush ISM to 0.25 to prevent the crash
+		// from overshooting actual BG. With Kx=100: ceiling is 9.0, so ISM=1.0
+		// gives peak Uid≈3.4 (reasonable). But tail disposal at X=38 rises from
+		// 1.07 to 1.69 — 58% more, matching the actual BG decline.
 		//
 		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
 		// inflated GDE to compensate for Kx-induced disposal ceiling. GDE is now FIXED at 1.0,
