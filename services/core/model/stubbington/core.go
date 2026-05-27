@@ -313,8 +313,10 @@ func (m *StubbingtonModel) wireSubsystems() {
 		VmMuscle: p.VmMuscle, VmxMuscle: p.VmxMuscle * p.ISM, KmMuscle: p.KmMuscle,
 		VmAdipose: p.VmAdipose, VmxAdipose: p.VmxAdipose * p.ISM, KmAdipose: p.KmAdipose,
 		Fcns: p.Fcns, Kx: p.Kx,
-		KReceptor: p.KReceptor * p.IAS, // IAS scales onset shape (step 1)
-		KGlut4:    p.KGlut4,            // Intrinsic tissue property (step 2)
+		KReceptor: p.KReceptor * p.IAS, // IAS scales BOTH cascade steps proportionally
+		KGlut4:    p.KGlut4 * p.IAS,   // This makes IAS control overall cascade SPEED (timing)
+		                                // while maintaining the step-1:step-2 ratio. ISM controls
+		                                // amplitude. Orthogonal effects break the degeneracy.
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG: p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
@@ -599,8 +601,8 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	p.Kmax *= params[1]
 
 	// p[3] = IAS (Insulin Action Speed)
-	// In Stubbington: scales KReceptor (step 1 of the 2-step cascade).
-	// This changes the SHAPE of the insulin action response, not its amplitude.
+	// In Stubbington: scales BOTH KReceptor and KGlut4 proportionally.
+	// This controls overall cascade TIMING without affecting amplitude (ISM's job).
 	if len(params) >= 4 {
 		p.IAS = params[3]
 	}
