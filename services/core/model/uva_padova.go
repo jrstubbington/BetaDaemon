@@ -285,16 +285,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.047, // Published Dalla Man 2007 value for peripheral insulin-mediated disposal.
-		// Previously raised to 0.090 (2×) to compensate for T1D lacking portal insulin.
-		// However, Extension 40 (NHGU) now provides hepatic glucose uptake separately
-		// via concentration-dependent glucokinase (~1.0-1.4 mg/kg/min post-prandially).
-		// Keeping Vmx=0.090 AND NHGU double-counted hepatic disposal:
-		//   Peak: Uid=1.72 + NHGU=1.14 = 2.86 total → model crashed BG 18 mg/dL below
-		//   actual, forcing ISM to 0.25 to prevent overshoot.
-		// With Vmx=0.047: peripheral disposal stays at published calibration (GLUT4/muscle)
-		// and NHGU handles the hepatic component that the portal gradient would provide.
-		// Kx=100 provides GLUT4 saturation at the published Vmx level.
+		Vmx:      0.070, // 1.5× published (0.047). T1D with subQ delivery lacks portal insulin
+		// gradient, reducing hepatic glucose uptake. NHGU (Ext 40) partially compensates,
+		// but published Vmx=0.047 made the model too sluggish — predictions were smooth
+		// monotonic curves that couldn't track real BG dynamics (±20 mg/dL oscillations).
+		// With Kx=100 saturation, disposal ceiling = Vmx·Kx = 7.0 mg/kg/min at ISM=1.0
+		// (vs unlimited at best-rmse Vmx=0.090/Kx=0). At ISM=0.25: ceiling=1.75.
+		// This provides responsive dynamics without the runaway disposal that previously
+		// forced ISM to 0.25.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
 		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
 		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·100 = 4.7 (finite GLUT4 pool).
@@ -315,18 +313,20 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// supraphysiological insulin). The optimizer crushes ISM to 0.25 to prevent this.
 		// With Kx=300: at X=530, saturated=14.1×530/830=9.0 → Uid≈3.9 at ISM=1.0.
 		// Now ISM=1.0 produces reasonable disposal, removing the pressure to crush it.
-		SG:       0.005, // Extension 39: Glucose effectiveness (Bergman 1981).
-		//     SG=0.005: reduced from 0.01 to prevent NIMGU from displacing Uid as
-		//     the primary disposal pathway. At BG=200 (Gp=564): NIMGU=0.005*(564-Gpb)≈1.8.
-		//     With NHGU=3.0 Vmax, total non-insulin disposal stays ~3-4 mg/kg/min,
-		//     forcing the optimizer to use Uid (should be ~4-5 mg/kg/min) for the rest.
+		SG:       0.008, // Extension 39: Glucose effectiveness (Bergman 1981).
+		//     SG=0.008: compromise between 0.005 (too low, NIMGU near-zero) and
+		//     0.01 (best-rmse, displaced Uid). At BG=180 (Gp=508):
+		//     NIMGU=0.008*(508-Gpb)≈2.5 — meaningful but not dominant.
+		//     Insulin-mediated Uid should still be the primary disposal pathway.
 		Km0:      225.59,
-		P2U:      0.0309, // Published Dalla Man 2007: τ=32 min — GLUT4 vesicle translocation.
-		// Previously 0.10 (3.2× published), which combined with the P2U cap at 0.20
-		// meant ANY IAS ≥ 2.0 clamped effectiveP2U=0.20 → τ=5 min → X decayed in 15 min.
-		// This made ISM irrelevant (Vmx·ISM·X ≈ 0 for 95% of case studies) → ISM→0.25x.
-		// At 0.0309, IAS=1.0 gives τ=32 min; X stays elevated 90+ min so ISM matters.
-		// The slow pathway (FracSlow=0.30, τ=67 min) handles the sustained tail.
+		P2U:      0.065, // 2× published (0.0309), τ=15 min. This is the critical
+		// responsiveness parameter. At published P2U=0.0309 (τ=32min), X rises and
+		// falls too slowly — the model produces smooth monotonic curves that can't
+		// track real ±20 mg/dL BG dynamics. The best-rmse had P2U=0.10 (τ=10min)
+		// which was too fast (X decayed before tail disposal). P2U=0.065 (τ=15min)
+		// balances responsiveness with sustained action.
+		// With IAS bounds [0.5, 2.0]: effectiveP2U range = [0.033, 0.13].
+		// Cap at 0.20 only binds at IAS≥3.1 (above bound), acting as safety net.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
 		FracSlow: 0.80,  // Extension 41: 80% slow (τ=67min), 20% fast (τ=10min).
 		// At FracSlow=0.50, raising ISM penalizes peak 4× more than it benefits tail:
