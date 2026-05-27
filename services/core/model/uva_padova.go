@@ -2172,24 +2172,24 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// ~10 mg/dL correction against a 35 mg/dL tail bias. ISM had no meaningful lever.)
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
-		// Hard threshold: only suppress EGP when Xs exceeds 25 (active bolus tail).
-		// Inter-meal Xs residuals (10-25 from previous boluses, τ=67min decay) are
-		// COMPLETELY zeroed to prevent any fasting EGP penalty from ISM.
+		// Threshold=20 protects inter-meal fasting (Xs residuals 15-20 → zero suppression)
+		// while still activating in the bolus tail (Xs=25-50).
 		//
-		// The old Michaelis-Menten gating (Xs/(Xs+30)) still let through 0.30 mg/kg/min
-		// at Xs=20, creating fasting penalties that outnumbered the tail benefit
-		// (200+ fasting timesteps × 0.30 > 20 tail timesteps × 1.17).
+		// Threshold=25 was too conservative: at t=330 (Xs=30), excessXs=5 gave only 0.10
+		// suppression. EGP stayed at 3.5+ → 50-77 mg/dL tail errors.
 		//
-		// Using (Xs-25) concentrates ISM's effect where EGP is above its floor:
-		//   Xs=30  → excess=5  → suppression ≈ 0.11 * ISM (light tail)
-		//   Xs=50  → excess=25 → suppression ≈ 1.07 * ISM (mid tail, EGP~3.0)
-		//   Xs=80  → excess=55 → suppression ≈ 3.31 * ISM (late tail, EGP~2.5)
-		//   Xs=155 → excess=130→ suppression ≈ 10.6 * ISM (peak, EGP already floored)
-		// ISM gradient comes from Xs=30-80 range where EGP has room to drop.
-		const xsThreshold = 25.0
+		// Threshold=15 was too aggressive: caught inter-meal Xs=17-21, causing 18-35 mg/dL
+		// UNDERprediction in fasting windows (NIMGU→0, glucose driven too low).
+		//
+		// At threshold=20, coefficient=0.30:
+		//   Xs=20 (fasting): 0 suppression (safe)
+		//   Xs=25 (light tail): excess=5, gating=0.14, supp=0.05 (negligible)
+		//   Xs=30 (late tail): excess=10, gating=0.25, supp=0.19 (modest)
+		//   Xs=50 (mid tail): excess=30, gating=0.50, supp=1.12 (strong, EGP→2.5)
+		//   Xs=100+(peak): EGP already at floor (no effect)
+		const xsThreshold = 20.0
 		excessXs := Xs - xsThreshold
 		if excessXs > 0 {
-			// Michaelis-Menten on excess Xs provides smooth activation above threshold
 			xsGating := excessXs / (excessXs + 30.0)
 			slowXsEGPSuppression = 0.15 * m.Params.ISM * excessXs * xsGating
 		}
@@ -3021,7 +3021,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
-		const xsThreshold = 25.0
+		const xsThreshold = 20.0
 		excessXs := Xs - xsThreshold
 		if excessXs > 0 {
 			xsGating := excessXs / (excessXs + 30.0)
