@@ -144,10 +144,14 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 1.00
 			upperBound = 10.0
 		} else if i == 3 {
-			// Insulin Action Speed — now scales P2U (receptor binding), not Kd/Ka.
-			// Tightened from 2.5: extreme IA was compensating for missing medication model.
-			lowerBound = 0.3
-			upperBound = 5.0
+			// Insulin Action Speed — scales P2U (receptor binding kinetics).
+			// Upper bound tightened from 5.0 to 2.0 to break ISM-IAS degeneracy:
+			// at IAS=3.25 (old optimum), P2U time constant = 9.3 min — faster than
+			// IV insulin (non-physical). The optimizer was inflating IAS to compensate
+			// for ISM=0.25, creating a degenerate product ISM*IAS that kept ISM pinned.
+			// At IAS=2.0: τ=15 min (plausible for subcutaneous, Cobelli 2014).
+			lowerBound = 0.5
+			upperBound = 2.0
 		} else if i == 2 {
 			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
 			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.

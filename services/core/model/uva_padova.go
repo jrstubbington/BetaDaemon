@@ -530,17 +530,18 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
-	// p[0] = IS (Insulin Sensitivity) — HEPATIC EGP suppression ONLY.
-	// ISM no longer scales Vmx (peripheral GLUT4 disposal). Rationale:
-	//   - Vmx*ISM coupling meant that raising ISM increased disposal EVERYWHERE
-	//     (peak, tail, AND fasting via Xs residuals), creating massive fasting
-	//     penalties that forced ISM to the 0.25 floor across all 6 multi-start runs.
-	//   - Published Vmx=0.047 is sufficient for disposal: at X=190 with Kx=100,
-	//     Vmx*Kx*X/(X+Kx) = 0.047*100*190/290 = 3.08 (adequate GLUT4 disposal).
-	//   - ISM now ONLY affects Xs→EGP suppression (Extension 41b), providing a
-	//     clean tail-only gradient: ISM↑ → tail EGP↓ → tail glucose↓ → tail RMSE↓
-	//     with zero effect on peak disposal, fasting disposal, or fasting EGP.
-	// Vmx is NOT scaled: m.Params.Vmx stays at published 0.047
+	// p[0] = IS (Insulin Sensitivity) — scales peripheral disposal (Vmx) AND
+	// Xs→EGP suppression (Extension 41b).
+	//
+	// Vmx scaling restored: the Xs→EGP-only lever was too weak (0.41 mg/kg/min
+	// delta at ISM 0.25→0.50 against a 45 mg/dL tail error). ISM needs Vmx as
+	// its primary disposal lever. The ISM-IAS degeneracy (Uid ∝ ISM*IAS) is
+	// broken by tightening IAS bounds to [0.5, 2.0] — preventing the optimizer
+	// from inflating IAS to compensate for low ISM.
+	//
+	// Kp3 (hepatic EGP) is NOT scaled by ISM — hepatic and peripheral insulin
+	// sensitivity use independent pathways (IRS-1/PI3K vs IRS-2/FoxO1).
+	m.Params.Vmx *= params[0]
 	m.Params.ISM = params[0] // Store for Xs→EGP suppression scaling
 
 	// Vm0 is insulin-INDEPENDENT disposal (GLUT1 — brain, RBCs, constitutive uptake).
