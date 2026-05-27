@@ -23,7 +23,13 @@ type StubbingtonModel struct {
 	CurrentTimeSinceMeal float64
 	PrevBG               float64
 	EnableGlucagonResponse bool
+
+	// Optimizer integration
+	EGPOffset     float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
+	AutoBasalGain float64 // Reactive basal scaling (Omnipod 5 virtual pump)
+	SympGain      float64 // Sympathetic drive EGP boost from stimulant medications
 }
+
 
 // StubbingtonParameters is the flat parameter struct for SystemID compatibility.
 // Uses the same tuning vector semantics as UvaPadovaParameters for ablation comparison.
