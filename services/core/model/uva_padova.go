@@ -385,7 +385,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// This matches the previous static SplanchnicExtraction = 0.20
 		KPortal:         0.50, // Portal transit rate (1/min), τ ≈ 2 min
 		FBaseExtract:    0.10, // Baseline extraction without insulin amplification (10%)
-		FInsulinExtract: 0.20, // Insulin-amplified extraction, saturating component (adds up to 20%)
+		FInsulinExtract: 0.30, // Insulin-amplified extraction, saturating component (adds up to 30%)
 
 		// Rate-Dependent Hepatic Autoregulation (Extension 34)
 		// Cherrington 1999: liver senses portal glucose rate independently of hormones
@@ -2689,9 +2689,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// (was 0.267). Still models the FPIA effect but at physiologically realistic magnitude.
 		liverResponse := 0.25 * Ra / (Ra + 3.0)
 
-		// Insulin suppression: as X rises (bolus insulin acts), the liver
+		// Insulin suppression: as effectiveX rises (bolus insulin acts), the liver
 		// gradually shuts down. Half-suppression at X=50 (typical 30min post-bolus).
-		insulinSuppression := 50.0 / (X + 50.0)
+		// MUST clamp to >= 0 so basal suspensions (negative effectiveX) don't amplify FPIA.
+		clampedX := math.Max(0.0, effectiveX)
+		insulinSuppression := 50.0 / (clampedX + 50.0)
 
 		fpiaBoost = liverResponse * insulinSuppression * bgGating
 	}
@@ -3163,7 +3165,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	rescue := 0.0 // Legacy — replaced by glucagon ODE
-	K1Gp := m.Params.K1 * Gp
 	K2Gt := m.Params.K2 * Gt
 
 	// Extension 39: NIMGU (matching Equations() — acts on plasma glucose Gp, not tissue Gt)
@@ -3185,7 +3186,52 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		}
 	}
 
-	NetdGp := EGP + Ra - Uii - E - K1Gp + K2Gt - Uid_NIMGU - nhguCapacity - renalExcretionDiag
+	bgGating := 1.0
+	if G < 100.0 {
+		bgGating = 1.0 + 0.5*(100.0-G)/30.0
+		if bgGating > 1.5 {
+			bgGating = 1.5
+		}
+	} else if G > 130.0 {
+		bgGating = 1.0 - (G-130.0)/70.0
+		if bgGating < 0.0 {
+			bgGating = 0.0
+		}
+	}
+
+	// Reconstruct FPIA (matching Equations())
+	fpiaBoost := 0.0
+	if m.Features.FPIA && Ra > 0.5 && m.EnableGlucagonResponse && bgGating > 0 {
+		liverResponse := 0.25 * Ra / (Ra + 3.0)
+		clampedX := math.Max(0.0, effectiveX)
+		insulinSuppression := 50.0 / (clampedX + 50.0)
+		fpiaBoost = liverResponse * insulinSuppression * bgGating
+	}
+
+	// Reconstruct Portal Glucose & effectiveRa (matching Equations())
+	var effectiveRa float64
+	if m.Features.PortalGlucose && m.EnableGlucagonResponse && len(s) >= 25 {
+		G_portal := s[24]
+		fExtract := m.Params.FBaseExtract + m.Params.FInsulinExtract*Id/(Id+m.Params.Ipb)
+		if fExtract > 0.40 {
+			fExtract = 0.40
+		}
+		portalRa := (1.0 - fExtract) * m.Params.KPortal * G_portal / m.Params.BW
+		effectiveRa = portalRa + fpiaBoost
+	} else {
+		hepaticRa := Ra * (1.0 - m.Params.SplanchnicExtraction)
+		effectiveRa = hepaticRa + fpiaBoost
+	}
+
+	// Reconstruct MITL (matching Equations())
+	effectiveK1 := m.Params.K1
+	if m.Features.MITL && Ra > 0.5 {
+		excessRa := Ra - 0.5
+		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
+		effectiveK1 *= (1.0 - transportLimit)
+	}
+
+	NetdGp := EGP + effectiveRa - Uii - E - (effectiveK1 * Gp) + K2Gt - Uid_NIMGU - nhguCapacity - renalExcretionDiag
 
 	var gPortal float64
 	if len(s) >= 25 {
@@ -3202,12 +3248,12 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	return DiagnosticSnapshot{
-		BG: G, Ra: Ra, EGP: EGP, Uid: Uid, Uii: Uii,
+		BG: G, Ra: effectiveRa, EGP: EGP, Uid: Uid, Uii: Uii,
 		NIMGU: Uid_NIMGU, NHGU: nhguCapacity, NHGUSignal: m.GlycogenRepletionSignal,
 		E: E, Rescue: rescue,
 		SRGlucagon: SR_glucagon,
 		GlucTox:    glucToxFactor,
-		K1Gp:       K1Gp, K2Gt: K2Gt, NetdGp: NetdGp,
+		K1Gp:       effectiveK1 * Gp, K2Gt: K2Gt, NetdGp: NetdGp,
 		X: X, I: I, Qsto: Qsto1 + Qsto2, Qgut: Qgut,
 		TotalDepot: totalDepot, Rup: Rup, Nia: Nia,
 		GPortal: gPortal, EpiEffect: epiEffect,
