@@ -3281,3 +3281,27 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		Xs: xs,
 	}
 }
+
+// --- solver.MetabolicModel interface adapters ---
+// These thin wrappers expose field access as methods so UvaPadovaModel
+// satisfies solver.MetabolicModel alongside solver.Model.
+
+func (m *UvaPadovaModel) GetEGPOffset() float64       { return m.EGPOffset }
+func (m *UvaPadovaModel) SetEGPOffset(offset float64)  { m.EGPOffset = offset }
+func (m *UvaPadovaModel) GetWallClockHour() float64     { return m.WallClockHour }
+func (m *UvaPadovaModel) AdvanceWallClock(dtMinutes float64) {
+	m.WallClockHour = math.Mod(m.WallClockHour+dtMinutes/60.0, 24.0)
+}
+func (m *UvaPadovaModel) GetActivityLevelValue() float64 { return m.ActivityLevel }
+
+// GetActiveFood returns total active gut mass (mg) for sensor guard threshold adjustment.
+func (m *UvaPadovaModel) GetActiveFood() float64 {
+	state := m.GetStateVector()
+	return state[4] + state[5] + state[6] // Qsto1 + Qsto2 + Qgut
+}
+
+// GetInsulinAction returns the insulin action signal (X) for sensor guard threshold adjustment.
+func (m *UvaPadovaModel) GetInsulinAction() float64 {
+	state := m.GetStateVector()
+	return state[9] // X (insulin action)
+}
