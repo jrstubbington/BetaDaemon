@@ -543,9 +543,11 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	// from "instantly liquefying" solid food to bypass the grinding bottleneck.
 	// At GER=2.10 with coupled Kgri, stomach empties in ~6 min (non-physical).
 	// With decoupled Kgri, solid grinding remains at t½=12.4 min regardless of GER.
-	// Kabs IS now scaled by GER — intestinal absorption speed varies by patient
-	// (brush border enzyme density, villus surface area, gut motility).
-	m.Params.Kabs *= params[1]
+	// Kabs is NOT scaled by GER — it controls intestinal brush border absorption
+	// (SGLT1/GLUT2 transporter speed), which is a biochemical property of the gut wall,
+	// not a patient-variable gastric parameter. Previously scaling Kabs by GER
+	// double-compounded the absorption speed: base Kabs=0.10 × GER=1.50 = 0.150,
+	// which is 2.6× the best-rmse value, forcing F→0.61 to compensate.
 
 	// p[3] = IA (Insulin Action Speed)
 	// Scales P2U — the rate at which insulin acts on glucose utilization receptors.
