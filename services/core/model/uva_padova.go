@@ -256,12 +256,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		M6:       0.6471,
 		HEeq:     0.6,
 		Kmax:     0.0558,
-		Kmin:     0.0200, // T1D correction: published 0.008 for healthy WITH amylin.
+		Kmin:     0.0140, // T1D correction: published 0.008 for healthy WITH amylin.
 		// Amylin (co-secreted with insulin from β-cells) is the primary pyloric sphincter
 		// brake. T1D patients with destroyed β-cells have NO amylin → the slow phase of
-		// gastric emptying is significantly faster (Horowitz 1996, Kong 1999).
-		// 0.020 gives slow-phase T50=35 min (vs 87 min published), matching T1D gastric
-		// scintigraphy data showing 50-100% faster emptying than healthy controls.
+		// gastric emptying is moderately faster (Horowitz 1996, Kong 1999).
+		// 0.014 gives slow-phase T50=50 min (vs 87 min published). Moderate 1.75× increase
+		// avoids over-correction that caused optimizer to crush F to 0.66 at Kmin=0.020.
 		Kabs:     0.10, // Increased from published 0.057 (Dalla Man 2007).
 		//     Published Kabs was calibrated for 75g OGTT (glucose solution) in healthy subjects.
 		//     Real-world absorption is faster: SGLT1 Vmax can sustain 0.10-0.15/min
