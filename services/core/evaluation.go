@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
 )
@@ -138,8 +139,9 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		{"Hovorka", "hovorka", false, false},
 		{"Hovorka + LSTM", "hovorka", true, false},
 		{"UVA/Padova (Dalla Man 2014)", "uva_padova_baseline", false, true},
-		{"Stubbington-Padova", "uva_padova", false, false},
-		{"Stubbington-Padova + LSTM", "uva_padova", true, false},
+		{"UVA/Padova (Champion)", "uva_padova_legacy", false, false},
+		{"Stubbington-Padova", "stubbington", false, false},
+		{"Stubbington-Padova + LSTM", "stubbington", true, false},
 	}
 
 	var finalScores []ModelScore
@@ -273,20 +275,27 @@ func evaluateSingleWindow(mConfig struct {
 	startingBG := contextHistory[0].BGError
 
 	var physModel solver.Model
-	if mConfig.ModelType == "uva_padova" {
+	if mConfig.ModelType == "stubbington" {
 		basalRate := contextHistory[0].BasalRateUHr
-		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal // FIXED to use the start of the window
+		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal
 
-		// Anchor to true physiological fasting baseline
+		trueFastingAnchor := 110.0
+		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		stubModel.ApplyTuning(FetchChampionParameters())
+		stubModel.InjectBG(startingBG)
+
+		physModel = stubModel
+	} else if mConfig.ModelType == "uva_padova_legacy" {
+		basalRate := contextHistory[0].BasalRateUHr
+		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal
+
 		trueFastingAnchor := 110.0
 		uvaModel := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		uvaModel.ApplyTuning(FetchChampionParameters())
-
-		// Gently inject the actual starting Dexcom reading
 		uvaModel.InjectBG(startingBG)
 
 		physModel = uvaModel
-	} else if mConfig.ModelType == "uva_padova_baseline" {
+	} else if mConfig.ModelType == "uva_padova" || mConfig.ModelType == "uva_padova_baseline" {
 		basalRate := contextHistory[0].BasalRateUHr
 		initialTimeSinceMeal := contextHistory[0].TimeSinceMeal
 
@@ -336,8 +345,8 @@ func evaluateSingleWindow(mConfig struct {
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
 			}
-			if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-				uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
 			}
 		}
 
@@ -362,8 +371,8 @@ func evaluateSingleWindow(mConfig struct {
 		bg1 := contextHistory[len(contextHistory)-1].BGError
 		bgRateMgDlMin = (bg1 - bg0) / 5.0
 	}
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		uva.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+	if mm, ok := physModel.(solver.MetabolicModel); ok {
+		mm.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
 	} else {
 		physModel.InjectBG(latestContextBG)
 	}
@@ -371,8 +380,8 @@ func evaluateSingleWindow(mConfig struct {
 	// Reset the EGP offset from burn-in. The liver adaptation during context may have
 	// set a positive or negative offset (e.g., dawn phenomenon trend), and that bias
 	// would carry into the entire eval window causing systematic drift.
-	if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-		uva.EGPOffset = 0.0
+	if mm, ok := physModel.(solver.MetabolicModel); ok {
+		mm.SetEGPOffset(0.0)
 	}
 
 	// 3. Run evaluation window — pure open-loop physics.
@@ -529,7 +538,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		ModelType  string
 		EnableLSTM bool
 		IsBaseline bool
-	}{"Stubbington-Padova", "uva_padova", false, false}
+	}{"Stubbington-Padova", "stubbington", false, false}
 
 	var windows []CaseStudyWindow
 	for _, cs := range pinned {
