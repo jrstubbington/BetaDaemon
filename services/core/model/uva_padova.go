@@ -2360,21 +2360,14 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 				nhguDrive = m.GlycogenRepletionSignal
 			}
 
-			if nhguDrive > 0 {
-				// Vmax_NHGU = 3.0 mg/kg/min. Reduced from 8.0 — T1D patients lack
-				// portal insulin to fully activate hepatic glucokinase (Cherrington 1999).
-				// Moore 2012 values (4-6) are for healthy subjects WITH portal insulin.
-				// SubQ-delivered insulin reaches liver at ~50% systemic levels only.
-				// 3.0 caps hepatic uptake so Uid remains the dominant disposal pathway.
-				// Km_NHGU = 150 mg/kg (glucokinase Km ≈ 8 mM ≈ 144 mg/dL; Matschinsky 1990)
-				// Michaelis-Menten on tissue glucose (Gt) provides concentration-dependent
-				// uptake that is strongest when tissue glucose is elevated post-prandially.
-				nhguVmax := 3.0 * nhguDrive / (nhguDrive + 2.0)
-				Km_NHGU := 150.0 // mg/kg — glucokinase Km (Matschinsky 1990)
-				m.NHGU_disposal = nhguVmax * Gt / (Km_NHGU + Gt)
-			} else {
-				m.NHGU_disposal = 0.0
-			}
+			// Disabled: The standard UVA/Padova model already accounts for hepatic 
+			// glucose uptake (HGU) through `fExtract` (First-Pass Hepatic Extraction),
+			// which extracts up to 30-40% of the oral glucose load directly from the portal vein.
+			// Literature: Cherrington 1999 "Hepatic autoregulation".
+			// Adding a persistent systemic NHGU sink on top of fExtract double-counts this disposal,
+			// causing a massive 1.3+ mg/kg/min artificial sink that forces the optimizer to 
+			// crush Insulin Sensitivity (ISM) to 0.25x to compensate and prevent fatal hypoglycemia.
+			m.NHGU_disposal = 0.0
 		}
 
 		EGP = EGP_raw + SR_glucagon
