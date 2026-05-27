@@ -289,12 +289,19 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
 		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
 		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
-		Kx:       0, // DISABLED: Adding ANY Kx (100 or 1000) pushes GDE from 8x→10x.
-		// GLUT4 saturation makes Uid non-tunable: peak disposal has a ceiling
-		// (Vmx·Kx) that ISM can't raise → optimizer can't shape Uid → disables it.
-		// The Michaelis-Menten Gt/(Km0+Gt) already provides glucose-side saturation.
-		// ISM implicitly captures patient-specific GLUT4 vesicle capacity.
-		// At Vmx=0.047, VmxX maxes at 33 < K1·Gp=37 — no Gt depletion death spiral.
+		Kx:       300, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·300 = 14.1 (finite GLUT4 pool).
+		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves small correction response).
+		//
+		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
+		// inflated GDE to compensate for Kx-induced disposal ceiling. GDE is now FIXED at 1.0,
+		// eliminating that degeneracy.
+		//
+		// Without Kx: at X=530 (5U bolus), Vmx·X=24.9 → Uid≈9.4 mg/kg/min at ISM=1.0.
+		// That's near the euglycemic clamp MAXIMUM (DeFronzo 1979: 10-12 mg/kg/min at
+		// supraphysiological insulin). The optimizer crushes ISM to 0.25 to prevent this.
+		// With Kx=300: at X=530, saturated=14.1×530/830=9.0 → Uid≈3.9 at ISM=1.0.
+		// Now ISM=1.0 produces reasonable disposal, removing the pressure to crush it.
 		SG:       0.005, // Extension 39: Glucose effectiveness (Bergman 1981).
 		//     SG=0.005: reduced from 0.01 to prevent NIMGU from displacing Uid as
 		//     the primary disposal pathway. At BG=200 (Gp=564): NIMGU=0.005*(564-Gpb)≈1.8.
@@ -1823,7 +1830,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 		// Transit rate: niacinamide interpolates between conventional and Fiasp rates
 		baseKtr := 0.073
-		fiaspKtr := 0.20
+		fiaspKtr := 0.30 // Fiasp with niacinamide: Tpeak = (N-1)/kFast ≈ 17 min
+		// Previous value 0.20 gave Tpeak≈24.5 min (53% too slow vs published 16 min,
+		// Haahr 2017). The optimizer compensated by cranking IAS to 4.64× (speeding
+		// up P2U to make X track insulin faster). But IAS is a pharmacoDYNAMIC
+		// parameter — it shouldn't compensate for pharmacoKINETIC slowness.
+		// At 0.30 with niaMix≈0.71 (3U bolus): kFast = 0.073 + 0.71×0.227 = 0.234
+		// → Tpeak = 4/0.234 = 17 min (matches published Fiasp Tmax).
 		var kFast float64
 		if m.Features.NiacinamideVasodilation {
 			niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
