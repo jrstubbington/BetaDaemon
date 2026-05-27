@@ -58,9 +58,20 @@ type StubbingtonParameters struct {
 	FBaseExtract, FInsulinExtract float64
 	KPortal                   float64
 
-	// EGP
-	Kp1, Kp2, Kp3, Kp4 float64
-	EGPMin              float64
+	// Liver (dual-pathway hepatic model)
+	VmaxGlycogenolysis float64 // Max glycogenolysis rate (mg/kg/min)
+	KmGlycogen         float64 // Glycogen half-saturation (mg/kg)
+	KGlycInsulin       float64 // Fast insulin suppression coefficient
+	KGlycGlucagon      float64 // Glucagon activation gain
+	KmGlucagonGlyc     float64 // Glucagon half-saturation
+	VmaxGNG            float64 // Baseline GNG rate (mg/kg/min)
+	KGNGInsulin        float64 // Slow insulin suppression coefficient
+	KGNGGlucagon       float64 // Glucagon activation of GNG
+	GlycogenMax        float64 // Max glycogen capacity (mg/kg)
+	GlycogenFasting    float64 // Steady-state fasting glycogen (mg/kg)
+	VmaxNHGU           float64 // Max NHGU rate (mg/kg/min)
+	KmNHGUPortal       float64 // Portal glucose half-sat for NHGU (mg/kg)
+	KNHGUInsulin       float64 // Insulin activation of NHGU
 
 	// Disposal
 	Vm0, Vmx, Km0 float64
@@ -149,12 +160,26 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.FInsulinExtract = 0.20
 	p.KPortal = 0.30
 
-	// EGP
-	p.Kp1 = 3.09
-	p.Kp2 = 0.0021
-	p.Kp3 = 0.009
-	p.Kp4 = 0.0618
-	p.EGPMin = 1.0
+	// Liver (dual-pathway)
+	// Glycogenolysis: Rothman 1991 — fasting EGP ~2.2 mg/kg/min total,
+	// glycogenolysis provides ~50-60% initially, declining as stores deplete.
+	p.VmaxGlycogenolysis = 2.5   // mg/kg/min at full stores (matches old Kp1)
+	p.KmGlycogen = 400.0         // mg/kg — half-saturation for glycogen dependence
+	p.KGlycInsulin = 0.15        // Fast suppression: 50% at Id≈6.7 pmol/L above basal
+	p.KGlycGlucagon = 2.0        // Up to 3× glycogenolysis at max glucagon
+	p.KmGlucagonGlyc = 1.0       // Half-saturation for glucagon activation
+	// Gluconeogenesis: Rothman 1991 — GNG provides ~40-50% of fasting EGP,
+	// rising to ~90% after 24+ hours as glycogen depletes.
+	p.VmaxGNG = 1.0              // mg/kg/min baseline (the irreducible floor)
+	p.KGNGInsulin = 0.03         // Slow suppression: 50% at Xs≈33
+	p.KGNGGlucagon = 0.8         // Weaker activation than glycogenolysis
+	p.GlycogenMax = 1500.0       // mg/kg (100g for 67kg person)
+	p.GlycogenFasting = 1200.0   // mg/kg (post-meal, well-fed)
+	// NHGU: Moore 2012, Petersen 2001 — hepatic glucose uptake peaks at
+	// 1.5-2.0 mg/kg/min during mixed meals, driven by portal glucose + insulin.
+	p.VmaxNHGU = 2.0             // mg/kg/min max
+	p.KmNHGUPortal = 50.0        // mg/kg portal glucose half-saturation
+	p.KNHGUInsulin = 1.5         // Insulin activation gain
 
 	// Disposal
 	p.Vm0 = 2.50
@@ -237,10 +262,22 @@ func (m *StubbingtonModel) wireSubsystems() {
 	}
 
 	m.Liver = LiverSubsystem{
-		Kp1: p.Kp1 * p.EGP, Kp2: p.Kp2, Kp3: p.Kp3, Kp4: p.Kp4,
-		EGPMin: p.EGPMin, Gpb: p.Gpb, Ipb: p.Ipb, VG: p.VG,
-		EnableFastEGPSuppression: true, EnableSlowXsEGPSuppression: true,
-		ISM: p.ISM, EnableFPIA: true, KPortal: p.KPortal,
+		VmaxGlycogenolysis: p.VmaxGlycogenolysis * p.EGP, // EGP tuning scales glycogenolysis
+		KmGlycogen:         p.KmGlycogen,
+		KGlycInsulin:       p.KGlycInsulin * p.ISM, // ISM modulates hepatic insulin sensitivity
+		KGlycGlucagon:      p.KGlycGlucagon,
+		KmGlucagonGlyc:     p.KmGlucagonGlyc,
+		VmaxGNG:            p.VmaxGNG,
+		KGNGInsulin:        p.KGNGInsulin,
+		KGNGGlucagon:       p.KGNGGlucagon,
+		GlycogenMax:        p.GlycogenMax,
+		GlycogenFasting:    p.GlycogenFasting,
+		VmaxNHGU:           p.VmaxNHGU,
+		KmNHGUPortal:       p.KmNHGUPortal,
+		KNHGUInsulin:       p.KNHGUInsulin,
+		EnableFPIA:         true,
+		Gpb: p.Gpb, Ipb: p.Ipb, VG: p.VG,
+		ISM: p.ISM, KPortal: p.KPortal,
 	}
 
 	m.Disposal = DisposalSubsystem{
@@ -286,7 +323,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateId] = p.Ipb
 	m.State[StateGcgm] = p.Gpb
 	m.State[StateRup] = 1.0
-	m.State[StateGlycogen] = 1200.0 // Full glycogen store (mg/kg)
+	m.State[StateGlycogen] = p.GlycogenFasting // Glycogen store initialized to fed level (mg/kg)
 	m.PrevBG = p.Gpb
 }
 

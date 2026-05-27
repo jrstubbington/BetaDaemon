@@ -3,81 +3,157 @@ package stubbington
 import "math"
 
 // =============================================================================
-// Liver Subsystem: Hepatic Glucose Production & Uptake
+// Liver Subsystem: Dual-Pathway Hepatic Glucose Model
 // =============================================================================
 //
-// Phase 1 implementation: faithfully reproduces the current UvaPadova linear
-// EGP equation with all existing modifiers (fast suppression, slow Xs
-// suppression, FPIA boost, dynamic floor/ceiling, NHGU).
+// PHASE 2 IMPLEMENTATION: Replaces the linear UVA/Padova EGP equation
+//   EGP = Kp1 - Kp2*Gp - Kp3*Id - Kp4*Il
+// with a dual-pathway model that separates the two biochemical sources
+// of hepatic glucose production:
 //
-// Phase 2 will replace the linear equation with a dual-pathway model
-// (glycogenolysis + gluconeogenesis) with a depletable glycogen state.
+//   1. GLYCOGENOLYSIS: Glycogen phosphorylase cleaves glucose-1-phosphate
+//      from glycogen chains → glucose-6-phosphatase → free glucose → blood.
+//      FAST insulin suppression (seconds-minutes via Akt→GSK3→phosphorylase).
+//      DEPLETABLE: limited by the hepatic glycogen store (~80-100g fed state).
 //
-// The key structural change in Phase 1 is that FPIA (First-Phase Insulin
-// Absence) now lives here rather than in the gut — it's a liver mechanism
-// (unsuppressed hepatic glucose output), not a gut mechanism.
+//   2. GLUCONEOGENESIS (GNG): De novo synthesis of glucose from lactate,
+//      alanine, glycerol, and other 3-carbon substrates. SLOW insulin
+//      suppression (hours, via transcriptional regulation of PEPCK/G6Pase).
+//      CONTINUOUS: substrates regenerated from muscle proteolysis and lipolysis.
+//
+// WHY THIS MATTERS:
+// The linear EGP equation treats the liver as a black box with a single
+// insulin sensitivity (Kp3). But glycogenolysis and GNG respond to insulin
+// on completely different timescales:
+//   - Fast bolus → glycogenolysis drops in 10-20 min (fast Kp3 pathway)
+//   - GNG barely changes for 2-4 hours (slow transcriptional regulation)
+//   - The UVA/Padova model patches this with Extensions 18, 41b, 19
+//
+// With separate pathways, these behaviors are EMERGENT:
+//   - Fasting EGP decay → glycogen depletion (was: FastingEGPDecay hack)
+//   - EGP floor → GNG baseline (was: DynamicEGPMin clamp)
+//   - Post-meal NHGU → glycogen repletion (was: GlycogenRepletionSignal)
+//   - EGP ceiling → phosphorylase rate limit (was: maxPhysiologicalEGP clamp)
+//
+// The glycogen store (StateGlycogen) is a proper ODE state variable:
+//   dGlycogen/dt = NHGU_deposition - glycogenolysis_consumption
 //
 // References:
-//   - Dalla Man C et al. 2014. "UVA/PADOVA T1D Simulator." JDST.
-//   - Cherrington AD. 1999. "Banting Lecture: Control of glucose uptake
-//     and release by the liver in vivo." Diabetes.
+//   - Rothman DL et al. 1991. "Quantitation of hepatic glycogenolysis and
+//     gluconeogenesis in fasting humans with ¹³C NMR." Science.
+//   - Petersen KF et al. 2001. "Contribution of net hepatic glycogen synthesis
+//     to disposal of an oral glucose load." PNAS.
 //   - Edgerton DS et al. 2006. "Insulin's direct effects on the liver
 //     dominate the control of hepatic glucose production." J Clin Invest.
+//   - Cherrington AD. 1999. "Banting Lecture: Control of glucose uptake and
+//     release by the liver in vivo." Diabetes.
+//   - Rizza RA et al. 1979. "Role of glucagon, catecholamines, and growth
+//     hormone in human glucose counterregulation." J Clin Invest.
+//   - Taylor R et al. 1996. "Direct assessment of liver glycogen storage by
+//     ¹³C NMR spectroscopy." J Clin Invest.
+//   - Moore MC et al. 2012. "Regulation of hepatic glucose uptake and storage
+//     in vivo." Adv Nutr.
+//   - Basu A et al. 2009. "Effects of type 2 diabetes on the ability of
+//     insulin and glucose to regulate splanchnic and muscle glucose metabolism."
+//     Diabetes.
 
-// LiverSubsystem holds parameters for hepatic glucose regulation.
+// LiverSubsystem holds parameters for the dual-pathway hepatic model.
 type LiverSubsystem struct {
-	// Linear EGP parameters (Dalla Man 2014) — Phase 2 will replace these
-	Kp1 float64 // Extrapolated EGP at zero insulin (mg/kg/min)
-	Kp2 float64 // Liver glucose effectiveness (1/min)
-	Kp3 float64 // Insulin action on liver (mg/kg/min per pmol/L)
-	Kp4 float64 // Portal insulin action on liver (mg/kg/min per pmol/L)
+	// ─── Glycogenolysis Parameters ──────────────────────────────────────
 
-	// EGP floor/ceiling
-	EGPMin float64 // Minimum EGP (mg/kg/min) — T1D liver never fully shuts down
+	// VmaxGlycogenolysis is the maximum glycogenolysis rate at full glycogen
+	// stores and zero insulin. This is the rate-limiting step (glycogen
+	// phosphorylase activity). Literature: ~2.5 mg/kg/min at full stores
+	// (Rothman 1991), matching the Kp1 baseline from UVA/Padova.
+	VmaxGlycogenolysis float64
 
-	// Fast EGP suppression (Extension 18)
-	EnableFastEGPSuppression bool
+	// KmGlycogen is the Michaelis-Menten half-saturation for glycogen
+	// dependence. At this glycogen level, glycogenolysis runs at 50% max.
+	// Literature: ~400 mg/kg (Rothman 1991 depletion curves).
+	KmGlycogen float64
 
-	// Slow Xs→EGP suppression (Extension 41b)
-	EnableSlowXsEGPSuppression bool
-	ISM                        float64 // Insulin sensitivity multiplier (for Xs scaling)
+	// KGlycInsulin controls FAST insulin suppression of glycogenolysis.
+	// Insulin activates Akt→GSK3→glycogen synthase and simultaneously
+	// inhibits glycogen phosphorylase via PP1 activation.
+	// At Id = 1/KGlycInsulin, glycogenolysis is 50% suppressed.
+	KGlycInsulin float64
 
-	// Hepatic autoregulation (Extension 34)
-	EnableHepaticAutoregulation bool
-	KAutoreg                    float64
+	// ─── Gluconeogenesis Parameters ─────────────────────────────────────
 
-	// FPIA (Extension 15) — now native to liver
+	// VmaxGNG is the baseline gluconeogenesis rate. Always on, fueled by
+	// endogenous lactate (Cori cycle), glycerol (lipolysis), and amino
+	// acids (muscle proteolysis). Literature: 0.8-1.2 mg/kg/min fasting
+	// (Rothman 1991: GNG provides ~50% of overnight fasting EGP).
+	VmaxGNG float64
+
+	// KGNGInsulin controls SLOW insulin suppression of GNG. Insulin
+	// downregulates PEPCK and G6Pase transcription (hours, not minutes).
+	// Much weaker than glycogenolysis suppression.
+	KGNGInsulin float64
+
+	// KGNGGlucagon is the glucagon activation gain for GNG. Glucagon
+	// activates PEPCK transcription via cAMP→CREB pathway.
+	KGNGGlucagon float64
+
+	// ─── Glycogen Store Parameters ──────────────────────────────────────
+
+	// GlycogenMax is the maximum hepatic glycogen capacity. A well-fed
+	// adult liver holds ~80-100g of glycogen (Rothman 1991). Expressed
+	// in mg/kg body weight: 80g/75kg = ~1067 mg/kg. We use 1500 to
+	// account for the full capacity range.
+	GlycogenMax float64
+
+	// GlycogenFasting is the steady-state fasting glycogen level.
+	// After an overnight fast (10-14 hours), ~50-60% of glycogen is
+	// depleted (Rothman 1991). Starting at ~1200 → depletes to ~500-600.
+	GlycogenFasting float64
+
+	// ─── NHGU: Net Hepatic Glucose Uptake ───────────────────────────────
+	// Glucokinase-driven glucose uptake → glycogen synthesis. Active during
+	// meals when portal glucose and insulin are both elevated.
+
+	// VmaxNHGU is the maximum NHGU rate. Literature: peaks at 1.5-2.0
+	// mg/kg/min during mixed meals (Moore 2012). At full glycogen stores,
+	// NHGU naturally drops to zero (no room for more glycogen).
+	VmaxNHGU float64
+
+	// KmNHGUPortal is the half-saturation for portal glucose-driven NHGU.
+	// Glucokinase (Km ≈ 8 mM ≈ 144 mg/dL) provides concentration-dependent
+	// hepatic uptake (Cherrington 1999).
+	KmNHGUPortal float64
+
+	// KNHGUInsulin controls insulin activation of NHGU. Insulin promotes
+	// glycogen synthase (via GSK3 inhibition) and glucokinase activity.
+	KNHGUInsulin float64
+
+	// ─── Counter-Regulatory Integration ─────────────────────────────────
+	// Glucagon and epinephrine drive glycogenolysis. These signals come
+	// from the endocrine subsystem.
+
+	// KGlycGlucagon is the glucagon activation gain for glycogenolysis.
+	// Glucagon → cAMP → PKA → phosphorylase kinase → active phosphorylase.
+	// Saturating Michaelis-Menten: prevents runaway at high SR_glucagon.
+	KGlycGlucagon float64
+
+	// KmGlucagonGlyc is the half-saturation for glucagon activation.
+	KmGlucagonGlyc float64
+
+	// ─── FPIA (First-Phase Insulin Absence) ─────────────────────────────
 	EnableFPIA bool
 
-	// NHGU (Extension 40/40b) — currently disabled but structurally present
-	EnableNHGU bool
+	// ─── Reference Values ───────────────────────────────────────────────
+	Gpb     float64 // Fasting plasma glucose (mg/dL)
+	Ipb     float64 // Fasting plasma insulin (pmol/L)
+	VG      float64 // Volume of distribution of glucose (dL/kg)
+	ISM     float64 // Insulin sensitivity multiplier
+	KPortal float64 // Portal transit rate (for portal glucose sensing)
 
-	// Dynamic Kp1 modifiers
-	EGPOffset       float64 // Additive EGP adjustment from slope tracking
-	FastingEGPDecay float64 // Decay rate during prolonged fasts
-
-	// Fasting plasma glucose for reference
-	Gpb float64 // Fasting plasma glucose (mg/dL)
-	Ipb float64 // Fasting plasma insulin (pmol/L)
-	VG  float64 // Volume of distribution of glucose (dL/kg)
-
-	// Portal glucose parameters (for autoregulation)
-	KPortal float64 // Portal transit rate (1/min)
-
-	// Glycogen repletion signal (Extension 40b persistence)
-	GlycogenRepletionSignal float64
+	// ─── Sympathetic Drive ──────────────────────────────────────────────
+	SympEGPGain float64 // Additional EGP from sympathetic activation
 }
 
-// ComputeDerivatives calculates liver subsystem outputs.
-//
-// Parameters:
-//   - state: full ODE state vector
-//   - ctx: shared step context
-//   - ins: insulin subsystem output
-//   - endocrine: endocrine subsystem output
-//   - gutOutput: gut subsystem output (Ra, portal glucose)
-//   - Gp, Gt: glucose pools (mg/kg)
-//   - effectiveX, Xs: insulin action values from disposal
+// ComputeDerivatives calculates dual-pathway hepatic glucose production,
+// glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ins InsulinOutput, endocrine EndocrineOutput,
 	gutOutput GutOutput, Gp, Gt float64,
@@ -88,104 +164,189 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	I := ins.I
 	Id := ins.Id
-	Il := ins.Il
 	G := Gp / l.VG
+	Glycogen := state[StateGlycogen]
 
-	// ─── Dynamic Kp1 ────────────────────────────────────────────────────
-	dynamicKp1 := l.Kp1 + l.EGPOffset
-
-	// Fasting EGP decay (glycogen depletion proxy — Phase 2 replaces with real glycogen)
-	if l.FastingEGPDecay > 0 && ctx.TimeSinceMeal > 240.0 {
-		decayFactor := math.Exp(-l.FastingEGPDecay * (ctx.TimeSinceMeal - 240.0) / 1000.0)
-		decayFactor = math.Max(0.5, decayFactor)
-		dynamicKp1 *= decayFactor
+	// Ensure glycogen stays non-negative
+	if Glycogen < 0 {
+		Glycogen = 0
 	}
 
-	// Sympathetic drive EGP boost
-	dynamicKp1 *= endocrine.SympEGPBoost
-
-	// Hepatic autoregulation (rate-dependent portal glucose sensing)
-	if l.EnableHepaticAutoregulation && l.KAutoreg > 0 {
-		GPortal := state[StateGPortal]
-		portalGlucoseRate := (gutOutput.Ra*ctx.BW - l.KPortal*GPortal) / ctx.BW / l.VG
-		if portalGlucoseRate < -0.3 {
-			dropRate := -portalGlucoseRate - 0.3
-			autoregBoost := l.KAutoreg * dropRate / (dropRate + 1.0)
-			dynamicKp1 *= (1.0 + autoregBoost)
-		}
-	}
-
-	// ─── Fast EGP Suppression (Extension 18) ────────────────────────────
-	fastEGPSuppression := 0.0
-	if l.EnableFastEGPSuppression {
-		fastEGPSuppression = 0.008 * (I - l.Ipb)
-		if fastEGPSuppression < 0 {
-			fastEGPSuppression = 0
-		}
-	}
-
-	// ─── Slow Xs→EGP Suppression (Extension 41b) ────────────────────────
-	slowXsEGPSuppression := 0.0
-	if l.EnableSlowXsEGPSuppression && l.ISM > 0 {
-		const xsThreshold = 20.0
-		excessXs := Xs - xsThreshold
-		if excessXs > 0 {
-			xsGating := excessXs / (excessXs + 30.0)
-			slowXsEGPSuppression = 0.15 * l.ISM * excessXs * xsGating
-		}
-	}
-
-	// ─── Linear EGP (Phase 1 stub — Phase 2 replaces with dual pathway) ─
-	EGP_raw := dynamicKp1 - l.Kp2*Gp - l.Kp3*Id - l.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
-
-	// Add glucagon-driven component
-	EGP := EGP_raw + endocrine.SRGlucagon
-
-	// Physiological EGP ceiling (Rizza 1979, Cryer 2003)
-	const maxPhysiologicalEGP = 5.0
-	if EGP > maxPhysiologicalEGP {
-		EGP = maxPhysiologicalEGP
-	}
-
-	// ─── Dynamic EGP Floor ──────────────────────────────────────────────
 	insulinRatio := I / l.Ipb
 	if l.Ipb <= 0 {
 		insulinRatio = 1.0
 	}
-	dynamicEGPMin := l.EGPMin
-	if insulinRatio > 1.0 {
-		floorReduction := 0.8 * (insulinRatio - 1.0) / ((insulinRatio - 1.0) + 1.0)
-		dynamicEGPMin = l.EGPMin * (1.0 - floorReduction)
-		if dynamicEGPMin < 0.2 {
-			dynamicEGPMin = 0.2
-		}
+
+	// =====================================================================
+	// PATHWAY 1: GLYCOGENOLYSIS
+	// =====================================================================
+	//
+	// Rate = Vmax × [glycogen saturation] × [glucagon activation] × [insulin suppression]
+	//
+	// Each factor is Michaelis-Menten, giving smooth, physiologically-bounded
+	// transitions. The key insight is that glycogen saturation naturally
+	// produces fasting EGP decay — no artificial FastingEGPDecay needed.
+
+	// Glycogen availability (Michaelis-Menten):
+	// Full stores (1200 mg/kg): factor = 1200/(1200+400) = 0.75
+	// Half depleted (600): factor = 600/(600+400) = 0.60
+	// Near empty (100): factor = 100/(100+400) = 0.20 → EGP drops naturally
+	glycogenFactor := Glycogen / (Glycogen + l.KmGlycogen)
+
+	// Glucagon activation: 1.0 at baseline, up to ~3.0 at max glucagon
+	// SR_glucagon from endocrine subsystem drives this
+	glucagonGlycFactor := 1.0
+	srGlucagon := endocrine.SRGlucagon
+	if srGlucagon > 0.01 {
+		glucagonGlycFactor = 1.0 + l.KGlycGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
 
-	// Incretin-mediated meal-state floor reduction
-	Ra := gutOutput.Ra
-	if Ra > 0.5 {
-		mealEGPReduction := 0.20 * Ra / (Ra + 2.0)
-		dynamicEGPMin *= (1.0 - mealEGPReduction)
+	// Fast insulin suppression: Akt→GSK3→phosphorylase pathway (minutes)
+	// Uses Id (delayed insulin) — same compartment as UVA/Padova's Kp3
+	// At 2× basal insulin: suppression = 1/(1 + 0.15*9) = 0.43 (57% suppressed)
+	// At 5× basal insulin: suppression = 1/(1 + 0.15*22.5) = 0.23 (77% suppressed)
+	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*Id)
+
+	// Sympathetic drive boost (medications, stress)
+	sympBoost := 1.0
+	if endocrine.SympEGPBoost > 1.0 {
+		sympBoost = endocrine.SympEGPBoost
 	}
 
-	if EGP < dynamicEGPMin {
-		EGP = dynamicEGPMin
+	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost
+
+	// =====================================================================
+	// PATHWAY 2: GLUCONEOGENESIS (GNG)
+	// =====================================================================
+	//
+	// GNG is always-on, providing the residual EGP that persists even when
+	// glycogen is depleted. This naturally produces the EGP floor — no
+	// artificial DynamicEGPMin needed.
+
+	// Slow insulin suppression (transcriptional, hours)
+	// PEPCK/G6Pase gene expression responds slowly to insulin.
+	// Uses the slow insulin action Xs which has τ≈67 min.
+	// Much weaker than glycogenolysis suppression (0.5× the coefficient).
+	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*math.Max(0, Xs))
+
+	// Glucagon activation of GNG (cAMP→CREB→PEPCK transcription)
+	// Weaker than glycogenolysis activation (different pathway kinetics)
+	glucagonGNGFactor := 1.0
+	if srGlucagon > 0.01 {
+		glucagonGNGFactor = 1.0 + l.KGNGGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
 
-	// Epinephrine EGP boost (applied AFTER floor)
-	if endocrine.EpiEffect > 0.01 {
-		epiEGP := 1.5 // KEpiEGP
-		EGP += epiEGP * endocrine.EpiEffect
+	EGP_gng := l.VmaxGNG * glucagonGNGFactor * insulinSuppGNG
+
+	// =====================================================================
+	// TOTAL EGP
+	// =====================================================================
+	EGP := EGP_glycogenolysis + EGP_gng
+
+	// Epinephrine EGP boost (β₂-adrenergic → cAMP → phosphorylase, separate
+	// from glucagon receptor pathway but converges on same effector)
+	epiEffect := endocrine.EpiEffect
+	if epiEffect > 0.01 {
+		epiEGPBoost := 1.5 * epiEffect // Up to 1.5 mg/kg/min at full activation
+		EGP += epiEGPBoost
+	}
+
+	// Physiological ceiling: phosphorylase + G6Pase capacity limit
+	// At full glycogen + max glucagon + max epi: ~5 mg/kg/min
+	// This is now MOSTLY emergent (glycogen limits glycogenolysis, GNG is
+	// rate-limited by substrate), but we keep a safety ceiling for numerical
+	// stability during extreme counter-regulatory cascades.
+	if EGP > 6.0 {
+		EGP = 6.0
+	}
+
+	// Liver glucose effectiveness: high plasma glucose directly suppresses
+	// net hepatic glucose output via mass action (glucose auto-inhibition).
+	// This replaces the Kp2*Gp term from the linear model.
+	// At BG=200 (Gp=376): suppression = 0.0015*(376-Gpb*VG) = 0.0015*130 = 0.20
+	GpBasal := l.Gpb * l.VG
+	if Gp > GpBasal {
+		glucoseAutoInhibit := 0.0015 * (Gp - GpBasal)
+		EGP -= glucoseAutoInhibit
+	}
+
+	// Natural floor: GNG provides irreducible minimum (~0.5-1.0 mg/kg/min)
+	// Even at maximum insulin and zero glycogen, GNG continues from lactate,
+	// glycerol, and amino acids. This is the EMERGENT EGP floor.
+	if EGP < 0.2 {
+		EGP = 0.2 // Absolute minimum from residual GNG
 	}
 
 	output.EGP = EGP
 
-	// ─── FPIA: First-Phase Insulin Absence (Stubbington Extension) ──────
-	// In T1D, no first-phase insulin → liver continues producing glucose
-	// during the early postprandial window. Now lives in liver (not gut).
+	// =====================================================================
+	// GLYCOGEN DYNAMICS: dGlycogen/dt
+	// =====================================================================
+
+	// Consumption: glycogenolysis depletes the store
+	glycConsumption := EGP_glycogenolysis
+
+	// Deposition: NHGU charges the store during meals
+	// NHGU = Vmax × [portal glucose drive] × [insulin activation] × [capacity remaining]
+	//
+	// The (1 - Glycogen/GlycogenMax) term naturally makes NHGU drop to zero
+	// as glycogen approaches capacity. This replaces GlycogenRepletionSignal.
+	Ra := gutOutput.Ra
+	GPortal := state[StateGPortal]
+	portalGlucoseConc := 0.0
+	if ctx.BW > 0 {
+		portalGlucoseConc = GPortal / ctx.BW // mg/kg
+	}
+
+	nhguDrive := portalGlucoseConc / (portalGlucoseConc + l.KmNHGUPortal)
+
+	// Insulin activation of glucokinase/glycogen synthase
+	nhguInsulinFactor := 1.0
+	if insulinRatio > 1.0 {
+		nhguInsulinFactor = 1.0 + l.KNHGUInsulin*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
+	}
+
+	// Capacity factor: room remaining in the glycogen store
+	capacityFactor := 1.0 - Glycogen/l.GlycogenMax
+	if capacityFactor < 0 {
+		capacityFactor = 0
+	}
+
+	// Also activate NHGU when systemic glucose is elevated (non-portal route)
+	// Glucokinase responds to any glucose above its Km
+	systemicDrive := 0.0
+	if G > 140.0 {
+		systemicDrive = 0.3 * (G - 140.0) / ((G - 140.0) + 80.0) // Weaker than portal
+	}
+
+	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
+	if nhguRate > 3.0 {
+		nhguRate = 3.0 // Physiological max NHGU: ~3 mg/kg/min (Moore 2012)
+	}
+
+	output.NHGUDisposal = nhguRate
+
+	// Glycogen ODE
+	derivs[StateGlycogen] = nhguRate - glycConsumption
+	// Prevent glycogen from going below zero
+	if Glycogen < 1.0 && derivs[StateGlycogen] < 0 {
+		derivs[StateGlycogen] = 0
+	}
+	// Prevent glycogen from exceeding max
+	if Glycogen >= l.GlycogenMax && derivs[StateGlycogen] > 0 {
+		derivs[StateGlycogen] = 0
+	}
+
+	// =====================================================================
+	// FPIA: First-Phase Insulin Absence (T1D-Specific)
+	// =====================================================================
+	// In T1D, destroyed beta cells cannot produce the rapid first-phase
+	// insulin pulse that suppresses hepatic output within 2-5 min of eating.
+	// The liver continues producing glucose at its current rate for 20-30 min
+	// until exogenous insulin (bolus) acts via the slower SC pathway.
+	// This creates the T1D-characteristic "double hit" spike.
 	output.FPIABoost = 0.0
 	if l.EnableFPIA && Ra > 0.5 {
-		// BG gating: reduces FPIA at high BG, amplifies at low BG
 		bgGating := 1.0
 		if G < 100.0 {
 			bgGating = 1.0 + 0.5*(100.0-G)/30.0
@@ -198,7 +359,6 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 				bgGating = 0.0
 			}
 		}
-
 		if bgGating > 0 {
 			liverResponse := 0.25 * Ra / (Ra + 3.0)
 			clampedX := math.Max(0.0, effectiveX)
@@ -207,7 +367,10 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
-	// ─── Renal Glucose Excretion ────────────────────────────────────────
+	// =====================================================================
+	// RENAL GLUCOSE EXCRETION
+	// =====================================================================
+	// SGLT2 saturation above ~180 mg/dL → glucose spills into urine
 	output.RenalExcretion = 0.0
 	if G > 180.0 {
 		output.RenalExcretion = 0.02 * (G - 180.0)
@@ -216,17 +379,11 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
-	// Legacy renal (Dalla Man formula)
+	// Legacy Dalla Man renal formula
 	output.E = 0.0
 	if G > 160.0 {
 		output.E = 0.003 * (G - 160.0) * l.VG
 	}
-
-	// ─── NHGU (currently disabled in production, structurally present) ──
-	output.NHGUDisposal = 0.0
-
-	// Glycogen state derivative (stub for Phase 2 — zero for now)
-	derivs[StateGlycogen] = 0.0
 
 	return output, derivs
 }
