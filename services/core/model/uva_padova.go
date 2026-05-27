@@ -285,12 +285,18 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.047, // Published Dalla Man 2007. Peripheral (muscle/adipose) insulin-mediated disposal.
+		Vmx:      0.090, // T1D correction: 1.9× published (0.047). Subcutaneous insulin delivery
+		// means the liver sees systemic insulin levels, not the 3× higher portal levels
+		// that healthy subjects have. Published Vmx was calibrated in healthy OGTTs where
+		// portal insulin drives hepatic+peripheral disposal. In T1D, peripheral GLUT4
+		// must compensate for the missing portal insulin gradient.
+		// NHGU (Ext 40) handles hepatic glucokinase uptake separately, but that's a
+		// concentration-dependent pathway (~1.4 mg/kg/min peak) — it doesn't replace
+		// the insulin-dependent peripheral disposal that the portal gradient provided.
+		// Kx=300 prevents the truly absurd disposal that Vmx=0.090 + Kx=0 allowed.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		// Previously 0.090 (1.9×) to compensate for absent portal insulin gradient,
-		// but NHGU (Ext 40) now handles hepatic uptake separately — keeping both double-counted.
 		Kx:       300, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·300 = 14.1 (finite GLUT4 pool).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.090·300 = 27.0 (finite GLUT4 pool).
 		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves small correction response).
 		//
 		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
