@@ -1681,7 +1681,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	//   Horowitz M et al. (1993) J Clin Invest 92:2132-2140 — BG effects on GE
 	//   Horowitz M et al. (2002) Rev Diabet Stud 2:69-77 — blunted response in T1D
 	//   Camilleri M et al. (2006) Clin Gastroenterol Hepatol 4:726-738 — gastroparesis criteria
-	const gastricEmptyingFloor = 0.40 // 40% of baseline = slowest non-pathological rate
+	const gastricEmptyingFloor = 0.60 // 60% of baseline = T1D-appropriate slowest rate.
+	// T1D patients lack amylin (the primary pyloric brake), so their baseline emptying
+	// is already faster than healthy. The 5 multiplicative brakes (MealDelay, GI,
+	// Circadian, Duodenal, Hyperglycemic) routinely stack to hit this floor.
+	// At 40%: effective Kmin = 0.0213 * 0.40 = 0.0085, slow-phase T½ = 81 min
+	//   → paradoxically restores healthy-subject timing, creating the persistent tail
+	//   that forces ISM to compensate.
+	// At 60%: effective Kmin = 0.0213 * 0.60 = 0.0128, slow-phase T½ = 54 min
+	//   → preserves T1D-specific faster emptying while allowing brake modulation.
 	if effectiveKmax < gastricEmptyingFloor*m.Params.Kmax {
 		effectiveKmax = gastricEmptyingFloor * m.Params.Kmax
 	}
