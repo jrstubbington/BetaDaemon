@@ -1,0 +1,154 @@
+// Package stubbington implements the Stubbington-Padova T1D metabolic model.
+//
+// This is an anatomically-organized decomposition of the UVA/Padova Type 1
+// Diabetes Simulator (Dalla Man 2014), designed to eliminate the double-counting
+// problems that arise when extending the lumped-compartmental UVA/Padova model
+// with mechanistic sub-models.
+//
+// The key insight: UVA/Padova uses aggregate rate constants that implicitly
+// account for processes (e.g., hepatic first-pass extraction is embedded in the
+// bioavailability constant F=0.90). Adding explicit models of those same
+// processes on top creates mathematical degeneracy — the optimizer resolves
+// the conflict by pushing physiological constants to non-physical values.
+//
+// The Stubbington-Padova model decomposes the monolithic ODE into organ-level
+// subsystems (gut, liver, insulin, disposal, endocrine, sensor), each with
+// its own state variables and physiologically-grounded equations. Extensions
+// that previously fought the base model are absorbed natively into the
+// subsystem that owns the underlying physiology.
+//
+// Reference: Stubbington JR (2026). "Decomposition of the UVA/Padova T1D
+// Simulator for Patient-Specific Metabolic Modeling." [In preparation]
+package stubbington
+
+// =============================================================================
+// State Vector Index Constants
+// =============================================================================
+//
+// The ODE state vector is organized by subsystem. Each subsystem owns a
+// contiguous block of indices. This makes it easy to:
+//   1. Read/write subsystem-specific states without collision
+//   2. Add states to a subsystem without renumbering others (append at end)
+//   3. Debug by inspecting a subsystem's slice of the state vector
+//
+// IMPORTANT: Adding a new state? Append it BEFORE NumStates and update the
+// owning subsystem's documentation. Never reorder existing indices — the
+// optimizer's saved parameter vectors reference these positions.
+
+const (
+	// ─── Core Glucose Pools ─────────────────────────────────────────────
+	StateGp = iota // 0: Plasma glucose mass (mg/kg)
+	StateGt        // 1: Tissue glucose mass (mg/kg)
+
+	// ─── Insulin Subsystem ──────────────────────────────────────────────
+	StateIp     // 2: Plasma insulin (pmol/kg)
+	StateIl     // 3: Hepatic insulin (pmol/kg)
+	StateT1     // 4: SC transit compartment 1 — injection site (pmol)
+	StateT2     // 5: SC transit compartment 2 (pmol)
+	StateT3     // 6: SC transit compartment 3 (pmol)
+	StateT4     // 7: SC transit compartment 4 (pmol)
+	StateT5     // 8: SC transit compartment 5 — exits to plasma (pmol)
+	StateTLymph // 9: Slow lymphatic drainage pool (pmol)
+	StateNia    // 10: Niacinamide (vasodilator) SC concentration (pmol)
+	StateI1     // 11: Delayed insulin signal 1 (pmol/L)
+	StateId     // 12: Delayed insulin signal 2 (pmol/L)
+
+	// ─── Gut Subsystem (Multi-Stream Digestion) ─────────────────────────
+	StateQsto1Carb // 13: Solid carbohydrate in stomach — grinding (mg)
+	StateQsto2Carb // 14: Liquid carbohydrate in stomach — pyloric emptying (mg)
+	StateQgutCarb  // 15: Intestinal carbohydrate absorption pool (mg)
+	StateGPortal   // 16: Portal vein glucose mass (mg)
+	StateQstoFat   // 17: Fat in stomach (mg)
+	StateQgutFat   // 18: Duodenal fat — drives CCK brake signal (mg)
+	StateQstoProt  // 19: Protein in stomach (mg)
+	StateQgutProt  // 20: Intestinal amino acid pool (mg)
+	StatePHepatic  // 21: Hepatic GNG processing pool (mg)
+	StatePGlucose  // 22: GNG glucose release pool (mg)
+
+	// ─── Disposal Subsystem ─────────────────────────────────────────────
+	StateX   // 23: Fast insulin action — GLUT4 translocation (pmol/L above basal)
+	StateXs  // 24: Slow insulin action — glycogen synthase (pmol/L above basal)
+	StateRup // 25: Fasting receptor up-regulation multiplier (dimensionless)
+
+	// ─── Liver Subsystem ────────────────────────────────────────────────
+	StateGlycogen // 26: Hepatic glycogen store (mg/kg) — Phase 2 active; stub for now
+
+	// ─── Endocrine Subsystem ────────────────────────────────────────────
+	StateSRGlucagon // 27: Glucagon-driven hepatic stimulation (mg/kg/min)
+	StateEpiEffect  // 28: Epinephrine effect compartment (dimensionless, 0–1)
+
+	// ─── Sensor Subsystem ───────────────────────────────────────────────
+	StateGcgm // 29: CGM sensor glucose (mg/dL)
+
+	// ─── TEF (promoted from forward Euler to proper ODE) ────────────────
+	StateTEFGut    // 30: Thermic energy in gut (kcal)
+	StateTEFActive // 31: Thermic energy being actively metabolized (kcal)
+
+	// ─── Sympathetic Drive (promoted from forward Euler to proper ODE) ──
+	StateSympPlasma // 32: Stimulant plasma concentration (mg)
+
+	NumStates // 33: Total number of ODE state variables
+)
+
+// =============================================================================
+// Subsystem Communication Types
+// =============================================================================
+//
+// Each subsystem's ComputeDerivatives method returns an output struct containing
+// the key physiological values that other subsystems need. This makes cross-organ
+// coupling explicit and traceable.
+
+// StepContext holds shared per-step values that multiple subsystems need.
+// Computed once at the top of Equations() to avoid redundant calculation.
+type StepContext struct {
+	T                float64 // Current integration time within the 5-min step (0–5)
+	TimeSinceMeal    float64 // Minutes since last meal (for fasting/fed transitions)
+	WallClockHour    float64 // Wall clock hour (0.0–24.0) for circadian modifiers
+	ActivityLevel    float64 // Normalized exercise intensity [0.0–1.0]
+	BW               float64 // Body weight (kg)
+	BasalInsulinRate float64 // Current basal insulin delivery (pmol/min)
+}
+
+// GutOutput carries values from the gut subsystem to liver and core.
+type GutOutput struct {
+	Ra           float64 // Carb glucose appearance rate BEFORE portal extraction (mg/kg/min)
+	RaProtein    float64 // Glucose from protein GNG (mg/kg/min) — bypasses portal extraction
+	PortalRa     float64 // Glucose arriving in systemic plasma AFTER portal extraction (mg/kg/min)
+	CCKSignal    float64 // CCK/GLP-1 brake signal from duodenal fat (dimensionless, 0–1)
+	Qsto         float64 // Total stomach carb contents for kempt calculation (mg)
+	EffectiveRa  float64 // Total glucose appearance in systemic plasma (mg/kg/min)
+	QgutFat      float64 // Fat in duodenum (for external diagnostics)
+}
+
+// InsulinOutput carries values from the insulin subsystem to disposal and liver.
+type InsulinOutput struct {
+	I            float64 // Plasma insulin concentration (pmol/L)
+	Id           float64 // Delayed insulin signal for EGP suppression (pmol/L)
+	Il           float64 // Hepatic insulin for hepatic extraction (pmol/L)
+	RaI          float64 // Insulin appearance rate from SC depot (pmol/kg/min)
+	TotalDepot   float64 // Total SC insulin across all compartments (pmol)
+}
+
+// DisposalOutput carries values from the disposal subsystem to core.
+type DisposalOutput struct {
+	Uid      float64 // Total insulin-dependent glucose disposal (mg/kg/min)
+	Uii      float64 // Insulin-independent disposal — CNS (mg/kg/min)
+	UidNIMGU float64 // Non-insulin-mediated glucose uptake (mg/kg/min)
+	UidTEF   float64 // Thermic effect of food disposal boost (mg/kg/min)
+}
+
+// LiverOutput carries values from the liver subsystem to core.
+type LiverOutput struct {
+	EGP            float64 // Endogenous glucose production (mg/kg/min)
+	FPIABoost      float64 // First-Phase Insulin Absence hepatic surge (mg/kg/min)
+	NHGUDisposal   float64 // Net hepatic glucose uptake (mg/kg/min)
+	RenalExcretion float64 // Renal glucose clearance (mg/kg/min)
+	E              float64 // Legacy renal excretion (mg/kg/min)
+}
+
+// EndocrineOutput carries counter-regulatory signals to liver and disposal.
+type EndocrineOutput struct {
+	SRGlucagon      float64 // Glucagon-driven EGP boost (mg/kg/min)
+	EpiEffect       float64 // Epinephrine effect level (0–1, drives peripheral IR and EGP)
+	SympEGPBoost    float64 // Sympathetic drive EGP multiplier (1.0 = no boost)
+}
