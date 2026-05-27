@@ -2171,14 +2171,26 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// ~10 mg/dL correction against a 35 mg/dL tail bias. ISM had no meaningful lever.)
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
-		if Xs > 0 {
-			// Michaelis-Menten gating: suppress EGP only when Xs is meaningfully
-			// elevated (active bolus tail, Xs=50+). Small residuals from previous
-			// boluses (Xs=10-20) are gated out to prevent over-suppressing fasting EGP.
-			// Without this: ISM=0.50 + Xs=20 residual → 0.60 mg/kg/min fasting suppression
-			// → 16 mg/dL underprediction → all multi-start runs converge back to ISM=0.25.
-			xsGating := Xs / (Xs + 30.0) // half-max at Xs=30
-			slowXsEGPSuppression = 0.15 * m.Params.ISM * Xs * xsGating
+		// Hard threshold: only suppress EGP when Xs exceeds 25 (active bolus tail).
+		// Inter-meal Xs residuals (10-25 from previous boluses, τ=67min decay) are
+		// COMPLETELY zeroed to prevent any fasting EGP penalty from ISM.
+		//
+		// The old Michaelis-Menten gating (Xs/(Xs+30)) still let through 0.30 mg/kg/min
+		// at Xs=20, creating fasting penalties that outnumbered the tail benefit
+		// (200+ fasting timesteps × 0.30 > 20 tail timesteps × 1.17).
+		//
+		// Using (Xs-25) concentrates ISM's effect where EGP is above its floor:
+		//   Xs=30  → excess=5  → suppression ≈ 0.11 * ISM (light tail)
+		//   Xs=50  → excess=25 → suppression ≈ 1.07 * ISM (mid tail, EGP~3.0)
+		//   Xs=80  → excess=55 → suppression ≈ 3.31 * ISM (late tail, EGP~2.5)
+		//   Xs=155 → excess=130→ suppression ≈ 10.6 * ISM (peak, EGP already floored)
+		// ISM gradient comes from Xs=30-80 range where EGP has room to drop.
+		const xsThreshold = 25.0
+		excessXs := Xs - xsThreshold
+		if excessXs > 0 {
+			// Michaelis-Menten on excess Xs provides smooth activation above threshold
+			xsGating := excessXs / (excessXs + 30.0)
+			slowXsEGPSuppression = 0.15 * m.Params.ISM * excessXs * xsGating
 		}
 	}
 
@@ -3007,9 +3019,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
-		if Xs > 0 {
-			xsGating := Xs / (Xs + 30.0)
-			slowXsEGPSuppression = 0.15 * m.Params.ISM * Xs * xsGating
+		const xsThreshold = 25.0
+		excessXs := Xs - xsThreshold
+		if excessXs > 0 {
+			xsGating := excessXs / (excessXs + 30.0)
+			slowXsEGPSuppression = 0.15 * m.Params.ISM * excessXs * xsGating
 		}
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
