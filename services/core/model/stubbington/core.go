@@ -1,0 +1,456 @@
+package stubbington
+
+import "math"
+
+// StubbingtonModel is the central coordinator for the anatomically-organized
+// T1D metabolic simulator. It implements the solver.Model interface.
+type StubbingtonModel struct {
+	State  []float64
+	Params StubbingtonParameters
+
+	// Organ subsystems
+	Gut       GutSubsystem
+	Liver     LiverSubsystem
+	Insulin   InsulinSubsystem
+	Disposal  DisposalSubsystem
+	Endocrine EndocrineSubsystem
+	Sensor    SensorSubsystem
+
+	// Runtime state (not in ODE vector)
+	BasalRateUHr         float64
+	WallClockHour        float64
+	ActivityLevel        float64
+	CurrentTimeSinceMeal float64
+	PrevBG               float64
+	EnableGlucagonResponse bool
+}
+
+// StubbingtonParameters is the flat parameter struct for SystemID compatibility.
+// Uses the same tuning vector semantics as UvaPadovaParameters for ablation comparison.
+type StubbingtonParameters struct {
+	// Patient constants
+	BW  float64
+	VG  float64
+	VI  float64
+	Gpb float64
+	Ipb float64
+
+	// Glucose kinetics
+	K1  float64
+	K2  float64
+
+	// Insulin kinetics
+	M1, M2, M4, M5, M6 float64
+	Ki                  float64
+
+	// Gut (Dalla Man)
+	Kmax, Kmin, KGri float64
+	B, C             float64
+	F                float64
+	BaseKabs         float64
+
+	// Fat/protein stream
+	KemptFat, KabsFat         float64
+	KemptProt, KabsProt       float64
+	ProteinGNGFraction        float64
+	KProtGNG1, KProtGNG2      float64
+	CCKHalfSat, CCKMaxBrake   float64
+	FBaseExtract, FInsulinExtract float64
+	KPortal                   float64
+
+	// EGP
+	Kp1, Kp2, Kp3, Kp4 float64
+	EGPMin              float64
+
+	// Disposal
+	Vm0, Vmx, Km0 float64
+	Fcns          float64
+	P2U           float64
+	P2U_slow      float64
+	FracSlow      float64
+	Kx            float64
+	SG            float64
+	Vm0ISFraction float64
+
+	// Insulin absorption
+	BaseKtr, FiaspKtr float64
+	Kn                float64
+	KLymph            float64
+	Kdeg              float64
+
+	// Counter-regulatory
+	Kg1, Kg2, Kg3, Kg4      float64
+	BGThresholdGlucagon     float64
+	KEpi1, KEpi2, KEpiDecay float64
+	KEpiEGP, EpiIR          float64
+
+	// Sensor
+	TauCGM float64
+
+	// TEF
+	TEFGain float64
+	TEFRef  float64
+
+	// Tuning parameters (same as UvaPadova for comparability)
+	ISM float64
+	GER float64
+	EGP float64
+	IAS float64
+	Bio float64
+}
+
+// NewStubbingtonModel creates a new model with default T1D literature parameters.
+func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64) *StubbingtonModel {
+	m := &StubbingtonModel{
+		State:                make([]float64, NumStates),
+		BasalRateUHr:         basalRateUHr,
+		CurrentTimeSinceMeal: timeSinceMeal,
+		WallClockHour:        -1,
+		EnableGlucagonResponse: true,
+	}
+
+	p := &m.Params
+	p.BW = weight
+	p.VG = 1.88
+	p.VI = 0.05
+	p.Gpb = fastingBG
+	p.Ipb = 4.5
+	p.K1 = 0.065
+	p.K2 = 0.079
+
+	// Insulin kinetics
+	p.M1 = 0.190
+	p.M2 = 0.484
+	p.M4 = 0.194
+	p.M5 = 0.0304
+	p.M6 = 0.6471
+	p.Ki = 0.0079
+
+	// Gut
+	p.Kmax = 0.0558
+	p.Kmin = 0.014
+	p.KGri = 0.0558
+	p.B = 0.82
+	p.C = 0.13
+	p.F = 0.90
+	p.BaseKabs = 0.057
+
+	// Fat/protein stream defaults
+	p.KemptFat = 0.008
+	p.KabsFat = 0.010
+	p.KemptProt = 0.015
+	p.KabsProt = 0.010
+	p.ProteinGNGFraction = 0.50
+	p.KProtGNG1 = 0.005
+	p.KProtGNG2 = 0.004
+	p.CCKHalfSat = 5000.0
+	p.CCKMaxBrake = 0.60
+	p.FBaseExtract = 0.10
+	p.FInsulinExtract = 0.20
+	p.KPortal = 0.30
+
+	// EGP
+	p.Kp1 = 3.09
+	p.Kp2 = 0.0021
+	p.Kp3 = 0.009
+	p.Kp4 = 0.0618
+	p.EGPMin = 1.0
+
+	// Disposal
+	p.Vm0 = 2.50
+	p.Vmx = 0.047
+	p.Km0 = 225.59
+	p.Fcns = 1.0
+	p.P2U = 0.0331
+	p.P2U_slow = 0.015
+	p.FracSlow = 0.30
+	p.Kx = 100.0
+	p.SG = 0.01
+	p.Vm0ISFraction = 1.0
+
+	// Insulin absorption
+	p.BaseKtr = 0.073
+	p.FiaspKtr = 0.30
+	p.Kn = 0.05
+	p.KLymph = 0.012
+	p.Kdeg = 0.003
+
+	// Counter-regulatory
+	p.Kg1 = 0.10
+	p.Kg2 = 0.44
+	p.Kg3 = 0.10
+	p.Kg4 = 0.05
+	p.BGThresholdGlucagon = 80.0
+	p.KEpi1 = 0.005
+	p.KEpi2 = 0.01
+	p.KEpiDecay = 0.015
+	p.KEpiEGP = 1.5
+	p.EpiIR = 0.25
+
+	// Sensor
+	p.TauCGM = 15.0
+
+	// TEF
+	p.TEFGain = 0.10
+	p.TEFRef = 17.0
+
+	// Tuning defaults
+	p.ISM = 1.0
+	p.GER = 1.0
+	p.EGP = 1.0
+	p.IAS = 1.0
+	p.Bio = 1.0
+
+	m.wireSubsystems()
+	m.InitializeFastingState()
+	return m
+}
+
+// wireSubsystems copies parameters from the flat struct into each subsystem.
+func (m *StubbingtonModel) wireSubsystems() {
+	p := &m.Params
+
+	m.Gut = GutSubsystem{
+		Kmax: p.Kmax, Kmin: p.Kmin, KGri: p.KGri,
+		B: p.B, C: p.C,
+		BaseKabs: p.BaseKabs, Kabs: p.BaseKabs,
+		F: p.F * p.Bio,
+		KPortal: p.KPortal,
+		FBaseExtract: p.FBaseExtract, FInsulinExtract: p.FInsulinExtract,
+		KemptFat: p.KemptFat, KabsFat: p.KabsFat,
+		CCKHalfSat: p.CCKHalfSat, CCKMaxBrake: p.CCKMaxBrake,
+		KemptProt: p.KemptProt, KabsProt: p.KabsProt,
+		ProteinGNGFraction: p.ProteinGNGFraction,
+		KProtGNG1: p.KProtGNG1, KProtGNG2: p.KProtGNG2,
+		EnableDynamicGI: true, EnableCircadianGastric: true,
+		BW: p.BW, Ipb: p.Ipb,
+	}
+
+	m.Insulin = InsulinSubsystem{
+		VI: p.VI, M1: p.M1, M2: p.M2, M4: p.M4, M5: p.M5, M6: p.M6,
+		Ki: p.Ki, Ipb: p.Ipb,
+		BaseKtr: p.BaseKtr, FiaspKtr: p.FiaspKtr,
+		Kn: p.Kn, EnableNiacinamide: true,
+		EnableDualPathway: true, KLymph: p.KLymph,
+		Kdeg: p.Kdeg, EnableDepotPenalty: true,
+		EnableExerciseSCBloodFlow: true,
+	}
+
+	m.Liver = LiverSubsystem{
+		Kp1: p.Kp1 * p.EGP, Kp2: p.Kp2, Kp3: p.Kp3, Kp4: p.Kp4,
+		EGPMin: p.EGPMin, Gpb: p.Gpb, Ipb: p.Ipb, VG: p.VG,
+		EnableFastEGPSuppression: true, EnableSlowXsEGPSuppression: true,
+		ISM: p.ISM, EnableFPIA: true, KPortal: p.KPortal,
+	}
+
+	m.Disposal = DisposalSubsystem{
+		Vm0: p.Vm0 * p.Vm0ISFraction, Vmx: p.Vmx * p.ISM, Km0: p.Km0,
+		Fcns: p.Fcns, Kx: p.Kx,
+		P2U: p.P2U * p.IAS, P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
+		SG: p.SG,
+		EnableFastingReceptorUpReg:      true,
+		EnableExerciseContractionUptake: true,
+		EnableExerciseInsulinSens:       true,
+		EnableCircadianInsulinSens:      true,
+		EnableGlucoseToxicity:           true,
+		EnableInsulinEnhancedVm0:        true,
+		TEFGain: p.TEFGain, TEFRef: p.TEFRef,
+	}
+
+	m.Endocrine = EndocrineSubsystem{
+		Kg1: p.Kg1, Kg2: p.Kg2, Kg3: p.Kg3, Kg4: p.Kg4,
+		BGThresholdGlucagon: p.BGThresholdGlucagon,
+		KEpi1: p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
+		KEpiEGP: p.KEpiEGP, EpiIR: p.EpiIR,
+	}
+
+	m.Sensor = SensorSubsystem{TauCGM: p.TauCGM}
+}
+
+// InitializeFastingState sets the state vector to steady-state fasting.
+func (m *StubbingtonModel) InitializeFastingState() {
+	p := &m.Params
+	Gp0 := p.Gpb * p.VG
+	Gt0 := p.K1 * Gp0 / p.K2
+
+	// Steady-state plasma insulin
+	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
+	Ip0 := basalPmolMin / (p.M2 + p.M4)
+	Il0 := Ip0 * p.M2 / p.M1
+
+	m.State[StateGp] = Gp0
+	m.State[StateGt] = Gt0
+	m.State[StateIp] = Ip0
+	m.State[StateIl] = Il0
+	m.State[StateI1] = p.Ipb
+	m.State[StateId] = p.Ipb
+	m.State[StateGcgm] = p.Gpb
+	m.State[StateRup] = 1.0
+	m.State[StateGlycogen] = 1200.0 // Full glycogen store (mg/kg)
+	m.PrevBG = p.Gpb
+}
+
+// ─── solver.Model Interface ─────────────────────────────────────────────────
+
+func (m *StubbingtonModel) GetBG() float64 {
+	return m.State[StateGcgm]
+}
+
+func (m *StubbingtonModel) GetPlasmaBG() float64 {
+	return m.State[StateGp] / m.Params.VG
+}
+
+func (m *StubbingtonModel) GetStateVector() []float64 {
+	out := make([]float64, len(m.State))
+	copy(out, m.State)
+	return out
+}
+
+func (m *StubbingtonModel) SetStateVector(s []float64) {
+	copy(m.State, s)
+}
+
+func (m *StubbingtonModel) NumODEStates() int { return NumStates }
+
+func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi float64) {
+	tefCharge := m.Gut.AddMeal(m.State, totalCarbs, sugars, fat, protein, fiber, gi)
+	m.State[StateTEFGut] += tefCharge
+	m.CurrentTimeSinceMeal = 0
+}
+
+func (m *StubbingtonModel) AddInsulin(units float64) {
+	m.State[StateT1] += units * 6000.0
+	m.State[StateNia] += units * 6000.0
+}
+
+func (m *StubbingtonModel) SetBasalRate(rateUHr float64) {
+	m.BasalRateUHr = rateUHr
+}
+
+// Equations computes the full ODE derivative vector by delegating to each
+// organ subsystem and assembling the results.
+func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
+	p := &m.Params
+	Gp := state[StateGp]
+	Gt := state[StateGt]
+	G := Gp / p.VG
+
+	ctx := &StepContext{
+		T:                t,
+		TimeSinceMeal:    m.CurrentTimeSinceMeal,
+		WallClockHour:    m.WallClockHour,
+		ActivityLevel:    m.ActivityLevel,
+		BW:               p.BW,
+		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
+	}
+
+	out := make([]float64, NumStates)
+
+	// 1. Insulin subsystem
+	insOut, insDeriv := m.Insulin.ComputeDerivatives(state, ctx, ctx.BasalInsulinRate)
+	mergeDerivs(out, insDeriv)
+
+	// 2. Endocrine subsystem
+	endoOut, endoDeriv := m.Endocrine.ComputeDerivatives(state,
+		G, m.PrevBG, insOut.I, p.Ipb, state[StateQgutCarb])
+	mergeDerivs(out, endoDeriv)
+
+	// 3. Gut subsystem
+	gutOut, gutDeriv := m.Gut.ComputeDerivatives(state, ctx, insOut.Id)
+	mergeDerivs(out, gutDeriv)
+
+	// 4. Disposal subsystem
+	dispOut, dispDeriv := m.Disposal.ComputeDerivatives(state, ctx,
+		insOut, Gp, Gt, p.Gpb, p.VG, p.Ipb, gutOut.Ra, endoOut.EpiEffect)
+	mergeDerivs(out, dispDeriv)
+
+	// 5. Liver subsystem
+	effectiveX := state[StateX]
+	if p.FracSlow > 0 {
+		effectiveX = (1.0-p.FracSlow)*state[StateX] + p.FracSlow*state[StateXs]
+	}
+	liverOut, liverDeriv := m.Liver.ComputeDerivatives(state, ctx,
+		insOut, endoOut, gutOut, Gp, Gt, effectiveX, state[StateXs])
+	mergeDerivs(out, liverDeriv)
+
+	// 6. Sensor
+	plasmaBG := Gp / p.VG
+	out[StateGcgm] = m.Sensor.ComputeDerivatives(state, plasmaBG)
+
+	// 7. MITL: Meal-Induced Transport Limitation
+	effectiveK1 := p.K1
+	if gutOut.Ra > 0.5 {
+		excessRa := gutOut.Ra - 0.5
+		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
+		effectiveK1 *= (1.0 - transportLimit)
+	}
+
+	// 8. Assemble core glucose pool derivatives
+	// EffectiveRa from gut already includes portal extraction + protein GNG
+	// FPIABoost from liver adds unsuppressed hepatic output
+	totalRa := gutOut.EffectiveRa + liverOut.FPIABoost
+
+	out[StateGp] = liverOut.EGP + totalRa - dispOut.Uii - liverOut.E -
+		effectiveK1*Gp + p.K2*Gt - dispOut.UidNIMGU -
+		liverOut.NHGUDisposal - liverOut.RenalExcretion
+
+	out[StateGt] = effectiveK1*Gp - p.K2*Gt - dispOut.Uid
+
+	// Update PrevBG for glucagon rate signal
+	m.PrevBG = G
+
+	return out
+}
+
+// EquationsInto writes derivatives into a pre-allocated slice (RK4 fast path).
+func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float64) {
+	result := m.Equations(t, state)
+	copy(dst, result)
+}
+
+// Clone creates a deep copy for parallel optimizer evaluation.
+func (m *StubbingtonModel) Clone() *StubbingtonModel {
+	c := *m
+	c.State = make([]float64, len(m.State))
+	copy(c.State, m.State)
+	return &c
+}
+
+// mergeDerivs adds non-zero derivatives from src into dst.
+func mergeDerivs(dst []float64, src [NumStates]float64) {
+	for i, v := range src {
+		if v != 0 {
+			dst[i] += v
+		}
+	}
+}
+
+// DiagnosticSnapshot for debugging (matches UvaPadova format).
+type DiagnosticSnapshot struct {
+	BG, Ra, EGP, Uid, Uii, NIMGU, NHGU float64
+	E, SRGlucagon, EpiEffect            float64
+	X, Xs, I, Rup                        float64
+	Qsto, Qgut, TotalDepot              float64
+	GPortal, QgutFat                     float64
+}
+
+func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
+	s := m.State
+	return DiagnosticSnapshot{
+		BG:          s[StateGp] / m.Params.VG,
+		X:           s[StateX],
+		Xs:          s[StateXs],
+		I:           s[StateIp] / m.Params.VI,
+		Rup:         s[StateRup],
+		Qsto:        s[StateQsto1Carb] + s[StateQsto2Carb],
+		Qgut:        s[StateQgutCarb],
+		TotalDepot:  s[StateT1] + s[StateT2] + s[StateT3] + s[StateT4] + s[StateT5] + s[StateTLymph],
+		GPortal:     s[StateGPortal],
+		SRGlucagon:  s[StateSRGlucagon],
+		EpiEffect:   s[StateEpiEffect],
+		QgutFat:     s[StateQgutFat],
+	}
+}
+
+// Ensure math import is used
+var _ = math.Max
