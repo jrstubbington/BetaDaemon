@@ -196,6 +196,12 @@ func RunSystemIdPipeline(
 
 	log.Printf("[SystemID] Multi-Start: Selected %s (Loss: %.2f) | final p_ia: %.2f | final p_egp: %.2f | final p_fat: %.2f | final p_abg: %.2f | final p_vg: %.3f (VG=%.2f) | Kg1: %.4f | Kg2: %.4f | Kg4: %.4f | SympGain: %.3f", logMsg, bestF, challengerParams[3], challengerParams[2], challengerParams[6], challengerParams[8], challengerParams[9], 1.88*challengerParams[9], challengerParams[10], challengerParams[11], kg4Str(challengerParams), sympStr(challengerParams))
 
+	// Clamp winning params to bounds BEFORE diagnostic/eval/save.
+	// Nelder-Mead is unconstrained — the penalty function clamps during eval,
+	// but the returned params can be outside bounds (e.g., IAS=5.0 when max=2.0).
+	// Without this, stale out-of-bounds values get saved and displayed.
+	clampToBounds(challengerParams)
+
 	// --- DIAGNOSTIC TRACE: Run one meal window and print glucose budget ---
 	runDiagnosticTrace(weight, challengerParams, trainHistory, medicationDoses)
 
