@@ -2474,8 +2474,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	// Extension 41: Combine fast and slow insulin action compartments.
-	// Vmx is ISM-independent (published 0.047), so both pathways use the same Vmx.
-	// ISM only affects Xs→EGP suppression (Extension 41b), not Uid.
+	// ISM scales Vmx (m.Params.Vmx *= ISM in ApplyTuning). ISM=0.25 is the
+	// genuine optimum — forced diagnostic at ISM≥0.50 proved RMSE worsened
+	// due to ISM×IAS degeneracy (optimizer crashed IAS to compensate).
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		effectiveXs := Xs
 		if effectiveXs < 0 {
@@ -3092,7 +3093,6 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		effectiveX = 0
 	}
 	// Extension 41: Combine fast and slow insulin action (matching Equations())
-	// Vmx is ISM-independent; ISM only affects Xs→EGP suppression.
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
 		effectiveXs := Xs
