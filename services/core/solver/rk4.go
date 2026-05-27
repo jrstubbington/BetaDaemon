@@ -44,6 +44,44 @@ type Model interface {
 	Clone() Model
 }
 
+// MetabolicModel extends Model with patient-specific adaptation methods
+// shared by physiological glucose models (UvaPadova, Stubbington-Padova).
+// This interface allows the optimizer, prediction pipeline, and MPC to
+// work with either model without concrete type assertions.
+type MetabolicModel interface {
+	Model
+
+	// AddStimulantDose injects a stimulant (e.g., Adderall) dose for sympathetic drive modeling.
+	AddStimulantDose(doseMg float64, isXR bool)
+
+	// AdaptEGPFromBGs runs Kalman-like liver production correction from recent CGM readings.
+	AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal float64)
+
+	// InjectBGWithRate aligns simulation state to CGM with rate-of-change awareness.
+	InjectBGWithRate(bgMgDl, rateMgDlMin float64)
+
+	// ApplyTuning maps the 16-element optimizer tuning vector to model parameters.
+	ApplyTuning(params []float64)
+
+	// EquationsInto is the zero-allocation variant of Equations for MPC grid search.
+	EquationsInto(t float64, state []float64, dst []float64)
+
+	// GetEGPOffset returns the current Kalman-adapted EGP offset.
+	GetEGPOffset() float64
+
+	// SetEGPOffset sets the Kalman-adapted EGP offset.
+	SetEGPOffset(offset float64)
+
+	// GetWallClockHour returns the current wall-clock hour (0.0-24.0).
+	GetWallClockHour() float64
+
+	// AdvanceWallClock advances the wall-clock by the given number of minutes.
+	AdvanceWallClock(dtMinutes float64)
+
+	// GetActivityLevelValue returns the current exercise activity level (0.0-1.0).
+	GetActivityLevelValue() float64
+}
+
 // SystemEq represents a system of ordinary differential equations (ODEs)
 // acting on a generic state vector.
 type SystemEq func(t float64, state []float64) []float64
