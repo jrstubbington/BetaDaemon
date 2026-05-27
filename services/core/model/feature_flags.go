@@ -83,7 +83,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		ExerciseInsulinSens:        true,
 		InsulinEnhancedVm0:         true,
 		ExerciseContractionUptake:  true,
-		SlowInsulinAction:          true,
+		SlowInsulinAction:          false, // Disabled: Was a crutch to bypass MITL and counteract ReactiveBasal crashes.
 		GlucagonResponse:           true,
 		FastEGPSuppression:         true,
 		DynamicEGPFloor:            true,
@@ -99,7 +99,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		ProteinGNG:                 false, // TEMPORARILY DISABLED: ablation shows overfitting (SOLO Δ=-2.11, 25 beneficial configs). Adds uncontrolled glucose bypassing F, forcing GDE→0.30.
 		EpinephrineResponse:        true,
 		TEF:                        true,
-		ReactiveBasal:              true,
+		ReactiveBasal:              false, // Disabled: Hallucinates auto-basal that didn't happen historically, forcing ISM->0.25 to prevent phantom crashes.
 	}
 }
 

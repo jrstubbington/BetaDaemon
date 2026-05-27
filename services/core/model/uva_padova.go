@@ -2714,9 +2714,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		G_portal := state[24]
 
 		// Dynamic insulin-dependent extraction fraction
-		fExtract := m.Params.FBaseExtract + m.Params.FInsulinExtract*Id/(Id+m.Params.Ipb)
-		if fExtract > 0.40 {
-			fExtract = 0.40 // Cap at 40% — even healthy subjects don't exceed ~35%
+		fExtract := 0.0
+		if m.Features.SplanchnicExtraction {
+			fExtract = m.Params.FBaseExtract + m.Params.FInsulinExtract*Id/(Id+m.Params.Ipb)
+			if fExtract > 0.40 {
+				fExtract = 0.40 // Cap at 40% — even healthy subjects don't exceed ~35%
+			}
 		}
 
 		// Portal compartment ODE: Ra flows in from gut, KPortal drains to systemic
@@ -2727,7 +2730,11 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveRa = portalRa + fpiaBoost
 	} else {
 		// Legacy/baseline: use static splanchnic extraction (no portal compartment)
-		hepaticRa := Ra * (1.0 - m.Params.SplanchnicExtraction)
+		extraction := 0.0
+		if m.Features.SplanchnicExtraction {
+			extraction = m.Params.SplanchnicExtraction
+		}
+		hepaticRa := Ra * (1.0 - extraction)
 		effectiveRa = hepaticRa + fpiaBoost
 		dG_portal_dt = 0.0
 	}

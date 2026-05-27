@@ -137,10 +137,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		// since digestion and site absorption can vary more significantly.
 		if i == 0 {
 			// Insulin Sensitivity — ISM=0.25 is the genuine optimum (not a local minimum).
-			// T1D range: 0.50 (resistant) to 1.50 (highly sensitive).
-			// Hard-floor at 0.50 prevents the optimizer from shutting down Uid completely.
-			lowerBound = 0.50
-			upperBound = 1.50
+			// Forced diagnostic at ISM≥0.50 proved: RMSE worsened 2796→2960, IAS crashed
+			// to 0.50 floor (ISM×IAS degeneracy), and F inflated to 1.34 to compensate.
+			lowerBound = 0.25
+			upperBound = 10.0
 		} else if i == 1 {
 			// Gastric Emptying — wide range for fit quality.
 			lowerBound = 1.00
