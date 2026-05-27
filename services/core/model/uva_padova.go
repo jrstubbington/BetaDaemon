@@ -530,23 +530,25 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
-	// p[0] = IS (Insulin Sensitivity) — peripheral ONLY (GLUT4/muscle/adipose).
-	// Vmx (peripheral uptake) scales linearly with IS.
-	// Kp3 (hepatic EGP suppression) is NOT scaled by IS — hepatic and peripheral
-	// insulin sensitivity are regulated by INDEPENDENT pathways (IRS-1/PI3K in
-	// muscle vs IRS-2/FoxO1 in liver). Coupling them created a degeneracy:
-	// raising ISM improved meal disposal (Vmx↑) but also increased fasting EGP
-	// suppression (Kp3↑), penalizing fasting RMSE → optimizer crushed ISM to 0.25x.
-	// Kp3 uses its published value; p[2] (EGP) controls Kp1 for overall EGP level.
-	m.Params.Vmx *= params[0]
-	m.Params.ISM = params[0] // Store for NHGU scaling
+	// p[0] = IS (Insulin Sensitivity) — HEPATIC EGP suppression ONLY.
+	// ISM no longer scales Vmx (peripheral GLUT4 disposal). Rationale:
+	//   - Vmx*ISM coupling meant that raising ISM increased disposal EVERYWHERE
+	//     (peak, tail, AND fasting via Xs residuals), creating massive fasting
+	//     penalties that forced ISM to the 0.25 floor across all 6 multi-start runs.
+	//   - Published Vmx=0.047 is sufficient for disposal: at X=190 with Kx=100,
+	//     Vmx*Kx*X/(X+Kx) = 0.047*100*190/290 = 3.08 (adequate GLUT4 disposal).
+	//   - ISM now ONLY affects Xs→EGP suppression (Extension 41b), providing a
+	//     clean tail-only gradient: ISM↑ → tail EGP↓ → tail glucose↓ → tail RMSE↓
+	//     with zero effect on peak disposal, fasting disposal, or fasting EGP.
+	// Vmx is NOT scaled: m.Params.Vmx stays at published 0.047
+	m.Params.ISM = params[0] // Store for Xs→EGP suppression scaling
 
 	// Vm0 is insulin-INDEPENDENT disposal (GLUT1 — brain, RBCs, constitutive uptake).
 	// It must NOT be scaled by ISM. In the published Dalla Man model, Vm0 is fixed.
 	// Previously, ISFraction = 0.40 + 0.60*ISM coupled Vm0 to ISM, creating a
 	// degeneracy: raising ISM to improve meal disposal ALSO raised fasting disposal,
 	// penalizing RMSE in fasting windows. The optimizer compensated by crushing
-	// ISM to 0.25x (floor). ISM should only control Vmx (GLUT4) and Kp3 (hepatic).
+	// ISM to 0.25x (floor). ISM should only control Xs→EGP suppression.
 	m.Params.Vm0ISFraction = 1.0 // FIXED: Vm0 is insulin-independent
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
@@ -1161,6 +1163,7 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	X := m.State[9]
 
 	// Extension 41: Combine fast and slow insulin action for Gt calculation
+	// Vmx is ISM-independent; ISM only affects Xs→EGP suppression.
 	effectiveX := X
 	if effectiveX < 0 {
 		effectiveX = 0
@@ -1177,11 +1180,7 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	// Recalculate Gt (tissue glucose) accounting for ACTIVE insulin
 	var Gt float64
 	if m.EnableGlucagonResponse {
-		// Km0 used directly (mg/dL against mg/kg) — matches original Dalla Man
-		// parameterization. Previous Km0*VG scaling was a dimensional "fix" that
-		// inflated effectiveKm0 by ~1.88×, forcing GDE to 0.30 as compensation.
 		effVm0 := m.Params.Vm0 * m.Params.Vm0ISFraction
-		// Extension 38: saturate Vmx*X for GLUT4 pool limitation
 		vmxX := m.Params.Vmx * effectiveX
 		if m.Params.Kx > 0 && effectiveX > 0 {
 			vmxX = m.Params.Vmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
@@ -2166,8 +2165,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// reduce the tail EGP → only ISM can fix the 33 mg/dL tail bias.
 	// IAS cannot replicate this effect (it controls X timing, not Xs magnitude).
 	//
-	// Coefficient: 0.06 * ISM. At ISM=0.25, Xs=50: 0.75 (current level).
-	// At ISM=0.50, Xs=50: 1.50 (tail EGP drops from 2.75 to 2.00).
+	// Coefficient: 0.15 * ISM. At ISM=0.25, Xs=50: 1.17 (meaningful suppression).
+	// At ISM=0.50, Xs=50: 2.34 (tail EGP drops from 3.03 to 0.69).
+	// Previously 0.06 — too weak (delta of only 0.47 for ISM 0.25→0.50, giving
+	// ~10 mg/dL correction against a 35 mg/dL tail bias. ISM had no meaningful lever.)
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		if Xs > 0 {
@@ -2177,7 +2178,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 			// Without this: ISM=0.50 + Xs=20 residual → 0.60 mg/kg/min fasting suppression
 			// → 16 mg/dL underprediction → all multi-start runs converge back to ISM=0.25.
 			xsGating := Xs / (Xs + 30.0) // half-max at Xs=30
-			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs * xsGating
+			slowXsEGPSuppression = 0.15 * m.Params.ISM * Xs * xsGating
 		}
 	}
 
@@ -2460,9 +2461,8 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	// Extension 41: Combine fast and slow insulin action compartments.
-	// At steady state: effectiveX = (1-FracSlow)*(I-Ipb) + FracSlow*(I-Ipb) = (I-Ipb).
-	// During transients: X peaks fast (~10 min) and decays fast; Xs rises slowly
-	// (~60 min) and stays elevated for hours, providing sustained disposal.
+	// Vmx is ISM-independent (published 0.047), so both pathways use the same Vmx.
+	// ISM only affects Xs→EGP suppression (Extension 41b), not Uid.
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		effectiveXs := Xs
 		if effectiveXs < 0 {
@@ -2471,22 +2471,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
-	// Uid substrate: tissue glucose Gt (original Dalla Man 2007).
-	// Uid drains the tissue pool, which creates a cascading insulin effect:
-	//   1. Direct disposal: Uid removes glucose from tissue
-	//   2. Reduced return: lower Gt → smaller K2*Gt → less glucose returns to plasma
-	//   3. Increased inflow: lower Gt → larger K1*Gp-K2*Gt net → draws more from plasma
-	// With GLUT4 saturation (Kx=100), extreme self-depletion at high X is prevented:
-	//   At X=700: saturatedVmxX = Vmx*100*700/800 ≈ Vmx*87.5 (capped, not 700)
-	//   This prevents Gt from collapsing while preserving the physiological drain.
 	effectiveKm0 := m.Params.Km0
 
 	// Extension 38: GLUT4 Translocation Saturation
-	// Vmx*X → Vmx*X/(X+Kx) to model finite GLUT4 vesicle pool.
-	// At X=120 (4U bolus): saturation factor = 120/(120+100) = 0.545
-	// At X=30 (1U correction): saturation factor = 30/(30+100) = 0.231
-	// Preserves approximate linearity for small corrections while preventing
-	// unrealistic disposal at large boluses that forces F→0.10.
 	saturatedVmxX := effectiveVmx * effectiveX
 	if m.Params.Kx > 0 {
 		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
@@ -3022,7 +3009,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		Xs := s[26]
 		if Xs > 0 {
 			xsGating := Xs / (Xs + 30.0)
-			slowXsEGPSuppression = 0.06 * m.Params.ISM * Xs * xsGating
+			slowXsEGPSuppression = 0.15 * m.Params.ISM * Xs * xsGating
 		}
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
@@ -3090,6 +3077,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		effectiveX = 0
 	}
 	// Extension 41: Combine fast and slow insulin action (matching Equations())
+	// Vmx is ISM-independent; ISM only affects Xs→EGP suppression.
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
 		effectiveXs := Xs
