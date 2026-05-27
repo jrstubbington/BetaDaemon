@@ -142,9 +142,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.25
 			upperBound = 10.0
 		} else if i == 1 {
-			// Gastric Emptying — wide range for fit quality.
-			lowerBound = 1.00
-			upperBound = 10.0
+			// Gastric Emptying — clamped to 3.0 to prevent artificial dumping syndrome.
+			// Allowing 10.0 allowed Kmax to hit 0.126 (12.6%/min), emptying the stomach in 8 minutes.
+			lowerBound = 0.50
+			upperBound = 3.0
 		} else if i == 3 {
 			// Insulin Action Speed — scales P2U (receptor binding kinetics).
 			// Upper bound tightened from 5.0 to 2.0 to break ISM-IAS degeneracy:
@@ -162,9 +163,11 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.60
 			upperBound = 10.0
 		} else if i == 4 {
-			// Carb Bioavailability — wide range for fit quality.
-			lowerBound = 0.1
-			upperBound = 2.0
+			// Carb Bioavailability — tightened to physiological range to break GER-F degeneracy.
+			// Allowing F to drop to 0.40 allowed the optimizer to instantly dump carbs (high GER)
+			// without overshooting BG, destroying the meal tail and forcing ISM to 0.25 to survive.
+			lowerBound = 0.75
+			upperBound = 1.25
 		} else if i == 5 {
 			// Fasting EGP Decay is an absolute rate, usually near 0.0
 			lowerBound = 0.0
@@ -186,9 +189,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			lowerBound = 0.5
 			upperBound = 5.0
 		} else if i == 9 {
-			// VG Multiplier — wide range for fit quality.
-			lowerBound = 0.50
-			upperBound = 1.50
+			// VG Multiplier — restricted to physiological bounds.
+			// Allowing p_vg up to 1.50 (VG=2.8) allowed the optimizer to artificially inflate
+			// blood volume, smoothing out peaks and preventing the model from crossing the 180 mg/dL
+			// AutoBasal threshold, which broke the closed-loop reactive dynamics.
+			lowerBound = 0.90
+			upperBound = 1.10
 		} else if i == 10 {
 			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
 			lowerBound = 0.001
