@@ -80,6 +80,12 @@ type MetabolicModel interface {
 
 	// GetActivityLevelValue returns the current exercise activity level (0.0-1.0).
 	GetActivityLevelValue() float64
+
+	// GetActiveFood returns total active gut mass (mg) for sensor guard threshold scaling.
+	GetActiveFood() float64
+
+	// GetInsulinAction returns the current insulin action signal strength for threshold scaling.
+	GetInsulinAction() float64
 }
 
 // SystemEq represents a system of ordinary differential equations (ODEs)
