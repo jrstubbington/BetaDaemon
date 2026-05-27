@@ -28,6 +28,13 @@ type StubbingtonModel struct {
 	PrevBG               float64
 	EnableGlucagonResponse bool
 
+	// Disposal cascade baseline — computed from initial basal rate.
+	// T1D SubQ pump insulin bypasses hepatic first-pass, so peripheral I
+	// is ~650× higher than the Dalla Man Ipb=4.5 (calibrated for portal insulin).
+	// Hardcoding Ipb=4.5 made the cascade ALWAYS driven (I-Ipb≈2945 pmol/L),
+	// providing massive "free" disposal that suppressed ISM to 0.25.
+	DisposalIpb float64
+
 	// Optimizer integration
 	EGPOffset     float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain float64 // Reactive basal scaling (Omnipod 5 virtual pump)
@@ -353,10 +360,17 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	Gp0 := p.Gpb * p.VG
 	Gt0 := p.K1 * Gp0 / p.K2
 
-	// Steady-state plasma insulin
+	// Steady-state plasma insulin from SubQ pump delivery
 	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
 	Ip0 := basalPmolMin / (p.M2 + p.M4)
 	Il0 := Ip0 * p.M2 / p.M1
+
+	// DisposalIpb: the steady-state plasma insulin concentration from the
+	// current basal pump rate. This is the CASCADE's zero-point: at basal
+	// delivery, (I - DisposalIpb) ≈ 0, so the cascade is silent.
+	// Only BOLUSES and AUTOBASAL changes above/below this level drive disposal.
+	// NOTE: Liver and endocrine subsystems keep using p.Ipb=4.5 (Dalla Man).
+	m.DisposalIpb = Ip0 / p.VI
 
 	m.State[StateGp] = Gp0
 	m.State[StateGt] = Gt0
@@ -441,7 +455,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 
 	// 4. Disposal subsystem
 	dispOut, dispDeriv := m.Disposal.ComputeDerivatives(state, ctx,
-		insOut, Gp, Gt, p.Gpb, p.VG, p.Ipb, gutOut.Ra, endoOut.EpiEffect)
+		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, endoOut.EpiEffect)
 	mergeDerivs(out, dispDeriv)
 
 	// 5. Liver subsystem — use effective X from disposal output
@@ -729,7 +743,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb])
 	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id)
 	dispOut, _ := m.Disposal.ComputeDerivatives(s, ctx,
-		insOut, Gp, Gt, p.Gpb, p.VG, p.Ipb, gutOut.Ra, s[StateEpiEffect])
+		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect])
 	liverOut, _ := m.Liver.ComputeDerivatives(s, ctx,
 		insOut, EndocrineOutput{SRGlucagon: s[StateSRGlucagon], EpiEffect: s[StateEpiEffect]},
 		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs])
