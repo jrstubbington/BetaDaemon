@@ -1,6 +1,10 @@
 package stubbington
 
-import "math"
+import (
+	"math"
+
+	"betadaemon/core/solver"
+)
 
 // StubbingtonModel is the central coordinator for the anatomically-organized
 // T1D metabolic simulator. It implements the solver.Model interface.
@@ -464,11 +468,206 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 }
 
 // Clone creates a deep copy for parallel optimizer evaluation.
-func (m *StubbingtonModel) Clone() *StubbingtonModel {
+// Returns solver.Model to satisfy the interface.
+func (m *StubbingtonModel) Clone() solver.Model {
 	c := *m
 	c.State = make([]float64, len(m.State))
 	copy(c.State, m.State)
 	return &c
+}
+
+// ─── Missing solver.Model Interface Methods ─────────────────────────────────
+
+// InjectBG gently aligns the simulation to the actual CGM reading
+// without recalculating the basal steady-state parameters.
+func (m *StubbingtonModel) InjectBG(bgMgDl float64) {
+	p := &m.Params
+	if bgMgDl <= 0 {
+		return
+	}
+	newGp := bgMgDl * p.VG
+	m.State[StateGp] = newGp
+	m.State[StateGt] = p.K1 * newGp / p.K2
+	m.State[StateGcgm] = bgMgDl
+	m.PrevBG = bgMgDl
+}
+
+// InjectBGWithRate aligns simulation to CGM reading while preserving rate information.
+// Used at the context→eval boundary so the prediction inherits the BG slope.
+func (m *StubbingtonModel) InjectBGWithRate(bgMgDl, rateMgDlMin float64) {
+	m.InjectBG(bgMgDl)
+	// Encode the rate into the tissue glucose pool offset so the derivative
+	// carries over the slope. Rate = dGp/dt ≈ rate * VG
+	if math.Abs(rateMgDlMin) > 0.01 {
+		// The slope is encoded in Gt: a higher Gt relative to K1*Gp/K2
+		// means glucose is moving from plasma to tissue (falling BG).
+		// Lower Gt means tissue→plasma flow (rising BG).
+		p := &m.Params
+		Gp := m.State[StateGp]
+		equilibriumGt := p.K1 * Gp / p.K2
+		// rateMgDlMin > 0 means rising BG → less Gt (tissue → plasma)
+		// rateMgDlMin < 0 means falling BG → more Gt (plasma → tissue)
+		rateOffset := -rateMgDlMin * p.VG / p.K2 * 0.5 // Damped to prevent overshoot
+		m.State[StateGt] = equilibriumGt + rateOffset
+	}
+}
+
+// SetTimeSinceMeal updates the model's internal tracker for fasting kinetics.
+func (m *StubbingtonModel) SetTimeSinceMeal(minutes float64) {
+	m.CurrentTimeSinceMeal = minutes
+}
+
+// SetWallClockHour updates the model's wall-clock hour for circadian modifiers.
+func (m *StubbingtonModel) SetWallClockHour(hour float64) {
+	m.WallClockHour = hour
+}
+
+// SetActivityLevel updates the model's exercise intensity.
+func (m *StubbingtonModel) SetActivityLevel(level float64) {
+	m.ActivityLevel = level
+}
+
+// ─── Optimizer Integration Methods ──────────────────────────────────────────
+
+// AddStimulantDose adds a sympathomimetic (e.g. Adderall) dose for EGP boost.
+// isXR indicates extended release formulation.
+func (m *StubbingtonModel) AddStimulantDose(doseMg float64, isXR bool) {
+	// For Stubbington, sympathetic drive is a proper ODE state (StateSympPlasma).
+	// Add the dose to the gut absorption pool. XR gets split into IR+delayed.
+	if isXR {
+		// XR: 50% immediate, 50% delayed (modeled as two boluses)
+		m.State[StateSympPlasma] += doseMg * 0.5
+		// The delayed component is simplified — charge the state directly
+		// with a reduced amount (the ODE decay handles the PK tail)
+		m.State[StateSympPlasma] += doseMg * 0.3 // Reduced delayed fraction
+	} else {
+		m.State[StateSympPlasma] += doseMg
+	}
+}
+
+// AdaptEGPFromBGs performs Kalman-like EGP adaptation during burn-in.
+// Adjusts EGPOffset to match predicted BG to recent observed BGs.
+func (m *StubbingtonModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal float64) {
+	if len(recentBGs) < 2 {
+		return
+	}
+
+	predictedBG := m.GetBG()
+	actualBG := recentBGs[len(recentBGs)-1]
+	error := actualBG - predictedBG
+
+	// Only adapt during fasting (>60 min since meal) to avoid fighting meal dynamics
+	if timeSinceMeal > 60.0 {
+		// Conservative adaptation: 5% of error per observation
+		adaptRate := 0.05
+		// Convert BG error to EGP adjustment:
+		// ΔBG ≈ ΔEGP × VG × dt, so ΔEGP ≈ ΔBG / (VG × dt)
+		// With VG≈1.88 and dt≈5 min: ΔEGP ≈ error / 9.4
+		m.EGPOffset += adaptRate * error / (m.Params.VG * 5.0)
+	}
+}
+
+// ApplyTuning maps the 16-element optimizer tuning vector to model parameters.
+// Uses the SAME parameter indices as UvaPadova for head-to-head comparison.
+//
+// Key difference from UvaPadova: ISM and IAS now affect different things:
+//   - ISM → VmxMuscle, VmxAdipose (disposal amplitude)
+//   - IAS → KReceptor (disposal onset shape)
+//
+// This breaks the ISM×IAS degeneracy that plagues the UvaPadova model.
+func (m *StubbingtonModel) ApplyTuning(params []float64) {
+	if len(params) < 3 {
+		return
+	}
+	p := &m.Params
+
+	// p[0] = ISM (Insulin Sensitivity Multiplier)
+	// In Stubbington: scales VmxMuscle and VmxAdipose (disposal amplitude only).
+	// Does NOT affect receptor kinetics (that's IAS's job).
+	p.ISM = params[0]
+
+	// p[1] = GER (Gastric Emptying Rate)
+	// Scales Kmax (pyloric valve opening speed). Same as UvaPadova.
+	p.GER = params[1]
+	p.Kmax *= params[1]
+
+	// p[3] = IAS (Insulin Action Speed)
+	// In Stubbington: scales KReceptor (step 1 of the 2-step cascade).
+	// This changes the SHAPE of the insulin action response, not its amplitude.
+	if len(params) >= 4 {
+		p.IAS = params[3]
+	}
+
+	// p[4] = Carb Bioavailability
+	if len(params) >= 5 {
+		p.Bio = params[4]
+		p.F *= params[4]
+	}
+
+	// p[9] = VG Multiplier
+	vgRef := 1.88
+	if len(params) >= 10 {
+		p.VG *= params[9]
+		// K1 decoupling: same as UvaPadova — prevent flux inflation
+		if p.VG > 0 {
+			p.K1 *= vgRef / p.VG
+		}
+	}
+
+	// Re-wire subsystems with the new parameters (ISM, IAS now scale correctly)
+	m.wireSubsystems()
+	m.InitializeFastingState()
+
+	// p[2] = EGP multiplier (applied after InitializeFastingState)
+	p.EGP = params[2]
+	// In Stubbington, EGP scales VmaxGlycogenolysis (the dominant fasting EGP source)
+	m.Liver.VmaxGlycogenolysis *= params[2]
+
+	// p[5] = Fasting EGP Decay — NOT USED in Stubbington (glycogen depletion is emergent)
+	// Ignored for compatibility.
+
+	// p[6] = Fat Delay Multiplier
+	if len(params) >= 7 {
+		m.Gut.FatKGut *= params[6]
+	}
+
+	// p[7] = Protein Delay Multiplier
+	if len(params) >= 8 {
+		m.Gut.ProtKGut *= params[7]
+	}
+
+	// p[8] = Auto-Basal Gain
+	if len(params) >= 9 {
+		m.AutoBasalGain = params[8]
+	}
+
+	// p[10] = Glucagon Sensitivity (Kg1)
+	if len(params) >= 11 {
+		m.Endocrine.Kg1 = params[10]
+	}
+
+	// p[11] = Glucagon Rate Response (Kg2)
+	if len(params) >= 12 {
+		m.Endocrine.Kg2 = params[11]
+	}
+
+	// p[12] = T1D Paradoxical Glucagon (Kg4)
+	if len(params) >= 13 {
+		m.Endocrine.Kg4 = params[12]
+	}
+
+	// p[13] = TauCGM Multiplier
+	if len(params) >= 14 {
+		m.Sensor.TauCGM *= params[13]
+	}
+
+	// p[14] = SympGain
+	if len(params) >= 15 {
+		m.SympGain = params[14]
+	}
+
+	// p[15] = Km0 — FIXED at 1.0 (molecular constant)
+	// No-op for Stubbington: we have tissue-specific Km values that aren't scaled.
 }
 
 // mergeDerivs adds non-zero derivatives from src into dst.
@@ -484,9 +683,10 @@ func mergeDerivs(dst []float64, src [NumStates]float64) {
 type DiagnosticSnapshot struct {
 	BG, Ra, EGP, Uid, Uii, NIMGU, NHGU float64
 	E, SRGlucagon, EpiEffect            float64
-	X, Xs, I, Rup                        float64
+	X, Xs, XReceptor, I, Rup            float64
 	Qsto, Qgut, TotalDepot              float64
 	GPortal, QgutFat                     float64
+	Glycogen                             float64
 }
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
@@ -495,6 +695,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		BG:          s[StateGp] / m.Params.VG,
 		X:           s[StateX],
 		Xs:          s[StateXs],
+		XReceptor:   s[StateXReceptor],
 		I:           s[StateIp] / m.Params.VI,
 		Rup:         s[StateRup],
 		Qsto:        s[StateQsto1Carb] + s[StateQsto2Carb],
@@ -504,8 +705,10 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		SRGlucagon:  s[StateSRGlucagon],
 		EpiEffect:   s[StateEpiEffect],
 		QgutFat:     s[StateQgutFat],
+		Glycogen:    s[StateGlycogen],
 	}
 }
 
 // Ensure math import is used
 var _ = math.Max
+
