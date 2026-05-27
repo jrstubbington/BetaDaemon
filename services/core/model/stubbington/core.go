@@ -195,12 +195,12 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Disposal (tissue-specific)
 	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
-	p.VmMuscle = 1.80    // mg/kg/min basal — reduced to shift balance toward insulin-mediated disposal
-	p.VmxMuscle = 0.055  // Insulin-dependent scaling — calibrated so ISM=1.0 matches UvaPadova disposal
+	p.VmMuscle = 1.00    // mg/kg/min basal — low so model NEEDS insulin for disposal
+	p.VmxMuscle = 0.10   // Insulin-dependent scaling — 2× previous, makes ISM the dominant control lever
 	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.35   // mg/kg/min basal (15% of old Vm0)
-	p.VmxAdipose = 0.010 // Adipose insulin scaling — proportional increase with VmxMuscle
+	p.VmAdipose = 0.15   // mg/kg/min basal — proportional reduction
+	p.VmxAdipose = 0.018 // Adipose insulin scaling — proportional with VmxMuscle
 	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed
 	p.Fcns = 1.0
