@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
 )
@@ -63,7 +63,7 @@ func RunSystemIdPipeline(
 
 	// 1. Train Challenger using Nelder-Mead
 	f := func(p []float64) float64 {
-		return EvaluateSystemId(weight, p, trainHistory, medicationDoses)
+		return EvaluateSystemIdStubbington(weight, p, trainHistory, medicationDoses)
 	}
 
 	opts := DefaultNelderMeadOptions()
@@ -200,8 +200,8 @@ func RunSystemIdPipeline(
 	runDiagnosticTrace(weight, challengerParams, trainHistory, medicationDoses)
 
 	// 2. Evaluate both on Eval Set
-	champRmse = EvaluateSystemId(weight, clampedChampion, evalHistory, medicationDoses)
-	chalRmse = EvaluateSystemId(weight, challengerParams, evalHistory, medicationDoses)
+	champRmse = EvaluateSystemIdStubbington(weight, clampedChampion, evalHistory, medicationDoses)
+	chalRmse = EvaluateSystemIdStubbington(weight, challengerParams, evalHistory, medicationDoses)
 
 	log.Printf("[SystemID] Eval Set Results - Champion RMSE: %.2f | Challenger RMSE: %.2f", champRmse, chalRmse)
 
@@ -240,7 +240,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	basalRate := contextWindow[0].BasalRateUHr
 	initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
 
-	m := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+	m := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 	m.ApplyTuning(params)
 	m.InjectBG(contextWindow[0].BGError)
 
