@@ -691,19 +691,51 @@ type DiagnosticSnapshot struct {
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	s := m.State
+	p := &m.Params
+	Gp := s[StateGp]
+	Gt := s[StateGt]
+	G := Gp / p.VG
+
+	// Recompute subsystem fluxes to populate the diagnostic snapshot.
+	// These are transient rates that Equations() computes and discards.
+	ctx := &StepContext{
+		T:                0,
+		TimeSinceMeal:    m.CurrentTimeSinceMeal,
+		WallClockHour:    m.WallClockHour,
+		ActivityLevel:    m.ActivityLevel,
+		BW:               p.BW,
+		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
+	}
+
+	insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
+	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb])
+	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id)
+	dispOut, _ := m.Disposal.ComputeDerivatives(s, ctx,
+		insOut, Gp, Gt, p.Gpb, p.VG, p.Ipb, gutOut.Ra, s[StateEpiEffect])
+	liverOut, _ := m.Liver.ComputeDerivatives(s, ctx,
+		insOut, EndocrineOutput{SRGlucagon: s[StateSRGlucagon], EpiEffect: s[StateEpiEffect]},
+		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs])
+
 	return DiagnosticSnapshot{
-		BG:          s[StateGp] / m.Params.VG,
+		BG:          G,
+		Ra:          gutOut.EffectiveRa,
+		EGP:         liverOut.EGP,
+		Uid:         dispOut.Uid,
+		Uii:         dispOut.Uii,
+		NIMGU:       dispOut.UidNIMGU,
+		NHGU:        liverOut.NHGUDisposal,
+		E:           liverOut.E,
+		SRGlucagon:  s[StateSRGlucagon],
+		EpiEffect:   s[StateEpiEffect],
 		X:           s[StateX],
 		Xs:          s[StateXs],
 		XReceptor:   s[StateXReceptor],
-		I:           s[StateIp] / m.Params.VI,
+		I:           insOut.I,
 		Rup:         s[StateRup],
 		Qsto:        s[StateQsto1Carb] + s[StateQsto2Carb],
 		Qgut:        s[StateQgutCarb],
-		TotalDepot:  s[StateT1] + s[StateT2] + s[StateT3] + s[StateT4] + s[StateT5] + s[StateTLymph],
+		TotalDepot:  insOut.TotalDepot,
 		GPortal:     s[StateGPortal],
-		SRGlucagon:  s[StateSRGlucagon],
-		EpiEffect:   s[StateEpiEffect],
 		QgutFat:     s[StateQgutFat],
 		Glycogen:    s[StateGlycogen],
 	}
