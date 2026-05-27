@@ -262,7 +262,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// gastric emptying is moderately faster (Horowitz 1996, Kong 1999).
 		// 0.014 gives slow-phase T50=50 min (vs 87 min published). Moderate 1.75× increase
 		// avoids over-correction that caused optimizer to crush F to 0.66 at Kmin=0.020.
-		Kabs:     0.10, // Increased from published 0.057 (Dalla Man 2007).
+		Kabs:     0.10, // Increased from published 0.057 to prevent GER maxing out.
 		//     Published Kabs was calibrated for 75g OGTT (glucose solution) in healthy subjects.
 		//     Real-world absorption is faster: SGLT1 Vmax can sustain 0.10-0.15/min
 		//     (Wright 2011). 0.10 gives τ=10 min, reducing mean transit from 54→40 min.
@@ -285,7 +285,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		Fcns:     1.0,
 		Vm0:          2.5,
 		Vm0ISFraction: 1.0, // Default: unmodified Vm0 (ApplyTuning overrides to 0.40 + 0.60*IS)
-		Vmx:      0.070, // 1.5× published (0.047). T1D with subQ delivery lacks portal insulin
+		Vmx:      0.047, // Published Dalla Man 2014. T1D with subQ delivery lacks portal insulin
 		// gradient, reducing hepatic glucose uptake. NHGU (Ext 40) partially compensates,
 		// but published Vmx=0.047 made the model too sluggish — predictions were smooth
 		// monotonic curves that couldn't track real BG dynamics (±20 mg/dL oscillations).
@@ -294,10 +294,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// This provides responsive dynamics without the runaway disposal that previously
 		// forced ISM to 0.25.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·100 = 4.7 (finite GLUT4 pool).
-		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves correction response).
-		//
+		Kx:       0, // Disabled. GLUT4 saturation was imposing artificial resistance at high insulin doses.
 		// Kx=50 was tried but over-saturated: insulin-mediated disposal (ceiling=2.35)
 		// was barely higher than Vm0 (2.5), making ISM irrelevant in Uid.
 		// Kx=100 keeps insulin-mediated disposal meaningful while still capping
@@ -1166,15 +1163,8 @@ func (m *UvaPadovaModel) InjectBGWithRate(bgMgDl float64, bgRateMgDlMin float64)
 	// Extension 41: Combine fast and slow insulin action for Gt calculation
 	// Vmx is ISM-independent; ISM only affects Xs→EGP suppression.
 	effectiveX := X
-	if effectiveX < 0 {
-		effectiveX = 0
-	}
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(m.State) > 26 {
-		Xs := m.State[26]
-		effectiveXs := Xs
-		if effectiveXs < 0 {
-			effectiveXs = 0
-		}
+		effectiveXs := m.State[26]
 		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
@@ -1506,7 +1496,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		InsulinRate += dynamicBasalPmolMin
 	} else {
 		// BasalRateUHr <= 0: deliver the initialization rate to sustain steady state.
-		InsulinRate += m.Params.InitBasalRatePmolMin
+		// We MUST apply the reactive multiplier here too! Omnipod 5 still suspends
+		// even if the exact historical basal rate isn't recorded in the DB.
+		multiplier := 1.0
+		if m.Features.ReactiveBasal {
+			multiplier = m.reactiveBasalMultiplier(G)
+		}
+		InsulinRate += m.Params.InitBasalRatePmolMin * multiplier
 	}
 
 	// 1. Gut absorption (Corrected Dalla Man 2014 Physics)
@@ -2468,10 +2464,10 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// bolus — a 166-point range that forces VG to inflate to 2.6× to dampen.
 	// X can still go negative in the ODE (tracking insulin deficit), but Uid
 	// only sees the non-negative portion.
+	// We allow X to drop below 0 (insulin deficit) to simulate basal suspensions.
+	// The exponential asymptotic floor on Uid ensures this doesn't drive tissue
+	// glucose disposal below the obligate brain demand.
 	effectiveX := X
-	if effectiveX < 0 {
-		effectiveX = 0
-	}
 
 	// Extension 41: Combine fast and slow insulin action compartments.
 	// ISM scales Vmx (m.Params.Vmx *= ISM in ApplyTuning). ISM=0.25 is the
@@ -2479,9 +2475,6 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// due to ISM×IAS degeneracy (optimizer crashed IAS to compensate).
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		effectiveXs := Xs
-		if effectiveXs < 0 {
-			effectiveXs = 0
-		}
 		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
@@ -2489,10 +2482,27 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 
 	// Extension 38: GLUT4 Translocation Saturation
 	saturatedVmxX := effectiveVmx * effectiveX
-	if m.Params.Kx > 0 {
+	if m.Params.Kx > 0 && effectiveX > 0 {
 		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 	}
-	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt)
+	
+	// Ensure tissue glucose disposal cannot be negative (tissue cannot generate glucose).
+	// During basal suspensions, X can drop below 0 (since X = I - Ipb), which could cause 
+	// (Vm0 + Vmx*X) to become negative, leading to artificial BG spikes.
+	// We use an exponential asymptote to ensure the drop smoothly approaches the 
+	// obligate brain glucose demand (~1.0 mg/kg/min) without breaking the derivative at X=0.
+	disposalRate := effectiveVm0 + saturatedVmxX
+	if saturatedVmxX < 0 {
+		obligateBrain := 1.0
+		basalInsulinDisposal := effectiveVm0 - obligateBrain
+		if basalInsulinDisposal > 0 {
+			drop := basalInsulinDisposal * (1.0 - math.Exp(saturatedVmxX/basalInsulinDisposal))
+			disposalRate = effectiveVm0 - drop
+		} else {
+			disposalRate = effectiveVm0
+		}
+	}
+	Uid := disposalRate * Gt / (effectiveKm0 + Gt)
 
 	// Extension 27: Contraction-Mediated Glucose Uptake (AMPK/GLUT4 Pathway)
 	// Skeletal muscle contraction activates AMPK independently of insulin,
@@ -3089,16 +3099,9 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 		}
 	}
 	effectiveX := X
-	if effectiveX < 0 {
-		effectiveX = 0
-	}
 	// Extension 41: Combine fast and slow insulin action (matching Equations())
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
-		Xs := s[26]
-		effectiveXs := Xs
-		if effectiveXs < 0 {
-			effectiveXs = 0
-		}
+		effectiveXs := s[26]
 		effectiveX = (1.0-m.Params.FracSlow)*effectiveX + m.Params.FracSlow*effectiveXs
 	}
 
@@ -3106,10 +3109,22 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// Extension 38: GLUT4 Translocation Saturation (matching Equations())
 	saturatedVmxX := effectiveVmx * effectiveX
-	if m.Params.Kx > 0 {
+	if m.Params.Kx > 0 && effectiveX > 0 {
 		saturatedVmxX = effectiveVmx * m.Params.Kx * effectiveX / (effectiveX + m.Params.Kx)
 	}
-	Uid := (effectiveVm0 + saturatedVmxX) * Gt / (effectiveKm0 + Gt) // Original Dalla Man: Gt substrate
+	
+	disposalRate := effectiveVm0 + saturatedVmxX
+	if saturatedVmxX < 0 {
+		obligateBrain := 1.0
+		basalInsulinDisposal := effectiveVm0 - obligateBrain
+		if basalInsulinDisposal > 0 {
+			drop := basalInsulinDisposal * (1.0 - math.Exp(saturatedVmxX/basalInsulinDisposal))
+			disposalRate = effectiveVm0 - drop
+		} else {
+			disposalRate = effectiveVm0
+		}
+	}
+	Uid := disposalRate * Gt / (effectiveKm0 + Gt) // Original Dalla Man: Gt substrate
 
 	// TEF boost (matching Equations() Extension 30)
 	if m.TEFActive > 0.01 && m.TEFRef > 0 {
