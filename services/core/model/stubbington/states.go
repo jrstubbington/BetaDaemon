@@ -66,28 +66,33 @@ const (
 	StatePGlucose  // 22: GNG glucose release pool (mg)
 
 	// ─── Disposal Subsystem ─────────────────────────────────────────────
-	StateX   // 23: Fast insulin action — GLUT4 translocation (pmol/L above basal)
-	StateXs  // 24: Slow insulin action — glycogen synthase (pmol/L above basal)
-	StateRup // 25: Fasting receptor up-regulation multiplier (dimensionless)
+	// Two-step insulin signaling cascade (Phase 3):
+	// I → XReceptor (receptor/Akt activation, fast τ≈5 min)
+	//   → X (GLUT4 translocation, medium τ≈20 min)
+	// The convolution breaks ISM×IAS degeneracy.
+	StateX          // 23: GLUT4 translocation — final disposal effector (pmol/L above basal)
+	StateXs         // 24: Slow insulin action — glycogen synthase (pmol/L above basal)
+	StateRup        // 25: Fasting receptor up-regulation multiplier (dimensionless)
+	StateXReceptor  // 26: Upstream insulin receptor/Akt activation (pmol/L above basal)
 
 	// ─── Liver Subsystem ────────────────────────────────────────────────
-	StateGlycogen // 26: Hepatic glycogen store (mg/kg) — Phase 2 active; stub for now
+	StateGlycogen // 27: Hepatic glycogen store (mg/kg) — dual-pathway model
 
 	// ─── Endocrine Subsystem ────────────────────────────────────────────
-	StateSRGlucagon // 27: Glucagon-driven hepatic stimulation (mg/kg/min)
-	StateEpiEffect  // 28: Epinephrine effect compartment (dimensionless, 0–1)
+	StateSRGlucagon // 28: Glucagon-driven hepatic stimulation (mg/kg/min)
+	StateEpiEffect  // 29: Epinephrine effect compartment (dimensionless, 0–1)
 
 	// ─── Sensor Subsystem ───────────────────────────────────────────────
-	StateGcgm // 29: CGM sensor glucose (mg/dL)
+	StateGcgm // 30: CGM sensor glucose (mg/dL)
 
 	// ─── TEF (promoted from forward Euler to proper ODE) ────────────────
-	StateTEFGut    // 30: Thermic energy in gut (kcal)
-	StateTEFActive // 31: Thermic energy being actively metabolized (kcal)
+	StateTEFGut    // 31: Thermic energy in gut (kcal)
+	StateTEFActive // 32: Thermic energy being actively metabolized (kcal)
 
 	// ─── Sympathetic Drive (promoted from forward Euler to proper ODE) ──
-	StateSympPlasma // 32: Stimulant plasma concentration (mg)
+	StateSympPlasma // 33: Stimulant plasma concentration (mg)
 
-	NumStates // 33: Total number of ODE state variables
+	NumStates // 34: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -135,6 +140,12 @@ type DisposalOutput struct {
 	Uii      float64 // Insulin-independent disposal — CNS (mg/kg/min)
 	UidNIMGU float64 // Non-insulin-mediated glucose uptake (mg/kg/min)
 	UidTEF   float64 // Thermic effect of food disposal boost (mg/kg/min)
+
+	// Tissue-specific breakdown (Phase 3)
+	UidMuscle   float64 // Skeletal muscle GLUT4 disposal (mg/kg/min)
+	UidAdipose  float64 // Adipose tissue GLUT4 disposal (mg/kg/min)
+	UidExercise float64 // AMPK-mediated contraction uptake (mg/kg/min)
+	EffectiveX  float64 // Final GLUT4 effector value for liver cross-coupling
 }
 
 // LiverOutput carries values from the liver subsystem to core.
