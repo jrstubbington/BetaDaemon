@@ -294,7 +294,7 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// This provides responsive dynamics without the runaway disposal that previously
 		// forced ISM to 0.25.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		Kx:       0, // Disabled. GLUT4 saturation was imposing artificial resistance at high insulin doses.
+		Kx:       100, // Enabled. GLUT4 saturation prevents self-depletion death spirals at high insulin doses (X>200).
 		// Kx=50 was tried but over-saturated: insulin-mediated disposal (ceiling=2.35)
 		// was barely higher than Vm0 (2.5), making ISM irrelevant in Uid.
 		// Kx=100 keeps insulin-mediated disposal meaningful while still capping
@@ -325,9 +325,9 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// With IAS bounds [0.5, 2.0]: effectiveP2U range = [0.033, 0.13].
 		// Cap at 0.20 only binds at IAS≥3.1 (above bound), acting as safety net.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
-		FracSlow: 0.80,  // Extension 41: 80% slow (τ=67min), 20% fast (τ=10min).
-		// At FracSlow=0.50, raising ISM penalizes peak 4× more than it benefits tail:
-		//   Peak effectiveX=308 → Uid increase=+0.97. Tail effectiveX=24.5 → +0.23.
+		FracSlow: 0.20,  // Extension 41: 20% slow (τ=67min), 80% fast (τ=15min).
+		// (Corrected from 0.80: the previous 80% value was artificially high to compensate
+		// for the lack of a pharmacokinetic tail in the old subcutaneous model)
 		// At FracSlow=0.80, the tail benefit exceeds peak cost:
 		//   Peak effectiveX=211 → +0.80. Tail effectiveX=39.2 → +0.33.
 		//   Plus Xs→EGP suppression adds +0.74 in tail → total tail=1.07 > peak=0.80.
@@ -551,7 +551,8 @@ func (m *UvaPadovaModel) ApplyTuning(params []float64) {
 
 	// p[1] = GER (Gastric Emptying Rate) — all gastric processes, not intestinal absorption
 	m.Params.Kmax *= params[1]
-	m.Params.Kmin *= params[1]
+	// NOTE: Kmin is NOT scaled by GER. Kmin controls the slow 4-6 hour tail of complex
+	// carbs, fats, and proteins. Scaling Kmin destroyed the tail, emptying the stomach in <2 hrs.
 	// NOTE: Kgri is NOT scaled by GER. Kgri controls mechanical/enzymatic solid→liquid
 	// grinding (pepsin, chewing, peristalsis) — these are constant and not hormonally
 	// regulated. Kmax/Kmin control pyloric valve opening (amylin, CCK, GLP-1) — these
@@ -1815,7 +1816,7 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	var dTlymph_dt float64
 	var RaI float64
 
-	if m.EnableGlucagonResponse {
+	if m.Features.TransitChain && len(state) >= 17 {
 		// =========================================================================
 		// Extension 26: Transit Compartment Chain (Erlang/Gamma Model)
 		// =========================================================================
@@ -1844,9 +1845,19 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 
 		// Niacinamide vasodilation negation of depot penalty (preserved from Extension 1)
+		// FIXED: Use concentration ratio instead of absolute amount so microboluses work.
+		niaRatio := 0.0
+		if totalDepot > 0 {
+			niaRatio = Nia_sc / totalDepot
+		}
+		if niaRatio > 1.0 {
+			niaRatio = 1.0 // Cap ratio
+		}
+
 		vasoNegate := 0.0
 		if m.Features.NiacinamideVasodilation {
-			vasoNegate = 0.8 * Nia_sc / (Nia_sc + 2000.0)
+			// vasoNegate peaks at 0.8 when the formulation is fresh (niaRatio ~ 1.0)
+			vasoNegate = 0.8 * niaRatio
 		}
 		adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
 
@@ -1861,7 +1872,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		// → Tpeak = 4/0.234 = 17 min (matches published Fiasp Tmax).
 		var kFast float64
 		if m.Features.NiacinamideVasodilation {
-			niaMix := Nia_sc / (Nia_sc + 2000.0) // 0 = no niacinamide, 1 = saturated
+			// niaMix relies on the relative concentration, meaning a 0.05U microbolus
+			// gets the exact same kFast boost as a 5.0U meal bolus.
+			niaMix := niaRatio 
 			kFast = baseKtr + niaMix*(fiaspKtr-baseKtr)
 		} else {
 			kFast = baseKtr // Conventional aspart rate when niacinamide disabled
@@ -1880,8 +1893,15 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		kLymph := 0.012 // ~58 min time constant for lymphatic drainage
 		var fFast, fSlow float64
 		if m.Features.DualPathwayAbsorption {
-			fFast = 0.80 // 80% of insulin enters fast capillary pathway
-			fSlow = 0.20 // 20% enters slow lymphatic pathway
+			// If Niacinamide is active (Fiasp), insulin is predominantly monomeric,
+			// meaning the vast majority enters the fast capillary pathway.
+			if m.Features.NiacinamideVasodilation {
+				fFast = 0.90 // 90% fast capillary absorption for Fiasp
+				fSlow = 0.10 // 10% slow lymphatic hexamer pathway
+			} else {
+				fFast = 0.80 // 80% fast capillary absorption for standard aspart
+				fSlow = 0.20 // 20% slow lymphatic hexamer pathway
+			}
 		} else {
 			fFast = 1.0 // All insulin via fast pathway (no lymphatic split)
 			fSlow = 0.0
