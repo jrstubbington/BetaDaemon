@@ -193,30 +193,34 @@ func RunAblationStudy(
 		// === DIRECT IMPACT MODE ===
 		// Use FIXED production champion parameters for all configs — no re-tuning.
 		// This measures each feature's DIRECT contribution at the current operating point.
-		//
-		// Why not re-tune? Because with 16 free parameters, the optimizer can absorb
-		// the impact of any single disabled feature by shifting IS, IA, VG, Km0.
-		// That masks real differences (all configs converge to ~58-59% CG-EGA).
-		//
-		// Fixed-param mode answers: "How much does this feature actually contribute
-		// to prediction accuracy RIGHT NOW?" — which produces the large, differentiated
-		// CG-EGA scores needed for valid feature importance ranking.
 		learnedParams := make([]float64, len(productionParams))
 		copy(learnedParams, productionParams)
 		clampToBounds(learnedParams)
 
-		// Compute open-loop RMSE with production params + this config's feature flags
-		ablationRMSE := EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
+		var ablationRMSE float64
+		var traj TrajectoryResult
+
+		if config.IsStubbington {
+			// === STUBBINGTON-PADOVA HEAD-TO-HEAD ===
+			// Uses a completely different ODE model with the same tuning vector.
+			// This measures whether the new physics (multi-stream gut, dual-pathway
+			// liver, tissue-specific disposal, 2-step cascade) produces better
+			// predictions than the extended UvaPadova model.
+			ablationRMSE = EvaluateSystemIdStubbington(weight, learnedParams, fullHistory, medicationDoses)
+			if config.Depth <= 1 {
+				traj = generateStubbingtonTrajectory(weight, learnedParams, fullHistory, medicationDoses)
+			}
+		} else {
+			// Standard UvaPadova evaluation with feature flags
+			ablationRMSE = EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
+			if config.Depth <= 1 {
+				traj = generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
+			}
+		}
 		bestLoss := ablationRMSE
 
 		// Compute parameter divergence (will be zero in fixed-param mode — that's expected)
 		divergence := computeDivergence(productionParams, learnedParams)
-
-		// Generate prediction trajectory — skip for pairwise/triple to save memory
-		var traj TrajectoryResult
-		if config.Depth <= 1 {
-			traj = generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
-		}
 
 		result := AblationStudyResult{
 			ConfigName:    config.Name,
@@ -235,11 +239,15 @@ func RunAblationStudy(
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
 		}
 
-		// Compute CG-EGA clinical accuracy using FIXED production params.
-		// This directly measures each feature's contribution without optimizer compensation.
+		// Compute CG-EGA clinical accuracy
 		if cgegaFunc != nil {
-			result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
-				computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc, config.UsePublishedBaseline)
+			if config.IsStubbington {
+				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
+					computeAveragedCGEGAStubbington(weight, learnedParams, fullHistory, medicationDoses, cgegaFunc)
+			} else {
+				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
+					computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc, config.UsePublishedBaseline)
+			}
 		}
 
 		results = append(results, result)

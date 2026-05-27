@@ -352,3 +352,285 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 
 	return sumDTW/sumWeights + penalty
 }
+
+// createStubbingtonForStudy creates a Stubbington model, applies tuning,
+// injects initial BG, and returns it ready for burn-in simulation.
+func createStubbingtonForStudy(weight float64, params []float64, contextWindow []mpc.TimeStep) *stubbington.StubbingtonModel {
+	trueFastingAnchor := 110.0
+	basalRate := contextWindow[0].BasalRateUHr
+	initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
+
+	m := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+	m.ApplyTuning(params)
+	m.InjectBG(contextWindow[0].BGError)
+	return m
+}
+
+// runStubbingtonBurnIn runs the context window (burn-in) phase on a Stubbington model.
+// Returns the medDoseIdx cursor so the eval phase can continue medication injection.
+func runStubbingtonBurnIn(m *stubbington.StubbingtonModel, contextWindow []mpc.TimeStep, medicationDoses []MedicationDose) int {
+	var recentBGs []float64
+	medDoseIdx := 0
+
+	for _, step := range contextWindow {
+		m.SetBasalRate(step.BasalRateUHr)
+		m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		var stepTime time.Time
+		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
+			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			m.SetWallClockHour(wallHour)
+		}
+
+		if !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
+		}
+
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+		m.SetActivityLevel(activityLevel)
+
+		if step.CarbsG > 0 {
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+		}
+		if step.ActiveInsulin > 0 {
+			m.AddInsulin(step.ActiveInsulin)
+		}
+
+		if step.BGError > 0 {
+			recentBGs = append(recentBGs, step.BGError)
+			if len(recentBGs) > 6 {
+				recentBGs = recentBGs[1:]
+			}
+			m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+		}
+
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+			m.SetStateVector(newState)
+		}
+	}
+
+	// Inject rate-aware BG at context→eval boundary
+	latestContextBG := contextWindow[len(contextWindow)-1].BGError
+	bgRateMgDlMin := 0.0
+	if len(contextWindow) >= 3 {
+		bg0 := contextWindow[len(contextWindow)-3].BGError
+		bg2 := contextWindow[len(contextWindow)-1].BGError
+		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
+	} else if len(contextWindow) >= 2 {
+		bg0 := contextWindow[len(contextWindow)-2].BGError
+		bg1 := contextWindow[len(contextWindow)-1].BGError
+		bgRateMgDlMin = (bg1 - bg0) / 5.0
+	}
+	m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+	m.EGPOffset = 0.0
+
+	return medDoseIdx
+}
+
+// generateStubbingtonTrajectory produces a prediction overlay for the UI using
+// the Stubbington model. Mirrors generateTrajectoryWithActuals.
+func generateStubbingtonTrajectory(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose) TrajectoryResult {
+	studies := extractCaseStudies(history)
+	if len(studies) == 0 {
+		return TrajectoryResult{}
+	}
+
+	study := studies[0]
+	paramsCopy := make([]float64, len(params))
+	copy(paramsCopy, params)
+
+	m := createStubbingtonForStudy(weight, paramsCopy, study.ContextWindow)
+	medDoseIdx := runStubbingtonBurnIn(m, study.ContextWindow, medicationDoses)
+
+	var predictions, actuals []float64
+	for _, step := range study.EvalWindow {
+		m.SetBasalRate(step.BasalRateUHr)
+		m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		var stepTime time.Time
+		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
+			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			m.SetWallClockHour(wallHour)
+		}
+
+		if !stepTime.IsZero() {
+			for medDoseIdx < len(medicationDoses) {
+				doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+					isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+					m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
+		}
+
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+		m.SetActivityLevel(activityLevel)
+
+		if step.CarbsG > 0 {
+			m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+		}
+		if step.ActiveInsulin > 0 {
+			m.AddInsulin(step.ActiveInsulin)
+		}
+
+		dt := 1.0
+		for t := 0.0; t < 5.0; t += dt {
+			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+			m.SetStateVector(newState)
+		}
+
+		predictions = append(predictions, m.GetBG())
+		if step.BGError > 0 {
+			actuals = append(actuals, step.BGError)
+		} else {
+			actuals = append(actuals, -1)
+		}
+	}
+
+	return TrajectoryResult{Predictions: predictions, Actuals: actuals}
+}
+
+// computeAveragedCGEGAStubbington computes CG-EGA clinical accuracy across all
+// case studies using the Stubbington model. Mirrors computeAveragedCGEGA.
+func computeAveragedCGEGAStubbington(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose,
+	cgegaFunc func(predictions, actuals []float64, dtMinutes float64) (overall, benign, hypo, eu, hyper float64),
+) (overall, benign, hypo, eu, hyper float64) {
+	paramsCopy := make([]float64, len(params))
+	copy(paramsCopy, params)
+
+	studies := extractCaseStudies(history)
+	if len(studies) == 0 || cgegaFunc == nil {
+		return 0, 0, 0, 0, 0
+	}
+
+	var sumOverall, sumBenign float64
+	var sumHypo, sumEu, sumHyper float64
+	var hypoWindows, euWindows, hyperWindows int
+	validWindows := 0
+
+	for _, study := range studies {
+		m := createStubbingtonForStudy(weight, paramsCopy, study.ContextWindow)
+		medDoseIdx := runStubbingtonBurnIn(m, study.ContextWindow, medicationDoses)
+
+		var windowPreds, windowActuals []float64
+		for _, step := range study.EvalWindow {
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			var stepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						m.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
+
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+
+			if step.BGError > 0 {
+				windowPreds = append(windowPreds, m.GetBG())
+				windowActuals = append(windowActuals, step.BGError)
+			}
+		}
+
+		if len(windowPreds) > 1 {
+			wOverall, wBenign, wHypo, wEu, wHyper := cgegaFunc(windowPreds, windowActuals, 5.0)
+			sumOverall += wOverall
+			sumBenign += wBenign
+			if wHypo > 0 {
+				sumHypo += wHypo
+				hypoWindows++
+			}
+			if wEu > 0 {
+				sumEu += wEu
+				euWindows++
+			}
+			if wHyper > 0 {
+				sumHyper += wHyper
+				hyperWindows++
+			}
+			validWindows++
+		}
+	}
+
+	if validWindows == 0 {
+		return 0, 0, 0, 0, 0
+	}
+
+	n := float64(validWindows)
+	overall = sumOverall / n
+	benign = sumBenign / n
+	if hypoWindows > 0 {
+		hypo = sumHypo / float64(hypoWindows)
+	}
+	if euWindows > 0 {
+		eu = sumEu / float64(euWindows)
+	}
+	if hyperWindows > 0 {
+		hyper = sumHyper / float64(hyperWindows)
+	}
+	return overall, benign, hypo, eu, hyper
+}
