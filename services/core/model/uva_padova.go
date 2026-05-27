@@ -296,13 +296,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// and NHGU handles the hepatic component that the portal gradient would provide.
 		// Kx=100 provides GLUT4 saturation at the published Vmx level.
 		ISM:      1.0,   // Default insulin sensitivity multiplier (ApplyTuning overrides)
-		Kx:       100, // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
-		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·100 = 4.7 (finite GLUT4 pool).
-		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves small correction response).
+		Kx:       50,  // GLUT4 vesicle pool saturation (Michaelis-Menten half-max for X).
+		// At X >> Kx: saturatedVmxX → Vmx·Kx = 0.047·50 = 2.35 (finite GLUT4 pool).
+		// At X << Kx: saturatedVmxX ≈ Vmx·X (near-linear, preserves correction response).
 		//
-		// With published Vmx=0.047 and Kx=100: at ISM=0.5, peak X=554:
-		//   saturated = 0.0235 * 100 * 554/654 = 1.99, Uid = (2.5+1.99)*0.33 = 1.48
-		//   NHGU adds ~1.0 separately → total ≈ 2.48 (reasonable for 5U bolus)
+		// Kx=50 vs Kx=100 allows ISM to DOUBLE while keeping peak disposal similar:
+		//   Kx=100, ISM=0.25, X=500: sat=0.98, Uid=1.15. Tail X=25: sat=0.24, Uid=0.90
+		//   Kx=50,  ISM=0.50, X=500: sat=1.07, Uid=1.18. Tail X=25: sat=0.78, Uid=1.08
+		// Peak disposal is similar (+3%) but tail disposal gains +20%.
 		//
 		// Previously DISABLED (Kx=0) because GDE (Km0 multiplier) was tunable — the optimizer
 		// inflated GDE to compensate for Kx-induced disposal ceiling. GDE is now FIXED at 1.0,
@@ -2163,13 +2164,12 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Id pathway (τ=250 min) hasn't caught up. The model stays 40 mg/dL above
 	// actual BG in the tail because the liver keeps producing glucose.
 	//
-	// Coefficient: 0.003 mg/kg/min per unit Xs (conservative — Kp3=0.003 uses
-	// delayed insulin Id which has different units, but the scaling is similar).
-	// At Xs=50: suppression = 0.15 mg/kg/min (modest, ~6% of baseline EGP).
+	// Coefficient: 0.015 mg/kg/min per unit Xs.
+	// At Xs=50: suppression = 0.75 mg/kg/min (~27% of baseline EGP).
 	slowXsEGPSuppression := 0.0
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.003 * Xs
+			slowXsEGPSuppression = 0.015 * Xs
 		}
 	}
 
@@ -3013,7 +3013,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
 		Xs := s[26]
 		if Xs > 0 {
-			slowXsEGPSuppression = 0.003 * Xs
+			slowXsEGPSuppression = 0.015 * Xs
 		}
 	}
 	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
