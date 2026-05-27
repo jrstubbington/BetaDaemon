@@ -256,7 +256,12 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		M6:       0.6471,
 		HEeq:     0.6,
 		Kmax:     0.0558,
-		Kmin:     0.0080,
+		Kmin:     0.0200, // T1D correction: published 0.008 for healthy WITH amylin.
+		// Amylin (co-secreted with insulin from β-cells) is the primary pyloric sphincter
+		// brake. T1D patients with destroyed β-cells have NO amylin → the slow phase of
+		// gastric emptying is significantly faster (Horowitz 1996, Kong 1999).
+		// 0.020 gives slow-phase T50=35 min (vs 87 min published), matching T1D gastric
+		// scintigraphy data showing 50-100% faster emptying than healthy controls.
 		Kabs:     0.10, // Increased from published 0.057 (Dalla Man 2007).
 		//     Published Kabs was calibrated for 75g OGTT (glucose solution) in healthy subjects.
 		//     Real-world absorption is faster: SGLT1 Vmax can sustain 0.10-0.15/min
@@ -1673,8 +1678,45 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	}
 
 	// Step B: Calculate non-linear emptying rate for liquid stomach
-	alpha := Qsto / (Qsto + 10000.0) // 10g threshold
-	kempt := effectiveKmin + alpha*(effectiveKmax-effectiveKmin)
+	// Published Dalla Man 2006 double-tanh function:
+	//   kempt(Qsto) = Kmin + (Kmax-Kmin)/2 * (tanh(α(Qsto-b·D)) - tanh(β(Qsto-c·D)) + 2)
+	//
+	// Three phases of gastric emptying:
+	//   Phase 1 (Qsto > b·D): Fast emptying at ~Kmax (stomach full, pylorus open)
+	//   Phase 2 (c·D < Qsto < b·D): Slow emptying at ~Kmin (mid-stomach, feedback inhibition)
+	//   Phase 3 (Qsto < c·D): Fast emptying returns to ~Kmax (stomach nearly empty,
+	//     pylorus relaxes, residual chyme clears rapidly)
+	//
+	// CRITICAL: The previous simplified formula (alpha = Qsto/(Qsto+10000))
+	// was MONOTONIC (Kmax→Kmin only). It NEVER returned to Kmax for the terminal
+	// phase, creating an 87-minute half-life tail. This long Ra tail:
+	//   1. Inflated late-window glucose in meal case studies
+	//   2. Created conflicting ISM needs across case studies
+	//   3. Forced the optimizer to compress X (high IAS) to avoid sustained over-disposal
+	//
+	// Published parameters (Dalla Man 2006, Table 1):
+	//   b = 0.82 (emptying slows at 82% remaining)
+	//   c = 0.01 (terminal acceleration at 1% remaining — very early!)
+	//   α = 5/(2·D·(1-b)) = 5/(2·D·0.18)
+	//   β = 5/(2·D·c) = 5/(2·D·0.01)
+	D := m.CurrentMealCarbs // Total meal dose in mg
+	if D < 1000.0 {
+		// For very small or no meal: use simple proportional (avoid division by zero)
+		D = math.Max(Qsto+Qgut, 1000.0)
+	}
+
+	b_frac := 0.82 // Fraction remaining when slowdown begins
+	c_frac := 0.13 // T1D: terminal speedup at 13% remaining (published: 0.01).
+	// Without amylin-mediated pyloric inhibition, the terminal phase starts earlier.
+	// At c=0.01, terminal speedup only activates for the last 1% of the meal (never
+	// effectively reached) → creates an 81% slow-phase tail.
+	// At c=0.13, the slow phase is 69% of the meal and the last 13% clears at Kmax,
+	// eliminating the persistent Ra tail that forced conflicting ISM across case studies.
+	alphaK := 5.0 / (2.0 * D * (1.0 - b_frac)) // Steepness of slowdown transition
+	betaK := 5.0 / (2.0 * D * c_frac)           // Steepness of speedup transition
+
+	kempt := effectiveKmin + (effectiveKmax-effectiveKmin)/2.0*
+		(math.Tanh(alphaK*(Qsto-b_frac*D))-math.Tanh(betaK*(Qsto-c_frac*D))+2.0)
 
 	// Step C: Execute single-bottleneck mass transfer
 	// Solids grind at Kgri. Liquids empty at kempt.
