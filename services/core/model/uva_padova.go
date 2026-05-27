@@ -326,11 +326,14 @@ func NewUvaPadovaModel(weight float64, fastingBG_mgdL float64, basalRateUHr floa
 		// At 0.0309, IAS=1.0 gives τ=32 min; X stays elevated 90+ min so ISM matters.
 		// The slow pathway (FracSlow=0.30, τ=67 min) handles the sustained tail.
 		P2U_slow: 0.015, // Extension 41: slow pathway τ=67 min (glycogen synthase activation)
-		FracSlow: 0.30,  // Extension 41: 30% slow (τ=67min), 70% fast (τ=10min).
-		// Previously 0.70 — too much weight on slow pathway created massive Xs residuals
-		// from previous boluses. ISM amplified these residuals, forcing ISM to floor (0.25x).
-		// 30% slow preserves the sustained disposal tail while letting the fast pathway
-		// (closer to published single-compartment P2U model) dominate the meal response.
+		FracSlow: 0.50,  // Extension 41: 50% slow (τ=67min), 50% fast (τ=10min).
+		// At 0.30, 70% of disposal tracked the fast X pathway, creating peak-heavy
+		// insulin action: effectiveX at peak was 394 but only 14.7 in the tail.
+		// This forced the model to over-dispose at bolus peak and under-dispose in
+		// the 3-6 hour tail, causing a 39 mg/dL tail bias.
+		// At 0.50: peak effectiveX drops ~20% (394→315), tail rises ~67% (14.7→24.5).
+		// The original concern about Xs residuals (from FracSlow=0.70) is mitigated
+		// by Kx=100 saturation, which caps disposal from any residual Xs.
 		Kd:                     0.0164, // Base Aspart (Fiasp fast-onset is handled purely by BypassFraction now)
 		Ka1:                    0.0018, // Base Aspart interstitial transit
 		Ka2:                    0.0182, // Base Aspart fast absorption
