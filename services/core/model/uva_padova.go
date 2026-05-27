@@ -2152,7 +2152,28 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
+	// Extension 41b: Slow Insulin Action → EGP Suppression
+	// The slow insulin action pathway (Xs, τ=67 min) models sustained metabolic
+	// effects of insulin: glycogen synthase activation, GLUT4 density maintenance.
+	// These same sustained signals also suppress hepatic glucose output via prolonged
+	// FoxO1 phosphorylation and SREBP1c activation (Barthel & Schmoll 2003).
+	//
+	// Without this: at t=300 (110 min post-bolus), Xs=49.3 provides sustained
+	// peripheral disposal but EGP=2.74 (near baseline!) because the published
+	// Id pathway (τ=250 min) hasn't caught up. The model stays 40 mg/dL above
+	// actual BG in the tail because the liver keeps producing glucose.
+	//
+	// Coefficient: 0.003 mg/kg/min per unit Xs (conservative — Kp3=0.003 uses
+	// delayed insulin Id which has different units, but the scaling is similar).
+	// At Xs=50: suppression = 0.15 mg/kg/min (modest, ~6% of baseline EGP).
+	slowXsEGPSuppression := 0.0
+	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(state) > 26 {
+		if Xs > 0 {
+			slowXsEGPSuppression = 0.003 * Xs
+		}
+	}
+
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
 
 	// Counter-regulatory glucagon response (Stubbington extension only)
 	// The Dalla Man 2014 model has no glucagon dynamics — EGP simply clamps to ≥ 0.
@@ -2987,7 +3008,15 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 	if fastEGPSuppression < 0 {
 		fastEGPSuppression = 0
 	}
-	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression
+	// Extension 41b: Slow Insulin Action → EGP Suppression (matching Equations())
+	slowXsEGPSuppression := 0.0
+	if m.Features.SlowInsulinAction && m.Params.FracSlow > 0 && len(s) > 26 {
+		Xs := s[26]
+		if Xs > 0 {
+			slowXsEGPSuppression = 0.003 * Xs
+		}
+	}
+	EGP_raw := dynamicKp1 - m.Params.Kp2*Gp - m.Params.Kp3*Id - m.Params.Kp4*Il - fastEGPSuppression - slowXsEGPSuppression
 	var EGP float64
 	// Pre-compute Ra for meal-state EGP floor (needed before utilization section)
 	Ra := m.Params.F * m.Params.Kabs * Qgut / m.Params.BW
