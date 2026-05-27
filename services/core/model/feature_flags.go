@@ -90,12 +90,12 @@ func AllFeaturesEnabled() FeatureFlags {
 		SympatheticDrive:           true,
 		HepaticAutoregulation:      true,
 		PortalGlucose:              true,
-		HepaticGlucoseUptake:       true,
+		HepaticGlucoseUptake:       false, // Disabled: Double-counts first-pass hepatic extraction (fExtract)
 		GlucoseToxicity:            false, // Disabled: ablation shows 0 beneficial/25 harmful. Creates positive feedback loop from prediction errors.
 		FPIA:                       true,
 		MITL:                       true,
 		SplanchnicExtraction:       true,
-		GlucoseEffectiveness:       true,
+		GlucoseEffectiveness:       false, // Disabled: Double-counts non-insulin-mediated glucose disposal (Vm0)
 		ProteinGNG:                 false, // TEMPORARILY DISABLED: ablation shows overfitting (SOLO Δ=-2.11, 25 beneficial configs). Adds uncontrolled glucose bypassing F, forcing GDE→0.30.
 		EpinephrineResponse:        true,
 		TEF:                        true,
