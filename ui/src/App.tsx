@@ -2170,9 +2170,9 @@ function App() {
                     <span className="stat-label">Delayed</span>
                     <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
                   </div>
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating.">
-                    <span className="stat-label">Wait Time</span>
-                    <div className="stat-value">{results.bolus_plan.PreBolusMin} <span style={{ fontSize: '1rem' }}>min</span></div>
+                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title={results.bolus_plan.PreBolusMin < 0 ? "The number of minutes you should wait AFTER eating BEFORE you take the Immediate bolus." : "The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating."}>
+                    <span className="stat-label">{results.bolus_plan.PreBolusMin < 0 ? 'Post-Bolus' : 'Pre-Bolus'}</span>
+                    <div className="stat-value">{Math.abs(results.bolus_plan.PreBolusMin)} <span style={{ fontSize: '1rem' }}>min</span></div>
                   </div>
                   <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="The number of minutes AFTER you eat when you should deliver the Delayed bolus.">
                     <span className="stat-label">Delay At</span>

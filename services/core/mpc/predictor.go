@@ -52,8 +52,15 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 	var bgPredictions []float64
 	var statePredictions [][]float64
 
-	// Apply the immediate wave of the bolus
-	if plan.ImmediateUnits > 0 {
+	bolusStartMin := 0
+	mealStartMin := plan.PreBolusMin
+	if plan.PreBolusMin < 0 {
+		bolusStartMin = -plan.PreBolusMin
+		mealStartMin = 0
+	}
+
+	// Apply the immediate wave of the bolus if it's at t=0
+	if plan.ImmediateUnits > 0 && bolusStartMin == 0 {
 		physModel.AddInsulin(plan.ImmediateUnits)
 	}
 
@@ -74,11 +81,16 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		// A granola bar (~22g macros) takes 1 min. A large pizza (~220g macros) takes 10 mins.
 		totalMacroMass := mealCarbsG + mealFatG + mealProteinG + mealFiberG
 		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
-		mealEndMin := plan.PreBolusMin + mealDurationMin
+		mealEndMin := mealStartMin + mealDurationMin
 		
-		if int(t) >= plan.PreBolusMin && int(t) < mealEndMin && mealCarbsG > 0 {
+		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
 			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+		}
+
+		// Apply the immediate wave of the bolus if it's delayed (post-bolus)
+		if int(t) == bolusStartMin && bolusStartMin > 0 && plan.ImmediateUnits > 0 {
+			physModel.AddInsulin(plan.ImmediateUnits)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute
@@ -105,8 +117,15 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, scratch *solver.ScratchBuffer) []float64 {
 	var bgPredictions []float64
 
-	// Apply the immediate wave of the bolus
-	if plan.ImmediateUnits > 0 {
+	bolusStartMin := 0
+	mealStartMin := plan.PreBolusMin
+	if plan.PreBolusMin < 0 {
+		bolusStartMin = -plan.PreBolusMin
+		mealStartMin = 0
+	}
+
+	// Apply the immediate wave of the bolus if it's at t=0
+	if plan.ImmediateUnits > 0 && bolusStartMin == 0 {
 		physModel.AddInsulin(plan.ImmediateUnits)
 	}
 
@@ -132,11 +151,16 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 		// Inject the meal gradually over the calculated meal duration.
 		totalMacroMass := mealCarbsG + mealFatG + mealProteinG + mealFiberG
 		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
-		mealEndMin := plan.PreBolusMin + mealDurationMin
+		mealEndMin := mealStartMin + mealDurationMin
 
-		if int(t) >= plan.PreBolusMin && int(t) < mealEndMin && mealCarbsG > 0 {
+		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
 			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+		}
+
+		// Apply the immediate wave of the bolus if it's delayed (post-bolus)
+		if int(t) == bolusStartMin && bolusStartMin > 0 && plan.ImmediateUnits > 0 {
+			physModel.AddInsulin(plan.ImmediateUnits)
 		}
 
 		// Apply the delayed wave of the bolus when we reach the precise minute

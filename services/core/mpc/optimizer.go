@@ -110,7 +110,12 @@ func OptimizeBolus(
 			immediate := b * r
 			delayed := b - immediate
 
-			for pb := 0; pb <= maxPreBolus; pb += 5 {
+			for pb := -45; pb <= maxPreBolus; pb += 5 {
+				firstDoseMin := 0
+				if pb < 0 {
+					firstDoseMin = -pb
+				}
+
 				if r == 1.0 {
 					coarseCandidates = append(coarseCandidates, BolusPlan{
 						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
@@ -118,10 +123,7 @@ func OptimizeBolus(
 					continue
 				}
 
-				for delay := 15; delay <= 360; delay += 15 {
-					if delay <= pb {
-						continue
-					}
+				for delay := firstDoseMin + 15; delay <= 360; delay += 15 {
 					if delay > horizonMin-180 {
 						continue
 					}
@@ -160,8 +162,8 @@ func OptimizeBolus(
 	maxR := math.Min(1.0, coarseRatio+0.2)
 
 	minPb := coarseBestPlan.PreBolusMin - 5
-	if minPb < 0 {
-		minPb = 0
+	if minPb < -45 {
+		minPb = -45
 	}
 	maxPb := coarseBestPlan.PreBolusMin + 5
 	if maxPb > maxPreBolus {
@@ -190,6 +192,11 @@ func OptimizeBolus(
 			delayed := totalBolus - immediate
 
 			for pb := minPb; pb <= maxPb; pb++ {
+				firstDoseMin := 0
+				if pb < 0 {
+					firstDoseMin = -pb
+				}
+
 				if rIdx >= 10 { // ratio == 1.0
 					fineCandidates = append(fineCandidates, BolusPlan{
 						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
@@ -197,10 +204,13 @@ func OptimizeBolus(
 					continue
 				}
 
-				for delay := minDelay; delay <= maxDelay; delay += 5 {
-					if delay <= pb {
-						continue
-					}
+				// The minimum delay must be at least 5 mins after the first dose
+				actualMinDelay := minDelay
+				if actualMinDelay <= firstDoseMin {
+					actualMinDelay = firstDoseMin + 5
+				}
+
+				for delay := actualMinDelay; delay <= maxDelay; delay += 5 {
 					if delay > horizonMin-180 {
 						continue
 					}
@@ -370,22 +380,21 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, total
 	cost := 0.0
 	for i := 0; i < len(mergedTrajectory); i++ {
 		bg := mergedTrajectory[i]
-		physBg := physicsTrajectory[i]
 
-		// Take the worst-case (lowest) BG for safety checks
+		// Use the merged trajectory (physics + ML residual) as the ground truth for safety.
+		// The previous logic took min(bg, physBg), which caused the "Hypo-Safety Paradox"
+		// where the physics model would veto boluses during hyperglycemic spikes simply
+		// because its base prediction lacked the ML's residual context.
 		lowestBg := bg
-		if physBg < bg {
-			lowestBg = physBg
-		}
 
 		if lowestBg < 70.0 {
-			// Severe Hypoglycemia penalty: Extreme weight to force optimizer to 0 bolus
+			// Severe Hypoglycemia penalty: Relaxed from 500 to 200 to allow hyper-correction
 			diff := 90.0 - lowestBg
-			cost += (diff * diff) * 500.0
+			cost += (diff * diff) * 200.0
 		} else if lowestBg < 90.0 {
 			// Hypoglycemia penalty: Scales quadratically, heavily weighted
 			diff := 90.0 - lowestBg
-			cost += (diff * diff) * 100.0
+			cost += (diff * diff) * 50.0
 		} else if bg > 120.0 {
 			// Hyperglycemia penalty: moderate weight to discourage over-correction.
 			// The 3x multiplier balances against the 100-500x hypo penalties
@@ -409,7 +418,10 @@ func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, total
 	// History: Linear (500×dose) was tried but allowed the optimizer to pile
 	// 13U for a 44g-carb cake because the per-unit cost was trivial compared
 	// to the hyper penalty reduction from shaving the BG curve.
-	cost += 1000.0 * totalDoseUnits * totalDoseUnits
+	rTerm := 1000.0 * totalDoseUnits * totalDoseUnits
+	cost += rTerm
 
 	return cost
 }
+
+
