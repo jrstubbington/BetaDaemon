@@ -287,7 +287,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		Kmax: p.Kmax, Kmin: p.Kmin, KGri: p.KGri,
 		B: p.B, C: p.C,
 		BaseKabs: p.BaseKabs, Kabs: p.BaseKabs,
-		F:            p.F * p.Bio,
+		F:            p.F,
 		KPortal:      p.KPortal,
 		FBaseExtract: p.FBaseExtract, FInsulinExtract: p.FInsulinExtract,
 		KemptFat: p.KemptFat, KabsFat: p.KabsFat,
@@ -363,36 +363,87 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	Gp0 := p.Gpb * p.VG
 	Gt0 := p.K1 * Gp0 / p.K2
 
-	// Steady-state plasma insulin from SubQ pump delivery.
-	// CRITICAL: RaI in the ODE is normalized by BW (insulin.go: RaI = .../ctx.BW),
-	// so Ip is in pmol/kg. Must divide by BW here to match.
 	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
-	RaI_basal := basalPmolMin / p.BW // pmol/kg/min — matches ODE units
-	Ip0 := RaI_basal / (p.M2 + p.M4) // pmol/kg
-	Il0 := Ip0 * p.M2 / p.M1         // pmol/kg
+
+	// Steady-state Niacinamide
+	if p.Kn > 0 {
+		m.State[StateNia] = basalPmolMin / p.Kn
+	}
+
+	// Determine dual-pathway fractions
+	fFast := 1.0
+	fSlow := 0.0
+	if m.Insulin.EnableDualPathway {
+		if m.Insulin.EnableNiacinamide {
+			fFast = 0.90
+			fSlow = 0.10
+		} else {
+			fFast = 0.80
+			fSlow = 0.20
+		}
+	}
+	kLymph := p.KLymph
+	if kLymph <= 0 {
+		kLymph = 0.012
+	}
+	kdeg := p.Kdeg
+
+	// Calculate steady-state kFast (finds equilibrium with NiaSc)
+	kFast := p.BaseKtr
+	if m.Insulin.EnableNiacinamide && p.FiaspKtr > p.BaseKtr && kFast > 0 {
+		NiaSc := m.State[StateNia]
+		// Iterate to find equilibrium kFast
+		for i := 0; i < 20; i++ {
+			// Calculate exact steady state depot for current kFast
+			T1 := basalPmolMin / (kFast + kdeg)
+			T2 := (kFast * T1) / (kFast + kdeg)
+			T3 := (kFast * T2) / (kFast + kdeg)
+			T4 := (fFast * kFast * T3) / kFast
+			T5 := (kFast * T4) / kFast
+			TLymph := (fSlow * kFast * T3) / kLymph
+			
+			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
+			
+			niaRatio := 0.0
+			if totalDepot > 0 {
+				niaRatio = NiaSc / totalDepot
+			}
+			if niaRatio > 1.0 {
+				niaRatio = 1.0
+			}
+			kFast = p.BaseKtr + niaRatio*(p.FiaspKtr-p.BaseKtr)
+		}
+	}
+
+	var RaI_basal float64
+	if kFast > 0 {
+		T1 := basalPmolMin / (kFast + kdeg)
+		T2 := (kFast * T1) / (kFast + kdeg)
+		T3 := (kFast * T2) / (kFast + kdeg)
+		T4 := (fFast * kFast * T3) / kFast
+		T5 := (kFast * T4) / kFast
+		TLymph := (fSlow * kFast * T3) / kLymph
+
+		m.State[StateT1] = T1
+		m.State[StateT2] = T2
+		m.State[StateT3] = T3
+		m.State[StateT4] = T4
+		m.State[StateT5] = T5
+		m.State[StateTLymph] = TLymph
+
+		// Exact delivery into plasma accounting for kdeg loss
+		RaI_basal = (kFast*T5 + kLymph*TLymph) / p.BW
+	} else {
+		RaI_basal = basalPmolMin / p.BW
+	}
 
 	// Steady-state plasma insulin concentration (pmol/L)
+	Ip0 := RaI_basal / (p.M2 + p.M4)
+	Il0 := Ip0 * p.M2 / p.M1
 	I_basal := Ip0 / p.VI
 
-	// DisposalIpb: cascade zero-point from basal pump rate.
-	// At basal delivery, (I - DisposalIpb) ≈ 0, so the cascade is silent.
-	// Only BOLUSES and AUTOBASAL changes drive disposal.
+	// DisposalIpb: cascade zero-point from basal pump rate
 	m.DisposalIpb = I_basal
-
-	// Pre-load Erlang transit chain to steady state.
-	// At steady state, each compartment holds: T_ss = basalPmolMin / kFast
-	// (ignoring degradation for simplicity — Kdeg is small).
-	// This prevents the Ip crash-then-rebuild transient that occurs when
-	// Ip is initialized high but the transit chain is empty.
-	kFast := p.BaseKtr // Use base Ktr (pre-niacinamide) for initialization
-	if kFast > 0 {
-		Tss := basalPmolMin / kFast
-		m.State[StateT1] = Tss
-		m.State[StateT2] = Tss
-		m.State[StateT3] = Tss
-		m.State[StateT4] = Tss
-		m.State[StateT5] = Tss
-	}
 
 	m.State[StateGp] = Gp0
 	m.State[StateGt] = Gt0
