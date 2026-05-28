@@ -158,11 +158,11 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Gut
 	p.Kmax = 0.0558
-	p.Kmin = 0.028 // Raised from 0.014: T1D patients lack amylin (co-secreted
-	               // with insulin from beta cells), which normally SLOWS gastric
-	               // emptying. Without it, mid-meal emptying half-life drops from
-	               // 50 min to 25 min, producing the sharper Ra peak needed to
-	               // match observed 50-70 mg/dL postprandial excursions.
+	p.Kmin = 0.008 // Restored from 0.028. Artificially raising this caused a "leaky" lag phase.
+	               // To stop early glucose spikes, the optimizer floored GEM (0.50x),
+	               // which forced Kmax down to 0.0279. This made (Kmax - Kmin) approach 0,
+	               // destroying the sigmoid amplitude and trapping gastric emptying at a
+	               // constant, glacial pace.
 	p.KGri = 0.0558
 	p.B = 0.80
 	p.C = 0.13
