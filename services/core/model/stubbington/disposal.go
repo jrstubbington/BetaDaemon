@@ -194,6 +194,15 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// These produce DIFFERENT effects on the glucose response curve,
 	// breaking the degeneracy that plagued the single-compartment model.
 
+	// ─── Adaptive Disposal Zero-Point (Receptor Desensitization) ────────
+	// IpbAdapt slowly tracks ambient I with τ≈200 min.
+	// Sustained autobasal → IpbAdapt ≈ I → cascade silent.
+	// Fast bolus spike → I >> IpbAdapt → cascade fires.
+	// Physiology: receptor internalization / tachyphylaxis (Gavin 1974).
+	IpbAdapt := state[StateIpbAdapt]
+	KAdaptDisposal := 0.005 // 1/min → τ = 200 min adaptation time constant
+	derivs[StateIpbAdapt] = KAdaptDisposal * (I - IpbAdapt)
+
 	// Step 1: Receptor/Akt activation
 	effectiveKReceptor := d.KReceptor
 
@@ -208,16 +217,28 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		effectiveKReceptor = 0.50
 	}
 
-	// Step 1 ODE: receptor activation driven by plasma insulin above basal
-	derivs[StateXReceptor] = -effectiveKReceptor*XReceptor + effectiveKReceptor*(I-ipb)
+	// Step 1 ODE: receptor activation driven by plasma insulin above ADAPTIVE basal
+	// CLAMPED at 0: the cascade only provides POSITIVE disposal (bolus response).
+	// When I drops below IpbAdapt (bolus wearing off), input = 0 and the cascade
+	// decays naturally to zero — no rebound depression, no negative X.
+	// Baseline disposal (VmMuscle) remains unmodified at all times.
+	cascadeInput := I - IpbAdapt
+	if cascadeInput < 0 {
+		cascadeInput = 0
+	}
+	derivs[StateXReceptor] = -effectiveKReceptor*XReceptor + effectiveKReceptor*cascadeInput
 
 	// Step 2 ODE: GLUT4 translocation driven by receptor activation
 	// Note: driven by XReceptor, NOT by (I-Ipb) — this is the cascade
 	derivs[StateX] = -d.KGlut4*XGlut4 + d.KGlut4*XReceptor
 
-	// Slow pathway (glycogen synthase): unchanged, direct from insulin
+	// Slow pathway (glycogen synthase): also clamped at zero
 	if d.P2U_slow > 0 {
-		derivs[StateXs] = -d.P2U_slow*Xs + d.P2U_slow*(I-ipb)
+		slowInput := I - IpbAdapt
+		if slowInput < 0 {
+			slowInput = 0
+		}
+		derivs[StateXs] = -d.P2U_slow*Xs + d.P2U_slow*slowInput
 	}
 
 	// ─── Fasting Receptor Up-Regulation ─────────────────────────────────
@@ -257,19 +278,29 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 
 	// ─── MUSCLE DISPOSAL ────────────────────────────────────────────────
-	// Uid_muscle = (Vm0_muscle + Vmx_muscle × X_saturated × Rup × circadian) × Gt/(Km+Gt)
+	// Split into basal (GLUT1-driven, saturates at high BG) and
+	// insulin-dependent (GLUT4-driven, higher capacity).
 	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor
-	muscleDisposalRate := d.VmMuscle + effectiveVmxMuscle*saturatedX
+
+	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
+	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
+	// This prevents CS#14 crash (BG=302→105 with old model).
+	// Physiology: GLUT1 Km ≈ 5-7 mM (90-126 mg/dL), well below typical Gt.
+	KmGlut1 := 150.0 // mg/kg — effective GLUT1 half-saturation for tissue glucose
+	UidMuscleBasal := d.VmMuscle * Gt / (KmGlut1 + Gt)
+
+	// Insulin-dependent disposal: GLUT4 vesicles have much higher capacity.
+	// Uses the larger KmMuscle (225.59) — GLUT4 is less saturated.
+	UidMuscleInsulin := effectiveVmxMuscle * saturatedX * Gt / (d.KmMuscle + Gt)
 
 	// Handle negative X (insulin below basal)
 	if saturatedX < 0 && effectiveVmxMuscle*saturatedX < 0 {
-		// Exponential floor: disposal can't drop below brain-obligate level
 		maxDrop := d.VmMuscle * 0.5
 		drop := maxDrop * (1.0 - math.Exp(effectiveVmxMuscle*saturatedX/maxDrop))
-		muscleDisposalRate = d.VmMuscle - drop
+		UidMuscleInsulin = -drop * Gt / (d.KmMuscle + Gt)
 	}
 
-	UidMuscle := muscleDisposalRate * Gt / (d.KmMuscle + Gt)
+	UidMuscle := UidMuscleBasal + UidMuscleInsulin
 
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
@@ -317,7 +348,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Chronic hyperglycemia impairs GLUT4 translocation and insulin
 	// receptor substrate phosphorylation (Yki-Järvinen 1990).
 	if d.EnableGlucoseToxicity && G > 180.0 {
-		maxImpairment := 0.50
+		maxImpairment := 0.98 // Severe impairment at 300+ mg/dL (was 0.85)
 		excess := (G - 180.0) / 120.0
 		if excess > 1.0 {
 			excess = 1.0
@@ -342,10 +373,19 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 
 	// ─── NIMGU (Glucose Effectiveness) ──────────────────────────────────
+	// Non-insulin mediated glucose uptake via GLUT1/GLUT2 transporters.
+	// These transporters have FINITE capacity (Mueckler 1994), so NIMGU
+	// SATURATES at high glucose. The old linear form (SG × ΔGp) produced
+	// 2+ mg/kg/min at BG=300, crashing hyperglycemic windows unrealistically.
+	// Michaelis-Menten: NIMGU = SG × Km_nimgu × ΔGp / (ΔGp + Km_nimgu)
+	// At ΔGp << Km_nimgu: reduces to SG × ΔGp (linear, same as before)
+	// At ΔGp >> Km_nimgu: saturates at SG × Km_nimgu ≈ 0.5 mg/kg/min
 	GpFasting := Gpb * VG
 	UidNIMGU := 0.0
 	if d.SG > 0 && Gp > GpFasting {
-		UidNIMGU = d.SG * (Gp - GpFasting)
+		deltaGp := Gp - GpFasting
+		KmNIMGU := 40.0 // mg/kg — half-saturation. At ΔGp=40 (~20 mg/dL above fasting): 50% of max.
+		UidNIMGU = d.SG * KmNIMGU * deltaGp / (deltaGp + KmNIMGU)
 	}
 
 	// ─── Output Assembly ────────────────────────────────────────────────

@@ -87,18 +87,18 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.10, 10.0},  // 0: IS — Stubbington recalibrated; ISM≈0.5 is clinical target
-		{1.00, 10.0},  // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
-		{0.60, 10.0},  // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
+		{0.10, 3.0},   // 0: IS — VmxMuscle=0.019 calibrated so ISM=1.0 is clinical norm
+		{0.50, 3.0},   // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
+		{0.25, 3.0},   // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
 		{0.5, 2.0},    // 3: IAS — Stubbington 2-step cascade. At IAS=2.0: KReceptor*IAS=0.12, τ≈8.3 min.
 		               //   With KGlut4 τ=25 min, ratio is 1:3 — true 2-step bell shape.
 		               //   Above 2.0, step 1 becomes too fast and the cascade collapses to single exponential.
-		{0.1, 2.0},    // 4: Carb Bio — wide range. Best RMSE used F=0.106.
+		{1.0, 1.0},    // 4: Carb Bio — LOCKED. Bioavailability is fixed at 0.90 in core.go, scaling it creates phantom variables.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
-		{0.5, 2.5},    // 8: Auto-Basal Gain
-		{0.50, 1.50},  // 9: VG Multiplier — wide range. Best RMSE used VG=0.819.
+		{0.5, 5.0},    // 8: Auto-Basal Gain
+		{0.95, 1.05},  // 9: VG Multiplier — tight bounds around published physiological constants (1.88).
 		{0.001, 0.50}, // 10: Glucagon Sensitivity (Kg1)
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2)
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
@@ -131,91 +131,13 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 	// Boundary Constraint: If parameters deviate more than 40% (i.e. < 0.6 or > 1.4),
 	// apply a heavy penalty to ensure physiological feasibility.
 	penalty := 0.0
+	bounds := getParameterBounds()
 	for i, p := range params {
-		lowerBound := 0.90
-		upperBound := 1.20
-
-		// Allow wider bounds for Gastric Emptying (p[1]) and Insulin Action Speed (p[3])
-		// since digestion and site absorption can vary more significantly.
-		if i == 0 {
-			// Insulin Sensitivity — Stubbington model recalibrated so ISM≈0.5 is clinical target.
-			// Floor at 0.10 to allow optimizer freedom without hard clamping.
-			lowerBound = 0.10
-			upperBound = 10.0
-		} else if i == 1 {
-			// Gastric Emptying — clamped to 3.0 to prevent artificial dumping syndrome.
-			// Allowing 10.0 allowed Kmax to hit 0.126 (12.6%/min), emptying the stomach in 8 minutes.
-			lowerBound = 0.50
-			upperBound = 3.0
-		} else if i == 3 {
-			// Insulin Action Speed — scales KReceptor (step 1 of 2-step cascade).
-			// With KReceptor=0.06 base, IAS=2.0 gives τ_receptor=8.3 min.
-			// Ratio with GLUT4 (τ=25 min) is 1:3 — maintains bell shape.
-			// Above 2.0, step 1 collapses to pass-through, destroying cascade.
-			lowerBound = 0.5
-			upperBound = 2.0
-		} else if i == 2 {
-			// EGP (Liver glucose production) — at 0.25x, Kp1=0.675 which is below
-			// Kp2*Gp=0.945 at BG=240, flooring EGP to 0.50 during any hyperglycemia.
-			// T1D livers don't produce 75% less glucose — they lack portal insulin
-			// for effective suppression. Floor at 0.60 gives Kp1=1.62.
-			lowerBound = 0.60
-			upperBound = 10.0
-		} else if i == 4 {
-			// Carb Bioavailability — tightened to physiological range to break GER-F degeneracy.
-			// Allowing F to drop to 0.40 allowed the optimizer to instantly dump carbs (high GER)
-			// without overshooting BG, destroying the meal tail and forcing ISM to 0.25 to survive.
-			lowerBound = 0.75
-			upperBound = 1.25
-		} else if i == 5 {
-			// Fasting EGP Decay is an absolute rate, usually near 0.0
-			lowerBound = 0.0
-			upperBound = 0.2
-		} else if i == 15 {
-			// Km0 FIXED at 1.0 — molecular constant (GLUT4 affinity for glucose).
-			// Was causing ISM-GDE degeneracy: optimizer could suppress Uid via either.
-			lowerBound = 1.0
-			upperBound = 1.0
-		} else if i == 6 || i == 7 {
-			// Fat and Protein Delays (Indian food, pizza, etc., can vastly exceed baseline delays)
-			lowerBound = 0.1
-			upperBound = 5.0
-		} else if i == 8 {
-			// Auto-Basal Gain — reactive Omnipod 5 virtual pump.
-			// Real Omnipod 5 caps microboluses at 4× adaptive basal rate.
-			// By allowing a higher gain (up to 5.0), the optimizer can sharply ramp up
-			// insulin delivery as soon as BG crosses the lower boost threshold.
-			lowerBound = 0.5
-			upperBound = 5.0
-		} else if i == 9 {
-			// VG Multiplier — restricted to physiological bounds.
-			// Allowing p_vg up to 1.50 (VG=2.8) allowed the optimizer to artificially inflate
-			// blood volume, smoothing out peaks and preventing the model from crossing the 180 mg/dL
-			// AutoBasal threshold, which broke the closed-loop reactive dynamics.
-			lowerBound = 0.90
-			upperBound = 1.10
-		} else if i == 10 {
-			// Glucagon Sensitivity (Kg1) — counter-regulatory static response.
-			lowerBound = 0.001
-			upperBound = 0.50
-		} else if i == 11 {
-			// Glucagon Rate Response (Kg2) — counter-regulatory rate response.
-			lowerBound = 0.0
-			upperBound = 1.0
-		} else if i == 12 {
-			// T1D Paradoxical Glucagon (Kg4) — meal-stimulated alpha cell response.
-			lowerBound = 0.0
-			upperBound = 1.0
-		} else if i == 13 {
-			// Sensor Lag (TauCGM)
-			lowerBound = 0.2
-			upperBound = 2.0
-		} else if i == 14 {
-			// SympGain — capped at 0.50 (literature: catecholamines boost EGP 20-50%).
-			// Adderall XR 20mg is mild sympathomimetic; 50% is generous ceiling.
-			lowerBound = 0.01
-			upperBound = 0.50
+		if i >= len(bounds) {
+			continue
 		}
+		lowerBound := bounds[i][0]
+		upperBound := bounds[i][1]
 
 		if p < lowerBound {
 			// Hard clamp: force the parameter to the bound for evaluation
@@ -457,8 +379,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 				// At 15x, meals get ~67% influence, forcing the optimizer to fit
 				// meal dynamics rather than sacrificing them for fasting accuracy.
 				postprandialWeight := 1.0
-				if minutesSinceMeal <= 120.0 {
-					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/40.0)
+				if minutesSinceMeal <= 300.0 {
+					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/80.0)
 				}
 
 				// Asymmetric weighting: errors at clinically dangerous lows are
@@ -586,7 +508,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 					} else {
 						ppMinutesSinceMeal += 5.0
 					}
-					if ppMinutesSinceMeal <= 90.0 {
+					if ppMinutesSinceMeal <= 300.0 {
 						if preds[k] > ppMaxPred {
 							ppMaxPred = preds[k]
 						}

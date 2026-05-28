@@ -202,10 +202,13 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// Fast insulin suppression: Akt→GSK3→phosphorylase pathway (minutes)
-	// Uses Id (delayed insulin) — same compartment as UVA/Padova's Kp3
-	// At 2× basal insulin: suppression = 1/(1 + 0.15*9) = 0.43 (57% suppressed)
-	// At 5× basal insulin: suppression = 1/(1 + 0.15*22.5) = 0.23 (77% suppressed)
-	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*Id)
+	// Uses Id (delayed insulin) with a Hill (squared) function to ignore small
+	// basal fluctuations while providing massive suppression during meals.
+	idDeviation := Id - l.Ipb
+	if idDeviation < 0 {
+		idDeviation = 0
+	}
+	insulinSuppGlyc := 1.0 / (1.0 + math.Pow(l.KGlycInsulin*idDeviation, 2))
 
 	// Sympathetic drive boost (medications, stress)
 	sympBoost := 1.0
@@ -262,8 +265,8 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Liver glucose effectiveness: high plasma glucose directly suppresses
 	// net hepatic glucose output via mass action (glucose auto-inhibition).
-	// This replaces the Kp2*Gp term from the linear model.
-	// At BG=200 (Gp=376): suppression = 0.0015*(376-Gpb*VG) = 0.0015*130 = 0.20
+	// Restored to 0.0015: Mass action is a primary defense against extreme
+	// hyperglycemia, preventing EGP from driving BG to 400+ mg/dL.
 	GpBasal := l.Gpb * l.VG
 	if Gp > GpBasal {
 		glucoseAutoInhibit := 0.0015 * (Gp - GpBasal)
@@ -315,8 +318,9 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Also activate NHGU when systemic glucose is elevated (non-portal route)
 	// Glucokinase responds to any glucose above its Km
 	systemicDrive := 0.0
-	if G > 140.0 {
-		systemicDrive = 0.3 * (G - 140.0) / ((G - 140.0) + 80.0) // Weaker than portal
+	if G > 160.0 {
+		systemicDrive = 0.2 * (G - 160.0) / ((G - 160.0) + 100.0) // Weaker than portal; raised threshold
+		// from 140→160 to let postprandial peaks emerge before NHGU clamps them
 	}
 
 	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
@@ -373,16 +377,10 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// SGLT2 saturation above ~180 mg/dL → glucose spills into urine
 	output.RenalExcretion = 0.0
 	if G > 180.0 {
-		output.RenalExcretion = 0.02 * (G - 180.0)
+		output.RenalExcretion = 0.002 * (G - 180.0) // Calibrated down to 0.002 to prevent high-BG crash
 		if output.RenalExcretion > 6.0 {
 			output.RenalExcretion = 6.0
 		}
-	}
-
-	// Legacy Dalla Man renal formula
-	output.E = 0.0
-	if G > 160.0 {
-		output.E = 0.003 * (G - 160.0) * l.VG
 	}
 
 	return output, derivs

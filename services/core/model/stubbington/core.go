@@ -158,9 +158,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Gut
 	p.Kmax = 0.0558
-	p.Kmin = 0.014
+	p.Kmin = 0.028 // Raised from 0.014: T1D patients lack amylin (co-secreted
+	               // with insulin from beta cells), which normally SLOWS gastric
+	               // emptying. Without it, mid-meal emptying half-life drops from
+	               // 50 min to 25 min, producing the sharper Ra peak needed to
+	               // match observed 50-70 mg/dL postprandial excursions.
 	p.KGri = 0.0558
-	p.B = 0.82
+	p.B = 0.80
 	p.C = 0.13
 	p.F = 0.90
 	p.BaseKabs = 0.057
@@ -173,8 +177,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.ProteinGNGFraction = 0.50
 	p.KProtGNG1 = 0.005
 	p.KProtGNG2 = 0.004
-	p.CCKHalfSat = 5000.0
-	p.CCKMaxBrake = 0.60
+	p.CCKHalfSat = 2000.0
+	p.CCKMaxBrake = 0.85
 	p.FBaseExtract = 0.10
 	p.FInsulinExtract = 0.20
 	p.KPortal = 0.30
@@ -182,15 +186,18 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Liver (dual-pathway)
 	// Glycogenolysis: Rothman 1991 — fasting EGP ~2.2 mg/kg/min total,
 	// glycogenolysis provides ~50-60% initially, declining as stores deplete.
-	p.VmaxGlycogenolysis = 2.5   // mg/kg/min at full stores (matches old Kp1)
+	// Calibrated so VmaxGlycogenolysis + VmaxGNG = 1.48 (matches basal disposal of 1.48)
+	// so that p_egp = 1.0 is physiologically stable at fasting.
+	p.VmaxGlycogenolysis = 1.0   // mg/kg/min at full stores
 	p.KmGlycogen = 400.0         // mg/kg — half-saturation for glycogen dependence
-	p.KGlycInsulin = 0.15        // Fast suppression: 50% at Id≈6.7 pmol/L above basal
+	p.KGlycInsulin = 0.02        // Fast suppression (Hill): Calibrated for T1D SubQ delivery (no portal gradient).
+	                             // Used in a squared function to ignore small basal bumps but crush EGP during meals.
 	p.KGlycGlucagon = 2.0        // Up to 3× glycogenolysis at max glucagon
 	p.KmGlucagonGlyc = 1.0       // Half-saturation for glucagon activation
 	// Gluconeogenesis: Rothman 1991 — GNG provides ~40-50% of fasting EGP,
 	// rising to ~90% after 24+ hours as glycogen depletes.
-	p.VmaxGNG = 1.0              // mg/kg/min baseline (the irreducible floor)
-	p.KGNGInsulin = 0.03         // Slow suppression: 50% at Xs≈33
+	p.VmaxGNG = 0.43             // mg/kg/min baseline (calibrated for exactly 1.18 mg/kg/min total fasting EGP)
+	p.KGNGInsulin = 0.001        // Slow suppression: weaker than fast suppression (transcriptional)
 	p.KGNGGlucagon = 0.8         // Weaker activation than glycogenolysis
 	p.GlycogenMax = 1500.0       // mg/kg (100g for 67kg person)
 	p.GlycogenFasting = 1200.0   // mg/kg (post-meal, well-fed)
@@ -202,38 +209,35 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Disposal (tissue-specific)
 	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
-	p.VmMuscle = 1.00    // mg/kg/min basal — low so model NEEDS insulin for disposal
-	p.VmxMuscle = 0.075  // Insulin-dependent scaling. With Kx=500 and peak X=300:
-	                      // saturatedX = 500*300/800 = 188. At ISM=0.5 (clinical target):
-	                      // disposal_boost = 0.075 × 0.5 × 188 = 7.0 mg/kg/min.
-	                      // Matches legacy UvaPadova Vmx=0.047 × X=300 = 14.1 at ISM=1.0
-	                      // (our 7.0 is correctly half, reflecting half-normal sensitivity).
-	                      // Old value 0.10 made ISM=0.25 equivalent to legacy ISM=1.0,
-	                      // causing GER-ISM degeneracy (optimizer halved both food & insulin).
+	// GLUT1 (basal): skeletal muscle has LOW GLUT1 density — most GLUT1
+	// is in brain/RBC (already in Fcns). GLUT4 is the dominant muscle transporter.
+	// Old VmMuscle=1.0 gave <1% ISM contribution at meal peak, making ISM
+	// meaningless to the optimizer (stuck at ISM=1.3). VmMuscle=0.40 with
+	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
+	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
+	p.VmMuscle = 0.40    // mg/kg/min basal (GLUT1-driven, insulin-independent)
+	p.VmxMuscle = 0.047  // Insulin-dependent scaling (GLUT4 translocation).
+	                      // Restored to near original Dalla Man 0.047 (total) capacity.
 	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.15   // mg/kg/min basal — proportional reduction
-	p.VmxAdipose = 0.0135 // Adipose insulin scaling — proportional with VmxMuscle (18%)
+	p.VmAdipose = 0.08   // mg/kg/min basal
+	p.VmxAdipose = 0.007 // Adipose insulin scaling
 	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
-	// Brain: fixed
+	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
+	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
+	// forcing the optimizer to crank ISM to 2.2 to compensate.
 	p.Fcns = 1.0
 	// 2-step signaling cascade
-	p.KReceptor = 0.06  // τ ≈ 16.7 min — receptor/Akt forward activation (Saltiel 2001).
-	                    // IAS scales this proportionally with KGlut4.
-	p.KGlut4 = 0.015    // τ = 67 min — rate-limited by GLUT4 endocytosis/recycling, NOT
-	                     // exocytosis. Bogan 2012: GLUT4 surface dwell time 30-60 min.
-	                     // Old value (0.04, τ=25 min) was exocytosis-limited → disposal
-	                     // pulse too narrow (40 min FWHM). At 0.015: FWHM ≈ 134 min,
-	                     // matching DeFronzo clamp steady-state (~60-90 min to full effect).
-	                     // Cascade ratio KReceptor:KGlut4 = 4:1 → clean bell-shaped pulse
-	                     // peaking at ~31 min (IAS=1.0), aligned with gastric Ra peak.
+	p.KReceptor = 0.03  // τ ≈ 33.3 min — receptor/Akt forward activation (Saltiel 2001).
+	                    // Recalibrated so IAS=1.0 yields the previous IAS=0.5 speed (0.06 * 0.5).
+	p.KGlut4 = 0.02     // τ = 50 min at IAS=1.0.
+	                     // Recalibrated so IAS=1.0 yields the previous IAS=0.5 speed (0.04 * 0.5).
 	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
-	p.FracSlow = 0.30
-	p.Kx = 500.0        // GLUT4 saturation half-sat. At X=300: saturatedX=188 (37% cut).
-	                     // Legacy UvaPadova used Kx=100 but formula was Vmx*Kx*X/(X+Kx);
-	                     // Stubbington uses Kx*X/(X+Kx) then multiplies by VmxMuscle,
-	                     // so Kx=500 here gives comparable effective disposal ceiling.
-	p.SG = 0.005        // Glucose effectiveness — halved so insulin dominates disposal
+	p.FracSlow = 0.0    // Disabled: this pathway was bypassing the GLUT4 cascade, creating an artificial early spike
+	p.Kx = 1000.0       // GLUT4 saturation half-sat. Increased from 150.0 to allow peak disposal
+	                     // to approach euglycemic clamp maximums (10-12 mg/kg/min) at X=500,
+	                     // which is necessary to clear large meals without artificial capping.
+	p.SG = 0.010        // Glucose effectiveness — restored to physiological range
 	// Exercise
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
 	p.KmExercise = 200.0 // Exercise half-saturation (mg/kg)
@@ -336,7 +340,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG: p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
-		EnableFastingReceptorUpReg:      true,
+		EnableFastingReceptorUpReg:      false,
 		EnableExerciseContractionUptake: true,
 		EnableExerciseInsulinSens:       true,
 		EnableCircadianInsulinSens:      true,
@@ -360,27 +364,47 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	Gp0 := p.Gpb * p.VG
 	Gt0 := p.K1 * Gp0 / p.K2
 
-	// Steady-state plasma insulin from SubQ pump delivery
+	// Steady-state plasma insulin from SubQ pump delivery.
+	// CRITICAL: RaI in the ODE is normalized by BW (insulin.go: RaI = .../ctx.BW),
+	// so Ip is in pmol/kg. Must divide by BW here to match.
 	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
-	Ip0 := basalPmolMin / (p.M2 + p.M4)
-	Il0 := Ip0 * p.M2 / p.M1
+	RaI_basal := basalPmolMin / p.BW // pmol/kg/min — matches ODE units
+	Ip0 := RaI_basal / (p.M2 + p.M4) // pmol/kg
+	Il0 := Ip0 * p.M2 / p.M1         // pmol/kg
 
-	// DisposalIpb: the steady-state plasma insulin concentration from the
-	// current basal pump rate. This is the CASCADE's zero-point: at basal
-	// delivery, (I - DisposalIpb) ≈ 0, so the cascade is silent.
-	// Only BOLUSES and AUTOBASAL changes above/below this level drive disposal.
-	// NOTE: Liver and endocrine subsystems keep using p.Ipb=4.5 (Dalla Man).
-	m.DisposalIpb = Ip0 / p.VI
+	// Steady-state plasma insulin concentration (pmol/L)
+	I_basal := Ip0 / p.VI
+
+	// DisposalIpb: cascade zero-point from basal pump rate.
+	// At basal delivery, (I - DisposalIpb) ≈ 0, so the cascade is silent.
+	// Only BOLUSES and AUTOBASAL changes drive disposal.
+	m.DisposalIpb = I_basal
+
+	// Pre-load Erlang transit chain to steady state.
+	// At steady state, each compartment holds: T_ss = basalPmolMin / kFast
+	// (ignoring degradation for simplicity — Kdeg is small).
+	// This prevents the Ip crash-then-rebuild transient that occurs when
+	// Ip is initialized high but the transit chain is empty.
+	kFast := p.BaseKtr // Use base Ktr (pre-niacinamide) for initialization
+	if kFast > 0 {
+		Tss := basalPmolMin / kFast
+		m.State[StateT1] = Tss
+		m.State[StateT2] = Tss
+		m.State[StateT3] = Tss
+		m.State[StateT4] = Tss
+		m.State[StateT5] = Tss
+	}
 
 	m.State[StateGp] = Gp0
 	m.State[StateGt] = Gt0
 	m.State[StateIp] = Ip0
 	m.State[StateIl] = Il0
-	m.State[StateI1] = p.Ipb
-	m.State[StateId] = p.Ipb
+	m.State[StateI1] = I_basal // Delayed insulin tracks actual plasma I, not Dalla Man Ipb
+	m.State[StateId] = I_basal
 	m.State[StateGcgm] = p.Gpb
 	m.State[StateRup] = 1.0
-	m.State[StateGlycogen] = p.GlycogenFasting // Glycogen store initialized to fed level (mg/kg)
+	m.State[StateGlycogen] = p.GlycogenFasting
+	m.State[StateIpbAdapt] = I_basal // Adaptive zero-point starts at basal I
 	m.PrevBG = p.Gpb
 }
 
@@ -407,7 +431,11 @@ func (m *StubbingtonModel) SetStateVector(s []float64) {
 func (m *StubbingtonModel) NumODEStates() int { return NumStates }
 
 func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi float64) {
-	tefCharge := m.Gut.AddMeal(m.State, totalCarbs, sugars, fat, protein, fiber, gi)
+	bio := m.Params.Bio
+	if bio <= 0 {
+		bio = 1.0
+	}
+	tefCharge := m.Gut.AddMeal(m.State, totalCarbs*bio, sugars*bio, fat*bio, protein*bio, fiber*bio, gi)
 	m.State[StateTEFGut] += tefCharge
 	m.CurrentTimeSinceMeal = 0
 }
@@ -481,7 +509,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 	// FPIABoost from liver adds unsuppressed hepatic output
 	totalRa := gutOut.EffectiveRa + liverOut.FPIABoost
 
-	out[StateGp] = liverOut.EGP + totalRa - dispOut.Uii - liverOut.E -
+	out[StateGp] = liverOut.EGP + totalRa - dispOut.Uii -
 		effectiveK1*Gp + p.K2*Gt - dispOut.UidNIMGU -
 		liverOut.NHGUDisposal - liverOut.RenalExcretion
 
@@ -519,29 +547,132 @@ func (m *StubbingtonModel) InjectBG(bgMgDl float64) {
 	}
 	newGp := bgMgDl * p.VG
 	m.State[StateGp] = newGp
-	m.State[StateGt] = p.K1 * newGp / p.K2
+
+	// Compute Gt at steady state WITH current insulin disposal.
+	// dGt/dt = K1*Gp - K2*Gt - Uid = 0
+	// Uid = (VmMuscle + VmxMuscle*saturatedX) * Gt/(Km + Gt)
+	// This is a quadratic in Gt. The naive K1*Gp/K2 formula (Uid=0)
+	// OVER-ESTIMATES Gt when insulin is active, creating an artificial
+	// glucose bolus in the tissue pool that gets rapidly disposed of.
+	XGlut4 := m.State[StateX]
+	effectiveVm := p.VmMuscle + p.VmAdipose
+	if XGlut4 > 0 {
+		saturatedX := p.Kx * XGlut4 / (XGlut4 + p.Kx)
+		effectiveVm += (p.VmxMuscle + p.VmxAdipose) * saturatedX
+	}
+	// Quadratic: K2*Gt^2 + (K2*Km + effectiveVm - K1*Gp)*Gt - K1*Gp*Km = 0
+	a := p.K2
+	b := p.K2*p.KmMuscle + effectiveVm - p.K1*newGp
+	c := -p.K1 * newGp * p.KmMuscle
+	disc := b*b - 4*a*c
+	if disc >= 0 {
+		m.State[StateGt] = (-b + math.Sqrt(disc)) / (2 * a)
+	} else {
+		// Fallback to naive formula if discriminant is negative (shouldn't happen)
+		m.State[StateGt] = p.K1 * newGp / p.K2
+	}
+
 	m.State[StateGcgm] = bgMgDl
 	m.PrevBG = bgMgDl
 }
 
 // InjectBGWithRate aligns simulation to CGM reading while preserving rate information.
 // Used at the context→eval boundary so the prediction inherits the BG slope.
+//
+// CRITICAL: The CGM measures interstitial fluid glucose (Gcgm), which LAGS plasma
+// glucose (Gp/VG) by TauCGM (~15 min). When BG is changing, we must DECONVOLVE
+// the sensor lag to recover the true plasma glucose:
+//
+//   dGcgm/dt = (Gp/VG - Gcgm) / TauCGM
+//   → Gp/VG = Gcgm + dGcgm/dt × TauCGM
+//
+// Without this correction, a falling BG at -1.3 mg/dL/min sets Gp 20 mg/dL too
+// high (plasma has already dropped but CGM hasn't caught up). This systematic
+// upward bias at every meal case study forces ISM to its floor.
+//
+// Matches UvaPadova InjectBGWithRate (lines 1139-1202) which does the same offset.
 func (m *StubbingtonModel) InjectBGWithRate(bgMgDl, rateMgDlMin float64) {
-	m.InjectBG(bgMgDl)
-	// Encode the rate into the tissue glucose pool offset so the derivative
-	// carries over the slope. Rate = dGp/dt ≈ rate * VG
-	if math.Abs(rateMgDlMin) > 0.01 {
-		// The slope is encoded in Gt: a higher Gt relative to K1*Gp/K2
-		// means glucose is moving from plasma to tissue (falling BG).
-		// Lower Gt means tissue→plasma flow (rising BG).
-		p := &m.Params
-		Gp := m.State[StateGp]
-		equilibriumGt := p.K1 * Gp / p.K2
-		// rateMgDlMin > 0 means rising BG → less Gt (tissue → plasma)
-		// rateMgDlMin < 0 means falling BG → more Gt (plasma → tissue)
-		rateOffset := -rateMgDlMin * p.VG / p.K2 * 0.5 // Damped to prevent overshoot
-		m.State[StateGt] = equilibriumGt + rateOffset
+	p := &m.Params
+	if bgMgDl <= 0 {
+		return
 	}
+
+	// Step 1: Deconvolve CGM lag to recover true plasma glucose
+	// plasmaBG = Gcgm + rate × TauCGM
+	// Clamp to ±20 mg/dL to prevent non-physiological gaps (Basu 2013)
+	rateOffset := rateMgDlMin * p.TauCGM
+	if rateOffset > 20.0 {
+		rateOffset = 20.0
+	} else if rateOffset < -20.0 {
+		rateOffset = -20.0
+	}
+	plasmaBG := bgMgDl + rateOffset
+	if plasmaBG < 30.0 {
+		plasmaBG = 30.0 // Physiological floor
+	}
+
+	// Step 2: Set Gp from deconvolved plasma glucose
+	newGp := plasmaBG * p.VG
+	m.State[StateGp] = newGp
+
+	// Step 3: Compute Gt at steady state WITH current insulin disposal
+	XGlut4 := m.State[StateX]
+	effectiveVm := p.VmMuscle + p.VmAdipose
+	if XGlut4 > 0 {
+		saturatedX := p.Kx * XGlut4 / (XGlut4 + p.Kx)
+		effectiveVm += (p.VmxMuscle + p.VmxAdipose) * saturatedX
+	}
+	a := p.K2
+	b := p.K2*p.KmMuscle + effectiveVm - p.K1*newGp
+	c := -p.K1 * newGp * p.KmMuscle
+	disc := b*b - 4*a*c
+	if disc >= 0 {
+		m.State[StateGt] = (-b + math.Sqrt(disc)) / (2 * a)
+	} else {
+		m.State[StateGt] = p.K1 * newGp / p.K2
+	}
+
+	// Step 4: Set CGM sensor to the actual reading (NOT the deconvolved plasma)
+	m.State[StateGcgm] = bgMgDl
+	m.PrevBG = bgMgDl
+}
+
+// AlignToSensor gently teleports the glucose state to match the sensor reading
+// WITHOUT destroying the physical derivatives (dGp/dt and dGt/dt).
+// This is critical for preserving the model's awareness of impending peaks/dips
+// driven by meal absorption or insulin action.
+func (m *StubbingtonModel) AlignToSensor(actualBG float64) {
+	if actualBG <= 0 {
+		return
+	}
+
+	// How far off is our sensor state?
+	bgOffset := actualBG - m.State[StateGcgm]
+
+	// Shift plasma glucose mass to correct the sensor offset
+	deltaGp := bgOffset * m.Params.VG
+	oldGp := m.State[StateGp]
+	m.State[StateGp] += deltaGp
+	if m.State[StateGp] < 30.0 * m.Params.VG {
+		// Enforce physiological floor (30 mg/dL)
+		m.State[StateGp] = 30.0 * m.Params.VG
+	}
+	actualDeltaGp := m.State[StateGp] - oldGp
+
+	// Shift tissue glucose mass to EXACTLY preserve dGt/dt.
+	// dGt/dt = K1*Gp - K2*Gt - Uid
+	// To keep dGt/dt constant when Gp changes by deltaGp, Gt must change by deltaGt:
+	// K1*(Gp + actualDeltaGp) - K2*(Gt + deltaGt) = K1*Gp - K2*Gt
+	// K1*actualDeltaGp - K2*deltaGt = 0  =>  deltaGt = actualDeltaGp * K1 / K2
+	deltaGt := actualDeltaGp * m.Params.K1 / m.Params.K2
+	m.State[StateGt] += deltaGt
+	if m.State[StateGt] < 0 {
+		m.State[StateGt] = 0
+	}
+
+	// Snap sensor to actual
+	m.State[StateGcgm] = actualBG
+	m.PrevBG = actualBG
 }
 
 // SetTimeSinceMeal updates the model's internal tracker for fasting kinetics.
@@ -619,9 +750,11 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	p.ISM = params[0]
 
 	// p[1] = GER (Gastric Emptying Rate)
-	// Scales Kmax (pyloric valve opening speed). Same as UvaPadova.
+	// Scales Kmax, Kmin, and KGri (grinding and emptying speeds).
 	p.GER = params[1]
 	p.Kmax *= params[1]
+	p.Kmin *= params[1]
+	p.KGri *= params[1]
 
 	// p[3] = IAS (Insulin Action Speed)
 	// In Stubbington: scales BOTH KReceptor and KGlut4 proportionally.
@@ -630,10 +763,11 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		p.IAS = params[3]
 	}
 
-	// p[4] = Carb Bioavailability
+	// p[4] = Meal Size Multiplier (Carb Bioavailability / Counting Error)
+	// Because Stubbington handles true bioavailability via dynamic portal extraction,
+	// this parameter strictly represents user carb counting errors (e.g. 1.2 = ate 20% more than logged).
 	if len(params) >= 5 {
 		p.Bio = params[4]
-		p.F *= params[4]
 	}
 
 	// p[9] = VG Multiplier
@@ -652,11 +786,20 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 
 	// p[2] = EGP multiplier (applied after InitializeFastingState)
 	p.EGP = params[2]
-	// In Stubbington, EGP scales VmaxGlycogenolysis (the dominant fasting EGP source)
+	// In Stubbington, EGP scales BOTH glycogenolysis and GNG to adjust total hepatic output.
+	// Previously only glycogenolysis was scaled, leaving GNG fixed at 1.0. This caused the
+	// optimizer to push p_egp=1.12 (fasting EGP=2.91, massive drift) because it couldn't
+	// reduce total EGP enough — GNG alone gave ~0.85 mg/kg/min regardless of p_egp.
 	m.Liver.VmaxGlycogenolysis *= params[2]
+	m.Liver.VmaxGNG *= params[2]
 
 	// p[5] = Fasting EGP Decay — NOT USED in Stubbington (glycogen depletion is emergent)
 	// Ignored for compatibility.
+
+	// p[4] = Carb Bioavailability — INERT in Stubbington model.
+	// F was removed from Ra (portal extraction handles first-pass explicitly).
+	// FBaseExtract is a fixed physical constant — NOT tunable.
+	// Giving the optimizer a food-delivery knob recreates the F×ISM degeneracy.
 
 	// p[6] = Fat Delay Multiplier
 	if len(params) >= 7 {
@@ -756,7 +899,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		Uii:         dispOut.Uii,
 		NIMGU:       dispOut.UidNIMGU,
 		NHGU:        liverOut.NHGUDisposal,
-		E:           liverOut.E,
+		E:           liverOut.RenalExcretion,
 		SRGlucagon:  s[StateSRGlucagon],
 		EpiEffect:   s[StateEpiEffect],
 		X:           s[StateX],

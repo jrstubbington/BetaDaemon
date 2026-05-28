@@ -14,6 +14,13 @@ func huberLoss(predicted, actual, delta float64) float64 {
 	return delta * (errorVal - 0.5*delta)
 }
 
+// cauchyLoss calculates the Cauchy loss between a predicted and actual value.
+// It is heavily robust to extreme outliers, growing logarithmically rather than linearly.
+func cauchyLoss(predicted, actual, c float64) float64 {
+	errorVal := math.Abs(predicted - actual)
+	return (c * c / 2.0) * math.Log1p((errorVal*errorVal)/(c*c))
+}
+
 // computeDTW calculates the Dynamic Time Warping distance between two time series.
 // It uses a Sakoe-Chiba band to prevent extreme warping (e.g. max 30 min shift).
 func computeDTW(preds, actuals []float64, evalSize int) float64 {

@@ -92,7 +92,17 @@ const (
 	// ─── Sympathetic Drive (promoted from forward Euler to proper ODE) ──
 	StateSympPlasma // 33: Stimulant plasma concentration (mg)
 
-	NumStates // 34: Total number of ODE state variables
+	// ─── Adaptive Disposal Zero-Point ────────────────────────────────────
+	// Insulin receptor desensitization / tachyphylaxis: the cascade's
+	// zero-point slowly tracks ambient plasma insulin I with τ≈200 min.
+	// EFFECT: Sustained autobasal changes get absorbed (I ≈ IpbAdapt),
+	// so the cascade stays silent during homeostatic basal modulation.
+	// Fast bolus spikes still drive the cascade (I >> IpbAdapt).
+	// PHYSIOLOGY: Prolonged insulin exposure → receptor internalization
+	// → reduced surface receptor density (Gavin 1974, Roth 1975).
+	StateIpbAdapt // 34: Adaptive cascade zero-point (pmol/L)
+
+	NumStates // 35: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -154,7 +164,6 @@ type LiverOutput struct {
 	FPIABoost      float64 // First-Phase Insulin Absence hepatic surge (mg/kg/min)
 	NHGUDisposal   float64 // Net hepatic glucose uptake (mg/kg/min)
 	RenalExcretion float64 // Renal glucose clearance (mg/kg/min)
-	E              float64 // Legacy renal excretion (mg/kg/min)
 }
 
 // EndocrineOutput carries counter-regulatory signals to liver and disposal.

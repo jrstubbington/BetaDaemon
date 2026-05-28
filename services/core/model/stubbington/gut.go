@@ -144,10 +144,16 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 	// Update meal dose for kempt calculation
 	// Mass-weighted: stacking meals accumulates
 	existingStomach := state[StateQsto1Carb] + state[StateQsto2Carb]
-	if existingStomach < 100.0 {
-		g.CurrentMealDose = totalCarbs * 1000.0
+	newCarbsMg := totalCarbs * 1000.0
+
+	if existingStomach < 100.0 || newCarbsMg > existingStomach {
+		// If stomach is empty OR the new meal is larger than the leftovers,
+		// treat this as a fresh meal and reset the dose to trigger a new lag phase.
+		g.CurrentMealDose = existingStomach + newCarbsMg
 	} else {
-		g.CurrentMealDose += totalCarbs * 1000.0
+		// For small snacks during active digestion, just add to the dose.
+		// This prevents a single Skittle from halting an active stomach.
+		g.CurrentMealDose += newCarbsMg
 	}
 
 	// Apply GI modulation (carb-specific — fat and protein are unaffected)
@@ -232,37 +238,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// CARB STREAM: Solid → Liquid → Gut → Portal → Systemic
 	// =====================================================================
 
-	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	dQsto1dt := -g.KGri * Qsto1
-
-	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
-	// The Dalla Man double-tanh function produces a time-varying emptying
-	// rate that's fast early (Kmax), slows midway through (Kmin), then
-	// speeds up again at the tail. This shape matches measured gastric
-	// emptying curves from scintigraphy studies.
-	D := g.CurrentMealDose
-	if D < 1.0 {
-		D = 1.0
-	}
-	bD := g.B * D
-	cD := g.C * D
-
-	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
-	beta := 5.0 / (2.0 * D * g.C)
-
-	kempt := g.Kmin + (g.Kmax-g.Kmin)/2.0*(math.Tanh(alpha*(Qsto-bD)) - math.Tanh(beta*(Qsto-cD)) + 2.0)
-
 	// ─── CCK Brake from Fat Stream ──────────────────────────────────────
 	// This is the KEY NEW MECHANISM. Fat in the duodenum (QgutFat) triggers
-	// CCK release from I-cells, which slows the pyloric valve and reduces
-	// carb gastric emptying. The relationship is Michaelis-Menten: small
-	// amounts of fat have a proportional effect, large amounts saturate.
-	//
-	// Physiology: CCK acts via vagal afferents to reduce gastric motility.
-	// The half-saturation is at 5g fat in the duodenum (CCKHalfSat=5000 mg).
-	// Maximum brake is 60% reduction in kempt (CCKMaxBrake=0.60).
-	//
-	// This REPLACES the old static (fat_g * FatDelayMultiplier) modifier.
+	// CCK release from I-cells, which slows gastric motility (BOTH grinding
+	// and pyloric emptying).
 	cckBrake := 1.0
 	if QgutFat > 100.0 {
 		cckSignal := QgutFat / (QgutFat + g.CCKHalfSat)
@@ -270,7 +249,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 	output.CCKSignal = 1.0 - cckBrake
 
-	kempt *= cckBrake
+	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
+	// Liquids empty exponentially (first-order kinetics), modulated by CCK.
+	kempt := g.Kmax * cckBrake
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
 	if g.GIGastricBoost > 0 {
@@ -282,7 +263,34 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		kempt *= CircadianGastricFactor(ctx.WallClockHour, 0.50, 3.0)
 	}
 
-	dQsto2dt := g.KGri*Qsto1 - kempt*Qsto2
+	// ─── Solid → Liquid Grinding ────────────────────────────────────────
+	// Grinding is delayed by the CCK brake (vagal afferent reflex) and follows
+	// a sigmoid (Slow -> Fast) to create the physiological lag phase required 
+	// for complex meals, without causing a massive 6-hour tail.
+	D := g.CurrentMealDose
+	if D < 1.0 {
+		D = 1.0
+	}
+	bD := g.B * D
+
+	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
+
+	// Sigmoid: 0 (when Qsto = D) -> 1 (when Qsto < bD)
+	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto))) / 2.0
+	
+	// Base grinding rate (lag phase trickle) scales with KGri. 
+	// At base KGri (0.0558), trickle is ~0.011. With CCK brake (0.5), it's 0.0055.
+	// For B=0.80 (20% lag), 20% / 0.0055 = 36 minutes lag phase at GER=1.0.
+	baseTrickle := g.KGri * 0.20 
+	if baseTrickle > g.KGri {
+		baseTrickle = g.KGri / 2.0
+	}
+	effectiveKGri := baseTrickle + (g.KGri-baseTrickle)*sigmoid
+	effectiveKGri *= cckBrake
+
+	dQsto1dt := -effectiveKGri * Qsto1
+
+	dQsto2dt := effectiveKGri*Qsto1 - kempt*Qsto2
 
 	// ─── Intestinal Carb Absorption ─────────────────────────────────────
 	effectiveKabs := g.Kabs
@@ -292,16 +300,15 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	dQgutdt := kempt*Qsto2 - effectiveKabs*Qgut
 
 	// ─── Glucose Appearance Rate ────────────────────────────────────────
-	Ra := g.F * effectiveKabs * Qgut / g.BW
+	Ra := effectiveKabs * Qgut / g.BW // F removed: portal extraction handles first-pass
 
 	// ─── Portal Transit + Hepatic First-Pass Extraction ─────────────────
 	// Glucose from carb absorption enters the portal vein and transits
 	// through the liver. The liver extracts a fraction (insulin-dependent)
 	// during first-pass, routing it to glycogen synthesis (glucokinase).
-	fExtract := g.FBaseExtract + g.FInsulinExtract*insulinDelayed/(insulinDelayed+g.Ipb)
-	if fExtract > 0.40 {
-		fExtract = 0.40 // Cap at 40% — even healthy subjects don't exceed ~35%
-	}
+	// The liver extraction is handled explicitly by the LiverSubsystem's NHGU
+	// calculation. Using fExtract here would double-count hepatic extraction!
+	fExtract := 0.0
 
 	dGPortaldt := Ra*g.BW - g.KPortal*GPortal
 

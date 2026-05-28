@@ -3,6 +3,7 @@ package optimizer
 import (
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"betadaemon/core/model/stubbington"
@@ -62,63 +63,105 @@ func RunSystemIdPipeline(
 	clampToBounds(clampedChampion)
 
 	// 1. Train Challenger using Nelder-Mead
-	f := func(p []float64) float64 {
-		return EvaluateSystemIdStubbington(weight, p, trainHistory, medicationDoses)
+	// Each run gets its own objective function closure to avoid data races.
+	// trainHistory and medicationDoses are read-only, so sharing is safe.
+	makeObjFunc := func() func([]float64) float64 {
+		return func(p []float64) float64 {
+			return EvaluateSystemIdStubbington(weight, p, trainHistory, medicationDoses)
+		}
 	}
 
 	opts := DefaultNelderMeadOptions()
 	opts.MaxIter = 2000 // Deep exploration — parameter space is cleaner after removing gain scheduling
 	opts.Step = 0.2     // Larger initial step size to explore wider bounds
 
-	// Multi-Start Nelder-Mead to escape local minima
+	// Multi-Start Nelder-Mead to escape local minima — ALL RUNS IN PARALLEL
+	// Each run is completely independent (read-only training data, own starting point).
+	var wg sync.WaitGroup
+
+	var challengerParams1 []float64; var f1 float64
+	var challengerParams2 []float64; var f2 float64
+	var challengerParams3 []float64; var f3 float64
+	var challengerParams4 []float64; var f4 float64
+	var challengerParams5 []float64; var f5 float64
+	var challengerParams6 []float64; var f6 float64
+
 	// Run 1: Start near the current champion (clamped to current bounds)
-	challengerParams1, f1, _ := Optimize(f, clampedChampion, opts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		challengerParams1, f1, _ = Optimize(makeObjFunc(), clampedChampion, opts)
+	}()
 
 	// Run 2: Start from a "Fast Metabolism" baseline
-	baselineFast := []float64{
-		1.0,
-		1.5, // p_ger (Gastric Emptying) - Set to upper bound
-		1.0,
-		2.0, // p_ia (Insulin Action) - Set to upper bound
-		1.0,
-		0.0,
-		1.0,  // p_fat
-		1.0,  // p_protein
-		1.5,  // p_autobasal (Omnipod 5 phantom insulin)
-		0.85, // p_vg (physiological — force optimizer to use Km0 instead)
-		0.03, // p_glucagon_sens (explore stronger counter-regulation)
-		0.05, // p_glucagon_rate (explore stronger rate response)
-		0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
-		1.0,  // p_tau_cgm (sensor lag)
-		0.20, // p_symp_gain (explore higher sympathetic sensitivity)
-		0.30, // p_km0 (LOW — force optimizer to discover responsive utilization at physiological VG)
-	}
-	challengerParams2, f2, _ := Optimize(f, baselineFast, opts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		baselineFast := []float64{
+			1.0,
+			1.5, // p_ger (Gastric Emptying) - Set to upper bound
+			1.0,
+			2.0, // p_ia (Insulin Action) - Set to upper bound
+			1.0,
+			0.0,
+			1.0,  // p_fat
+			1.0,  // p_protein
+			1.5,  // p_autobasal (Omnipod 5 phantom insulin)
+			0.85, // p_vg (physiological — force optimizer to use Km0 instead)
+			0.03, // p_glucagon_sens (explore stronger counter-regulation)
+			0.05, // p_glucagon_rate (explore stronger rate response)
+			0.04, // p_kg4 (meal glucagon — explore moderate T1D alpha cell response)
+			1.0,  // p_tau_cgm (sensor lag)
+			0.20, // p_symp_gain (explore higher sympathetic sensitivity)
+			0.30, // p_km0 (LOW — force optimizer to discover responsive utilization at physiological VG)
+		}
+		challengerParams2, f2, _ = Optimize(makeObjFunc(), baselineFast, opts)
+	}()
 
 	// Run 3: Start from a "Slow Metabolism" baseline
-	baselineSlow := []float64{
-		1.0,
-		0.8, // p_ger (Gastric Emptying) - Set to lower bound
-		1.0,
-		0.5, // p_ia (Insulin Action) - Set to lower bound
-		1.0,
-		0.0,
-		1.0,  // p_fat
-		1.0,  // p_protein
-		2.5,  // p_autobasal_gain (try higher reactive gain)
-		0.75, // p_vg (stronger reduction — sharper dynamics)
-		0.005, // p_glucagon_sens (explore weaker counter-regulation)
-		0.01,  // p_glucagon_rate
-		0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
-		1.0,   // p_tau_cgm (sensor lag)
-		0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
-		0.80,  // p_km0 (conservative — closer to published)
-	}
-	challengerParams3, f3, _ := Optimize(f, baselineSlow, opts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		baselineSlow := []float64{
+			1.0,
+			0.8, // p_ger (Gastric Emptying) - Set to lower bound
+			1.0,
+			0.5, // p_ia (Insulin Action) - Set to lower bound
+			1.0,
+			0.0,
+			1.0,  // p_fat
+			1.0,  // p_protein
+			2.5,  // p_autobasal_gain (try higher reactive gain)
+			0.75, // p_vg (stronger reduction — sharper dynamics)
+			0.005, // p_glucagon_sens (explore weaker counter-regulation)
+			0.01,  // p_glucagon_rate
+			0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
+			1.0,   // p_tau_cgm (sensor lag)
+			0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
+			0.80,  // p_km0 (conservative — closer to published)
+		}
+		challengerParams3, f3, _ = Optimize(makeObjFunc(), baselineSlow, opts)
+	}()
 
 	// Run 4: Physiological Reset (in case the champion is irrecoverably stuck)
-	baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-	challengerParams4, f4, _ := Optimize(f, baselineReset, opts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
+		challengerParams4, f4, _ = Optimize(makeObjFunc(), baselineReset, opts)
+	}()
+
+	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
+	// CMA-ES learns the correlation structure of the parameter space
+	// (e.g., IS and VG being negatively correlated) and searches along
+	// those axes instead of axis-aligned like Nelder-Mead.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		cmaOpts := DefaultCMAESOptions()
+		cmaOpts.Bounds = getParameterBounds()
+		challengerParams5, f5 = OptimizeCMAES(makeObjFunc(), clampedChampion, cmaOpts)
+	}()
 
 	// Run 6: Clinical Profile — explore the insulin-resistant / high-bioavailability basin.
 	// All other seeds start at IS=1.0, causing convergence to IS≈1.0/F≈0.10/GDE≈0.30.
@@ -126,33 +169,32 @@ func RunSystemIdPipeline(
 	// GDE=1.0 (published Km0), forcing the optimizer to explore the basin where
 	// disposal is lower but carb input is physiologically realistic.
 	// Derived from clinical data: ICR=1:7.5, ISF=40 → IS≈0.5.
-	baselineClinical := []float64{
-		0.5,  // p_is (Insulin Sensitivity — insulin resistant, matches ICR 1:7.5)
-		1.2,  // p_ger (moderate gastric emptying)
-		0.85, // p_egp (slightly reduced liver output)
-		1.0,  // p_ia (baseline insulin action speed)
-		0.90, // p_f (90% carb bioavailability — physiological norm)
-		0.0,  // p_fasting_egp_decay
-		1.0,  // p_fat
-		1.0,  // p_protein
-		2.0,  // p_autobasal
-		1.0,  // p_vg (published VG)
-		0.01, // p_glucagon_sens
-		0.02, // p_glucagon_rate
-		0.02, // p_kg4
-		1.0,  // p_tau_cgm
-		0.15, // p_symp_gain
-		1.0,  // p_km0 (published Km0 — GDE=1.0)
-	}
-	challengerParams6, f6, _ := Optimize(f, baselineClinical, opts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		baselineClinical := []float64{
+			0.5,  // p_is (Insulin Sensitivity — insulin resistant, matches ICR 1:7.5)
+			1.2,  // p_ger (moderate gastric emptying)
+			0.85, // p_egp (slightly reduced liver output)
+			1.0,  // p_ia (baseline insulin action speed)
+			0.90, // p_f (90% carb bioavailability — physiological norm)
+			0.0,  // p_fasting_egp_decay
+			1.0,  // p_fat
+			1.0,  // p_protein
+			2.0,  // p_autobasal
+			1.0,  // p_vg (published VG)
+			0.01, // p_glucagon_sens
+			0.02, // p_glucagon_rate
+			0.02, // p_kg4
+			1.0,  // p_tau_cgm
+			0.15, // p_symp_gain
+			1.0,  // p_km0 (published Km0 — GDE=1.0)
+		}
+		challengerParams6, f6, _ = Optimize(makeObjFunc(), baselineClinical, opts)
+	}()
 
-	// Run 5: CMA-ES — population-based, covariance-adaptive optimizer.
-	// CMA-ES learns the correlation structure of the parameter space
-	// (e.g., IS and VG being negatively correlated) and searches along
-	// those axes instead of axis-aligned like Nelder-Mead.
-	cmaOpts := DefaultCMAESOptions()
-	cmaOpts.Bounds = getParameterBounds()
-	challengerParams5, f5 := OptimizeCMAES(f, clampedChampion, cmaOpts)
+	// Wait for all optimization runs to complete
+	wg.Wait()
 
 	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }
 	sympStr := func(p []float64) float64 { if len(p) > 14 { return p[14] }; return 0.0 }
@@ -204,6 +246,27 @@ func RunSystemIdPipeline(
 
 	// --- DIAGNOSTIC TRACE: Run one meal window and print glucose budget ---
 	runDiagnosticTrace(weight, challengerParams, trainHistory, medicationDoses)
+
+	// --- TEMPORARY: ISM Sensitivity Sweep ---
+	// Directly measure loss at different ISM values to understand the surface.
+	{
+		sweepISMs := []float64{0.10, 0.25, 0.50, 0.75, 1.00, 1.50, 2.00}
+		for _, testISM := range sweepISMs {
+			probeParams := make([]float64, len(challengerParams))
+			copy(probeParams, challengerParams)
+			probeParams[0] = testISM
+			probeLoss := EvaluateSystemIdStubbington(weight, probeParams, trainHistory, medicationDoses)
+			log.Printf("[ISM-Sweep] ISM=%.2f → Loss=%.2f (champion ISM=%.2f, champion Loss=%.2f)", testISM, probeLoss, challengerParams[0], bestF)
+		}
+
+		// Per-case-study decomposition at ISM=0.25 vs ISM=1.00
+		for _, testISM := range []float64{0.25, 1.00} {
+			probeParams := make([]float64, len(challengerParams))
+			copy(probeParams, challengerParams)
+			probeParams[0] = testISM
+			EvaluateSystemIdStubbingtonDiag(weight, probeParams, trainHistory, medicationDoses, testISM)
+		}
+	}
 
 	// 2. Evaluate both on Eval Set
 	champRmse = EvaluateSystemIdStubbington(weight, clampedChampion, evalHistory, medicationDoses)

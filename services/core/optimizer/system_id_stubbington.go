@@ -1,6 +1,8 @@
 package optimizer
 
 import (
+	"fmt"
+	"log"
 	"math"
 	"time"
 
@@ -8,6 +10,137 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
 )
+
+// EvaluateSystemIdStubbingtonDiag is a diagnostic version that logs per-case-study loss.
+func EvaluateSystemIdStubbingtonDiag(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, testISM float64) {
+	// Clone params so we don't mutate
+	p := make([]float64, len(params))
+	copy(p, params)
+	p[0] = testISM
+
+	studies := extractCaseStudies(history)
+	log.Printf("[ISM-Diag] ISM=%.2f: %d case studies", testISM, len(studies))
+
+	for si, study := range studies {
+		contextWindow := study.ContextWindow
+		evalWindow := study.EvalWindow
+
+		trueFastingAnchor := 110.0
+		basalRate := contextWindow[0].BasalRateUHr
+		initialTimeSinceMeal := contextWindow[0].TimeSinceMeal
+
+		m := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		m.ApplyTuning(p)
+		m.InjectBG(contextWindow[0].BGError)
+
+		var recentBGs []float64
+		medDoseIdx := 0
+		hasMeal := false
+
+		for _, step := range contextWindow {
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+			if step.BGError > 0 {
+				recentBGs = append(recentBGs, step.BGError)
+				if len(recentBGs) > 6 {
+					recentBGs = recentBGs[1:]
+				}
+				m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			}
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+		}
+
+		// Capture state at context→eval boundary
+		stateVec := m.GetStateVector()
+		xAtStart := stateVec[stubbington.StateX]
+		xsAtStart := stateVec[stubbington.StateXs]
+		xrAtStart := stateVec[stubbington.StateXReceptor]
+
+		latestContextBG := contextWindow[len(contextWindow)-1].BGError
+		m.AlignToSensor(latestContextBG)
+		m.EGPOffset = 0.0
+
+		var preds, actuals []float64
+		for _, step := range evalWindow {
+			m.SetBasalRate(step.BasalRateUHr)
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+				m.SetWallClockHour(wallHour)
+			}
+			activityLevel := step.StepRate / 120.0
+			if activityLevel > 1.0 {
+				activityLevel = 1.0
+			}
+			m.SetActivityLevel(activityLevel)
+			if step.CarbsG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+				hasMeal = true
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+			dt := 1.0
+			for t := 0.0; t < 5.0; t += dt {
+				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
+				m.SetStateVector(newState)
+			}
+			if step.BGError > 0 {
+				preds = append(preds, m.GetBG())
+				actuals = append(actuals, step.BGError)
+			}
+		}
+
+		if len(preds) == 0 {
+			continue
+		}
+
+		// Compute simple RMSE for this case study
+		var sse float64
+		for k := range preds {
+			d := preds[k] - actuals[k]
+			sse += d * d
+		}
+		rmse := math.Sqrt(sse / float64(len(preds)))
+
+		mealStr := "FAST"
+		if hasMeal {
+			mealStr = "MEAL"
+		}
+
+		// Log first and last predictions
+		firstPred := preds[0]
+		lastPred := preds[len(preds)-1]
+		firstActual := actuals[0]
+		lastActual := actuals[len(actuals)-1]
+
+		_ = medDoseIdx
+		log.Printf("[ISM-Diag] ISM=%.2f CS#%d %s RMSE=%.1f | X0=%.1f Xs0=%.1f Xr0=%.1f | P0=%.0f→%.0f A0=%.0f→%.0f",
+			testISM, si, mealStr, rmse,
+			xAtStart, xsAtStart, xrAtStart,
+			firstPred, lastPred, firstActual, lastActual)
+		_ = fmt.Sprintf("") // satisfy import
+	}
+}
 
 // EvaluateSystemIdStubbington is the Stubbington-Padova equivalent of EvaluateSystemId.
 // It uses the SAME tuning vector, case studies, and loss function so the ablation
@@ -18,59 +151,13 @@ import (
 func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc.TimeStep, medicationDoses []MedicationDose) float64 {
 	// Use the SAME bounds enforcement as UvaPadova for fair comparison
 	penalty := 0.0
+	bounds := getParameterBounds()
 	for i, p := range params {
-		lowerBound := 0.90
-		upperBound := 1.20
-
-		if i == 0 {
-			lowerBound = 0.25
-			upperBound = 10.0
-		} else if i == 1 {
-			lowerBound = 0.50
-			upperBound = 3.0
-		} else if i == 3 {
-			// IAS bounds can be wider for Stubbington because the 2-step cascade
-			// prevents ISM-IAS degeneracy. The optimizer should find the true IAS.
-			lowerBound = 0.3
-			upperBound = 5.0
-		} else if i == 2 {
-			lowerBound = 0.60
-			upperBound = 10.0
-		} else if i == 4 {
-			lowerBound = 0.75
-			upperBound = 1.25
-		} else if i == 5 {
-			// Fasting EGP Decay — ignored by Stubbington but kept for vector compat
-			lowerBound = 0.0
-			upperBound = 0.2
-		} else if i == 15 {
-			lowerBound = 1.0
-			upperBound = 1.0
-		} else if i == 6 || i == 7 {
-			lowerBound = 0.1
-			upperBound = 5.0
-		} else if i == 8 {
-			lowerBound = 0.5
-			upperBound = 5.0
-		} else if i == 9 {
-			lowerBound = 0.90
-			upperBound = 1.10
-		} else if i == 10 {
-			lowerBound = 0.001
-			upperBound = 0.50
-		} else if i == 11 {
-			lowerBound = 0.0
-			upperBound = 1.0
-		} else if i == 12 {
-			lowerBound = 0.0
-			upperBound = 1.0
-		} else if i == 13 {
-			lowerBound = 0.2
-			upperBound = 2.0
-		} else if i == 14 {
-			lowerBound = 0.01
-			upperBound = 0.50
+		if i >= len(bounds) {
+			continue
 		}
+		lowerBound := bounds[i][0]
+		upperBound := bounds[i][1]
 
 		if p < lowerBound {
 			params[i] = lowerBound
@@ -171,17 +258,7 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 
 		// Context → eval transition
 		latestContextBG := contextWindow[len(contextWindow)-1].BGError
-		bgRateMgDlMin := 0.0
-		if len(contextWindow) >= 3 {
-			bg0 := contextWindow[len(contextWindow)-3].BGError
-			bg2 := contextWindow[len(contextWindow)-1].BGError
-			bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
-		} else if len(contextWindow) >= 2 {
-			bg0 := contextWindow[len(contextWindow)-2].BGError
-			bg1 := contextWindow[len(contextWindow)-1].BGError
-			bgRateMgDlMin = (bg1 - bg0) / 5.0
-		}
-		m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+		m.AlignToSensor(latestContextBG)
 		m.EGPOffset = 0.0
 
 		// 3. Evaluation Phase — pure open-loop
@@ -252,6 +329,18 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 			}
 			recencyWeight := math.Exp(2.3 * progress)
 
+			// Down-weight case studies starting at extreme BG (>220 mg/dL).
+			// These represent pathological states (site failures, missed boluses)
+			// where open-loop prediction is inherently unreliable. Without this,
+			// a single BG=302 case study accounts for 29% of the ISM loss gap,
+			// preventing convergence to physiological insulin sensitivity.
+			bgRangeWeight := 1.0
+			startBG := contextWindow[len(contextWindow)-1].BGError
+			if startBG > 220.0 {
+				excess := (startBG - 220.0) / 40.0          // normalized: 1.0 at BG=260
+				bgRangeWeight = 1.0 / (1.0 + excess*excess) // at BG=260: 0.50, BG=302: 0.05
+			}
+
 			var windowError float64
 			var sumP, sumA, sumPA, sumP2, sumA2 float64
 			nPts := float64(len(preds))
@@ -265,8 +354,8 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 				}
 
 				postprandialWeight := 1.0
-				if minutesSinceMeal <= 120.0 {
-					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/40.0)
+				if minutesSinceMeal <= 300.0 {
+					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/80.0)
 				}
 
 				bgWeight := 1.0
@@ -275,7 +364,7 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 				} else if actuals[k] < 90.0 {
 					bgWeight = 1.5
 				}
-				windowError += huberLoss(preds[k], actuals[k], 15.0) * bgWeight * postprandialWeight
+				windowError += cauchyLoss(preds[k], actuals[k], 40.0) * bgWeight * postprandialWeight
 
 				sumP += preds[k]
 				sumA += actuals[k]
@@ -311,7 +400,7 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 				shapePenalty = actualRange * 10.0
 			}
 
-			// Peak/valley amplitude
+			// Peak/valley amplitude penalty (using directional Huber loss like UvaPadova)
 			predMin, predMax := preds[0], preds[0]
 			for _, p := range preds {
 				if p < predMin {
@@ -321,27 +410,65 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 					predMax = p
 				}
 			}
-			peakDelta := math.Abs((predMax - predMin) - actualRange)
-			peakPenalty := peakDelta * 2.0
 
-			// Postprandial peak amplitude
+			// Scale by nPts so the penalty is amortized across the window.
+			peakError := actualMax - predMax   // positive = model undershot peak
+			valleyError := predMin - actualMin // positive = model overshot valley
+
+			peakPenalty := 0.0
+			if peakError > 0 {
+				peakPenalty = cauchyLoss(predMax, actualMax, 15.0) * nPts
+			}
+			valleyPenalty := 0.0
+			if valleyError > 0 {
+				valleyPenalty = cauchyLoss(predMin, actualMin, 15.0) * nPts * 0.5
+			}
+			windowError += (peakPenalty + valleyPenalty)
+
+			// Postprandial Peak Penalty: the global peak may occur during fasting.
+			// This penalty targets the max BG within 90 min of each meal specifically.
+			// Units: Huber mg/dL² — consistent with base loss and peak/valley penalty.
 			ppPeakPenalty := 0.0
-			minutesSinceMeal = 999.0
-			for k := 0; k < len(preds); k++ {
-				if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
-					minutesSinceMeal = 0.0
-				} else {
-					minutesSinceMeal += 5.0
+			if nPts > 6 {
+				ppMinutesSinceMeal := 999.0
+				ppMaxPred := 0.0
+				ppMaxActual := 0.0
+				ppPeakCount := 0
+				for k := 0; k < len(preds); k++ {
+					if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
+						if ppPeakCount > 0 && ppMaxActual > 0 {
+							ppErr := ppMaxActual - ppMaxPred
+							if ppErr > 0 {
+								ppPeakPenalty += cauchyLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
+							}
+						}
+						ppMinutesSinceMeal = 0.0
+						ppMaxPred = preds[k]
+						ppMaxActual = actuals[k]
+						ppPeakCount++
+					} else {
+						ppMinutesSinceMeal += 5.0
+					}
+					if ppMinutesSinceMeal <= 300.0 {
+						if preds[k] > ppMaxPred {
+							ppMaxPred = preds[k]
+						}
+						if actuals[k] > ppMaxActual {
+							ppMaxActual = actuals[k]
+						}
+					}
 				}
-				if minutesSinceMeal >= 30.0 && minutesSinceMeal <= 90.0 {
-					ppError := math.Abs(preds[k] - actuals[k])
-					ppPeakPenalty += ppError * 3.0
+				if ppPeakCount > 0 && ppMaxActual > 0 {
+					ppErr := ppMaxActual - ppMaxPred
+					if ppErr > 0 {
+						ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
+					}
 				}
 			}
 
-			avgError := (windowError/nPts + shapePenalty + peakPenalty + ppPeakPenalty/nPts) * recencyWeight * study.Weight
+			avgError := (windowError/nPts + shapePenalty + ppPeakPenalty/nPts) * recencyWeight * study.Weight * bgRangeWeight
 			sumDTW += avgError
-			sumWeights += recencyWeight * study.Weight
+			sumWeights += recencyWeight * study.Weight * bgRangeWeight
 			numWindows++
 		}
 	}
@@ -430,17 +557,7 @@ func runStubbingtonBurnIn(m *stubbington.StubbingtonModel, contextWindow []mpc.T
 
 	// Inject rate-aware BG at context→eval boundary
 	latestContextBG := contextWindow[len(contextWindow)-1].BGError
-	bgRateMgDlMin := 0.0
-	if len(contextWindow) >= 3 {
-		bg0 := contextWindow[len(contextWindow)-3].BGError
-		bg2 := contextWindow[len(contextWindow)-1].BGError
-		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
-	} else if len(contextWindow) >= 2 {
-		bg0 := contextWindow[len(contextWindow)-2].BGError
-		bg1 := contextWindow[len(contextWindow)-1].BGError
-		bgRateMgDlMin = (bg1 - bg0) / 5.0
-	}
-	m.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+	m.AlignToSensor(latestContextBG)
 	m.EGPOffset = 0.0
 
 	return medDoseIdx
