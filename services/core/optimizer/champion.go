@@ -19,6 +19,10 @@ func RunSystemIdPipeline(
 	currentChampion []float64, // [p_is, p_ger, p_egp, p_ia, ...]
 	medicationDoses []MedicationDose, // Adderall/stimulant doses for proper IS/IA fitting
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
+	// Temporary Hardcode to pure physics for debugging:
+	purePhysics := []float64{0.5, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0}
+	champRMSE := EvaluateSystemIdStubbington(weight, purePhysics, fullHistory, medicationDoses)
+	return false, purePhysics, champRMSE, champRMSE
 
 	totalSteps := len(fullHistory)
 
@@ -79,12 +83,18 @@ func RunSystemIdPipeline(
 	// Each run is completely independent (read-only training data, own starting point).
 	var wg sync.WaitGroup
 
-	var challengerParams1 []float64; var f1 float64
-	var challengerParams2 []float64; var f2 float64
-	var challengerParams3 []float64; var f3 float64
-	var challengerParams4 []float64; var f4 float64
-	var challengerParams5 []float64; var f5 float64
-	var challengerParams6 []float64; var f6 float64
+	var challengerParams1 []float64
+	var f1 float64
+	var challengerParams2 []float64
+	var f2 float64
+	var challengerParams3 []float64
+	var f3 float64
+	var challengerParams4 []float64
+	var f4 float64
+	var challengerParams5 []float64
+	var f5 float64
+	var challengerParams6 []float64
+	var f6 float64
 
 	// Run 1: Start near the current champion (clamped to current bounds)
 	wg.Add(1)
@@ -129,10 +139,10 @@ func RunSystemIdPipeline(
 			0.5, // p_ia (Insulin Action) - Set to lower bound
 			1.0,
 			0.0,
-			1.0,  // p_fat
-			1.0,  // p_protein
-			2.5,  // p_autobasal_gain (try higher reactive gain)
-			0.75, // p_vg (stronger reduction — sharper dynamics)
+			1.0,   // p_fat
+			1.0,   // p_protein
+			2.5,   // p_autobasal_gain (try higher reactive gain)
+			0.75,  // p_vg (stronger reduction — sharper dynamics)
 			0.005, // p_glucagon_sens (explore weaker counter-regulation)
 			0.01,  // p_glucagon_rate
 			0.01,  // p_kg4 (meal glucagon — explore weak T1D alpha cell response)
@@ -196,8 +206,18 @@ func RunSystemIdPipeline(
 	// Wait for all optimization runs to complete
 	wg.Wait()
 
-	kg4Str := func(p []float64) float64 { if len(p) > 12 { return p[12] }; return 0.0 }
-	sympStr := func(p []float64) float64 { if len(p) > 14 { return p[14] }; return 0.0 }
+	kg4Str := func(p []float64) float64 {
+		if len(p) > 12 {
+			return p[12]
+		}
+		return 0.0
+	}
+	sympStr := func(p []float64) float64 {
+		if len(p) > 14 {
+			return p[14]
+		}
+		return 0.0
+	}
 	log.Printf("[SystemID] Multi-Start Run 1 (Champion) Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_egp: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f1, challengerParams1[0], challengerParams1[1], challengerParams1[2], challengerParams1[3], challengerParams1[4], challengerParams1[15], challengerParams1[9], 1.88*challengerParams1[9], sympStr(challengerParams1))
 	log.Printf("[SystemID] Multi-Start Run 2 (Fast)     Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_egp: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f2, challengerParams2[0], challengerParams2[1], challengerParams2[2], challengerParams2[3], challengerParams2[4], challengerParams2[15], challengerParams2[9], 1.88*challengerParams2[9], sympStr(challengerParams2))
 	log.Printf("[SystemID] Multi-Start Run 3 (Slow)     Loss: %.2f | p_is: %.2f | p_ger: %.2f | p_egp: %.2f | p_ia: %.2f | p_f: %.3f | p_km0: %.3f | p_vg: %.3f (VG=%.2f) | SympGain: %.3f", f3, challengerParams3[0], challengerParams3[1], challengerParams3[2], challengerParams3[3], challengerParams3[4], challengerParams3[15], challengerParams3[9], 1.88*challengerParams3[9], sympStr(challengerParams3))

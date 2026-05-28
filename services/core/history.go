@@ -32,7 +32,7 @@ func InitDB() {
 		db = nil
 		return
 	}
-	
+
 	configureDB(db)
 
 	// Start periodic health check
@@ -46,7 +46,7 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to enable WAL mode: %v", err)
 	}
-	
+
 	// Ensure the predictions table exists
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS predictions (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -146,13 +146,13 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
-	
+
 	// Add migration for "p_fat" column in patient_parameters if it doesn't exist
 	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_fat REAL NOT NULL DEFAULT 1.0`)
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
-	
+
 	// Add migration for "p_protein" column in patient_parameters if it doesn't exist
 	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_protein REAL NOT NULL DEFAULT 1.0`)
 	if err != nil {
@@ -351,23 +351,23 @@ func SaveUserSettings(s UserSettings) error {
 
 // RecommendationLogEntry represents a single logbook entry
 type RecommendationLogEntry struct {
-	ID                   int     `json:"id"`
-	CreatedAt            string  `json:"created_at"`
-	StartingBG           float64 `json:"starting_bg"`
-	ModelName            string  `json:"model_name"`
-	LSTMEnabled          bool    `json:"lstm_enabled"`
-	MealCarbsG           float64 `json:"meal_carbs_g"`
-	MealFatG             float64 `json:"meal_fat_g"`
-	MealProteinG         float64 `json:"meal_protein_g"`
-	RecommendedImmediate float64 `json:"recommended_immediate"`
-	RecommendedDelayed   float64 `json:"recommended_delayed"`
-	RecommendedDelayMin  int     `json:"recommended_delay_min"`
-	RecommendedPrebolus  int     `json:"recommended_prebolus_min"`
-	ActualDose           *float64 `json:"actual_dose"`
-	UserNotes            *string  `json:"user_notes"`
-	PIS                  float64  `json:"p_is"`
-	PIA                  float64  `json:"p_ia"`
-	PABG                 float64  `json:"p_abg"`
+	ID                   int       `json:"id"`
+	CreatedAt            string    `json:"created_at"`
+	StartingBG           float64   `json:"starting_bg"`
+	ModelName            string    `json:"model_name"`
+	LSTMEnabled          bool      `json:"lstm_enabled"`
+	MealCarbsG           float64   `json:"meal_carbs_g"`
+	MealFatG             float64   `json:"meal_fat_g"`
+	MealProteinG         float64   `json:"meal_protein_g"`
+	RecommendedImmediate float64   `json:"recommended_immediate"`
+	RecommendedDelayed   float64   `json:"recommended_delayed"`
+	RecommendedDelayMin  int       `json:"recommended_delay_min"`
+	RecommendedPrebolus  int       `json:"recommended_prebolus_min"`
+	ActualDose           *float64  `json:"actual_dose"`
+	UserNotes            *string   `json:"user_notes"`
+	PIS                  float64   `json:"p_is"`
+	PIA                  float64   `json:"p_ia"`
+	PABG                 float64   `json:"p_abg"`
 	Outcome2hrBG         *float64  `json:"outcome_2hr_bg"`
 	OutcomeNotes         *string   `json:"outcome_notes"`
 	PredictedTrajectory  []float64 `json:"predicted_trajectory"`
@@ -535,16 +535,16 @@ func DeleteMedicationDose(id int) error {
 
 // PinnedCaseStudy represents a saved, event-anchored case study.
 type PinnedCaseStudy struct {
-	ID              int     `json:"id"`
-	CreatedAt       string  `json:"created_at"`
-	EventTimestamp  string  `json:"event_timestamp"`
-	EventType       string  `json:"event_type"`
-	Label           string  `json:"label"`
-	Starred         bool    `json:"starred"`
-	Notes           string  `json:"notes"`
-	CarbsG          float64 `json:"carbs_g"`
-	InsulinU        float64 `json:"insulin_u"`
-	StartingBG      float64 `json:"starting_bg"`
+	ID             int     `json:"id"`
+	CreatedAt      string  `json:"created_at"`
+	EventTimestamp string  `json:"event_timestamp"`
+	EventType      string  `json:"event_type"`
+	Label          string  `json:"label"`
+	Starred        bool    `json:"starred"`
+	Notes          string  `json:"notes"`
+	CarbsG         float64 `json:"carbs_g"`
+	InsulinU       float64 `json:"insulin_u"`
+	StartingBG     float64 `json:"starting_bg"`
 }
 
 // SaveCaseStudy inserts a new pinned case study.
@@ -704,7 +704,7 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 			}
 			candidates = append(candidates, candidateEvent{
 				timestamp: ts, eventType: "correction",
-				label: fmt.Sprintf("%.1fU correction", units),
+				label:    fmt.Sprintf("%.1fU correction", units),
 				insulinU: units,
 			})
 		}
@@ -823,7 +823,7 @@ func dbHealthCheck() error {
 func dbHealthLoop() {
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
-	
+
 	for range ticker.C {
 		if err := dbHealthCheck(); err != nil {
 			log.Printf("[DB] Health check FAILED: %v — attempting reconnect...", err)
@@ -869,7 +869,7 @@ func getLastMealTimeBefore(t time.Time) time.Time {
 	}
 	var lastMealStr sql.NullString
 	_ = db.QueryRow(`SELECT timestamp FROM meals WHERE datetime(timestamp) <= datetime(?) AND carbs_g > 0 ORDER BY datetime(timestamp) DESC LIMIT 1`, t.UTC().Format("2006-01-02 15:04:05")).Scan(&lastMealStr)
-	
+
 	if lastMealStr.Valid {
 		if pt, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", lastMealStr.String); err == nil {
 			return pt
@@ -1010,7 +1010,7 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 	}
 
 	startBucket = startBucket.Truncate(5 * time.Minute)
-	
+
 	totalDuration := now.Sub(startBucket)
 	// Ceil ensures the final partial bucket (covering the current moment) is always included.
 	// Without this, insulin/meals logged in the last few minutes are invisible until
@@ -1297,12 +1297,12 @@ func SavePrediction(curve []float64) error {
 	if db == nil {
 		return nil
 	}
-	
+
 	curveJson, err := json.Marshal(curve)
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = db.Exec(`INSERT INTO predictions (created_at, curve_json) VALUES (?, ?)`,
 		time.Now().UTC(), string(curveJson))
 	return err
@@ -1319,16 +1319,16 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 	if db == nil {
 		return nil, nil
 	}
-	
+
 	now := time.Now().UTC()
 	timelineStart := now.Add(-360 * time.Minute)
-	
+
 	// Fetch all predictions made in the last 12 hours
 	rows, err := db.Query(`
 		SELECT created_at, curve_json FROM predictions 
 		WHERE created_at >= ?
-		ORDER BY created_at ASC`, now.Add(-12 * time.Hour))
-		
+		ORDER BY created_at ASC`, now.Add(-12*time.Hour))
+
 	if err != nil {
 		return nil, err
 	}
@@ -1342,14 +1342,14 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 		band[i].Mean = 0
 		band[i].Count = 0
 	}
-	
+
 	for rows.Next() {
 		var createdAt time.Time
 		var curveJson string
 		if err := rows.Scan(&createdAt, &curveJson); err != nil {
 			continue
 		}
-		
+
 		var rawCurve []float64
 		if err := json.Unmarshal([]byte(curveJson), &rawCurve); err != nil {
 			continue
@@ -1365,7 +1365,7 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 				if val < 0 {
 					val = 0 // Clamp negative BG
 				}
-				
+
 				bucket := &band[targetIdx]
 				if val < bucket.Min {
 					bucket.Min = val
@@ -1378,7 +1378,7 @@ func GetHistoricalForecastBand() ([]ForecastBucket, error) {
 			}
 		}
 	}
-	
+
 	// Finalize means and null out empty buckets
 	for i := range band {
 		if band[i].Count > 0 {
@@ -1402,22 +1402,22 @@ func GetLatestPrediction() (*LatestPredictionResponse, error) {
 	if db == nil {
 		return nil, nil
 	}
-	
+
 	row := db.QueryRow(`
 		SELECT created_at, curve_json FROM predictions 
 		ORDER BY created_at DESC LIMIT 1`)
-		
+
 	var createdAt time.Time
 	var curveJson string
 	if err := row.Scan(&createdAt, &curveJson); err != nil {
 		return nil, err
 	}
-	
+
 	var curve []float64
 	if err := json.Unmarshal([]byte(curveJson), &curve); err != nil {
 		return nil, err
 	}
-	
+
 	return &LatestPredictionResponse{
 		StartTime: createdAt.Format(time.RFC3339),
 		Curve:     curve,
@@ -1532,8 +1532,8 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	predRows, err := db.Query(`
 		SELECT created_at, curve_json FROM predictions 
 		WHERE created_at >= ? AND created_at <= ?
-		ORDER BY created_at ASC`, startTime.Add(-6 * time.Hour), time.Now().UTC())
-		
+		ORDER BY created_at ASC`, startTime.Add(-6*time.Hour), time.Now().UTC())
+
 	if err == nil {
 		defer predRows.Close()
 
@@ -1546,7 +1546,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			band[i].Mean = 0
 			band[i].Count = 0
 		}
-		
+
 		// Gather all disruptive events (meals and manual/rapid boluses) that should invalidate open-loop predictions
 		var disruptiveEvents []time.Time
 		for _, m := range data.Meals {
@@ -1566,7 +1566,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			if err := predRows.Scan(&createdAt, &curveJson); err != nil {
 				continue
 			}
-			
+
 			var rawCurve []float64
 			if err := json.Unmarshal([]byte(curveJson), &rawCurve); err != nil {
 				continue
@@ -1596,7 +1596,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 					if val < 0 {
 						val = 0 // Clamp negative BG
 					}
-					
+
 					bucket := &band[targetIdx]
 					if val < bucket.Min {
 						bucket.Min = val
@@ -1609,7 +1609,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 				}
 			}
 		}
-		
+
 		for i := range band {
 			if band[i].Count > 0 {
 				band[i].Mean /= float64(band[i].Count)
@@ -1619,7 +1619,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 				band[i].Mean = -1.0
 			}
 		}
-		
+
 		data.ForecastBand = band
 	}
 
@@ -1628,6 +1628,9 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 // FetchChampionParameters fetches the current champion tuning parameters from the database.
 func FetchChampionParameters() []float64 {
+	// HARDCODED for diagnostic pure-physics testing:
+	return []float64{0.5, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0}
+
 	defaultParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
 	if db == nil {
 		return defaultParams
@@ -1930,20 +1933,20 @@ func EditFood(id int, f FoodItem) error {
 
 // TrendBucket holds percentile statistics for a single 5-minute slot in the 24h overlay.
 type TrendBucket struct {
-	MinuteOfDay int     `json:"minute"`  // 0–1435 (5-min resolution)
-	TimeLabel   string  `json:"label"`   // e.g. "14:30"
+	MinuteOfDay int     `json:"minute"` // 0–1435 (5-min resolution)
+	TimeLabel   string  `json:"label"`  // e.g. "14:30"
 	P10         float64 `json:"p10"`
 	P25         float64 `json:"p25"`
-	P50         float64 `json:"p50"`     // median
+	P50         float64 `json:"p50"` // median
 	P75         float64 `json:"p75"`
 	P90         float64 `json:"p90"`
-	Count       int     `json:"count"`   // number of readings in this bucket
+	Count       int     `json:"count"` // number of readings in this bucket
 }
 
 // DayTrace holds one day's BG readings, normalized to minutes-since-midnight.
 type DayTrace struct {
-	Date    string           `json:"date"`    // "2026-05-22"
-	Points  []DayTracePoint  `json:"points"`
+	Date   string          `json:"date"` // "2026-05-22"
+	Points []DayTracePoint `json:"points"`
 }
 
 type DayTracePoint struct {
@@ -1953,27 +1956,27 @@ type DayTracePoint struct {
 
 // EventSummary aggregates meals/insulin by 6-hour time-of-day block.
 type EventSummary struct {
-	Block       string  `json:"block"`        // "Overnight", "Morning", "Afternoon", "Evening"
-	StartHour   int     `json:"start_hour"`
-	EndHour     int     `json:"end_hour"`
-	AvgCarbs    float64 `json:"avg_carbs"`
-	AvgInsulin  float64 `json:"avg_insulin"`
-	TotalCarbs  float64 `json:"total_carbs"`
+	Block        string  `json:"block"` // "Overnight", "Morning", "Afternoon", "Evening"
+	StartHour    int     `json:"start_hour"`
+	EndHour      int     `json:"end_hour"`
+	AvgCarbs     float64 `json:"avg_carbs"`
+	AvgInsulin   float64 `json:"avg_insulin"`
+	TotalCarbs   float64 `json:"total_carbs"`
 	TotalInsulin float64 `json:"total_insulin"`
-	MealCount   int     `json:"meal_count"`
-	InsulinCount int    `json:"insulin_count"`
-	DayCount    int     `json:"day_count"`
-	TIR         float64 `json:"tir"`          // Time in range for this block
-	TBR         float64 `json:"tbr"`          // Time below range
-	TAR         float64 `json:"tar"`          // Time above range
+	MealCount    int     `json:"meal_count"`
+	InsulinCount int     `json:"insulin_count"`
+	DayCount     int     `json:"day_count"`
+	TIR          float64 `json:"tir"` // Time in range for this block
+	TBR          float64 `json:"tbr"` // Time below range
+	TAR          float64 `json:"tar"` // Time above range
 }
 
 type TrendOverlayData struct {
-	Days           int              `json:"days"`
-	Bands          []TrendBucket    `json:"bands"`           // 288 buckets (24h × 12/hr)
-	DayTraces      []DayTrace       `json:"day_traces"`
-	PredictionBands []TrendBucket   `json:"prediction_bands"` // Model predictions overlaid
-	EventSummary   []EventSummary   `json:"event_summary"`    // 4 blocks
+	Days            int            `json:"days"`
+	Bands           []TrendBucket  `json:"bands"` // 288 buckets (24h × 12/hr)
+	DayTraces       []DayTrace     `json:"day_traces"`
+	PredictionBands []TrendBucket  `json:"prediction_bands"` // Model predictions overlaid
+	EventSummary    []EventSummary `json:"event_summary"`    // 4 blocks
 }
 
 func GetTrendOverlayData(days int) (*TrendOverlayData, error) {
@@ -1986,11 +1989,11 @@ func GetTrendOverlayData(days int) (*TrendOverlayData, error) {
 	localZone := now.Location()
 
 	data := &TrendOverlayData{
-		Days:          days,
-		Bands:         make([]TrendBucket, 288),
-		DayTraces:     []DayTrace{},
+		Days:            days,
+		Bands:           make([]TrendBucket, 288),
+		DayTraces:       []DayTrace{},
 		PredictionBands: make([]TrendBucket, 288),
-		EventSummary:  make([]EventSummary, 4),
+		EventSummary:    make([]EventSummary, 4),
 	}
 
 	// Initialize band buckets
@@ -2004,7 +2007,10 @@ func GetTrendOverlayData(days int) (*TrendOverlayData, error) {
 	}
 
 	// Initialize event summary blocks
-	blocks := []struct{ name string; start, end int }{
+	blocks := []struct {
+		name       string
+		start, end int
+	}{
 		{"Overnight", 0, 6}, {"Morning", 6, 12}, {"Afternoon", 12, 18}, {"Evening", 18, 24},
 	}
 	for i, b := range blocks {
@@ -2031,7 +2037,7 @@ func GetTrendOverlayData(days int) (*TrendOverlayData, error) {
 		if err := bgRows.Scan(&ts, &val); err != nil || val <= 0 {
 			continue
 		}
-		
+
 		// Convert to local time for time-of-day calculation
 		localTs := ts.In(localZone)
 		minuteOfDay := localTs.Hour()*60 + localTs.Minute()
@@ -2209,22 +2215,22 @@ func sortFloats(a []float64) {
 
 // AblationResult stores the outcome of a single ablation configuration run.
 type AblationResult struct {
-	ID              int                `json:"id"`
-	StudyID         string             `json:"studyId"`
-	CreatedAt       string             `json:"createdAt"`
-	ConfigName      string             `json:"configName"`
-	Description     string             `json:"description"`
-	ExtRef          string             `json:"extRef"`
-	EvalRMSE        float64            `json:"evalRmse"`
-	Params          []float64          `json:"params"`
-	Divergence      map[string]float64 `json:"divergence"`      // param_name → % change from production
-	Predictions     []float64          `json:"predictions"`     // predicted BG trajectory for overlay
-	Actuals         []float64          `json:"actuals"`         // actual CGM values for overlay
-	CGEGAOverall    float64            `json:"cgegaOverall"`    // overall % clinically accurate
-	CGEGABenign     float64            `json:"cgegaBenign"`     // % clinically acceptable
-	CGEGAHypo       float64            `json:"cgegaHypo"`       // hypo region accuracy %
-	CGEGAEu         float64            `json:"cgegaEu"`         // euglycemia region accuracy %
-	CGEGAHyper      float64            `json:"cgegaHyper"`      // hyperglycemia region accuracy %
+	ID           int                `json:"id"`
+	StudyID      string             `json:"studyId"`
+	CreatedAt    string             `json:"createdAt"`
+	ConfigName   string             `json:"configName"`
+	Description  string             `json:"description"`
+	ExtRef       string             `json:"extRef"`
+	EvalRMSE     float64            `json:"evalRmse"`
+	Params       []float64          `json:"params"`
+	Divergence   map[string]float64 `json:"divergence"`   // param_name → % change from production
+	Predictions  []float64          `json:"predictions"`  // predicted BG trajectory for overlay
+	Actuals      []float64          `json:"actuals"`      // actual CGM values for overlay
+	CGEGAOverall float64            `json:"cgegaOverall"` // overall % clinically accurate
+	CGEGABenign  float64            `json:"cgegaBenign"`  // % clinically acceptable
+	CGEGAHypo    float64            `json:"cgegaHypo"`    // hypo region accuracy %
+	CGEGAEu      float64            `json:"cgegaEu"`      // euglycemia region accuracy %
+	CGEGAHyper   float64            `json:"cgegaHyper"`   // hyperglycemia region accuracy %
 }
 
 // SaveAblationResult stores a single ablation run result.
@@ -2416,4 +2422,3 @@ func ClearAblationResults() error {
 	log.Printf("[Ablation] Cleared all ablation results")
 	return nil
 }
-

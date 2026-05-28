@@ -21,11 +21,11 @@ type StubbingtonModel struct {
 	Sensor    SensorSubsystem
 
 	// Runtime state (not in ODE vector)
-	BasalRateUHr         float64
-	WallClockHour        float64
-	ActivityLevel        float64
-	CurrentTimeSinceMeal float64
-	PrevBG               float64
+	BasalRateUHr           float64
+	WallClockHour          float64
+	ActivityLevel          float64
+	CurrentTimeSinceMeal   float64
+	PrevBG                 float64
 	EnableGlucagonResponse bool
 
 	// Disposal cascade baseline — computed from initial basal rate.
@@ -41,7 +41,6 @@ type StubbingtonModel struct {
 	SympGain      float64 // Sympathetic drive EGP boost from stimulant medications
 }
 
-
 // StubbingtonParameters is the flat parameter struct for SystemID compatibility.
 // Uses the same tuning vector semantics as UvaPadovaParameters for ablation comparison.
 type StubbingtonParameters struct {
@@ -53,12 +52,12 @@ type StubbingtonParameters struct {
 	Ipb float64
 
 	// Glucose kinetics
-	K1  float64
-	K2  float64
+	K1 float64
+	K2 float64
 
 	// Insulin kinetics
 	M1, M2, M4, M5, M6 float64
-	Ki                  float64
+	Ki                 float64
 
 	// Gut (Dalla Man)
 	Kmax, Kmin, KGri float64
@@ -67,13 +66,13 @@ type StubbingtonParameters struct {
 	BaseKabs         float64
 
 	// Fat/protein stream
-	KemptFat, KabsFat         float64
-	KemptProt, KabsProt       float64
-	ProteinGNGFraction        float64
-	KProtGNG1, KProtGNG2      float64
-	CCKHalfSat, CCKMaxBrake   float64
+	KemptFat, KabsFat             float64
+	KemptProt, KabsProt           float64
+	ProteinGNGFraction            float64
+	KProtGNG1, KProtGNG2          float64
+	CCKHalfSat, CCKMaxBrake       float64
 	FBaseExtract, FInsulinExtract float64
-	KPortal                   float64
+	KPortal                       float64
 
 	// Liver (dual-pathway hepatic model)
 	VmaxGlycogenolysis float64 // Max glycogenolysis rate (mg/kg/min)
@@ -91,16 +90,16 @@ type StubbingtonParameters struct {
 	KNHGUInsulin       float64 // Insulin activation of NHGU
 
 	// Disposal (tissue-specific, Phase 3)
-	VmMuscle, VmxMuscle, KmMuscle   float64
+	VmMuscle, VmxMuscle, KmMuscle    float64
 	VmAdipose, VmxAdipose, KmAdipose float64
-	Fcns                            float64
-	KReceptor                       float64 // Step 1: receptor→Akt (1/min)
-	KGlut4                          float64 // Step 2: Akt→GLUT4 translocation (1/min)
-	P2U_slow                        float64
-	FracSlow                        float64
-	Kx                              float64
-	SG                              float64
-	VmExercise, KmExercise          float64
+	Fcns                             float64
+	KReceptor                        float64 // Step 1: receptor→Akt (1/min)
+	KGlut4                           float64 // Step 2: Akt→GLUT4 translocation (1/min)
+	P2U_slow                         float64
+	FracSlow                         float64
+	Kx                               float64
+	SG                               float64
+	VmExercise, KmExercise           float64
 
 	// Insulin absorption
 	BaseKtr, FiaspKtr float64
@@ -132,10 +131,10 @@ type StubbingtonParameters struct {
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
 func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64) *StubbingtonModel {
 	m := &StubbingtonModel{
-		State:                make([]float64, NumStates),
-		BasalRateUHr:         basalRateUHr,
-		CurrentTimeSinceMeal: timeSinceMeal,
-		WallClockHour:        -1,
+		State:                  make([]float64, NumStates),
+		BasalRateUHr:           basalRateUHr,
+		CurrentTimeSinceMeal:   timeSinceMeal,
+		WallClockHour:          -1,
 		EnableGlucagonResponse: true,
 	}
 
@@ -159,10 +158,10 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Gut
 	p.Kmax = 0.0558
 	p.Kmin = 0.008 // Restored from 0.028. Artificially raising this caused a "leaky" lag phase.
-	               // To stop early glucose spikes, the optimizer floored GEM (0.50x),
-	               // which forced Kmax down to 0.0279. This made (Kmax - Kmin) approach 0,
-	               // destroying the sigmoid amplitude and trapping gastric emptying at a
-	               // constant, glacial pace.
+	// To stop early glucose spikes, the optimizer floored GEM (0.50x),
+	// which forced Kmax down to 0.0279. This made (Kmax - Kmin) approach 0,
+	// destroying the sigmoid amplitude and trapping gastric emptying at a
+	// constant, glacial pace.
 	p.KGri = 0.0558
 	p.B = 0.80
 	p.C = 0.13
@@ -188,24 +187,24 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// glycogenolysis provides ~50-60% initially, declining as stores deplete.
 	// Calibrated so VmaxGlycogenolysis + VmaxGNG = 1.48 (matches basal disposal of 1.48)
 	// so that p_egp = 1.0 is physiologically stable at fasting.
-	p.VmaxGlycogenolysis = 1.0   // mg/kg/min at full stores
-	p.KmGlycogen = 400.0         // mg/kg — half-saturation for glycogen dependence
-	p.KGlycInsulin = 0.02        // Fast suppression (Hill): Calibrated for T1D SubQ delivery (no portal gradient).
-	                             // Used in a squared function to ignore small basal bumps but crush EGP during meals.
-	p.KGlycGlucagon = 2.0        // Up to 3× glycogenolysis at max glucagon
-	p.KmGlucagonGlyc = 1.0       // Half-saturation for glucagon activation
+	p.VmaxGlycogenolysis = 1.0 // mg/kg/min at full stores
+	p.KmGlycogen = 400.0       // mg/kg — half-saturation for glycogen dependence
+	p.KGlycInsulin = 0.02      // Fast suppression (Hill): Calibrated for T1D SubQ delivery (no portal gradient).
+	// Used in a squared function to ignore small basal bumps but crush EGP during meals.
+	p.KGlycGlucagon = 2.0  // Up to 3× glycogenolysis at max glucagon
+	p.KmGlucagonGlyc = 1.0 // Half-saturation for glucagon activation
 	// Gluconeogenesis: Rothman 1991 — GNG provides ~40-50% of fasting EGP,
 	// rising to ~90% after 24+ hours as glycogen depletes.
-	p.VmaxGNG = 0.43             // mg/kg/min baseline (calibrated for exactly 1.18 mg/kg/min total fasting EGP)
-	p.KGNGInsulin = 0.001        // Slow suppression: weaker than fast suppression (transcriptional)
-	p.KGNGGlucagon = 0.8         // Weaker activation than glycogenolysis
-	p.GlycogenMax = 1500.0       // mg/kg (100g for 67kg person)
-	p.GlycogenFasting = 1200.0   // mg/kg (post-meal, well-fed)
+	p.VmaxGNG = 0.43           // mg/kg/min baseline (calibrated for exactly 1.18 mg/kg/min total fasting EGP)
+	p.KGNGInsulin = 0.001      // Slow suppression: weaker than fast suppression (transcriptional)
+	p.KGNGGlucagon = 0.8       // Weaker activation than glycogenolysis
+	p.GlycogenMax = 1500.0     // mg/kg (100g for 67kg person)
+	p.GlycogenFasting = 1200.0 // mg/kg (post-meal, well-fed)
 	// NHGU: Moore 2012, Petersen 2001 — hepatic glucose uptake peaks at
 	// 1.5-2.0 mg/kg/min during mixed meals, driven by portal glucose + insulin.
-	p.VmaxNHGU = 2.0             // mg/kg/min max
-	p.KmNHGUPortal = 50.0        // mg/kg portal glucose half-saturation
-	p.KNHGUInsulin = 1.5         // Insulin activation gain
+	p.VmaxNHGU = 2.0      // mg/kg/min max
+	p.KmNHGUPortal = 50.0 // mg/kg portal glucose half-saturation
+	p.KNHGUInsulin = 1.5  // Insulin activation gain
 
 	// Disposal (tissue-specific)
 	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
@@ -215,29 +214,29 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// meaningless to the optimizer (stuck at ISM=1.3). VmMuscle=0.40 with
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
-	p.VmMuscle = 0.40    // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.047  // Insulin-dependent scaling (GLUT4 translocation).
-	                     // X tracks I-Ib directly (peaks at ~100). 0.047 * 100 * 0.5 = 2.35 mg/kg/min.
-	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
+	p.VmMuscle = 0.40  // mg/kg/min basal (GLUT1-driven, insulin-independent)
+	p.VmxMuscle = 0.11 // Insulin-dependent scaling (GLUT4 translocation).
+	// X tracks I-Ib directly (peaks at ~100). 0.120 * 100 * 0.5 = 6.0 mg/kg/min.
+	p.KmMuscle = 25.0 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.08   // mg/kg/min basal
-	p.VmxAdipose = 0.006 // Adipose insulin scaling
-	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
+	p.VmAdipose = 0.08  // mg/kg/min basal
+	p.VmxAdipose = 0.03 // Adipose insulin scaling
+	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
 	// forcing the optimizer to crank ISM to 2.2 to compensate.
 	p.Fcns = 1.0
 	// 2-step signaling cascade
-	p.KReceptor = 0.03  // τ ≈ 33.3 min — receptor/Akt forward activation (Saltiel 2001).
-	                    // Recalibrated so IAS=1.0 yields the previous IAS=0.5 speed (0.06 * 0.5).
-	p.KGlut4 = 0.02     // τ = 50 min at IAS=1.0.
-	                     // Recalibrated so IAS=1.0 yields the previous IAS=0.5 speed (0.04 * 0.5).
-	p.P2U_slow = 0.015  // Slow pathway (glycogen synthase), τ ≈ 67 min
-	p.FracSlow = 0.0    // Disabled: this pathway was bypassing the GLUT4 cascade, creating an artificial early spike
-	p.Kx = 1000.0       // GLUT4 saturation half-sat. Increased from 150.0 to allow peak disposal
-	                     // to approach euglycemic clamp maximums (10-12 mg/kg/min) at X=500,
-	                     // which is necessary to clear large meals without artificial capping.
-	p.SG = 0.010        // Glucose effectiveness — restored to physiological range
+	p.KReceptor = 0.20 // τ ≈ 5 min — receptor/Akt forward activation (Saltiel 2001).
+	// Physiological kinetics restored.
+	p.KGlut4 = 0.05 // τ = 20 min at IAS=1.0.
+	// Physiological GLUT4 translocation kinetics restored.
+	p.P2U_slow = 0.015 // Slow pathway (glycogen synthase), τ ≈ 67 min
+	p.FracSlow = 0.0   // Disabled: this pathway was bypassing the GLUT4 cascade, creating an artificial early spike
+	p.Kx = 1000.0      // GLUT4 saturation half-sat. Increased from 150.0 to allow peak disposal
+	// to approach euglycemic clamp maximums (10-12 mg/kg/min) at X=500,
+	// which is necessary to clear large meals without artificial capping.
+	p.SG = 0.010 // Glucose effectiveness — restored to physiological range
 	// Exercise
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
 	p.KmExercise = 200.0 // Exercise half-saturation (mg/kg)
@@ -288,14 +287,14 @@ func (m *StubbingtonModel) wireSubsystems() {
 		Kmax: p.Kmax, Kmin: p.Kmin, KGri: p.KGri,
 		B: p.B, C: p.C,
 		BaseKabs: p.BaseKabs, Kabs: p.BaseKabs,
-		F: p.F * p.Bio,
-		KPortal: p.KPortal,
+		F:            p.F * p.Bio,
+		KPortal:      p.KPortal,
 		FBaseExtract: p.FBaseExtract, FInsulinExtract: p.FInsulinExtract,
 		KemptFat: p.KemptFat, KabsFat: p.KabsFat,
 		CCKHalfSat: p.CCKHalfSat, CCKMaxBrake: p.CCKMaxBrake,
 		KemptProt: p.KemptProt, KabsProt: p.KabsProt,
 		ProteinGNGFraction: p.ProteinGNGFraction,
-		KProtGNG1: p.KProtGNG1, KProtGNG2: p.KProtGNG2,
+		KProtGNG1:          p.KProtGNG1, KProtGNG2: p.KProtGNG2,
 		EnableDynamicGI: true, EnableCircadianGastric: true,
 		BW: p.BW, Ipb: p.Ipb,
 	}
@@ -325,7 +324,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		KmNHGUPortal:       p.KmNHGUPortal,
 		KNHGUInsulin:       p.KNHGUInsulin,
 		EnableFPIA:         true,
-		Gpb: p.Gpb, Ipb: p.Ipb, VG: p.VG,
+		Gpb:                p.Gpb, Ipb: p.Ipb, VG: p.VG,
 		ISM: p.ISM, KPortal: p.KPortal,
 	}
 
@@ -334,24 +333,24 @@ func (m *StubbingtonModel) wireSubsystems() {
 		VmAdipose: p.VmAdipose, VmxAdipose: p.VmxAdipose * p.ISM, KmAdipose: p.KmAdipose,
 		Fcns: p.Fcns, Kx: p.Kx,
 		KReceptor: p.KReceptor * p.IAS, // IAS scales BOTH cascade steps proportionally
-		KGlut4:    p.KGlut4 * p.IAS,   // This makes IAS control overall cascade SPEED (timing)
-		                                // while maintaining the step-1:step-2 ratio. ISM controls
-		                                // amplitude. Orthogonal effects break the degeneracy.
+		KGlut4:    p.KGlut4 * p.IAS,    // This makes IAS control overall cascade SPEED (timing)
+		// while maintaining the step-1:step-2 ratio. ISM controls
+		// amplitude. Orthogonal effects break the degeneracy.
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
-		SG: p.SG,
+		SG:         p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
 		EnableFastingReceptorUpReg:      false,
 		EnableExerciseContractionUptake: true,
 		EnableExerciseInsulinSens:       true,
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           true,
-		TEFGain: p.TEFGain, TEFRef: p.TEFRef,
+		TEFGain:                         p.TEFGain, TEFRef: p.TEFRef,
 	}
 
 	m.Endocrine = EndocrineSubsystem{
 		Kg1: p.Kg1, Kg2: p.Kg2, Kg3: p.Kg3, Kg4: p.Kg4,
 		BGThresholdGlucagon: p.BGThresholdGlucagon,
-		KEpi1: p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
+		KEpi1:               p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
 		KEpiEGP: p.KEpiEGP, EpiIR: p.EpiIR,
 	}
 
@@ -583,8 +582,8 @@ func (m *StubbingtonModel) InjectBG(bgMgDl float64) {
 // glucose (Gp/VG) by TauCGM (~15 min). When BG is changing, we must DECONVOLVE
 // the sensor lag to recover the true plasma glucose:
 //
-//   dGcgm/dt = (Gp/VG - Gcgm) / TauCGM
-//   → Gp/VG = Gcgm + dGcgm/dt × TauCGM
+//	dGcgm/dt = (Gp/VG - Gcgm) / TauCGM
+//	→ Gp/VG = Gcgm + dGcgm/dt × TauCGM
 //
 // Without this correction, a falling BG at -1.3 mg/dL/min sets Gp 20 mg/dL too
 // high (plasma has already dropped but CGM hasn't caught up). This systematic
@@ -653,7 +652,7 @@ func (m *StubbingtonModel) AlignToSensor(actualBG float64) {
 	deltaGp := bgOffset * m.Params.VG
 	oldGp := m.State[StateGp]
 	m.State[StateGp] += deltaGp
-	if m.State[StateGp] < 30.0 * m.Params.VG {
+	if m.State[StateGp] < 30.0*m.Params.VG {
 		// Enforce physiological floor (30 mg/dL)
 		m.State[StateGp] = 30.0 * m.Params.VG
 	}
@@ -857,11 +856,11 @@ func mergeDerivs(dst []float64, src [NumStates]float64) {
 // DiagnosticSnapshot for debugging (matches UvaPadova format).
 type DiagnosticSnapshot struct {
 	BG, Ra, EGP, Uid, Uii, NIMGU, NHGU float64
-	E, SRGlucagon, EpiEffect            float64
-	X, Xs, XReceptor, I, Rup            float64
-	Qsto, Qgut, TotalDepot              float64
-	GPortal, QgutFat                     float64
-	Glycogen                             float64
+	E, SRGlucagon, EpiEffect           float64
+	X, Xs, XReceptor, I, Rup           float64
+	Qsto, Qgut, TotalDepot             float64
+	GPortal, QgutFat                   float64
+	Glycogen                           float64
 }
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
@@ -892,35 +891,35 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs])
 
 	return DiagnosticSnapshot{
-		BG:          G,
-		Ra:          gutOut.EffectiveRa,
-		EGP:         liverOut.EGP,
-		Uid:         dispOut.Uid,
-		Uii:         dispOut.Uii,
-		NIMGU:       dispOut.UidNIMGU,
-		NHGU:        liverOut.NHGUDisposal,
-		E:           liverOut.RenalExcretion,
-		SRGlucagon:  s[StateSRGlucagon],
-		EpiEffect:   s[StateEpiEffect],
-		X:           s[StateX],
-		Xs:          s[StateXs],
-		XReceptor:   s[StateXReceptor],
-		I:           insOut.I,
-		Rup:         s[StateRup],
-		Qsto:        s[StateQsto1Carb] + s[StateQsto2Carb],
-		Qgut:        s[StateQgutCarb],
-		TotalDepot:  insOut.TotalDepot,
-		GPortal:     s[StateGPortal],
-		QgutFat:     s[StateQgutFat],
-		Glycogen:    s[StateGlycogen],
+		BG:         G,
+		Ra:         gutOut.EffectiveRa,
+		EGP:        liverOut.EGP,
+		Uid:        dispOut.Uid,
+		Uii:        dispOut.Uii,
+		NIMGU:      dispOut.UidNIMGU,
+		NHGU:       liverOut.NHGUDisposal,
+		E:          liverOut.RenalExcretion,
+		SRGlucagon: s[StateSRGlucagon],
+		EpiEffect:  s[StateEpiEffect],
+		X:          s[StateX],
+		Xs:         s[StateXs],
+		XReceptor:  s[StateXReceptor],
+		I:          insOut.I,
+		Rup:        s[StateRup],
+		Qsto:       s[StateQsto1Carb] + s[StateQsto2Carb],
+		Qgut:       s[StateQgutCarb],
+		TotalDepot: insOut.TotalDepot,
+		GPortal:    s[StateGPortal],
+		QgutFat:    s[StateQgutFat],
+		Glycogen:   s[StateGlycogen],
 	}
 }
 
 // --- solver.MetabolicModel interface adapters ---
 
 func (m *StubbingtonModel) GetEGPOffset() float64       { return m.EGPOffset }
-func (m *StubbingtonModel) SetEGPOffset(offset float64)  { m.EGPOffset = offset }
-func (m *StubbingtonModel) GetWallClockHour() float64     { return m.WallClockHour }
+func (m *StubbingtonModel) SetEGPOffset(offset float64) { m.EGPOffset = offset }
+func (m *StubbingtonModel) GetWallClockHour() float64   { return m.WallClockHour }
 func (m *StubbingtonModel) AdvanceWallClock(dtMinutes float64) {
 	m.WallClockHour = math.Mod(m.WallClockHour+dtMinutes/60.0, 24.0)
 }
