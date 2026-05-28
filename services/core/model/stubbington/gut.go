@@ -57,12 +57,12 @@ type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
 
 	// Gastric emptying (Dalla Man double-tanh kempt function)
-	Kmax  float64 // Maximum emptying rate (1/min) — fed state
-	Kmin  float64 // Minimum emptying rate (1/min) — post-fed slowing
-	KGri  float64 // Grinding rate: solid→liquid transfer (1/min)
-	B     float64 // kempt transition midpoint parameter (fraction of D)
-	C     float64 // kempt transition width parameter (fraction of D)
-	D     float64 // Initial total meal dose for kempt calculation (mg)
+	Kmax float64 // Maximum emptying rate (1/min) — fed state
+	Kmin float64 // Minimum emptying rate (1/min) — post-fed slowing
+	KGri float64 // Grinding rate: solid→liquid transfer (1/min)
+	B    float64 // kempt transition midpoint parameter (fraction of D)
+	C    float64 // kempt transition width parameter (fraction of D)
+	D    float64 // Initial total meal dose for kempt calculation (mg)
 
 	// Intestinal absorption
 	BaseKabs float64 // Base intestinal absorption rate (1/min)
@@ -72,8 +72,8 @@ type GutSubsystem struct {
 	F float64 // Fraction of ingested carbs reaching systemic circulation
 
 	// Portal transit
-	KPortal      float64 // Portal→systemic transit rate (1/min)
-	FBaseExtract float64 // Baseline hepatic extraction fraction (0.10)
+	KPortal         float64 // Portal→systemic transit rate (1/min)
+	FBaseExtract    float64 // Baseline hepatic extraction fraction (0.10)
 	FInsulinExtract float64 // Additional extraction at high insulin (0.20)
 
 	// GI modulation
@@ -87,7 +87,7 @@ type GutSubsystem struct {
 	KabsFat  float64 // Fat intestinal absorption rate (1/min), ~0.010
 
 	// CCK brake parameters
-	CCKHalfSat float64 // Duodenal fat mass for 50% brake (mg), default 5000
+	CCKHalfSat  float64 // Duodenal fat mass for 50% brake (mg), default 5000
 	CCKMaxBrake float64 // Maximum emptying reduction from CCK (fraction, 0.6 = 60% reduction)
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
@@ -133,7 +133,7 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 		complexCarbs = 0
 	}
 	state[StateQsto1Carb] += complexCarbs * 1000.0 // mg
-	state[StateQsto2Carb] += sugars * 1000.0        // mg
+	state[StateQsto2Carb] += sugars * 1000.0       // mg
 
 	// Fat → own compartment
 	state[StateQstoFat] += fat * 1000.0
@@ -243,24 +243,24 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// that slows gastric motility. This prevents massive high-carb meals
 	// from emptying instantly without a brake.
 	intestinalBrake := 1.0
-	
+
 	fatBrake := 0.0
 	if QgutFat > 100.0 {
 		fatBrake = g.CCKMaxBrake * (QgutFat / (QgutFat + g.CCKHalfSat))
 	}
-	
+
 	carbBrake := 0.0
 	if Qgut > 100.0 {
 		// GLP-1/GIP brake. Assumes half-sat at 10g (10000mg) of carbs in the gut.
 		// Max carb brake is 50% reduction.
 		carbBrake = 0.50 * (Qgut / (Qgut + 10000.0))
 	}
-	
+
 	totalBrake := fatBrake + carbBrake
 	if totalBrake > 0.80 {
 		totalBrake = 0.80 // Cap at 80% total reduction (maintaining at least 20% motility)
 	}
-	
+
 	intestinalBrake = 1.0 - totalBrake
 	output.CCKSignal = totalBrake
 
@@ -297,9 +297,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
 
-	// Sigmoid: 0 (when Qsto = D) -> 1 (when Qsto < bD)
-	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto))) / 2.0
-	
+	// Sigmoid: 0 (when Qsto1 = D) -> 1 (when Qsto1 < bD)
+	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto1))) / 2.0
+
 	activeEmptying := (g.Kmax - g.Kmin) * sigmoid
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
