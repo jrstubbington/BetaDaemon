@@ -36,7 +36,10 @@ func CircadianGastricFactor(wallClockHour, amplitude, nadirHour float64) float64
 		return 1.0
 	}
 	hourDiff := wallClockHour - nadirHour
-	return 1.0 - amplitude*(1.0-math.Cos(2.0*math.Pi*hourDiff/24.0))/2.0
+	// When hourDiff = 0 (nadir), math.Cos(0) = 1.0. We want the multiplier to be (1.0 - amplitude).
+	// When hourDiff = 12 (peak), math.Cos(Pi) = -1.0. We want the multiplier to be 1.0.
+	// So: 1.0 - amplitude * (1.0 + math.Cos(2.0*math.Pi*hourDiff/24.0)) / 2.0
+	return 1.0 - amplitude*(1.0+math.Cos(2.0*math.Pi*hourDiff/24.0))/2.0
 }
 
 // CircadianInsulinSensFactor returns a multiplier for peripheral insulin
