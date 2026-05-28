@@ -372,15 +372,12 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 					minutesSinceMeal += 5.0 // each step = 5 minutes
 				}
 
-				// Postprandial weight: 15x at meal time, decaying to 1x over ~120 min
-				// tau=40 min gives: t=0 -> 15.0, t=40 -> 4.74, t=80 -> 1.91, t=120 -> 1.28
-				// Previous 5x was too weak: with meals covering ~12% of steps,
-				// 5x gave meals only ~40% effective influence vs 88% for fasting.
-				// At 15x, meals get ~67% influence, forcing the optimizer to fit
-				// meal dynamics rather than sacrificing them for fasting accuracy.
+				// Postprandial weight: 5x at meal time, decaying to 1x over ~120 min
+				// Using 5x gives meals influence without forcing the optimizer to adopt
+				// non-physiological parameters just to hit exact timing.
 				postprandialWeight := 1.0
 				if minutesSinceMeal <= 300.0 {
-					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/80.0)
+					postprandialWeight = 1.0 + 4.0*math.Exp(-minutesSinceMeal/80.0)
 				}
 
 				// Asymmetric weighting: errors at clinically dangerous lows are
@@ -447,10 +444,6 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			// a model predicting 120→140→130 gets perfect correlation with
 			// actual 120→220→130 despite missing the peak by 80 mg/dL.
 			// This penalty explicitly forces peak/valley AMPLITUDE to match.
-			//
-			// Units: Huber-equivalent mg/dL². An 80 mg/dL peak miss produces
-			// huberLoss(80,0,15) = 15*(80-7.5) = 1087.5, so at 1x scale
-			// a peak miss costs the same as ~72 Huber-loss points.
 			if nPts > 6 {
 				maxPred, minPred := preds[0], preds[0]
 				maxActual, minActual := actuals[0], actuals[0]
@@ -469,18 +462,10 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 					}
 				}
 				// Use Huber loss for peak/valley errors — same unit as the base loss.
-				// Scale by nPts so the penalty is amortized across the window.
-				peakError := maxActual - maxPred   // positive = model undershot peak
-				valleyError := minPred - minActual // positive = model overshot valley
-
-				peakPenalty := 0.0
-				if peakError > 0 {
-					peakPenalty = huberLoss(maxPred, maxActual, 15.0) * nPts
-				}
-				valleyPenalty := 0.0
-				if valleyError > 0 {
-					valleyPenalty = huberLoss(minPred, minActual, 15.0) * nPts * 0.5
-				}
+				// Scale by 5.0 to make it equivalent to 5 points of error. If we scaled by nPts,
+				// it would dominate the entire loss function.
+				peakPenalty := huberLoss(maxPred, maxActual, 15.0) * 5.0
+				valleyPenalty := huberLoss(minPred, minActual, 15.0) * 5.0
 				windowError += (peakPenalty + valleyPenalty)
 			}
 
@@ -496,10 +481,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 				for k := 0; k < len(preds); k++ {
 					if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
 						if ppPeakCount > 0 && ppMaxActual > 0 {
-							ppErr := ppMaxActual - ppMaxPred
-							if ppErr > 0 {
-								ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
-							}
+							ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * 5.0
 						}
 						ppMinutesSinceMeal = 0.0
 						ppMaxPred = preds[k]
@@ -518,10 +500,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 					}
 				}
 				if ppPeakCount > 0 && ppMaxActual > 0 {
-					ppErr := ppMaxActual - ppMaxPred
-					if ppErr > 0 {
-						ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
-					}
+					ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * 5.0
 				}
 				windowError += ppPeakPenalty
 			}
@@ -549,8 +528,9 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 	// Parameter-Specific L2 Regularization (Ridge Regression)
 	l2Penalty := 0.0
 
-	// We drop the global lambda from 1.0 down to a much smaller baseline
-	baseLambda := 0.05
+	// We use a high baseLambda to prevent the optimizer from drifting into unphysiological spaces
+	// to overfit noise. It must find a massive improvement to justify deviating.
+	baseLambda := 50.0
 
 	for i, p := range params {
 		// L2 targets reflect the EXPECTED center of the parameter space after
@@ -560,7 +540,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		target := 1.0
 		switch i {
 		case 0: // IS — with Vmx=0.047 (restored to published), optimizer should settle near 1.0
-			target = 1.0
+			target = 0.5
 		case 2: // EGP — with Kp3 decoupled, liver runs hotter; optimizer may need EGP<1
 			target = 0.85
 		case 5: // Fasting EGP Decay — naturally near 0

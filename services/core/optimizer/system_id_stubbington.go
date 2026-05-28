@@ -341,132 +341,71 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 				bgRangeWeight = 1.0 / (1.0 + excess*excess) // at BG=260: 0.50, BG=302: 0.05
 			}
 
-			var windowError float64
-			var sumP, sumA, sumPA, sumP2, sumA2 float64
-			nPts := float64(len(preds))
-			minutesSinceMeal := 999.0
 
+			// 1. Calculate DTW (computes a normalized error per point with heavy velocity/shape weighting)
+			dtwLoss := computeDTW(preds, actuals, len(preds))
+
+			// 2. Implement Peak & Valley Amplitude Matching
+			var pMax, pMin, aMax, aMin float64
+			pMax = -math.MaxFloat64
+			pMin = math.MaxFloat64
+			aMax = -math.MaxFloat64
+			aMin = math.MaxFloat64
+
+			for k := 0; k < len(preds); k++ {
+				if preds[k] > pMax {
+					pMax = preds[k]
+				}
+				if preds[k] < pMin {
+					pMin = preds[k]
+				}
+				if actuals[k] > aMax {
+					aMax = actuals[k]
+				}
+				if actuals[k] < aMin {
+					aMin = actuals[k]
+				}
+			}
+
+			// The user explicitly wants the optimizer to be punished/rewarded for getting 
+			// close to the true dips and peaks, regardless of exactly when they happen (phase shift).
+			// If it flatlines, it will fail to reach both the peak and the valley.
+			peakError := math.Abs(pMax - aMax)
+			valleyError := math.Abs(pMin - aMin)
+			
+			amplitudePenalty := (peakError + valleyError) * 200.0
+
+			// 3. Dynamic weighting for this case study window
+			minutesSinceMeal := 999.0
+			postprandialWeight := 1.0
+			bgWeight := 1.0
+			
 			for k := 0; k < len(preds); k++ {
 				if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
 					minutesSinceMeal = 0.0
 				} else {
 					minutesSinceMeal += 5.0
 				}
-
-				postprandialWeight := 1.0
+				
+				// Keep the maximum weight applied during this window
+				currentPPWeight := 1.0
 				if minutesSinceMeal <= 300.0 {
-					postprandialWeight = 1.0 + 14.0*math.Exp(-minutesSinceMeal/80.0)
+					currentPPWeight = 1.0 + 4.0*math.Exp(-minutesSinceMeal/80.0)
 				}
-
-				bgWeight := 1.0
-				if actuals[k] < 70.0 {
+				if currentPPWeight > postprandialWeight {
+					postprandialWeight = currentPPWeight
+				}
+				
+				if actuals[k] < 70.0 && 3.0 > bgWeight {
 					bgWeight = 3.0
-				} else if actuals[k] < 90.0 {
+				} else if actuals[k] < 90.0 && 1.5 > bgWeight {
 					bgWeight = 1.5
 				}
-				windowError += cauchyLoss(preds[k], actuals[k], 40.0) * bgWeight * postprandialWeight
-
-				sumP += preds[k]
-				sumA += actuals[k]
-				sumPA += preds[k] * actuals[k]
-				sumP2 += preds[k] * preds[k]
-				sumA2 += actuals[k] * actuals[k]
 			}
 
-			// Shape correlation penalty (same as UvaPadova)
-			actualMin, actualMax := actuals[0], actuals[0]
-			for _, a := range actuals {
-				if a < actualMin {
-					actualMin = a
-				}
-				if a > actualMax {
-					actualMax = a
-				}
-			}
-			actualRange := actualMax - actualMin
-			if actualRange < 10.0 {
-				actualRange = 10.0
-			}
+			// Combine DTW (weighted) and Amplitude Penalty
+			avgError := (dtwLoss*postprandialWeight*bgWeight + amplitudePenalty) * recencyWeight * study.Weight * bgRangeWeight
 
-			corrNum := nPts*sumPA - sumP*sumA
-			corrDenP := math.Sqrt(nPts*sumP2 - sumP*sumP)
-			corrDenA := math.Sqrt(nPts*sumA2 - sumA*sumA)
-
-			shapePenalty := 0.0
-			if corrDenP > 1e-6 && corrDenA > 1e-6 {
-				correlation := corrNum / (corrDenP * corrDenA)
-				shapePenalty = (1.0 - correlation) * actualRange * 10.0
-			} else {
-				shapePenalty = actualRange * 10.0
-			}
-
-			// Peak/valley amplitude penalty (using directional Huber loss like UvaPadova)
-			predMin, predMax := preds[0], preds[0]
-			for _, p := range preds {
-				if p < predMin {
-					predMin = p
-				}
-				if p > predMax {
-					predMax = p
-				}
-			}
-
-			// Scale by nPts so the penalty is amortized across the window.
-			peakError := actualMax - predMax   // positive = model undershot peak
-			valleyError := predMin - actualMin // positive = model overshot valley
-
-			peakPenalty := 0.0
-			if peakError > 0 {
-				peakPenalty = cauchyLoss(predMax, actualMax, 15.0) * nPts
-			}
-			valleyPenalty := 0.0
-			if valleyError > 0 {
-				valleyPenalty = cauchyLoss(predMin, actualMin, 15.0) * nPts * 0.5
-			}
-			windowError += (peakPenalty + valleyPenalty)
-
-			// Postprandial Peak Penalty: the global peak may occur during fasting.
-			// This penalty targets the max BG within 90 min of each meal specifically.
-			// Units: Huber mg/dL² — consistent with base loss and peak/valley penalty.
-			ppPeakPenalty := 0.0
-			if nPts > 6 {
-				ppMinutesSinceMeal := 999.0
-				ppMaxPred := 0.0
-				ppMaxActual := 0.0
-				ppPeakCount := 0
-				for k := 0; k < len(preds); k++ {
-					if k < len(evalWindow) && evalWindow[k].CarbsG > 0 {
-						if ppPeakCount > 0 && ppMaxActual > 0 {
-							ppErr := ppMaxActual - ppMaxPred
-							if ppErr > 0 {
-								ppPeakPenalty += cauchyLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
-							}
-						}
-						ppMinutesSinceMeal = 0.0
-						ppMaxPred = preds[k]
-						ppMaxActual = actuals[k]
-						ppPeakCount++
-					} else {
-						ppMinutesSinceMeal += 5.0
-					}
-					if ppMinutesSinceMeal <= 300.0 {
-						if preds[k] > ppMaxPred {
-							ppMaxPred = preds[k]
-						}
-						if actuals[k] > ppMaxActual {
-							ppMaxActual = actuals[k]
-						}
-					}
-				}
-				if ppPeakCount > 0 && ppMaxActual > 0 {
-					ppErr := ppMaxActual - ppMaxPred
-					if ppErr > 0 {
-						ppPeakPenalty += huberLoss(ppMaxPred, ppMaxActual, 15.0) * nPts
-					}
-				}
-			}
-
-			avgError := (windowError/nPts + shapePenalty + ppPeakPenalty/nPts) * recencyWeight * study.Weight * bgRangeWeight
 			sumDTW += avgError
 			sumWeights += recencyWeight * study.Weight * bgRangeWeight
 			numWindows++
@@ -477,7 +416,39 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 		return math.MaxFloat64
 	}
 
-	return sumDTW/sumWeights + penalty
+	// Tikhonov Regularization (L2 penalty)
+	// Anchors parameters to physiological reality unless deviation provides massive tracking improvements.
+	regPenalty := 0.0
+	for i, p := range params {
+		nominal := 1.0
+		switch i {
+		case 0: // IS
+			nominal = 0.5
+		case 2: // EGP
+			nominal = 0.85
+		case 5: // Fasting EGP Decay
+			nominal = 0.0
+		case 8: // Auto-Basal
+			nominal = 1.5
+		case 9: // VG Multiplier
+			nominal = 0.90
+		case 10: // Glucagon Sensitivity (Kg1)
+			nominal = 0.01
+		case 11: // Glucagon Rate Response (Kg2)
+			nominal = 0.02
+		case 14: // SympGain
+			nominal = 0.15
+		}
+
+		// Penalize the squared distance from the nominal value
+		deviation := p - nominal
+
+		// Weight the penalty: 50.0 means moving from 1.0 to 3.0 adds 200 points of loss,
+		// completely destroying any minor math advantage from overfitting.
+		regPenalty += (deviation * deviation) * 50.0
+	}
+
+	return sumDTW/sumWeights + penalty + regPenalty
 }
 
 // createStubbingtonForStudy creates a Stubbington model, applies tuning,

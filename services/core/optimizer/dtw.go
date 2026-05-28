@@ -39,8 +39,10 @@ func computeDTW(preds, actuals []float64, evalSize int) float64 {
 	}
 	dtw[0][0] = 0
 
-	// 30 minute window (6 steps) allows aligning delayed insulin crashes
-	window := 6
+	// 120 minute window (24 steps) allows aligning severely delayed meal responses
+	// or insulin absorption without destroying the physiological parameters.
+	// This makes DTW significantly more forgiving of phase shifts as requested.
+	window := 24
 	w := int(math.Max(float64(window), math.Abs(float64(n-m))))
 
 	for i := 1; i <= n; i++ {
