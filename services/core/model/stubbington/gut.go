@@ -238,20 +238,55 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// CARB STREAM: Solid → Liquid → Gut → Portal → Systemic
 	// =====================================================================
 
-	// ─── CCK Brake from Fat Stream ──────────────────────────────────────
-	// This is the KEY NEW MECHANISM. Fat in the duodenum (QgutFat) triggers
-	// CCK release from I-cells, which slows gastric motility (BOTH grinding
-	// and pyloric emptying).
-	cckBrake := 1.0
+	// ─── Intestinal Brake (CCK & GLP-1) ─────────────────────────────────
+	// Fat (CCK) and Carbs (GLP-1) in the duodenum trigger a feedback loop
+	// that slows gastric motility. This prevents massive high-carb meals
+	// from emptying instantly without a brake.
+	intestinalBrake := 1.0
+	
+	fatBrake := 0.0
 	if QgutFat > 100.0 {
-		cckSignal := QgutFat / (QgutFat + g.CCKHalfSat)
-		cckBrake = 1.0 - g.CCKMaxBrake*cckSignal
+		fatBrake = g.CCKMaxBrake * (QgutFat / (QgutFat + g.CCKHalfSat))
 	}
-	output.CCKSignal = 1.0 - cckBrake
+	
+	carbBrake := 0.0
+	if Qgut > 100.0 {
+		// GLP-1/GIP brake. Assumes half-sat at 10g (10000mg) of carbs in the gut.
+		// Max carb brake is 50% reduction.
+		carbBrake = 0.50 * (Qgut / (Qgut + 10000.0))
+	}
+	
+	totalBrake := fatBrake + carbBrake
+	if totalBrake > 0.80 {
+		totalBrake = 0.80 // Cap at 80% total reduction (maintaining at least 20% motility)
+	}
+	
+	intestinalBrake = 1.0 - totalBrake
+	output.CCKSignal = totalBrake
+
+	// ─── Solid → Liquid Grinding ────────────────────────────────────────
+	// Grinding is a constant mechanical process modulated by the intestinal brake.
+	effectiveKGri := g.KGri * intestinalBrake
+
+	dQsto1dt := -effectiveKGri * Qsto1
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
-	// Liquids empty exponentially (first-order kinetics), modulated by CCK.
-	kempt := g.Kmax * cckBrake
+	// Emptying from the liquid compartment is delayed to create the lag phase.
+	// We use a sigmoid that starts near Kmin and rises to Kmax as the solid
+	// food (Qsto1) is ground down. This allows liquid to accumulate before rushing out.
+	D := g.CurrentMealDose
+	if D < 1.0 {
+		D = 1.0
+	}
+	bD := g.B * D
+
+	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
+
+	// Sigmoid: 0 (when Qsto1 = D) -> 1 (when Qsto1 < bD)
+	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto1))) / 2.0
+	
+	kempt := g.Kmin + (g.Kmax - g.Kmin)*sigmoid
+	kempt *= intestinalBrake
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
 	if g.GIGastricBoost > 0 {
@@ -262,33 +297,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
 		kempt *= CircadianGastricFactor(ctx.WallClockHour, 0.50, 3.0)
 	}
-
-	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// Grinding is delayed by the CCK brake (vagal afferent reflex) and follows
-	// a sigmoid (Slow -> Fast) to create the physiological lag phase required 
-	// for complex meals, without causing a massive 6-hour tail.
-	D := g.CurrentMealDose
-	if D < 1.0 {
-		D = 1.0
-	}
-	bD := g.B * D
-
-	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
-
-	// Sigmoid: 0 (when Qsto = D) -> 1 (when Qsto < bD)
-	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto))) / 2.0
-	
-	// Base grinding rate (lag phase trickle) scales with KGri. 
-	// At base KGri (0.0558), trickle is ~0.011. With CCK brake (0.5), it's 0.0055.
-	// For B=0.80 (20% lag), 20% / 0.0055 = 36 minutes lag phase at GER=1.0.
-	baseTrickle := g.KGri * 0.20 
-	if baseTrickle > g.KGri {
-		baseTrickle = g.KGri / 2.0
-	}
-	effectiveKGri := baseTrickle + (g.KGri-baseTrickle)*sigmoid
-	effectiveKGri *= cckBrake
-
-	dQsto1dt := -effectiveKGri * Qsto1
 
 	dQsto2dt := effectiveKGri*Qsto1 - kempt*Qsto2
 
