@@ -251,9 +251,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		// GLP-1/GIP brake. Assumes half-sat at 20g (20000mg) of carbs in the gut.
-		// Max carb brake is 50% reduction to prevent completely stopping food appearance.
-		carbBrake = 0.50 * (Qgut / (Qgut + 20000.0))
+		// GLP-1/GIP brake. Assumes half-sat at 15g (15000mg) of carbs in the gut.
+		// Max carb brake is 55% reduction to prevent completely stopping food appearance.
+		carbBrake = 0.55 * (Qgut / (Qgut + 15000.0))
 	}
 
 	totalBrake := fatBrake + carbBrake
