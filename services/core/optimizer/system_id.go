@@ -93,7 +93,7 @@ func getParameterBounds() [][2]float64 {
 		{0.5, 2.0},    // 3: IAS — Stubbington 2-step cascade. At IAS=2.0: KReceptor*IAS=0.12, τ≈8.3 min.
 		               //   With KGlut4 τ=25 min, ratio is 1:3 — true 2-step bell shape.
 		               //   Above 2.0, step 1 becomes too fast and the cascade collapses to single exponential.
-		{1.0, 1.0},    // 4: Carb Bio — LOCKED. Bioavailability is fixed at 0.90 in core.go, scaling it creates phantom variables.
+		{0.50, 1.50},  // 4: Carb Bio — Unclamped for testing impact on peak handling.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
 		{0.1, 5.0},    // 7: Protein Delay
