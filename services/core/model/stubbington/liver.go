@@ -374,13 +374,18 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// =====================================================================
 	// RENAL GLUCOSE EXCRETION
 	// =====================================================================
-	// SGLT2 saturation above ~180 mg/dL → glucose spills into urine
+	// SGLT2 saturation above ~160 mg/dL → glucose spills into urine
+	// Uses a Michaelis-Menten ceiling to simulate SGLT2 transporter saturation (TmG).
+	// This prevents the model from predicting catastrophic BG crashes during severe hyperglycemia.
 	output.RenalExcretion = 0.0
-	if G > 180.0 {
-		output.RenalExcretion = 0.002 * (G - 180.0) // Calibrated down to 0.002 to prevent high-BG crash
-		if output.RenalExcretion > 6.0 {
-			output.RenalExcretion = 6.0
-		}
+	if G > 160.0 {
+		// VmaxRenal sets the physiological ceiling for renal clearance (~1.5 - 2.5 mg/kg/min)
+		VmaxRenal := 2.5 // mg/kg/min
+		// KmRenal sets the half-saturation point (how quickly it reaches the ceiling)
+		KmRenal := 150.0 // mg/dL above threshold
+
+		deltaG := G - 160.0
+		output.RenalExcretion = VmaxRenal * deltaG / (deltaG + KmRenal)
 	}
 
 	return output, derivs
