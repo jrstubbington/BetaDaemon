@@ -251,9 +251,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		// GLP-1/GIP brake. Assumes half-sat at 10g (10000mg) of carbs in the gut.
+		// GLP-1/GIP brake. Assumes half-sat at 40g (40000mg) of carbs in the gut.
 		// Max carb brake is 50% reduction.
-		carbBrake = 0.50 * (Qgut / (Qgut + 10000.0))
+		carbBrake = 0.50 * (Qgut / (Qgut + 40000.0))
 	}
 
 	totalBrake := fatBrake + carbBrake
@@ -308,8 +308,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		activeEmptying *= g.GIGastricBoost
 	}
 
+	// Apply brakes ONLY to the active emptying phase. The baseline pyloric seal
+	// (Kmin leak) represents liquids squeezing past the closed valve, which cannot
+	// be completely paralyzed by CCK/GLP-1.
+	activeEmptying *= intestinalBrake * gastricFatBrake
+
 	kempt := g.Kmin + activeEmptying
-	kempt *= intestinalBrake * gastricFatBrake
 
 	// Circadian gastric modulation (nighttime slowing)
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
