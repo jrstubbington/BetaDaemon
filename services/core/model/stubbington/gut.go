@@ -297,8 +297,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	alpha := 5.0 / (2.0 * D * (1.0 - g.B))
 
-	// Sigmoid: 0 (when Qsto1 = D) -> 1 (when Qsto1 < bD)
-	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto1))) / 2.0
+	// Sigmoid: 0 (when Qsto = D) -> 1 (when Qsto < bD)
+	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto))) / 2.0
 	
 	activeEmptying := (g.Kmax - g.Kmin) * sigmoid
 
