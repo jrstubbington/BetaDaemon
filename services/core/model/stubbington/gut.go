@@ -280,8 +280,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// Grinding is a constant mechanical process modulated by the intestinal and gastric brakes.
-	effectiveKGri := g.KGri * intestinalBrake * gastricFatBrake
+	// Grinding is a constant mechanical process. We DO NOT apply the intestinal
+	// brake here because double-braking a serial chain (grinding AND emptying)
+	// creates an unrecoverable mathematical bottleneck where meals take 10+ hours to absorb.
+	// We apply the gastricFatBrake to simulate that heavy fat/protein meals take
+	// physically longer to break down into chyme.
+	effectiveKGri := g.KGri * gastricFatBrake
 
 	dQsto1dt := -effectiveKGri * Qsto1
 
