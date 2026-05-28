@@ -167,7 +167,24 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 	m3 := ins.M6
 
-	derivs[StateIp] = -(ins.M2+ins.M4)*Ip + ins.M1*Il + RaI
+	// Receptor-mediated saturable insulin clearance.
+	// We split clearance into a basal component (linear) and an excess component (saturable).
+	// This preserves the exact steady-state fasting equilibrium while correctly modeling 
+	// the receptor traffic-jam that causes long tails after massive boluses.
+	basalIp := ins.Ipb * ins.VI
+	if Ip < basalIp {
+		basalIp = Ip
+	}
+	excessIp := Ip - basalIp
+
+	// KmIp is the half-saturation point for excess insulin. 
+	// 500 pmol/L is roughly where clinical clearance rates halve.
+	KmIp := 500.0 * ins.VI // ~25 pmol/kg
+
+	clearedBasal := ins.M4 * basalIp
+	clearedExcess := (ins.M4 * excessIp) / (1.0 + excessIp/KmIp)
+
+	derivs[StateIp] = -ins.M2*Ip - clearedBasal - clearedExcess + ins.M1*Il + RaI
 	derivs[StateIl] = ins.M2*Ip - (ins.M1+m3)*Il
 
 	// ─── Delayed Insulin Signal ─────────────────────────────────────────
