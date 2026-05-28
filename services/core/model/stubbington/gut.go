@@ -285,13 +285,16 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Sigmoid: 0 (when Qsto1 = D) -> 1 (when Qsto1 < bD)
 	sigmoid := (1.0 + math.Tanh(alpha*(bD-Qsto1))) / 2.0
 	
-	kempt := g.Kmin + (g.Kmax - g.Kmin)*sigmoid
-	kempt *= intestinalBrake
+	activeEmptying := (g.Kmax - g.Kmin) * sigmoid
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
+	// Apply ONLY to the active emptying phase so we don't blow open the baseline pyloric seal (Kmin leak)
 	if g.GIGastricBoost > 0 {
-		kempt *= g.GIGastricBoost
+		activeEmptying *= g.GIGastricBoost
 	}
+
+	kempt := g.Kmin + activeEmptying
+	kempt *= intestinalBrake
 
 	// Circadian gastric modulation (nighttime slowing)
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {

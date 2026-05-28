@@ -216,12 +216,12 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
 	p.VmMuscle = 0.40    // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.047  // Insulin-dependent scaling (GLUT4 translocation).
-	                      // Restored to near original Dalla Man 0.047 (total) capacity.
+	p.VmxMuscle = 0.00425 // Insulin-dependent scaling (GLUT4 translocation).
+	                      // Scaled for our system where X tracks I-Ib directly (peaks at ~100) instead of Dalla Man's scaled X (peaks at ~1.25)
 	p.KmMuscle = 225.59  // Michaelis-Menten half-sat (same as old Km0)
 	// Adipose: ~10-15% of insulin-mediated disposal
 	p.VmAdipose = 0.08   // mg/kg/min basal
-	p.VmxAdipose = 0.007 // Adipose insulin scaling
+	p.VmxAdipose = 0.0006 // Adipose insulin scaling
 	p.KmAdipose = 250.0  // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
