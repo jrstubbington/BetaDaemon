@@ -264,9 +264,24 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	intestinalBrake = 1.0 - totalBrake
 	output.CCKSignal = totalBrake
 
+	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
+	// The Dalla Man lag phase is ~4 minutes (tuned for liquid meals).
+	// For solid mixed meals, fat in the stomach immediately slows gastric
+	// motility and extends the lag phase, long before it reaches the duodenum.
+	gastricFatBrake := 1.0
+	totalStomachMass := Qsto1 + Qsto2 + QstoFat + QstoProt
+	if totalStomachMass > 100.0 && QstoFat > 0 {
+		fatRatio := QstoFat / totalStomachMass
+		// E.g., 30% fat meal -> 1.0 - 0.45 = 0.55 brake -> 45% reduction
+		gastricFatBrake = 1.0 - (fatRatio * 1.5)
+		if gastricFatBrake < 0.20 {
+			gastricFatBrake = 0.20 // Cap at 80% reduction
+		}
+	}
+
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// Grinding is a constant mechanical process modulated by the intestinal brake.
-	effectiveKGri := g.KGri * intestinalBrake
+	// Grinding is a constant mechanical process modulated by the intestinal and gastric brakes.
+	effectiveKGri := g.KGri * intestinalBrake * gastricFatBrake
 
 	dQsto1dt := -effectiveKGri * Qsto1
 
@@ -294,7 +309,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	kempt := g.Kmin + activeEmptying
-	kempt *= intestinalBrake
+	kempt *= intestinalBrake * gastricFatBrake
 
 	// Circadian gastric modulation (nighttime slowing)
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
