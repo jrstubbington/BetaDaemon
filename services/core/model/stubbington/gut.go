@@ -311,10 +311,18 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ghrelinBoost := 1.0 + (1.00 * Ghrelin) // Up to 2x faster emptying when fully fasted
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// We no longer apply hormonal/circadian brakes to grinding (KGri) to avoid
-	// mathematically squaring the penalties (double-damping). Grinding is mechanical,
-	// while the pyloric sphincter (kempt) handles the complex regulation.
-	effectiveKGri := g.KGri
+	envGrindModifier := ghrelinBoost * glycemicMotility
+
+	// Pick the single strongest physical slow-down to avoid double-damping
+	dominantGrindConstraint := 1.0
+	if gastricFatBrake < dominantGrindConstraint {
+		dominantGrindConstraint = gastricFatBrake
+	}
+	if gastricProteinBrake < dominantGrindConstraint {
+		dominantGrindConstraint = gastricProteinBrake
+	}
+
+	effectiveKGri := g.KGri * envGrindModifier * dominantGrindConstraint * circadianSlowing
 	if g.GIGastricBoost > 0 {
 		effectiveKGri *= g.GIGastricBoost // High-GI liquids bypass grinding delay
 	}
@@ -390,8 +398,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	rawAbsorptionFlux := effectiveKabs * Qgut
 
 	// Calculate the physical limit of the SGLT1 transporters (mg/min)
-	// BW * 6.0 mg/kg/min gives the absolute max mg/min the body can absorb
-	maxFluxLimit := 6.0 * g.BW
+	// BW * 18.0 mg/kg/min gives the absolute max mg/min the body can absorb
+	// (roughly 1.0-1.5g of glucose per minute for an average adult)
+	maxFluxLimit := 18.0 * g.BW
 
 	// Apply Michaelis-Menten saturation to the flux
 	actualAbsorptionFlux := maxFluxLimit * rawAbsorptionFlux / (rawAbsorptionFlux + maxFluxLimit)
