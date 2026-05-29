@@ -243,7 +243,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Insulin absorption
 	p.BaseKtr = 0.073
-	p.FiaspKtr = 0.30
+	p.FiaspKtr = 0.15 // Fiasp transit rate (0.15 gives a realistic onset/peak delay compared to the overly fast 0.30)
 	p.Kn = 0.05
 	p.KLymph = 0.012
 	p.Kdeg = 0.003
