@@ -488,8 +488,19 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	derivs[StateGhrelin] = dGhrelindt
 
 	// ─── Plasma FFA ODE (Randle Cycle / MIIR) ───────────────────────────
-	// Fat absorption increases FFA pool. Pool decays with tau ~4 hours.
-	dFFAdt := (g.KabsFat * QgutFat) - (FFA / 240.0)
+	// 1. Exogenous: Fat absorption increases FFA pool.
+	// 2. Endogenous (Lipolysis): Fasting / low insulin drives fat breakdown.
+	// Pool decays with tau ~4 hours.
+	
+	lipolysis := 0.0
+	// Use delayed insulin to represent deep tissue insulin concentration
+	if insulinDelayed < g.Ipb && g.Ipb > 0 {
+		// As insulin drops from 100% basal to 0%, lipolysis scales up to add up to 1000mg FFA over time.
+		// A constant +10mg/min lipolysis flux balances a 240min decay at ~2400mg FFA (severe resistance).
+		lipolysis = 10.0 * ((g.Ipb - insulinDelayed) / g.Ipb)
+	}
+	
+	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / 240.0)
 	derivs[StatePlasmaFFA] = dFFAdt
 
 	// =====================================================================
