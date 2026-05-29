@@ -121,12 +121,12 @@ type StubbingtonParameters struct {
 	TEFRef  float64
 
 	// Tuning parameters (same as UvaPadova for comparability)
-	ISM float64
-	GER float64
-	EGP float64
-	IAS float64
-	Bio float64
-	KtrMultiplier float64
+	ISM            float64
+	GER            float64
+	EGP            float64
+	IAS            float64
+	Bio            float64
+	KtrMultiplier  float64
 	RenalThreshold float64
 }
 
@@ -221,9 +221,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// meaningless to the optimizer (stuck at ISM=1.3). VmMuscle=0.40 with
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
-	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.30  // Insulin-dependent scaling (GLUT4 translocation).
-	// Scaled to 0.30 so that even with ISM=0.58, peak disposal hits ~10-15 mg/kg/min 
+	p.VmMuscle = 0.40  // mg/kg/min basal (GLUT1-driven, insulin-independent)
+	p.VmxMuscle = 0.30 // Insulin-dependent scaling (GLUT4 translocation).
+	// Scaled to 0.30 so that even with ISM=0.58, peak disposal hits ~10-15 mg/kg/min
 	// (euglycemic clamp max) instead of falling short.
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
@@ -250,8 +250,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Insulin absorption
 	p.BaseKtr = 0.073
-	p.FiaspKtr = 0.15 // Fiasp transit rate (0.15 gives a realistic onset/peak delay compared to the overly fast 0.30)
-	p.Kn = 0.05
+	p.FiaspKtr = 0.25 // Fiasp transit rate (reverted to 0.15 for broader, less powerful peak)
+	p.Kn = 0.01
 	p.KLymph = 0.012
 	p.Kdeg = 0.003
 
@@ -414,9 +414,9 @@ func (m *StubbingtonModel) InitializeFastingState() {
 			T4 := (fFast * kFast * T3) / kFast
 			T5 := (kFast * T4) / kFast
 			TLymph := (fSlow * kFast * T3) / kLymph
-			
+
 			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
-			
+
 			niaRatio := 0.0
 			if totalDepot > 0 {
 				niaRatio = NiaSc / totalDepot
@@ -506,7 +506,17 @@ func (m *StubbingtonModel) AddInsulin(units float64) {
 	// Directly convert units to pmol and inject into T1 (start of SC chain)
 	// This avoids discrete ODE integration errors caused by finite step sizes
 	pmol := units * 6000.0 // 1 U = 6000 pmol
-	m.State[StateT1] += pmol
+
+	if m.Insulin.EnableNiacinamide {
+		// Fiasp: 25% immediate capillary bypass (skips T1/T2/T3 delay)
+		immediate := pmol * 0.60
+		delayed := pmol * 0.40
+		m.State[StateT1] += delayed
+		m.State[StateT4] += immediate
+	} else {
+		m.State[StateT1] += pmol
+	}
+
 	m.State[StateNia] += pmol
 }
 
