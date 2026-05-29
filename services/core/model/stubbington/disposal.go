@@ -175,7 +175,6 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	var derivs [NumStates]float64
 	var output DisposalOutput
 
-	XReceptor := state[StateXReceptor]
 	XGlut4 := state[StateX]
 	Xs := state[StateXs]
 	Rup := state[StateRup]
@@ -241,20 +240,21 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		effectiveKReceptor = 0.50
 	}
 
-	// Step 1 ODE: receptor activation driven by plasma insulin above ADAPTIVE basal
-	// CLAMPED at 0: the cascade only provides POSITIVE disposal (bolus response).
-	// When I drops below IpbAdapt (bolus wearing off), input = 0 and the cascade
-	// decays naturally to zero — no rebound depression, no negative X.
-	// Baseline disposal (VmMuscle) remains unmodified at all times.
 	cascadeInput := I - IpbAdapt
 	if cascadeInput < 0 {
 		cascadeInput = 0
 	}
-	derivs[StateXReceptor] = -effectiveKReceptor*XReceptor + effectiveKReceptor*cascadeInput
 
-	// Step 2 ODE: GLUT4 translocation driven by receptor activation
-	// Note: driven by XReceptor, NOT by (I-Ipb) — this is the cascade
-	derivs[StateX] = -d.KGlut4*XGlut4 + d.KGlut4*XReceptor
+	// REVERTED TO 1-STEP X-STATE:
+	// To remove the "elastic band" overdamping lag, we collapse the 2-step cascade
+	// into the classic single-compartment model. We use d.KGlut4 (tau=20m) instead of
+	// effectiveKReceptor (tau=5m) so the X state acts with proper physiological pacing,
+	// not instantly snapping to the plasma insulin level.
+	p2 := d.KGlut4
+	derivs[StateX] = -p2*XGlut4 + p2*cascadeInput
+
+	// We no longer use StateXReceptor, so zero its derivative
+	derivs[StateXReceptor] = 0
 
 	// Slow pathway (glycogen synthase): also clamped at zero
 	if d.P2U_slow > 0 {

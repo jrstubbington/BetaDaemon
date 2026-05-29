@@ -508,11 +508,11 @@ func (m *StubbingtonModel) AddInsulin(units float64) {
 	pmol := units * 6000.0 // 1 U = 6000 pmol
 
 	if m.Insulin.EnableNiacinamide {
-		// Fiasp: 25% immediate capillary bypass (skips T1/T2/T3 delay)
-		immediate := pmol * 0.60
-		delayed := pmol * 0.40
-		m.State[StateT1] += delayed
-		m.State[StateT4] += immediate
+		// Fiasp: True biphasic model with independent Sprint and Marathon pools
+		sprint := pmol * 0.25 // The "Sprint Pool" (monomers)
+		marathon := pmol * 0.75 // The "Marathon Pool" (hexamers)
+		m.State[StateT1] += marathon
+		m.State[StateTsprint1] += sprint
 	} else {
 		m.State[StateT1] += pmol
 	}

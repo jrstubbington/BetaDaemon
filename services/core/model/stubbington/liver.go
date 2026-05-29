@@ -212,7 +212,9 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if idDeviation < 0 {
 		idDeviation = 0
 	}
-	insulinSuppGlyc := 1.0 / (1.0 + math.Pow(l.KGlycInsulin*idDeviation, 2))
+	// Changed to linear Michaelis-Menten curve instead of squared Hill equation
+	// to prevent binary "Bang-Bang" switching of liver glucose production.
+	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*idDeviation)
 
 	// Sympathetic drive boost (medications, stress)
 	sympBoost := 1.0

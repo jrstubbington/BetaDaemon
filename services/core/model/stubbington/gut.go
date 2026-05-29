@@ -309,7 +309,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Fasting / Hunger Accelerator ───────────────────────────────────
 	// When fasted, stomach empties faster (Ghrelin up to 1.0)
-	ghrelinBoost := 2.0 + (5.0 * Ghrelin) // Up to 6x faster emptying when fully fasted
+	ghrelinBoost := 1.2 + (5.0 * Ghrelin) // Up to 6x faster emptying when fully fasted
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	envGrindModifier := ghrelinBoost * glycemicMotility

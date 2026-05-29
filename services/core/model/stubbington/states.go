@@ -107,7 +107,11 @@ const (
 	StateAMPK     // 38: AMPK activity flux (persists insulin sensitivity post-exercise)
 	StatePlasmaFFA // 39: Plasma Free Fatty Acids (mg/dL or relative scale)
 
-	NumStates // 40: Total number of ODE state variables
+	// ─── Sprint Pool (Biphasic Insulin Hand-Off) ────────────────────────
+	StateTsprint1 // 40: Fast monomer pool 1 (pmol)
+	StateTsprint2 // 41: Fast monomer pool 2 (pmol)
+
+	NumStates // 42: Total number of ODE state variables
 )
 
 // =============================================================================
