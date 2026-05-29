@@ -1242,7 +1242,7 @@ func StartAutonomousPredictor() {
 			SugarG:       0.0,
 			FatG:         0.0,
 			ProteinG:     0.0,
-			ModelType:    "uva_padova",
+			ModelType:    "stubbington",
 			EnableLSTM:   false,
 		}
 
