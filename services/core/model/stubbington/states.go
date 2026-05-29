@@ -101,8 +101,9 @@ const (
 	// PHYSIOLOGY: Prolonged insulin exposure → receptor internalization
 	// → reduced surface receptor density (Gavin 1974, Roth 1975).
 	StateIpbAdapt // 34: Adaptive cascade zero-point (pmol/L)
+	StatePendingBolusU // 35: Pending insulin bolus awaiting pump delivery (Units)
 
-	NumStates // 35: Total number of ODE state variables
+	NumStates // 36: Total number of ODE state variables
 )
 
 // =============================================================================

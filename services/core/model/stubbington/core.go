@@ -495,8 +495,7 @@ func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi f
 }
 
 func (m *StubbingtonModel) AddInsulin(units float64) {
-	m.State[StateT1] += units * 6000.0
-	m.State[StateNia] += units * 6000.0
+	m.State[StatePendingBolusU] += units
 }
 
 func (m *StubbingtonModel) SetBasalRate(rateUHr float64) {
