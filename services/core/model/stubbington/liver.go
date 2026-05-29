@@ -259,8 +259,8 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// This is now MOSTLY emergent (glycogen limits glycogenolysis, GNG is
 	// rate-limited by substrate), but we keep a safety ceiling for numerical
 	// stability during extreme counter-regulatory cascades.
-	if EGP > 6.0 {
-		EGP = 6.0
+	if EGP > 5.0 {
+		EGP = 5.0
 	}
 
 	// Liver glucose effectiveness: high plasma glucose directly suppresses
@@ -287,11 +287,19 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		EGP *= brakeFactor
 	}
 
-	// Natural floor: GNG provides irreducible minimum (~0.5-1.0 mg/kg/min)
-	// Even at maximum insulin and zero glycogen, GNG continues from lactate,
-	// glycerol, and amino acids. This is the EMERGENT EGP floor.
-	if EGP < 0.2 {
-		EGP = 0.2 // Absolute minimum from residual GNG
+	// Extension 19: Dynamic Insulin-Dependent EGP Floor
+	// Natural floor scales from baseline (~1.0) down to ~0.2 based on insulin
+	// This allows the liver to coast at 1.0 during fasting but still be
+	// aggressively suppressed to 0.2 by massive insulin boluses.
+	dynFloor := 1.0
+	if insulinRatio > 1.0 {
+		dynFloor = 1.0 * (1.0 - 0.8*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0))
+	}
+	if dynFloor < 0.2 {
+		dynFloor = 0.2 // Absolute minimum from residual GNG
+	}
+	if EGP < dynFloor {
+		EGP = dynFloor
 	}
 	
 	// If the emergency brake fully engaged (brakeFactor = 0), then EGP should be exactly 0
@@ -313,14 +321,30 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	//
 	// The (1 - Glycogen/GlycogenMax) term naturally makes NHGU drop to zero
 	// as glycogen approaches capacity. This replaces GlycogenRepletionSignal.
+	// ─── Extension 40b: NHGU Persistence via Glycogen Repletion Signal ───
+	// Charges during meal absorption, decays afterwards
 	Ra := gutOutput.Ra
+	sigma := state[StateSigma]
+	raExcess := Ra - 0.5
+	if raExcess < 0 {
+		raExcess = 0
+	}
+	if raExcess > sigma {
+		derivs[StateSigma] = 0.5 * (raExcess - sigma)
+	} else {
+		derivs[StateSigma] = -sigma / 182.0
+	}
+
 	GPortal := state[StateGPortal]
 	portalGlucoseConc := 0.0
 	if ctx.BW > 0 {
 		portalGlucoseConc = GPortal / ctx.BW // mg/kg
 	}
 
-	nhguDrive := portalGlucoseConc / (portalGlucoseConc + l.KmNHGUPortal)
+	// Calculate effective portal concentration that persists post-meal via Sigma
+	// Kportal=0.5 means steady state portalGlucoseConc ≈ 2.0 * Ra
+	effectivePortalConc := portalGlucoseConc + (2.0 * sigma)
+	nhguDrive := effectivePortalConc / (effectivePortalConc + l.KmNHGUPortal)
 
 	// Insulin activation of glucokinase/glycogen synthase
 	nhguInsulinFactor := 1.0

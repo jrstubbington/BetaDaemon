@@ -103,8 +103,9 @@ const (
 	StateIpbAdapt // 34: Adaptive cascade zero-point (pmol/L)
 	StatePendingBolusU // 35: Pending insulin bolus awaiting pump delivery (Units)
 	StateGhrelin  // 36: Ghrelin / fasting motility accelerator (dimensionless, 0-1)
+	StateSigma    // 37: Glycogen repletion signal (keeps NHGU active post-meal)
 
-	NumStates // 37: Total number of ODE state variables
+	NumStates // 38: Total number of ODE state variables
 )
 
 // =============================================================================
