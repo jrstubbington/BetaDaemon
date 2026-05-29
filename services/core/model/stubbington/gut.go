@@ -291,8 +291,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 		fatRatio := QstoFat / totalMass
 		gastricFatBrake = 1.0 - (fatRatio * 1.5)
-		if gastricFatBrake < 0.20 {
-			gastricFatBrake = 0.20
+		if gastricFatBrake < 0.40 {
+			gastricFatBrake = 0.40
 		}
 	}
 	

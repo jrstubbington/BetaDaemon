@@ -401,14 +401,32 @@ const CaseStudyCard: React.FC<{
               dot={false} connectNulls isAnimationActive={false} name="predictedBG"
               filter="drop-shadow(0 0 4px var(--glow-cyan))" />
 
-            {mealMarkers.map((m, i) => (
-              <ReferenceLine key={`meal-line-${i}`} x={m.time} stroke="rgba(45,212,191,0.5)" strokeDasharray="3 3"
-                label={{ value: `🍽 ${m.label}`, position: 'top', fontSize: 9, fill: 'rgba(45,212,191,0.8)' }} />
-            ))}
-            {bolusMarkers.map((b, i) => (
-              <ReferenceLine key={`bolus-line-${i}`} x={b.time} stroke="rgba(251,191,36,0.5)" strokeDasharray="3 3"
-                label={{ value: `💉 ${b.label}`, position: 'insideTopRight', fontSize: 9, fill: 'rgba(251,191,36,0.8)' }} />
-            ))}
+            {Array.from(new Set([...mealMarkers.map(m => m.time), ...bolusMarkers.map(b => b.time)])).map((time, i) => {
+              const meals = mealMarkers.filter(m => m.time === time);
+              const boluses = bolusMarkers.filter(b => b.time === time);
+              
+              let text = '';
+              if (meals.length > 0) text += `🍽 ${meals.reduce((sum, m) => sum + m.carbsG, 0).toFixed(0)}g `;
+              if (boluses.length > 0) text += `💉 ${boluses.reduce((sum, b) => sum + b.units, 0).toFixed(1)}U`;
+              
+              // Determine color based on what's present
+              const color = meals.length > 0 && boluses.length > 0 ? 'rgba(255, 255, 255, 0.8)' : 
+                            meals.length > 0 ? 'rgba(45,212,191,0.8)' : 'rgba(251,191,36,0.8)';
+                            
+              // Alternate vertical positions to reduce crowding for adjacent events
+              const position = i % 3 === 0 ? 'top' : i % 3 === 1 ? 'insideTop' : 'insideTopLeft';
+
+              return (
+                <ReferenceLine 
+                  key={`event-line-${i}`} 
+                  x={time} 
+                  stroke={color} 
+                  strokeOpacity={0.4}
+                  strokeDasharray="3 3"
+                  label={{ value: text.trim(), position: position, fontSize: 9, fill: color }} 
+                />
+              );
+            })}
           </ComposedChart>
         </ResponsiveContainer>
       </div>

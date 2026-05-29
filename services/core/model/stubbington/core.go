@@ -670,28 +670,29 @@ func (m *StubbingtonModel) InjectBGWithRate(bgMgDl, rateMgDlMin float64) {
 		plasmaBG = 30.0 // Physiological floor
 	}
 
-	// Step 2: Set Gp from deconvolved plasma glucose
-	newGp := plasmaBG * p.VG
-	m.State[StateGp] = newGp
+	// Step 2: Calculate how far our current plasma state is from the target
+	currentPlasmaBG := m.State[StateGp] / p.VG
+	bgOffset := plasmaBG - currentPlasmaBG
 
-	// Step 3: Compute Gt at steady state WITH current insulin disposal
-	XGlut4 := m.State[StateX]
-	effectiveVm := p.VmMuscle + p.VmAdipose
-	if XGlut4 > 0 {
-		saturatedX := p.Kx * XGlut4 / (XGlut4 + p.Kx)
-		effectiveVm += (p.VmxMuscle + p.VmxAdipose) * saturatedX
+	// Step 3: Shift plasma glucose mass to correct the offset
+	deltaGp := bgOffset * p.VG
+	oldGp := m.State[StateGp]
+	m.State[StateGp] += deltaGp
+	if m.State[StateGp] < 30.0*p.VG {
+		m.State[StateGp] = 30.0 * p.VG
 	}
-	a := p.K2
-	b := p.K2*p.KmMuscle + effectiveVm - p.K1*newGp
-	c := -p.K1 * newGp * p.KmMuscle
-	disc := b*b - 4*a*c
-	if disc >= 0 {
-		m.State[StateGt] = (-b + math.Sqrt(disc)) / (2 * a)
-	} else {
-		m.State[StateGt] = p.K1 * newGp / p.K2
+	actualDeltaGp := m.State[StateGp] - oldGp
+
+	// Step 4: Shift tissue glucose mass to EXACTLY preserve dGt/dt.
+	// This prevents the prediction trajectory from artificially flattening
+	// by wiping out the momentum of the incoming carbohydrates or active insulin.
+	deltaGt := actualDeltaGp * p.K1 / p.K2
+	m.State[StateGt] += deltaGt
+	if m.State[StateGt] < 0 {
+		m.State[StateGt] = 0
 	}
 
-	// Step 4: Set CGM sensor to the actual reading (NOT the deconvolved plasma)
+	// Step 5: Set CGM sensor to the actual reading (NOT the deconvolved plasma)
 	m.State[StateGcgm] = bgMgDl
 	m.PrevBG = bgMgDl
 }
