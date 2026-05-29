@@ -101,17 +101,13 @@ const (
 	// PHYSIOLOGY: Prolonged insulin exposure → receptor internalization
 	// → reduced surface receptor density (Gavin 1974, Roth 1975).
 	StateIpbAdapt // 34: Adaptive cascade zero-point (pmol/L)
-	StatePendingBolusU // 35: Pending insulin bolus awaiting pump delivery (Units)
+	StatePyloricBrake // 35: Inertial state of the pyloric sphincter (0=open, 1=closed)
 	StateGhrelin  // 36: Ghrelin / fasting motility accelerator (dimensionless, 0-1)
 	StateSigma    // 37: Glycogen repletion signal (keeps NHGU active post-meal)
 	StateAMPK     // 38: AMPK activity flux (persists insulin sensitivity post-exercise)
 	StatePlasmaFFA // 39: Plasma Free Fatty Acids (mg/dL or relative scale)
 
-	// ─── Sprint Pool (Biphasic Insulin Hand-Off) ────────────────────────
-	StateTsprint1 // 40: Fast monomer pool 1 (pmol)
-	StateTsprint2 // 41: Fast monomer pool 2 (pmol)
-
-	NumStates // 42: Total number of ODE state variables
+	NumStates // 40: Total number of ODE state variables
 )
 
 // =============================================================================

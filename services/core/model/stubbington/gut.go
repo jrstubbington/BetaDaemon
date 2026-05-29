@@ -261,7 +261,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Circadian Modulation ───────────────────────────────────────────
 	circadianSlowing := 1.0
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
-		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.40, 3.0)
+		// nadirHour = 20.0 (8 PM), amplitude = 0.20 (20% slower)
+		// Goo et al. 1987: Gastric emptying is slower in the evening.
+		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.20, 20.0)
 	}
 
 	circadianMultiplier := 1.0 / circadianSlowing
@@ -276,10 +278,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Glycemic Motility ──────────────────────────────────────────────
 	glycemicMotility := 1.0 - 0.5*(G-100.0)/100.0
-	if glycemicMotility < 0.3 {
-		glycemicMotility = 0.3
-	} else if glycemicMotility > 1.5 {
-		glycemicMotility = 1.5
+	if glycemicMotility < 0.5 {
+		glycemicMotility = 0.5
+	} else if glycemicMotility > 1.4 {
+		glycemicMotility = 1.4
 	}
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
@@ -308,11 +310,13 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// ─── Fasting / Hunger Accelerator ───────────────────────────────────
-	// When fasted, stomach empties faster (Ghrelin up to 1.0)
-	ghrelinBoost := 1.2 + (5.0 * Ghrelin) // Up to 6x faster emptying when fully fasted
+	// When fasted, stomach grinds slightly faster and ignores emptying brakes.
+	// Ghrelin ranges from 0.0 (fed) to 1.0 (fasted)
+	ghrelinGrindBoost := 1.0 + (0.3 * Ghrelin) // Up to 30% faster grinding when fully fasted (was 2x)
+	fastingBrakeOverride := Ghrelin * 0.20     // Ignore up to 20% of brakes when starving (was 80%)
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	envGrindModifier := ghrelinBoost * glycemicMotility
+	envGrindModifier := ghrelinGrindBoost * glycemicMotility
 
 	// Pick the single strongest physical slow-down to avoid double-damping
 	dominantGrindConstraint := 1.0
@@ -365,34 +369,42 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	activeEmptying := baselineKempt - g.Kmin
 
 	// Combine environmental modifiers (Ghrelin + Glycemic)
-	envModifier := ghrelinBoost * glycemicMotility
+	// (ghrelinBoost removed, we now use glycemicMotility directly below)
 
-	// Find the single dominant physical constraint (the strongest brake or boost)
-	dominantPhysicalConstraint := 1.0 // Default 100% speed
-
-	if g.GIGastricBoost > 1.0 {
-		// If it's a fast liquid (high GI), it overrides the brakes
-		dominantPhysicalConstraint = g.GIGastricBoost
-	} else {
-		// Otherwise, the strongest brake wins
-		if intestinalBrake < dominantPhysicalConstraint {
-			dominantPhysicalConstraint = intestinalBrake
-		}
-		if gastricFatBrake < dominantPhysicalConstraint {
-			dominantPhysicalConstraint = gastricFatBrake
-		}
-		if gastricProteinBrake < dominantPhysicalConstraint {
-			dominantPhysicalConstraint = gastricProteinBrake
-		}
+	// Find the strongest physical brake target
+	targetPhysicalConstraint := intestinalBrake
+	if gastricFatBrake < targetPhysicalConstraint {
+		targetPhysicalConstraint = gastricFatBrake
+	}
+	if gastricProteinBrake < targetPhysicalConstraint {
+		targetPhysicalConstraint = gastricProteinBrake
 	}
 
-	// Apply the physical constraints (brakes/GI boost) ONLY to the active emptying above Kmin.
-	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
-	activeEmptying *= dominantPhysicalConstraint
+	// Apply Fasting Override: When starving, the stomach ignores most brakes
+	// to get calories into the system as fast as possible.
+	targetPhysicalConstraint = targetPhysicalConstraint + (1.0-targetPhysicalConstraint)*fastingBrakeOverride
 
-	// Apply environmental modifiers (Ghrelin/Glycemic) and circadian to the TOTAL rate,
-	// allowing Ghrelin to boost the Kmin "Slow" phase as well.
-	kempt := (g.Kmin + activeEmptying) * envModifier * circadianSlowing
+	// Apply GI Boost as a smooth scalar multiplier (removes the binary cliff)
+	targetPhysicalConstraint *= g.GIGastricBoost
+
+	// --- LOW PASS FILTER (Pyloric Brake Inertia) ---
+	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
+	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
+	// so that when the state is initialized to 0.0, the stomach is wide open.
+	targetBrakeStrength := 1.0 - targetPhysicalConstraint
+	actualBrakeStrength := state[StatePyloricBrake]
+	
+	tauBrake := 12.0 // roughly 10-15 minute physiological latency
+	derivs[StatePyloricBrake] = (targetBrakeStrength - actualBrakeStrength) / tauBrake
+	
+	actualPhysicalConstraint := 1.0 - actualBrakeStrength
+
+	// Apply the actual inertial physical constraints ONLY to the active emptying above Kmin.
+	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
+	activeEmptying *= actualPhysicalConstraint
+
+	// Apply environmental modifiers (Glycemic/Circadian) to the TOTAL rate
+	kempt := (g.Kmin + activeEmptying) * glycemicMotility * circadianSlowing
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 

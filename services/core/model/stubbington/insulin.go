@@ -70,7 +70,6 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// ─── Continuous Bolus Delivery ──────────────────────────────────────
 	// Boluses are now injected instantaneously via AddInsulin, avoiding ODE step artifacts.
 	// We only process the basal rate here.
-	derivs[StatePendingBolusU] = 0 // Deprecated state
 
 	// Read insulin states
 	Ip := state[StateIp]
@@ -81,19 +80,16 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	T4 := state[StateT4]
 	T5 := state[StateT5]
 	TLymph := state[StateTLymph]
-	Tsprint1 := state[StateTsprint1]
-	Tsprint2 := state[StateTsprint2]
 	NiaSc := state[StateNia]
 	I1 := state[StateI1]
 	Id := state[StateId]
-
 	I := Ip / ins.VI
 
 	// ─── Niacinamide Vasodilation ────────────────────────────────────────
 	derivs[StateNia] = insulinRate - ins.Kn*NiaSc
 
 	// ─── Depot Penalty (Square-Cube Law) ────────────────────────────────
-	totalDepot := T1 + T2 + T3 + T4 + T5 + Tsprint1 + Tsprint2
+	totalDepot := T1 + T2 + T3 + T4 + T5
 	if TLymph > 0 {
 		totalDepot += TLymph
 	}
@@ -153,28 +149,19 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		kLymph = 0.012
 	}
 
-	// ─── 2-Compartment Erlang Chain (UvaPadova Standard) ─────────────────
-	// kdeg applies only to T1 (pre-capillary proteolysis in SC tissue)
+	// ─── 5-Compartment Erlang Chain ODEs ─────────────────────────────────
+	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue)
 	kdeg := ins.Kdeg
 
-	// Capillary path directly uses T1 -> T2 -> Plasma
 	derivs[StateT1] = insulinRate - kFast*T1 - kdeg*T1
-	derivs[StateT2] = fFast*kFast*T1 - kFast*T2
-	derivs[StateTLymph] = fSlow*kFast*T1 - kLymph*TLymph
-
-	// Unused legacy compartments (zeroed to preserve NumStates = 42 for DB compatibility)
-	derivs[StateT3] = -kFast*T3
-	derivs[StateT4] = -kFast*T4
-	derivs[StateT5] = -kFast*T5
-
-	// ─── Sprint Pool (Biphasic Hand-Off) ─────────────────────────────────
-	// The sprint pool absorbs roughly 2x faster than the marathon pool, bypassing the long T1-T3 delay.
-	kSprint := kFast * 2.0 
-	derivs[StateTsprint1] = -kSprint*Tsprint1 - kdeg*Tsprint1
-	derivs[StateTsprint2] = kSprint*Tsprint1 - kSprint*Tsprint2
+	derivs[StateT2] = kFast*T1 - kFast*T2 - kdeg*T2
+	derivs[StateT3] = kFast*T2 - kFast*T3 - kdeg*T3
+	derivs[StateT4] = fFast*kFast*T3 - kFast*T4
+	derivs[StateT5] = kFast*T4 - kFast*T5
+	derivs[StateTLymph] = fSlow*kFast*T3 - kLymph*TLymph
 
 	// Insulin appearance from both pathways
-	RaI := (kFast*T2 + kLymph*TLymph + kSprint*Tsprint2) / ctx.BW
+	RaI := (kFast*T5 + kLymph*TLymph) / ctx.BW
 
 	// ─── Plasma Kinetics ────────────────────────────────────────────────
 	HE := ins.M5 * Il
