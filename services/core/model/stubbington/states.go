@@ -104,8 +104,9 @@ const (
 	StatePendingBolusU // 35: Pending insulin bolus awaiting pump delivery (Units)
 	StateGhrelin  // 36: Ghrelin / fasting motility accelerator (dimensionless, 0-1)
 	StateSigma    // 37: Glycogen repletion signal (keeps NHGU active post-meal)
+	StateAMPK     // 38: AMPK activity flux (persists insulin sensitivity post-exercise)
 
-	NumStates // 38: Total number of ODE state variables
+	NumStates // 39: Total number of ODE state variables
 )
 
 // =============================================================================

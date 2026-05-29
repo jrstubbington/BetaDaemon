@@ -210,9 +210,18 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Step 1: Receptor/Akt activation
 	effectiveKReceptor := d.KReceptor
 
+	// ─── AMPK Activity Flux (Exercise Persistence) ─────────────────────────
+	ampk := state[StateAMPK]
+	if ctx.ActivityLevel > ampk {
+		derivs[StateAMPK] = 0.5 * (ctx.ActivityLevel - ampk) // Fast charge
+	} else {
+		derivs[StateAMPK] = -ampk / 360.0 // Slow decay (tau = 6 hours)
+	}
+
 	// Exercise boosts receptor sensitivity (AMPK primes IRS1, Wojtaszewski 2000)
-	if d.EnableExerciseInsulinSens && ctx.ActivityLevel > 0 {
-		effectiveKReceptor *= ExerciseP2UBoostFactor(ctx.ActivityLevel)
+	// Now driven by the persistent AMPK state, not instantaneous ActivityLevel
+	if d.EnableExerciseInsulinSens && ampk > 0 {
+		effectiveKReceptor *= ExerciseP2UBoostFactor(ampk)
 	}
 
 	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) ─────────────────────────
