@@ -268,6 +268,10 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableCircadianInsulinSens && ctx.WallClockHour >= 0 {
 		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 10.0, 0.15)
 	}
+	
+	// ─── Fasting Receptor Upregulation ──────────────────────────────────
+	// Prolonged fasting upregulates receptors, boosting sensitivity to the next bolus.
+	fastingFactor := FastingReceptorUpregulationFactor(ctx.TimeSinceMeal)
 
 	// ─── GLUT4 Saturation (shared between muscle and adipose) ───────────
 	// At high X, GLUT4 translocation saturates (limited vesicles).
@@ -280,7 +284,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── MUSCLE DISPOSAL ────────────────────────────────────────────────
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
-	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor
+	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor * fastingFactor
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
@@ -305,7 +309,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
-	adiposeDisposalRate := d.VmAdipose + d.VmxAdipose*saturatedX*circadianFactor
+	adiposeDisposalRate := d.VmAdipose + d.VmxAdipose*saturatedX*circadianFactor*fastingFactor
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}

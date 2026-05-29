@@ -66,6 +66,37 @@ func CircadianInsulinSensFactor(wallClockHour, peakHour, amplitude float64) floa
 	return 1.0 + amplitude*math.Cos(2.0*math.Pi*hourDiff/24.0)
 }
 
+// FastingReceptorUpregulationFactor returns a multiplier for insulin sensitivity
+// based on the duration since the last meal.
+//
+// Prolonged fasting (e.g., overnight) drops basal insulin levels, which causes
+// insulin receptors to upregulate (return to cell surface from internal pools).
+// This makes the tissue more sensitive to the next bolus of insulin.
+// We model this as a smooth ramp starting at 4 hours post-meal, capping at 12 hours.
+//
+// Parameters:
+//   - timeSinceMealMin: minutes since the last meal
+//
+// Returns: multiplier in [1.0, 1.25]
+func FastingReceptorUpregulationFactor(timeSinceMealMin float64) float64 {
+	const startUpregulationMin = 240.0 // 4 hours
+	const maxUpregulationMin = 720.0   // 12 hours
+	const maxBoost = 0.25              // +25% max sensitivity
+
+	if timeSinceMealMin <= startUpregulationMin {
+		return 1.0
+	}
+	
+	if timeSinceMealMin >= maxUpregulationMin {
+		return 1.0 + maxBoost
+	}
+	
+	// Linear interpolation
+	fraction := (timeSinceMealMin - startUpregulationMin) / (maxUpregulationMin - startUpregulationMin)
+	return 1.0 + (maxBoost * fraction)
+}
+
+
 // ExerciseSCBloodFlowFactor returns a multiplier for subcutaneous insulin
 // transit rate based on exercise-induced blood flow increase.
 //
