@@ -170,7 +170,7 @@ type DisposalSubsystem struct {
 
 // ComputeDerivatives calculates tissue-specific disposal derivatives.
 func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
-	ins InsulinOutput, Gp, Gt, Gpb, VG, ipb, Ra, epiEffect float64) (DisposalOutput, [NumStates]float64) {
+	ins InsulinOutput, Gp, Gt, Gpb, VG, ipb, Ra, epiEffect, ffa float64) (DisposalOutput, [NumStates]float64) {
 
 	var derivs [NumStates]float64
 	var output DisposalOutput
@@ -224,13 +224,13 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		effectiveKReceptor *= ExerciseP2UBoostFactor(ampk)
 	}
 
-	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) ─────────────────────────
-	// During active nutrient absorption, FFA competition and incretin signaling
-	// induce temporary insulin resistance.
+	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) / Randle Cycle ──────────────
+	// During active fat absorption, high FFA concentrations directly inhibit
+	// GLUT4 translocation and insulin receptor signaling.
 	miirFactor := 1.0
-	if d.EnableMIIR && Ra > 0.5 {
-		excessRa := Ra - 0.5
-		miirReduction := 0.85 * excessRa / (excessRa + 0.75)
+	if d.EnableMIIR {
+		// Half-saturation at 1000mg FFA. Max reduction 40% (0.6 multiplier).
+		miirReduction := 0.40 * (ffa / (ffa + 1000.0))
 		miirFactor = 1.0 - miirReduction
 		effectiveKReceptor *= miirFactor
 	}
@@ -308,7 +308,12 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── MUSCLE DISPOSAL ────────────────────────────────────────────────
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
-	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor * fastingFactor
+	// Also explicitly applying the Randle Cycle brake directly to Muscle capacity.
+	randleBrake := 1.0
+	if d.EnableMIIR {
+		randleBrake = 1.0 - 0.30*(ffa/(ffa+1000.0))
+	}
+	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor * fastingFactor * randleBrake
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.

@@ -105,8 +105,9 @@ const (
 	StateGhrelin  // 36: Ghrelin / fasting motility accelerator (dimensionless, 0-1)
 	StateSigma    // 37: Glycogen repletion signal (keeps NHGU active post-meal)
 	StateAMPK     // 38: AMPK activity flux (persists insulin sensitivity post-exercise)
+	StatePlasmaFFA // 39: Plasma Free Fatty Acids (mg/dL or relative scale)
 
-	NumStates // 39: Total number of ODE state variables
+	NumStates // 40: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -130,13 +131,16 @@ type StepContext struct {
 
 // GutOutput carries values from the gut subsystem to liver and core.
 type GutOutput struct {
-	Ra           float64 // Carb glucose appearance rate BEFORE portal extraction (mg/kg/min)
-	RaProtein    float64 // Glucose from protein GNG (mg/kg/min) — bypasses portal extraction
-	PortalRa     float64 // Glucose arriving in systemic plasma AFTER portal extraction (mg/kg/min)
-	CCKSignal    float64 // CCK/GLP-1 brake signal from duodenal fat (dimensionless, 0–1)
-	Qsto         float64 // Total stomach carb contents for kempt calculation (mg)
-	EffectiveRa  float64 // Total glucose appearance in systemic plasma (mg/kg/min)
-	QgutFat      float64 // Fat in duodenum (for external diagnostics)
+	Ra               float64 // Carb glucose appearance rate BEFORE portal extraction (mg/kg/min)
+	RaProtein        float64 // Glucose from protein GNG (mg/kg/min) — bypasses portal extraction
+	PortalRa         float64 // Glucose arriving in systemic plasma AFTER portal extraction (mg/kg/min)
+	CCKSignal        float64 // CCK/GLP-1 brake signal from duodenal fat (dimensionless, 0–1)
+	Qsto             float64 // Total stomach carb contents for kempt calculation (mg)
+	EffectiveRa      float64 // Total glucose appearance in systemic plasma (mg/kg/min)
+	QgutFat          float64 // Fat in duodenum (for external diagnostics)
+	TotalStomachMass float64 // Total mass in stomach (carbs+fat+protein) in mg (for Vagal stretch signal)
+	QgutCarb         float64 // Carbs in small intestine in mg (for Incretin/GLP-1 signal)
+	FFA              float64 // Plasma Free Fatty Acids (for Randle Cycle MIIR signal)
 }
 
 // InsulinOutput carries values from the insulin subsystem to disposal and liver.

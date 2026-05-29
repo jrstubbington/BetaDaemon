@@ -216,7 +216,18 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		sympBoost = endocrine.SympEGPBoost
 	}
 
-	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost
+	// ─── Gut Signals (Incretin & Vagal Stretch) ─────────────────────────
+	// 1. Incretin Effect (GLP-1): Suppresses EGP when carbs are in the gut.
+	// Half-saturation at 2000mg (2g). Max suppression 60%.
+	incretinBrake := 1.0 - 0.60*(gutOutput.QgutCarb/(gutOutput.QgutCarb+2000.0))
+
+	// 2. Vagal-Hepatic Circuit: Stomach stretch physically suppresses EGP.
+	// Half-saturation at 20000mg (20g total mass). Max suppression 50%.
+	vagalBrake := 1.0 - 0.50*(gutOutput.TotalStomachMass/(gutOutput.TotalStomachMass+20000.0))
+
+	gutEGPBrake := incretinBrake * vagalBrake
+
+	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost * gutEGPBrake
 
 	// =====================================================================
 	// PATHWAY 2: GLUCONEOGENESIS (GNG)
@@ -239,7 +250,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		glucagonGNGFactor = 1.0 + l.KGNGGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
 
-	EGP_gng := l.VmaxGNG * glucagonGNGFactor * insulinSuppGNG
+	EGP_gng := l.VmaxGNG * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake
 
 	// =====================================================================
 	// TOTAL EGP

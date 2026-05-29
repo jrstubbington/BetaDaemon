@@ -542,7 +542,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 
 	// 4. Disposal subsystem
 	dispOut, dispDeriv := m.Disposal.ComputeDerivatives(state, ctx,
-		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, endoOut.EpiEffect)
+		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, endoOut.EpiEffect, gutOut.FFA)
 	mergeDerivs(out, dispDeriv)
 
 	// 5. Liver subsystem — use effective X from disposal output
@@ -946,7 +946,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb])
 	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id, G)
 	dispOut, _ := m.Disposal.ComputeDerivatives(s, ctx,
-		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect])
+		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect], gutOut.FFA)
 	liverOut, _ := m.Liver.ComputeDerivatives(s, ctx,
 		insOut, EndocrineOutput{SRGlucagon: s[StateSRGlucagon], EpiEffect: s[StateEpiEffect]},
 		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs])

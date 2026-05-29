@@ -238,6 +238,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Read Ghrelin / Fasting state
 	Ghrelin := state[StateGhrelin]
 
+	// Read FFA state
+	FFA := state[StatePlasmaFFA]
+
 	Qsto := Qsto1 + Qsto2
 
 	// =====================================================================
@@ -481,6 +484,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 	derivs[StateGhrelin] = dGhrelindt
 
+	// ─── Plasma FFA ODE (Randle Cycle / MIIR) ───────────────────────────
+	// Fat absorption increases FFA pool. Pool decays with tau ~4 hours.
+	dFFAdt := (g.KabsFat * QgutFat) - (FFA / 240.0)
+	derivs[StatePlasmaFFA] = dFFAdt
+
 	// =====================================================================
 	// Output Assembly
 	// =====================================================================
@@ -490,6 +498,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	output.Qsto = Qsto
 	output.EffectiveRa = portalRa + RaProtein // Total glucose entering systemic plasma
 	output.QgutFat = QgutFat
+	output.TotalStomachMass = totalStomachMass
+	output.QgutCarb = Qgut
+	output.FFA = FFA
 
 	return output, derivs
 }
