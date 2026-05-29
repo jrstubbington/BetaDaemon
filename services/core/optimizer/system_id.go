@@ -87,12 +87,12 @@ func extractCaseStudies(history []mpc.TimeStep) []CaseStudy {
 // Used by clampToBounds, CMA-ES bound handling, and the penalty function.
 func getParameterBounds() [][2]float64 {
 	return [][2]float64{
-		{0.10, 3.0},   // 0: IS — VmxMuscle=0.019 calibrated so ISM=1.0 is clinical norm
-		{0.50, 3.0},   // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
-		{0.25, 3.0},   // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
-		{0.5, 2.0},    // 3: IAS — Stubbington 2-step cascade. At IAS=2.0: KReceptor*IAS=0.12, τ≈8.3 min.
-		               //   With KGlut4 τ=25 min, ratio is 1:3 — true 2-step bell shape.
-		               //   Above 2.0, step 1 becomes too fast and the cascade collapses to single exponential.
+		{0.10, 3.0}, // 0: IS — VmxMuscle=0.019 calibrated so ISM=1.0 is clinical norm
+		{0.50, 3.0}, // 1: GER — T1D lacks amylin → faster emptying. Wide range for fit quality.
+		{0.25, 3.0}, // 2: EGP — T1D liver; 0.25 was crushing Kp1 below Kp2*Gp, flooring EGP
+		{0.5, 2.0},  // 3: IAS — Stubbington 2-step cascade. At IAS=2.0: KReceptor*IAS=0.12, τ≈8.3 min.
+		//   With KGlut4 τ=25 min, ratio is 1:3 — true 2-step bell shape.
+		//   Above 2.0, step 1 becomes too fast and the cascade collapses to single exponential.
 		{0.50, 1.50},  // 4: Carb Bio — Unclamped for testing impact on peak handling.
 		{0.0, 0.2},    // 5: Fasting EGP Decay
 		{0.1, 5.0},    // 6: Fat Delay
@@ -105,6 +105,7 @@ func getParameterBounds() [][2]float64 {
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
 		{1.0, 1.0},    // 15: Km0 FIXED — molecular constant (GLUT4 affinity), not patient-specific
 		{0.2, 1.5},    // 16: Insulin Absorption Speed — accounts for site age/degradation.
+		{0.8, 2.0},    // 17: Renal Threshold Multiplier — SGLT2 upregulation. 1.0 = 160 mg/dL, 1.5 = 240 mg/dL
 	}
 }
 
@@ -555,6 +556,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			target = 0.02
 		case 16: // Insulin Absorption Speed — defaults to 1.0
 			target = 1.0
+		case 17: // Renal Threshold Multiplier — defaults to 1.0
+			target = 1.0
 		}
 
 		// Apply specific slack based on biological volatility
@@ -588,6 +591,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		case 15: // Km0 FIXED at 1.0 — no regularization needed (bounds lock it)
 			localLambda = 0
 		case 16: // Insulin Absorption Speed — moderate regularization so it only deviates when clearly old
+			localLambda = baseLambda * 1.0
+		case 17: // Renal Threshold Multiplier — moderate regularization, let optimizer find the true spillover
 			localLambda = baseLambda * 1.0
 		}
 
@@ -647,6 +652,7 @@ func ComputeCoherenceScore(params []float64) CoherenceResult {
 		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
 		{15, "Glucose Disposal Efficiency", 1.0, 1.5, 2.5},
 		{16, "Insulin Absorption Speed", 1.0, 1.5, 2.5},
+		{17, "Renal Threshold (SGLT2)", 1.0, 1.5, 2.5},
 	}
 
 	var totalDiv float64

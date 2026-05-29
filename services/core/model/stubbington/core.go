@@ -127,6 +127,7 @@ type StubbingtonParameters struct {
 	IAS float64
 	Bio float64
 	KtrMultiplier float64
+	RenalThreshold float64
 }
 
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
@@ -209,6 +210,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.VmaxNHGU = 2.0      // mg/kg/min max
 	p.KmNHGUPortal = 50.0 // mg/kg portal glucose half-saturation
 	p.KNHGUInsulin = 1.5  // Insulin activation gain
+
+	p.RenalThreshold = 160.0
 
 	// Disposal (tissue-specific)
 	// Muscle: DeFronzo 1985 — ~70% of insulin-mediated disposal
@@ -335,6 +338,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableFPIA:         true,
 		Gpb:                p.Gpb, Ipb: p.Ipb, VG: p.VG,
 		ISM: p.ISM, KPortal: p.KPortal,
+		RenalThreshold: p.RenalThreshold, RenalSlope: 0.017,
 	}
 
 	m.Disposal = DisposalSubsystem{
@@ -847,6 +851,11 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		p.KtrMultiplier = params[16]
 		p.BaseKtr *= params[16]
 		p.FiaspKtr *= params[16]
+	}
+
+	// p[17] = Renal Threshold Multiplier (SGLT2 Upregulation)
+	if len(params) >= 18 {
+		p.RenalThreshold = 160.0 * params[17]
 	}
 
 	// Re-wire subsystems with the new parameters (ISM, IAS now scale correctly)

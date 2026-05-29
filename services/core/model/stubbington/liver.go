@@ -141,6 +141,10 @@ type LiverSubsystem struct {
 	// ─── FPIA (First-Phase Insulin Absence) ─────────────────────────────
 	EnableFPIA bool
 
+	// ─── Renal Excretion Parameters ─────────────────────────────────────
+	RenalThreshold float64 // The BG level (mg/dL) where SGLT2 saturates
+	RenalSlope     float64 // GFR excretion slope (mg/kg/min per mg/dL)
+
 	// ─── Reference Values ───────────────────────────────────────────────
 	Gpb     float64 // Fasting plasma glucose (mg/dL)
 	Ipb     float64 // Fasting plasma insulin (pmol/L)
@@ -433,14 +437,19 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// The kidneys will filter out as much glucose as the blood contains.
 	// It is the REABSORPTION (SGLT2) that saturates at TmG, which is what causes the spillover.
 	output.RenalExcretion = 0.0
-	if G > 160.0 {
-		// SGLT transporters reach Transport Maximum (TmG) at ~160-180 mg/dL.
-		// Once reabsorption is saturated, renal excretion becomes linearly
-		// proportional to the Glomerular Filtration Rate (GFR).
-		// GFR ≈ 1.2 dL/min. For a 70kg adult, physiological slope is ~0.017.
-		KRenal := 0.017 // Excretion slope (mg/kg/min per mg/dL)
-		deltaG := G - 160.0
-		output.RenalExcretion = KRenal * deltaG
+	
+	threshold := l.RenalThreshold
+	if threshold == 0 {
+		threshold = 160.0
+	}
+	
+	if G > threshold {
+		slope := l.RenalSlope
+		if slope == 0 {
+			slope = 0.017
+		}
+		deltaG := G - threshold
+		output.RenalExcretion = slope * deltaG
 	}
 
 	return output, derivs
