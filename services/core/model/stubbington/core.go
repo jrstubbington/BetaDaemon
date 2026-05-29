@@ -168,7 +168,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGri = 0.0558
 	p.B = 0.80
 	p.C = 0.13
-	p.F = 0.90
+	p.F = 1.00
 	p.BaseKabs = 0.057
 
 	// Fat/protein stream defaults
@@ -218,13 +218,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
 	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.17  // Insulin-dependent scaling (GLUT4 translocation).
-	// Scaled to 0.17 so that at max GLUT4 saturation (150) and physiological KmMuscle (225.59),
-	// peak disposal hits ~10 mg/kg/min (euglycemic clamp max) instead of a tiny 1.1 mg/kg/min.
+	p.VmxMuscle = 0.30  // Insulin-dependent scaling (GLUT4 translocation).
+	// Scaled to 0.30 so that even with ISM=0.58, peak disposal hits ~10-15 mg/kg/min 
+	// (euglycemic clamp max) instead of falling short.
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
 	p.VmAdipose = 0.08  // mg/kg/min basal
-	p.VmxAdipose = 0.04 // Adipose insulin scaling
+	p.VmxAdipose = 0.07 // Adipose insulin scaling
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),

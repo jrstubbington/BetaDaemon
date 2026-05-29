@@ -184,8 +184,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 
 	// KmIp is the half-saturation point for excess insulin. 
 	// For T1D, clinical clearance saturates earlier than in healthy subjects.
-	// We lower this to 150 pmol/L to create the long-tail effect for large boluses.
-	KmIp := 150.0 * ins.VI
+	// We lower this to 50 pmol/L to create a very strong long-tail effect for large boluses.
+	KmIp := 50.0 * ins.VI
 
 	clearedBasal := ins.M4 * basalIp
 	clearedExcess := (ins.M4 * excessIp) / (1.0 + excessIp/KmIp)
