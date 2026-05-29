@@ -26,6 +26,8 @@ interface CaseStudyWindow {
   hasCorrection: boolean;
   mealEvents: MealEvent[];
   bolusEvents: BolusEvent[];
+  contextMealEvents: MealEvent[];
+  contextBolusEvents: BolusEvent[];
   eventTimestamp: string;
   eventType: string;
   starred: boolean;
@@ -265,8 +267,14 @@ const CaseStudyCard: React.FC<{
     return data;
   }, [win]);
 
-  const mealMarkers = win.mealEvents?.map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })) || [];
-  const bolusMarkers = win.bolusEvents?.map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units })) || [];
+  const mealMarkers = [
+    ...(win.contextMealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })),
+    ...(win.mealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG }))
+  ];
+  const bolusMarkers = [
+    ...(win.contextBolusEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units })),
+    ...(win.bolusEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units }))
+  ];
 
   const getTypeColor = () => {
     switch (win.eventType) {

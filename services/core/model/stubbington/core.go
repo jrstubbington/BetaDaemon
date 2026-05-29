@@ -150,7 +150,10 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Insulin kinetics
 	p.M1 = 0.190
 	p.M2 = 0.484
-	p.M4 = 0.194
+	// In T1D, exogenous insulin is cleared from systemic circulation slower than
+	// endogenous insulin from the portal vein. We use a plasma half-life of ~7 mins
+	// (ln(2) / 7.0 ≈ 0.099) instead of the healthy ~3.5 mins (0.194).
+	p.M4 = 0.099
 	p.M5 = 0.0304
 	p.M6 = 0.6471
 	p.Ki = 0.0079

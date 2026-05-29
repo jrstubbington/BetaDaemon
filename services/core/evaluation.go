@@ -50,8 +50,10 @@ type CaseStudyWindow struct {
 	CGEGAHyperAcc   float64                `json:"cgegaHyperAcc"`
 	HasMeal         bool                   `json:"hasMeal"`
 	HasCorrection   bool                   `json:"hasCorrection"`
-	MealEvents      []CaseStudyMealEvent   `json:"mealEvents"`
-	BolusEvents     []CaseStudyBolusEvent  `json:"bolusEvents"`
+	MealEvents         []CaseStudyMealEvent   `json:"mealEvents"`
+	BolusEvents        []CaseStudyBolusEvent  `json:"bolusEvents"`
+	ContextMealEvents  []CaseStudyMealEvent   `json:"contextMealEvents"`
+	ContextBolusEvents []CaseStudyBolusEvent  `json:"contextBolusEvents"`
 	// Pinned case study fields
 	EventTimestamp  string                 `json:"eventTimestamp,omitempty"`
 	EventType       string                 `json:"eventType,omitempty"`
@@ -586,10 +588,18 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			cgega = CGEGA(predictions, actuals, 5.0)
 		}
 
-		// Extract context BGs for plotting
+		// Extract context BGs and events for plotting
 		var contextBGs []float64
-		for _, step := range contextHistory {
+		var contextMealEvents []CaseStudyMealEvent
+		var contextBolusEvents []CaseStudyBolusEvent
+		for stepIdx, step := range contextHistory {
 			contextBGs = append(contextBGs, step.BGError)
+			if step.CarbsG > 0 {
+				contextMealEvents = append(contextMealEvents, CaseStudyMealEvent{StepIndex: stepIdx - len(contextHistory), CarbsG: step.CarbsG})
+			}
+			if step.ActiveInsulin > 0.5 {
+				contextBolusEvents = append(contextBolusEvents, CaseStudyBolusEvent{StepIndex: stepIdx - len(contextHistory), Units: step.ActiveInsulin})
+			}
 		}
 
 		// Extract individual events with their timestep index
@@ -622,10 +632,12 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			CGEGAEuAcc:      cgega.EuAccurate,
 			CGEGAHyperAcc:   cgega.HyperAccurate,
 			HasMeal:         hasMeal,
-			HasCorrection:   hasCorrection,
-			MealEvents:      mealEvents,
-			BolusEvents:     bolusEvents,
-			EventTimestamp:  cs.EventTimestamp,
+			HasCorrection:      hasCorrection,
+			MealEvents:         mealEvents,
+			BolusEvents:        bolusEvents,
+			ContextMealEvents:  contextMealEvents,
+			ContextBolusEvents: contextBolusEvents,
+			EventTimestamp:     cs.EventTimestamp,
 			EventType:       cs.EventType,
 			Starred:         cs.Starred,
 			Notes:           cs.Notes,
