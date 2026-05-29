@@ -59,8 +59,9 @@ type EndocrineSubsystem struct {
 //   - insulinConc: plasma insulin concentration (pmol/L)
 //   - ipb: basal plasma insulin (pmol/L)
 //   - qgut: gut carb contents for meal glucagon (mg)
+//   - activityLevel: normalized exercise intensity [0.0–1.0]
 func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
-	currentBG, prevBG, insulinConc, ipb, qgut float64) (EndocrineOutput, [NumStates]float64) {
+	currentBG, prevBG, insulinConc, ipb, qgut, activityLevel float64) (EndocrineOutput, [NumStates]float64) {
 
 	var derivs [NumStates]float64
 	var output EndocrineOutput
@@ -136,7 +137,19 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 	staticEpi *= epiSuppression
 	rateEpi *= epiSuppression
 
-	derivs[StateEpiEffect] = staticEpi + rateEpi - e.KEpiDecay*EpiEffect
+	// ─── Anaerobic Exercise (Epinephrine Spike) ─────────────────────────
+	// High intensity exercise (> 80% max) triggers a massive release of
+	// epinephrine. We use a steep curve to simulate the anaerobic threshold.
+	anaerobicEpi := 0.0
+	if activityLevel > 0.8 {
+		// Scales rapidly from 0 at 0.8 to a massive spike at 1.0
+		anaerobicThresholdExceeded := (activityLevel - 0.8) / 0.2
+		// We use KEpi1 as a base scaling factor, but this could be a new parameter.
+		// A 5.0 multiplier creates a very fast fill rate for the Epi compartment.
+		anaerobicEpi = 5.0 * e.KEpi1 * anaerobicThresholdExceeded 
+	}
+
+	derivs[StateEpiEffect] = staticEpi + rateEpi + anaerobicEpi - e.KEpiDecay*EpiEffect
 	output.EpiEffect = EpiEffect
 
 	// ─── Sympathetic Drive PK ───────────────────────────────────────────

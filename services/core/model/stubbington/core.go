@@ -539,7 +539,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 
 	// 2. Endocrine subsystem
 	endoOut, endoDeriv := m.Endocrine.ComputeDerivatives(state,
-		G, m.PrevBG, insOut.I, p.Ipb, state[StateQgutCarb])
+		G, m.PrevBG, insOut.I, p.Ipb, state[StateQgutCarb], ctx.ActivityLevel)
 	mergeDerivs(out, endoDeriv)
 
 	// 3. Gut subsystem
@@ -961,7 +961,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	}
 
 	insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
-	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb])
+	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb], ctx.ActivityLevel)
 	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id, G)
 	dispOut, _ := m.Disposal.ComputeDerivatives(s, ctx,
 		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect], gutOut.FFA)
