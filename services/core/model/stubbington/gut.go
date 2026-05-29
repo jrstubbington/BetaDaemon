@@ -277,10 +277,19 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
+	// Circadian gastric modulation (nighttime slowing)
+	circadianSlowing := 1.0
+	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
+		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.50, 3.0)
+	}
+
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	// Grinding is a constant mechanical process. The 2-compartment nature of the
 	// stomach (Qsto1 -> Qsto2) naturally creates the physiological lag phase.
-	effectiveKGri := g.KGri * gastricFatBrake
+	effectiveKGri := g.KGri * gastricFatBrake * circadianSlowing
+	if g.GIGastricBoost > 0 {
+		effectiveKGri *= g.GIGastricBoost // High-GI foods dissolve faster; low-GI form viscous chyme
+	}
 
 	// ─── Zero-Order Volumetric Grinding Limit ───────────────────────────
 	// The pyloric mill has a maximum volumetric capacity for grinding solid food.
@@ -288,7 +297,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// maximum rate (zero-order) rather than emptying exponentially fast.
 	// We apply the gastric fat brake to grinding, but let the intestinal brake
 	// primarily govern the pyloric valve (kempt), preventing double-damping.
-	grindingRate := effectiveKGri * Qsto1
+	activeGrindingMass := Qsto1
+	if activeGrindingMass > 60000.0 { // Saturation point (~60g equivalent volume)
+		activeGrindingMass = 60000.0
+	}
+	grindingRate := effectiveKGri * activeGrindingMass
 	dQsto1dt := -grindingRate
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
@@ -307,12 +320,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Apply brakes ONLY to the active emptying phase.
 	activeEmptying *= intestinalBrake * gastricFatBrake
 
-	kempt := g.Kmin + activeEmptying
-
-	// Circadian gastric modulation (nighttime slowing)
-	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
-		kempt *= CircadianGastricFactor(ctx.WallClockHour, 0.50, 3.0)
-	}
+	kempt := (g.Kmin + activeEmptying) * circadianSlowing
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 
