@@ -1,7 +1,5 @@
 package stubbington
 
-import "math"
-
 // =============================================================================
 // Gut Subsystem: Multi-Stream Digestion Model
 // =============================================================================
@@ -251,9 +249,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		// GLP-1/GIP brake. Assumes half-sat at 15g (15000mg) of carbs in the gut.
-		// Max carb brake is 55% reduction to prevent completely stopping food appearance.
-		carbBrake = 0.55 * (Qgut / (Qgut + 15000.0))
+		// GLP-1/GIP brake. Assumes half-sat at 30g (30000mg) of carbs in the gut.
+		// Max carb brake is 35% reduction to allow sufficient postprandial glucose spiking.
+		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0))
 	}
 
 	totalBrake := fatBrake + carbBrake
@@ -280,16 +278,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// Grinding is a constant mechanical process, but solid food has a lag phase
-	// (receptive relaxation and initial trituration) before it reaches the antral mill.
-	// We model this physiological lag using a smooth time-based activation curve
-	// based on the time since the meal.
-	lagPhase := 1.0
-	if ctx.TimeSinceMeal >= 0 {
-		// Minimum grinding is 10% to prevent deadlock. Ramps up to 100% over ~30 mins.
-		// A snack resetting TimeSinceMeal correctly mimics physiological receptive relaxation.
-		lagPhase = 0.10 + 0.90*(1.0-math.Exp(-ctx.TimeSinceMeal/15))
-	}
+	// Grinding is a constant mechanical process. The 2-compartment nature of the
+	// stomach (Qsto1 -> Qsto2) naturally creates the physiological lag phase.
+	effectiveKGri := g.KGri * gastricFatBrake
 
 	// ─── Zero-Order Volumetric Grinding Limit ───────────────────────────
 	// The pyloric mill has a maximum volumetric capacity for grinding solid food.
@@ -297,23 +288,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// maximum rate (zero-order) rather than emptying exponentially fast.
 	// We apply the gastric fat brake to grinding, but let the intestinal brake
 	// primarily govern the pyloric valve (kempt), preventing double-damping.
-	effectiveKGri := g.KGri * gastricFatBrake * lagPhase
-
 	grindingRate := effectiveKGri * Qsto1
-	maxGrindingRate := 1000.0 // mg/min (60g/hour max solid grinding capacity)
-	if grindingRate > maxGrindingRate {
-		grindingRate = maxGrindingRate
-	}
-
 	dQsto1dt := -grindingRate
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
-	// In the Stubbington model, we do NOT use the artificial Dalla Man double-tanh
-	// curve to simulate the Fast-Slow-Fast emptying phases. Instead, we let the
-	// emergent physics of the intestinal brake (CCK/GLP-1) dynamically close the
-	// pyloric valve when food reaches the duodenum, naturally creating the slow phase.
-	// Therefore, the baseline active emptying is always fully open (1.0), and gets
-	// restricted downstream by the brakes.
+	// The Stubbington model relies on an emergent physiological "brake-only"
+	// gastric model. The baseline active emptying is always fully open (Kmax - Kmin),
+	// and gets restricted downstream dynamically by the CCK/GLP-1 brakes
+	// when food reaches the duodenum.
 	activeEmptying := (g.Kmax - g.Kmin)
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
@@ -322,9 +304,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		activeEmptying *= g.GIGastricBoost
 	}
 
-	// Apply brakes ONLY to the active emptying phase. The baseline pyloric seal
-	// (Kmin leak) represents liquids squeezing past the closed valve, which cannot
-	// be completely paralyzed by CCK/GLP-1.
+	// Apply brakes ONLY to the active emptying phase.
 	activeEmptying *= intestinalBrake * gastricFatBrake
 
 	kempt := g.Kmin + activeEmptying
