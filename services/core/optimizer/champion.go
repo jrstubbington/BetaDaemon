@@ -20,7 +20,7 @@ func RunSystemIdPipeline(
 	medicationDoses []MedicationDose, // Adderall/stimulant doses for proper IS/IA fitting
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 	// Temporary Hardcode to pure physics for debugging:
-	purePhysics := []float64{0.58, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0}
+	purePhysics := []float64{0.58, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0}
 	champRMSE := EvaluateSystemIdStubbington(weight, purePhysics, fullHistory, medicationDoses)
 	return false, purePhysics, champRMSE, champRMSE
 
@@ -124,6 +124,7 @@ func RunSystemIdPipeline(
 			1.0,  // p_tau_cgm (sensor lag)
 			0.20, // p_symp_gain (explore higher sympathetic sensitivity)
 			0.30, // p_km0 (LOW — force optimizer to discover responsive utilization at physiological VG)
+			1.0,  // p_ktr_mult (KtrMultiplier — baseline)
 		}
 		challengerParams2, f2, _ = Optimize(makeObjFunc(), baselineFast, opts)
 	}()
@@ -149,6 +150,7 @@ func RunSystemIdPipeline(
 			1.0,   // p_tau_cgm (sensor lag)
 			0.10,  // p_symp_gain (explore lower sympathetic sensitivity)
 			0.80,  // p_km0 (conservative — closer to published)
+			1.0,   // p_ktr_mult
 		}
 		challengerParams3, f3, _ = Optimize(makeObjFunc(), baselineSlow, opts)
 	}()
@@ -157,7 +159,7 @@ func RunSystemIdPipeline(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
+		baselineReset := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 2.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60, 1.0}
 		challengerParams4, f4, _ = Optimize(makeObjFunc(), baselineReset, opts)
 	}()
 
@@ -199,6 +201,7 @@ func RunSystemIdPipeline(
 			1.0,  // p_tau_cgm
 			0.15, // p_symp_gain
 			1.0,  // p_km0 (published Km0 — GDE=1.0)
+			1.0,  // p_ktr_mult
 		}
 		challengerParams6, f6, _ = Optimize(makeObjFunc(), baselineClinical, opts)
 	}()
@@ -463,7 +466,7 @@ func runDiagnosticTrace(weight float64, params []float64, history []mpc.TimeStep
 	}
 
 	log.Println("[Diagnostic] === END MEAL WINDOW ===")
-	log.Printf("[Diagnostic] Model params: VmxMuscle=%.4f (ISM=%.2f), VmxAdipose=%.4f, KReceptor=%.4f (IAS=%.2f), KGlut4=%.4f, VG=%.3f, KmMuscle=%.1f, SympGain=%.3f, VmaxGlyc=%.2f, VmaxGNG=%.2f, Glycogen=%.0f, F=%.3f, BaseKabs=%.4f",
-		m.Disposal.VmxMuscle, m.Params.ISM, m.Disposal.VmxAdipose, m.Disposal.KReceptor, m.Params.IAS, m.Disposal.KGlut4, m.Params.VG, m.Disposal.KmMuscle, m.SympGain, m.Liver.VmaxGlycogenolysis, m.Liver.VmaxGNG, m.State[stubbington.StateGlycogen], m.Params.F, m.Params.BaseKabs)
+	log.Printf("[Diagnostic] Model params: VmxMuscle=%.4f (ISM=%.2f), VmxAdipose=%.4f, KReceptor=%.4f (IAS=%.2f), KGlut4=%.4f, VG=%.3f, KmMuscle=%.1f, SympGain=%.3f, VmaxGlyc=%.2f, VmaxGNG=%.2f, Glycogen=%.0f, F=%.3f, BaseKabs=%.4f, KtrMult=%.2f",
+		m.Disposal.VmxMuscle, m.Params.ISM, m.Disposal.VmxAdipose, m.Disposal.KReceptor, m.Params.IAS, m.Disposal.KGlut4, m.Params.VG, m.Disposal.KmMuscle, m.SympGain, m.Liver.VmaxGlycogenolysis, m.Liver.VmaxGNG, m.State[stubbington.StateGlycogen], m.Params.F, m.Params.BaseKabs, m.Params.KtrMultiplier)
 	fmt.Println() // blank line for readability
 }

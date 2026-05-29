@@ -103,8 +103,8 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2)
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
-		{0.01, 0.50},  // 14: SympGain — literature ceiling: catecholamines boost EGP 20-50% (Rizza 1980).
 		{1.0, 1.0},    // 15: Km0 FIXED — molecular constant (GLUT4 affinity), not patient-specific
+		{0.2, 1.5},    // 16: Insulin Absorption Speed — accounts for site age/degradation.
 	}
 }
 
@@ -553,6 +553,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			target = 0.01
 		case 11: // Glucagon Rate Response (Kg2) — default 0.02
 			target = 0.02
+		case 16: // Insulin Absorption Speed — defaults to 1.0
+			target = 1.0
 		}
 
 		// Apply specific slack based on biological volatility
@@ -585,6 +587,8 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			localLambda = baseLambda * 0.5
 		case 15: // Km0 FIXED at 1.0 — no regularization needed (bounds lock it)
 			localLambda = 0
+		case 16: // Insulin Absorption Speed — moderate regularization so it only deviates when clearly old
+			localLambda = baseLambda * 1.0
 		}
 
 		l2Penalty += localLambda * (p - target) * (p - target)
@@ -642,6 +646,7 @@ func ComputeCoherenceScore(params []float64) CoherenceResult {
 		{3, "Insulin Action Speed", 1.0, 1.5, 2.5},
 		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
 		{15, "Glucose Disposal Efficiency", 1.0, 1.5, 2.5},
+		{16, "Insulin Absorption Speed", 1.0, 1.5, 2.5},
 	}
 
 	var totalDiv float64

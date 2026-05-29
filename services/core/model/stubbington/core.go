@@ -126,6 +126,7 @@ type StubbingtonParameters struct {
 	EGP float64
 	IAS float64
 	Bio float64
+	KtrMultiplier float64
 }
 
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
@@ -280,6 +281,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.EGP = 1.0
 	p.IAS = 1.0
 	p.Bio = 1.0
+	p.KtrMultiplier = 1.0
 
 	m.wireSubsystems()
 	m.InitializeFastingState()
@@ -838,6 +840,13 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		if p.VG > 0 {
 			p.K1 *= vgRef / p.VG
 		}
+	}
+
+	// p[16] = KtrMultiplier (Insulin Absorption Speed)
+	if len(params) >= 17 {
+		p.KtrMultiplier = params[16]
+		p.BaseKtr *= params[16]
+		p.FiaspKtr *= params[16]
 	}
 
 	// Re-wire subsystems with the new parameters (ISM, IAS now scale correctly)
