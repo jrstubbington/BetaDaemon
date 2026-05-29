@@ -318,7 +318,13 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// Apply brakes ONLY to the active emptying phase.
-	activeEmptying *= intestinalBrake * gastricFatBrake
+	// Use the stronger of the two brakes (minimum value) rather than multiplying them
+	// multiplying them causes double-damping (e.g. 0.05 * 0.20 = 0.01, a 99% reduction!)
+	effectiveBrake := intestinalBrake
+	if gastricFatBrake < intestinalBrake {
+		effectiveBrake = gastricFatBrake
+	}
+	activeEmptying *= effectiveBrake
 
 	kempt := (g.Kmin + activeEmptying) * circadianSlowing
 

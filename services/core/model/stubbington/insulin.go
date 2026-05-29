@@ -68,19 +68,9 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	var derivs [NumStates]float64
 
 	// ─── Continuous Bolus Delivery ──────────────────────────────────────
-	// A pump delivers boluses over time (e.g., 0.05 U/sec = 3.0 U/min)
-	// rather than instantaneously, which limits the immediate tissue peak.
-	pendingBolus := state[StatePendingBolusU]
-	deliveryRateU := 0.0
-	if pendingBolus > 0.0 {
-		if pendingBolus < 0.1 {
-			deliveryRateU = pendingBolus * 30.0 // Smooth tail to avoid stiff ODE step
-		} else {
-			deliveryRateU = 3.0 // 3.0 U/min max delivery rate
-		}
-	}
-	derivs[StatePendingBolusU] = -deliveryRateU
-	insulinRate += deliveryRateU * 6000.0 // Convert U/min to pmol/min
+	// Boluses are now injected instantaneously via AddInsulin, avoiding ODE step artifacts.
+	// We only process the basal rate here.
+	derivs[StatePendingBolusU] = 0 // Deprecated state
 
 	// Read insulin states
 	Ip := state[StateIp]
