@@ -1,5 +1,7 @@
 package stubbington
 
+import "math"
+
 // =============================================================================
 // Gut Subsystem: Multi-Stream Digestion Model
 // =============================================================================
@@ -99,7 +101,18 @@ type GutSubsystem struct {
 	KProtGNG1          float64 // Amino acid→hepatic processing rate (1/min)
 	KProtGNG2          float64 // Hepatic processing→glucose release rate (1/min)
 
-	// ─── Circadian Modifiers ────────────────────────────────────────────
+	// ─── 4. Glycemic-Dependent Motility (Vagus Nerve Feedback) ──────────
+	// Hyperglycemia drastically slows down gastric emptying, while hypoglycemia
+	// accelerates it. This prevents the model from dumping food too fast when
+	// the starting BG is already high.
+	// glycemicMotility := 1.0 - 0.5*(G-100.0)/100.0
+	// if glycemicMotility < 0.3 {
+	// 	glycemicMotility = 0.3 // Maximum slowing during extreme hyperglycemia
+	// } else if glycemicMotility > 1.5 {
+	// 	glycemicMotility = 1.5 // Maximum acceleration during hypoglycemia
+	// }
+
+	// ─── COMBINED MODULATORS ────────────────────────────────────────────
 	EnableCircadianGastric bool
 
 	// ─── Meal Tracking (runtime state, not ODE) ─────────────────────────
@@ -144,13 +157,14 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 	existingStomach := state[StateQsto1Carb] + state[StateQsto2Carb]
 	newCarbsMg := totalCarbs * 1000.0
 
-	if existingStomach < 100.0 || newCarbsMg > existingStomach {
-		// If stomach is empty OR the new meal is larger than the leftovers,
-		// treat this as a fresh meal and reset the dose to trigger a new lag phase.
+	if existingStomach < 100.0 || newCarbsMg > 5000.0 {
+		// If stomach is empty OR a significant new snack is eaten (> 5g carbs),
+		// treat this as a fresh meal and reset the dose to trigger a new lag phase
+		// (resetting D to Qsto puts the double-tanh curve back into Kmax mode).
 		g.CurrentMealDose = existingStomach + newCarbsMg
-	} else {
-		// For small snacks during active digestion, just add to the dose.
-		// This prevents a single Skittle from halting an active stomach.
+	} else if newCarbsMg > 0 {
+		// For tiny micro-snacks (e.g. 1 Skittle), just add to the dose to avoid
+		// instantly dumping the stomach.
 		g.CurrentMealDose += newCarbsMg
 	}
 
@@ -198,18 +212,9 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 	return thermicKcal
 }
 
-// ComputeDerivatives calculates all gut subsystem ODE derivatives.
-//
-// The three nutrient streams are computed independently. The fat stream
-// produces a CCK signal that modulates carb gastric emptying — this is
-// the key architectural difference from the UVA/Padova model.
-//
-// Parameters:
-//   - state: full ODE state vector
-//   - ctx: shared step context
-//   - insulinDelayed: Id for portal extraction insulin dependence (pmol/L)
+// ComputeDerivatives calculates the instantaneous fluxes for the gut subsystem.
 func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
-	insulinDelayed float64) (GutOutput, [NumStates]float64) {
+	insulinDelayed float64, G float64) (GutOutput, [NumStates]float64) {
 
 	var derivs [NumStates]float64
 	var output GutOutput
@@ -230,6 +235,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	PHepatic := state[StatePHepatic]
 	PGlucose := state[StatePGlucose]
 
+	// Read Ghrelin / Fasting state
+	Ghrelin := state[StateGhrelin]
+
 	Qsto := Qsto1 + Qsto2
 
 	// =====================================================================
@@ -237,11 +245,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// =====================================================================
 
 	// ─── Intestinal Brake (CCK & GLP-1) ─────────────────────────────────
-	// Fat (CCK) and Carbs (GLP-1) in the duodenum trigger a feedback loop
-	// that slows gastric motility. This prevents massive high-carb meals
-	// from emptying instantly without a brake.
-	intestinalBrake := 1.0
-
 	fatBrake := 0.0
 	if QgutFat > 100.0 {
 		fatBrake = g.CCKMaxBrake * (QgutFat / (QgutFat + g.CCKHalfSat))
@@ -249,81 +252,118 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		// GLP-1/GIP brake. Assumes half-sat at 30g (30000mg) of carbs in the gut.
-		// Max carb brake is 35% reduction to allow sufficient postprandial glucose spiking.
 		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0))
 	}
 
 	totalBrake := fatBrake + carbBrake
-	if totalBrake > 0.95 {
-		totalBrake = 0.95 // Cap at 95% total reduction (maintaining at least 5% motility)
-	}
 
-	intestinalBrake = 1.0 - totalBrake
-	output.CCKSignal = totalBrake
-
-	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
-	// The Dalla Man lag phase is ~4 minutes (tuned for liquid meals).
-	// For solid mixed meals, fat in the stomach immediately slows gastric
-	// motility and extends the lag phase, long before it reaches the duodenum.
-	gastricFatBrake := 1.0
-	totalStomachMass := Qsto1 + Qsto2 + QstoFat + QstoProt
-	if totalStomachMass > 100.0 && QstoFat > 0 {
-		fatRatio := QstoFat / totalStomachMass
-		// E.g., 30% fat meal -> 1.0 - 0.45 = 0.55 brake -> 45% reduction
-		gastricFatBrake = 1.0 - (fatRatio * 1.5)
-		if gastricFatBrake < 0.20 {
-			gastricFatBrake = 0.20 // Cap at 80% reduction
-		}
-	}
-
-	// Circadian gastric modulation (nighttime slowing)
-	// Reduced amplitude from 0.50 to 0.15 so we don't artificially over-constrain late meals.
+	// ─── Circadian Modulation ───────────────────────────────────────────
 	circadianSlowing := 1.0
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
 		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.40, 3.0)
 	}
 
-	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	// Grinding is a constant mechanical process. The 2-compartment nature of the
-	// stomach (Qsto1 -> Qsto2) naturally creates the physiological lag phase.
-	effectiveKGri := g.KGri * gastricFatBrake * circadianSlowing
-	if g.GIGastricBoost > 0 {
-		effectiveKGri *= g.GIGastricBoost // High-GI foods dissolve faster; low-GI form viscous chyme
+	circadianMultiplier := 1.0 / circadianSlowing
+	totalBrake *= circadianMultiplier
+
+	if totalBrake > 0.75 {
+		totalBrake = 0.75 
 	}
 
-	// ─── Zero-Order Volumetric Grinding Limit ───────────────────────────
-	// The pyloric mill has a maximum volumetric capacity for grinding solid food.
-	// Massive meals saturate this capacity, causing them to grind at a constant
-	// maximum rate (zero-order) rather than emptying exponentially fast.
-	// We apply the gastric fat brake to grinding, but let the intestinal brake
-	// primarily govern the pyloric valve (kempt), preventing double-damping.
+	intestinalBrake := 1.0 - totalBrake
+	output.CCKSignal = totalBrake
+
+	// ─── Glycemic Motility ──────────────────────────────────────────────
+	glycemicMotility := 1.0 - 0.5*(G-100.0)/100.0
+	if glycemicMotility < 0.3 {
+		glycemicMotility = 0.3
+	} else if glycemicMotility > 1.5 {
+		glycemicMotility = 1.5
+	}
+
+	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
+	gastricFatBrake := 1.0
+	totalStomachMass := Qsto1 + Qsto2 + QstoFat + QstoProt
+	if QstoFat > 0 {
+		totalMass := totalStomachMass
+		if totalMass < 10.0 {
+			totalMass = 10.0
+		}
+		fatRatio := QstoFat / totalMass
+		gastricFatBrake = 1.0 - (fatRatio * 1.5)
+		if gastricFatBrake < 0.20 {
+			gastricFatBrake = 0.20
+		}
+	}
+	
+	gastricProteinBrake := 1.0
+	if QstoProt > 0 {
+		totalMass := totalStomachMass
+		if totalMass < 10.0 {
+			totalMass = 10.0
+		}
+		protRatio := QstoProt / totalMass
+		gastricProteinBrake = 1.0 - (protRatio * 0.5)
+	}
+
+	ghrelinBoost := 1.0 + (0.50 * Ghrelin)
+
+	// ─── Solid → Liquid Grinding ────────────────────────────────────────
+	effectiveKGri := g.KGri * gastricFatBrake * circadianSlowing * ghrelinBoost * glycemicMotility
+	if g.GIGastricBoost > 0 {
+		effectiveKGri *= g.GIGastricBoost
+	}
+
 	activeGrindingMass := Qsto1
-	if activeGrindingMass > 60000.0 { // Saturation point (~60g equivalent volume)
+	if activeGrindingMass > 60000.0 {
 		activeGrindingMass = 60000.0
 	}
 	grindingRate := effectiveKGri * activeGrindingMass
 	dQsto1dt := -grindingRate
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
-	// The Stubbington model relies on an emergent physiological "brake-only"
-	// gastric model. The baseline active emptying is always fully open (Kmax - Kmin),
-	// and gets restricted downstream dynamically by the CCK/GLP-1 brakes
-	// when food reaches the duodenum.
-	activeEmptying := (g.Kmax - g.Kmin)
+	// The Stubbington model replaces the purely emergent "brake-only" model
+	// with a structural double-tanh "Fast-Slow-Fast" baseline model (Dalla Man),
+	// modulated by the emergent CCK/GLP-1 brakes.
+	D := g.CurrentMealDose
+	if D < 1000.0 {
+		D = math.Max(Qsto, 1000.0)
+	}
+
+	b_frac := g.B
+	if b_frac <= 0 {
+		b_frac = 0.82
+	}
+	c_frac := g.C
+	if c_frac <= 0 {
+		c_frac = 0.13
+	}
+
+	alphaK := 5.0 / (2.0 * D * (1.0 - b_frac))
+	betaK := 5.0 / (2.0 * D * c_frac)
+
+	baselineKempt := g.Kmin + (g.Kmax-g.Kmin)/2.0*(math.Tanh(alphaK*(Qsto-b_frac*D))-math.Tanh(betaK*(Qsto-c_frac*D))+2.0)
+
+	activeEmptying := baselineKempt - g.Kmin
 
 	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
 	// Apply ONLY to the active emptying phase so we don't blow open the baseline pyloric seal (Kmin leak)
 	if g.GIGastricBoost > 0 {
 		activeEmptying *= g.GIGastricBoost
 	}
+	
+	// Apply Ghrelin fasting boost and glycemic motility to active emptying
+	activeEmptying *= ghrelinBoost * glycemicMotility
 
 	// Apply brakes ONLY to the active emptying phase.
-	// Use the stronger of the two brakes (minimum value) rather than multiplying them
+	// Use the stronger of the three brakes (minimum value) rather than multiplying them
 	// multiplying them causes double-damping (e.g. 0.05 * 0.20 = 0.01, a 99% reduction!)
 	effectiveBrake := intestinalBrake
-	if gastricFatBrake < intestinalBrake {
+	if gastricFatBrake < effectiveBrake {
 		effectiveBrake = gastricFatBrake
+	}
+	if gastricProteinBrake < effectiveBrake {
+		effectiveBrake = gastricProteinBrake
 	}
 	activeEmptying *= effectiveBrake
 
@@ -338,8 +378,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 	dQgutdt := kempt*Qsto2 - effectiveKabs*Qgut
 
-	// ─── Glucose Appearance Rate ────────────────────────────────────────
-	Ra := effectiveKabs * Qgut / g.BW // F removed: portal extraction handles first-pass
+	// ─── Glucose Appearance Rate (with SGLT1 Saturation) ────────────────
+	unclampedRa := effectiveKabs * Qgut / g.BW
+	// SGLT1 saturation prevents impossible amounts of glucose from entering blood
+	// creating a realistic tail-end plateau for massive meals.
+	maxRa := 6.0 // physiological maximum Ra in mg/kg/min
+	Ra := maxRa * unclampedRa / (unclampedRa + maxRa)
 
 	// ─── Portal Transit + Hepatic First-Pass Extraction ─────────────────
 	// Glucose from carb absorption enters the portal vein and transits
@@ -398,6 +442,18 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	derivs[StateQgutProt] = dQgutProtdt
 	derivs[StatePHepatic] = dPHepaticdt
 	derivs[StatePGlucose] = dPGlucosedt
+
+	// ─── Ghrelin / Fasting ODE ──────────────────────────────────────────
+	// When gut/stomach is empty (< 10g), Ghrelin rises (fasting/hunger builds up)
+	// When food is present (> 10g), Ghrelin decays (satiety)
+	totalDigestingMass := totalStomachMass + Qgut + QgutFat + QgutProt
+	dGhrelindt := 0.0
+	if totalDigestingMass < 10000.0 { // < 10g
+		dGhrelindt = (1.0 - Ghrelin) / 240.0 // Rise to 1.0 with tau 4 hours
+	} else {
+		dGhrelindt = -Ghrelin / 30.0 // Decay to 0.0 with tau 30 mins
+	}
+	derivs[StateGhrelin] = dGhrelindt
 
 	// =====================================================================
 	// Output Assembly

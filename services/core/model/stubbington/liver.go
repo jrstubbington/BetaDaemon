@@ -273,11 +273,30 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		EGP -= glucoseAutoInhibit
 	}
 
+	// ─── HEPATIC AUTOREGULATION (EMERGENCY BRAKE) ───────────────────────
+	// When blood glucose gets very high (e.g. > 160), the liver physically
+	// senses hyperglycemia via GLUT2 transporters and autonomously shuts down
+	// EGP to protect against hyperosmolar shock, even if insulin is low.
+	// This prevents the "coasting high" bug where the model predicts massive
+	// skyrocketing just because insulin is low while BG is already 180.
+	if G > 160.0 {
+		brakeFactor := 1.0 - (G-160.0)/40.0
+		if brakeFactor < 0.0 {
+			brakeFactor = 0.0
+		}
+		EGP *= brakeFactor
+	}
+
 	// Natural floor: GNG provides irreducible minimum (~0.5-1.0 mg/kg/min)
 	// Even at maximum insulin and zero glycogen, GNG continues from lactate,
 	// glycerol, and amino acids. This is the EMERGENT EGP floor.
 	if EGP < 0.2 {
 		EGP = 0.2 // Absolute minimum from residual GNG
+	}
+	
+	// If the emergency brake fully engaged (brakeFactor = 0), then EGP should be exactly 0
+	if G >= 200.0 {
+		EGP = 0.0
 	}
 
 	output.EGP = EGP

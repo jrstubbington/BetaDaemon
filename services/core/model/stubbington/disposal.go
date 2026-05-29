@@ -162,6 +162,10 @@ type DisposalSubsystem struct {
 
 	TEFGain float64 // Max utilization boost from TEF (mg/kg/min per normalized TEF)
 	TEFRef  float64 // Reference thermic load for normalization (kcal)
+
+	// ─── MIIR ────────────────────────────────────────────────────────────
+
+	EnableMIIR bool
 }
 
 // ComputeDerivatives calculates tissue-specific disposal derivatives.
@@ -209,6 +213,17 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Exercise boosts receptor sensitivity (AMPK primes IRS1, Wojtaszewski 2000)
 	if d.EnableExerciseInsulinSens && ctx.ActivityLevel > 0 {
 		effectiveKReceptor *= ExerciseP2UBoostFactor(ctx.ActivityLevel)
+	}
+
+	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) ─────────────────────────
+	// During active nutrient absorption, FFA competition and incretin signaling
+	// induce temporary insulin resistance.
+	miirFactor := 1.0
+	if d.EnableMIIR && Ra > 0.5 {
+		excessRa := Ra - 0.5
+		miirReduction := 0.85 * excessRa / (excessRa + 0.75)
+		miirFactor = 1.0 - miirReduction
+		effectiveKReceptor *= miirFactor
 	}
 
 	// Physics cap: receptor activation can't be faster than binding kinetics
@@ -347,6 +362,12 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 
 	// ─── TOTAL INSULIN-DEPENDENT DISPOSAL ───────────────────────────────
 	Uid := UidMuscle + UidAdipose + UidExercise + UidTEF
+
+	// Apply MIIR reduction to total insulin-dependent disposal
+	if d.EnableMIIR && miirFactor < 1.0 {
+		// Uid is reduced during meal absorption
+		Uid *= miirFactor
+	}
 
 	// ─── GLUCOSE TOXICITY (affects muscle GLUT4 only) ───────────────────
 	// Chronic hyperglycemia impairs GLUT4 translocation and insulin

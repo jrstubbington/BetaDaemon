@@ -102,8 +102,9 @@ const (
 	// → reduced surface receptor density (Gavin 1974, Roth 1975).
 	StateIpbAdapt // 34: Adaptive cascade zero-point (pmol/L)
 	StatePendingBolusU // 35: Pending insulin bolus awaiting pump delivery (Units)
+	StateGhrelin  // 36: Ghrelin / fasting motility accelerator (dimensionless, 0-1)
 
-	NumStates // 36: Total number of ODE state variables
+	NumStates // 37: Total number of ODE state variables
 )
 
 // =============================================================================

@@ -233,7 +233,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGlut4 = 0.05 // τ = 20 min at IAS=1.0.
 	// Physiological GLUT4 translocation kinetics restored.
 	p.P2U_slow = 0.015 // Slow pathway (glycogen synthase), τ ≈ 67 min
-	p.FracSlow = 0.15  // Re-enabled: 15% of action goes to the slow pathway, restoring the long insulin tail.
+	p.FracSlow = 0.25  // Re-enabled: 25% of action goes to the slow pathway, restoring the long insulin tail.
 	p.Kx = 1000.0      // GLUT4 saturation half-sat. Restored to 1000.0 to allow large
 	// boluses to actually take effect. Capping at 150 was throwing away active insulin.
 	p.SG = 0.010 // Glucose effectiveness — restored to physiological range
@@ -343,11 +343,11 @@ func (m *StubbingtonModel) wireSubsystems() {
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG:         p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
-		EnableFastingReceptorUpReg:      false,
+		EnableFastingReceptorUpReg:      true,
 		EnableExerciseContractionUptake: true,
-		EnableExerciseInsulinSens:       true,
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           true,
+		EnableMIIR:                      true, // Re-enabled Meal-Induced Insulin Resistance
 		TEFGain:                         p.TEFGain, TEFRef: p.TEFRef,
 	}
 
@@ -459,6 +459,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateRup] = 1.0
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = I_basal // Adaptive zero-point starts at basal I
+	m.State[StateGhrelin] = 1.0      // Assume starting in fully fasted/hungry state
 	m.PrevBG = p.Gpb
 }
 
@@ -533,7 +534,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 	mergeDerivs(out, endoDeriv)
 
 	// 3. Gut subsystem
-	gutOut, gutDeriv := m.Gut.ComputeDerivatives(state, ctx, insOut.Id)
+	gutOut, gutDeriv := m.Gut.ComputeDerivatives(state, ctx, insOut.Id, G)
 	mergeDerivs(out, gutDeriv)
 
 	// 4. Disposal subsystem
@@ -939,7 +940,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 
 	insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
 	_, _ = m.Endocrine.ComputeDerivatives(s, G, m.PrevBG, insOut.I, p.Ipb, s[StateQgutCarb])
-	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id)
+	gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id, G)
 	dispOut, _ := m.Disposal.ComputeDerivatives(s, ctx,
 		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect])
 	liverOut, _ := m.Liver.ComputeDerivatives(s, ctx,
