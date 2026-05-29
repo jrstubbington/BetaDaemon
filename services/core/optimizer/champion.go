@@ -20,7 +20,7 @@ func RunSystemIdPipeline(
 	medicationDoses []MedicationDose, // Adderall/stimulant doses for proper IS/IA fitting
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 	// Temporary Hardcode to pure physics for debugging:
-	purePhysics := []float64{0.58, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.5, 1.0, 1.0}
+	purePhysics := []float64{0.58, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.25, 1.0, 1.0}
 	champRMSE := EvaluateSystemIdStubbington(weight, purePhysics, fullHistory, medicationDoses)
 	return false, purePhysics, champRMSE, champRMSE
 

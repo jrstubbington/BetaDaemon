@@ -239,8 +239,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Physiological kinetics restored.
 	p.KGlut4 = 0.05 // τ = 20 min at IAS=1.0.
 	// Physiological GLUT4 translocation kinetics restored.
-	p.P2U_slow = 0.015 // Slow pathway (glycogen synthase), τ ≈ 67 min
-	p.FracSlow = 0.25  // Re-enabled: 25% of action goes to the slow pathway, restoring the long insulin tail.
+	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
+	p.FracSlow = 0.35  // 35% of action goes to the slow pathway, blunting early peak and restoring the long insulin tail.
 	p.Kx = 1000.0      // GLUT4 saturation half-sat. Restored to 1000.0 to allow large
 	// boluses to actually take effect. Capping at 150 was throwing away active insulin.
 	p.SG = 0.010 // Glucose effectiveness — restored to physiological range
