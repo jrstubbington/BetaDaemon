@@ -290,7 +290,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── Circadian Modulation of Insulin Sensitivity ────────────────────
 	circadianFactor := 1.0
 	if d.EnableCircadianInsulinSens && ctx.WallClockHour >= 0 {
-		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 10.0, 0.15)
+		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 20.0, 0.15)
 	}
 	
 	// ─── Fasting Receptor Upregulation ──────────────────────────────────

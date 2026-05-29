@@ -218,12 +218,12 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Gut Signals (Incretin & Vagal Stretch) ─────────────────────────
 	// 1. Incretin Effect (GLP-1): Suppresses EGP when carbs are in the gut.
-	// Half-saturation at 2000mg (2g). Max suppression 60%.
-	incretinBrake := 1.0 - 0.60*(gutOutput.QgutCarb/(gutOutput.QgutCarb+2000.0))
+	// Half-saturation at 30000mg (30g). Max suppression 60%.
+	incretinBrake := 1.0 - 0.60*(gutOutput.QgutCarb/(gutOutput.QgutCarb+30000.0))
 
 	// 2. Vagal-Hepatic Circuit: Stomach stretch physically suppresses EGP.
-	// Half-saturation at 20000mg (20g total mass). Max suppression 50%.
-	vagalBrake := 1.0 - 0.50*(gutOutput.TotalStomachMass/(gutOutput.TotalStomachMass+20000.0))
+	// Half-saturation at 100000mg (100g total mass). Max suppression 50%.
+	vagalBrake := 1.0 - 0.50*(gutOutput.TotalStomachMass/(gutOutput.TotalStomachMass+100000.0))
 
 	gutEGPBrake := incretinBrake * vagalBrake
 

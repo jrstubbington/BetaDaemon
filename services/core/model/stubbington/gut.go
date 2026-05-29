@@ -311,7 +311,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Fasting / Hunger Accelerator ───────────────────────────────────
 	// When fasted, stomach empties faster (Ghrelin up to 1.0)
-	ghrelinBoost := 1.0 + (2.5 * Ghrelin) // Up to 3.5x faster emptying when fully fasted
+	ghrelinBoost := 1.0 + (1.0 * Ghrelin) // Up to 2x faster emptying when fully fasted
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	envGrindModifier := ghrelinBoost * glycemicMotility
@@ -384,10 +384,13 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
-	// Apply cleanly
-	activeEmptying *= envModifier * dominantPhysicalConstraint
+	// Apply the physical constraints (brakes/GI boost) ONLY to the active emptying above Kmin.
+	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
+	activeEmptying *= dominantPhysicalConstraint
 
-	kempt := (g.Kmin + activeEmptying) * circadianSlowing
+	// Apply environmental modifiers (Ghrelin/Glycemic) and circadian to the TOTAL rate,
+	// allowing Ghrelin to boost the Kmin "Slow" phase as well.
+	kempt := (g.Kmin + activeEmptying) * envModifier * circadianSlowing
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 
