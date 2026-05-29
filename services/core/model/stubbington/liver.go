@@ -265,11 +265,11 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Liver glucose effectiveness: high plasma glucose directly suppresses
 	// net hepatic glucose output via mass action (glucose auto-inhibition).
-	// Restored to 0.0015: Mass action is a primary defense against extreme
-	// hyperglycemia, preventing EGP from driving BG to 400+ mg/dL.
+	// Corrected to 0.015: An increase of ~50 mg/dL now suppresses EGP by ~1.4 mg/kg/min,
+	// properly shutting down EGP during a meal spike.
 	GpBasal := l.Gpb * l.VG
 	if Gp > GpBasal {
-		glucoseAutoInhibit := 0.0015 * (Gp - GpBasal)
+		glucoseAutoInhibit := 0.015 * (Gp - GpBasal)
 		EGP -= glucoseAutoInhibit
 	}
 
@@ -375,18 +375,16 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// RENAL GLUCOSE EXCRETION
 	// =====================================================================
 	// SGLT2 saturation above ~160 mg/dL → glucose spills into urine
-	// Uses a Michaelis-Menten ceiling to simulate SGLT2 transporter saturation (TmG).
-	// This prevents the model from predicting catastrophic BG crashes during severe hyperglycemia.
+	// There is NO ceiling (no Michaelis-Menten) on excretion itself. 
+	// The kidneys will filter out as much glucose as the blood contains.
+	// It is the REABSORPTION (SGLT2) that saturates at TmG, which is what causes the spillover.
 	output.RenalExcretion = 0.0
 	if G > 160.0 {
 		// SGLT transporters reach Transport Maximum (TmG) at ~160-180 mg/dL.
-		// Once reabsorption is saturated, renal excretion becomes linearly 
+		// Once reabsorption is saturated, renal excretion becomes linearly
 		// proportional to the Glomerular Filtration Rate (GFR).
-		// Excretion has NO ceiling.
 		// GFR ≈ 1.2 dL/min. For a 70kg adult, physiological slope is ~0.017.
-		// However, to prevent extreme simulated hyperglycemic spikes lacking adequate
-		// real-world modeled clearance, we double the modeled excretion slope.
-		KRenal := 0.035 // Excretion slope (mg/kg/min per mg/dL)
+		KRenal := 0.017 // Excretion slope (mg/kg/min per mg/dL)
 		deltaG := G - 160.0
 		output.RenalExcretion = KRenal * deltaG
 	}

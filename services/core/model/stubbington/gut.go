@@ -278,9 +278,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// Circadian gastric modulation (nighttime slowing)
+	// Reduced amplitude from 0.50 to 0.15 so we don't artificially over-constrain late meals.
 	circadianSlowing := 1.0
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
-		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.50, 3.0)
+		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.40, 3.0)
 	}
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────

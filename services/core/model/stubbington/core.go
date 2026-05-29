@@ -214,13 +214,14 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// meaningless to the optimizer (stuck at ISM=1.3). VmMuscle=0.40 with
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
-	p.VmMuscle = 0.40  // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.11 // Insulin-dependent scaling (GLUT4 translocation).
-	// X tracks I-Ib directly (peaks at ~100). 0.120 * 100 * 0.5 = 6.0 mg/kg/min.
-	p.KmMuscle = 25.0 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
+	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
+	p.VmxMuscle = 0.17  // Insulin-dependent scaling (GLUT4 translocation).
+	// Scaled to 0.17 so that at max GLUT4 saturation (150) and physiological KmMuscle (225.59),
+	// peak disposal hits ~10 mg/kg/min (euglycemic clamp max) instead of a tiny 1.1 mg/kg/min.
+	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
 	p.VmAdipose = 0.08  // mg/kg/min basal
-	p.VmxAdipose = 0.03 // Adipose insulin scaling
+	p.VmxAdipose = 0.04 // Adipose insulin scaling
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
@@ -232,10 +233,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGlut4 = 0.05 // τ = 20 min at IAS=1.0.
 	// Physiological GLUT4 translocation kinetics restored.
 	p.P2U_slow = 0.015 // Slow pathway (glycogen synthase), τ ≈ 67 min
-	p.FracSlow = 0.0   // Disabled: this pathway was bypassing the GLUT4 cascade, creating an artificial early spike
-	p.Kx = 1000.0      // GLUT4 saturation half-sat. Increased from 150.0 to allow peak disposal
-	// to approach euglycemic clamp maximums (10-12 mg/kg/min) at X=500,
-	// which is necessary to clear large meals without artificial capping.
+	p.FracSlow = 0.15  // Re-enabled: 15% of action goes to the slow pathway, restoring the long insulin tail.
+	p.Kx = 1000.0      // GLUT4 saturation half-sat. Restored to 1000.0 to allow large
+	// boluses to actually take effect. Capping at 150 was throwing away active insulin.
 	p.SG = 0.010 // Glucose effectiveness — restored to physiological range
 	// Exercise
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)

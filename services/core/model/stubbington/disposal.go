@@ -388,7 +388,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	UidNIMGU := 0.0
 	if d.SG > 0 && Gp > GpFasting {
 		deltaGp := Gp - GpFasting
-		KmNIMGU := 40.0 // mg/kg — half-saturation. At ΔGp=40 (~20 mg/dL above fasting): 50% of max.
+		KmNIMGU := 150.0 // mg/kg — half-saturation. At ΔGp=150 (~80 mg/dL above fasting): 50% of max.
 		UidNIMGU = d.SG * KmNIMGU * deltaGp / (deltaGp + KmNIMGU)
 	}
 
