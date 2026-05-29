@@ -1,7 +1,5 @@
 package stubbington
 
-import "math"
-
 // =============================================================================
 // Gut Subsystem: Multi-Stream Digestion Model
 // =============================================================================
@@ -270,7 +268,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	totalBrake *= circadianMultiplier
 
 	if totalBrake > 0.75 {
-		totalBrake = 0.75 
+		totalBrake = 0.75
 	}
 
 	intestinalBrake := 1.0 - totalBrake
@@ -298,7 +296,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 			gastricFatBrake = 0.40
 		}
 	}
-	
+
 	gastricProteinBrake := 1.0
 	if QstoProt > 0 {
 		totalMass := totalStomachMass
@@ -338,27 +336,31 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	dQsto1dt := -grindingRate
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
-	// The Stubbington model replaces the purely emergent "brake-only" model
-	// with a structural double-tanh "Fast-Slow-Fast" baseline model (Dalla Man),
-	// modulated by the emergent CCK/GLP-1 brakes.
-	D := g.CurrentMealDose
-	if D < 1000.0 {
-		D = math.Max(Qsto, 1000.0)
-	}
+	// Pure emergent "brake-only" model.
+	// We start with a flat, maximal baseline emptying rate (Kmax). The explicit
+	// physiological brakes (CCK, GLP-1, Fat, Protein) will dynamically slow this down.
+	/*
+		// --- Commented out Dalla Man phenomenological curve ---
+		D := g.CurrentMealDose
+		if D < 1000.0 {
+			D = math.Max(Qsto, 1000.0)
+		}
 
-	b_frac := g.B
-	if b_frac <= 0 {
-		b_frac = 0.82
-	}
-	c_frac := g.C
-	if c_frac <= 0 {
-		c_frac = 0.13
-	}
+		b_frac := g.B
+		if b_frac <= 0 {
+			b_frac = 0.82
+		}
+		c_frac := g.C
+		if c_frac <= 0 {
+			c_frac = 0.13
+		}
 
-	alphaK := 5.0 / (2.0 * D * (1.0 - b_frac))
-	betaK := 5.0 / (2.0 * D * c_frac)
+		alphaK := 5.0 / (2.0 * D * (1.0 - b_frac))
+		betaK := 5.0 / (2.0 * D * c_frac)
 
-	baselineKempt := g.Kmin + (g.Kmax-g.Kmin)/2.0*(math.Tanh(alphaK*(Qsto-b_frac*D))-math.Tanh(betaK*(Qsto-c_frac*D))+2.0)
+		baselineKempt := g.Kmin + (g.Kmax-g.Kmin)/2.0*(math.Tanh(alphaK*(Qsto-b_frac*D))-math.Tanh(betaK*(Qsto-c_frac*D))+2.0)
+	*/
+	baselineKempt := g.Kmax
 
 	activeEmptying := baselineKempt - g.Kmin
 
@@ -491,7 +493,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// 1. Exogenous: Fat absorption increases FFA pool.
 	// 2. Endogenous (Lipolysis): Fasting / low insulin drives fat breakdown.
 	// Pool decays with tau ~4 hours.
-	
+
 	lipolysis := 0.0
 	// Use delayed insulin to represent deep tissue insulin concentration
 	if insulinDelayed < g.Ipb && g.Ipb > 0 {
@@ -499,7 +501,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		// A constant +10mg/min lipolysis flux balances a 240min decay at ~2400mg FFA (severe resistance).
 		lipolysis = 10.0 * ((g.Ipb - insulinDelayed) / g.Ipb)
 	}
-	
+
 	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / 240.0)
 	derivs[StatePlasmaFFA] = dFFAdt
 
