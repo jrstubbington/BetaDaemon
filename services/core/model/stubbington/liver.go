@@ -383,8 +383,10 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		// Once reabsorption is saturated, renal excretion becomes linearly 
 		// proportional to the Glomerular Filtration Rate (GFR).
 		// Excretion has NO ceiling.
-		// GFR ≈ 1.2 dL/min. For a 70kg adult, slope ≈ 0.017 (dL/kg/min).
-		KRenal := 0.017 // Excretion slope (mg/kg/min per mg/dL)
+		// GFR ≈ 1.2 dL/min. For a 70kg adult, physiological slope is ~0.017.
+		// However, to prevent extreme simulated hyperglycemic spikes lacking adequate
+		// real-world modeled clearance, we double the modeled excretion slope.
+		KRenal := 0.035 // Excretion slope (mg/kg/min per mg/dL)
 		deltaG := G - 160.0
 		output.RenalExcretion = KRenal * deltaG
 	}
