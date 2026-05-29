@@ -379,13 +379,14 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// This prevents the model from predicting catastrophic BG crashes during severe hyperglycemia.
 	output.RenalExcretion = 0.0
 	if G > 160.0 {
-		// VmaxRenal sets the physiological ceiling for renal clearance (~1.5 - 2.5 mg/kg/min)
-		VmaxRenal := 2.5 // mg/kg/min
-		// KmRenal sets the half-saturation point (how quickly it reaches the ceiling)
-		KmRenal := 150.0 // mg/dL above threshold
-
+		// SGLT transporters reach Transport Maximum (TmG) at ~160-180 mg/dL.
+		// Once reabsorption is saturated, renal excretion becomes linearly 
+		// proportional to the Glomerular Filtration Rate (GFR).
+		// Excretion has NO ceiling.
+		// GFR ≈ 1.2 dL/min. For a 70kg adult, slope ≈ 0.017 (dL/kg/min).
+		KRenal := 0.017 // Excretion slope (mg/kg/min per mg/dL)
 		deltaG := G - 160.0
-		output.RenalExcretion = VmaxRenal * deltaG / (deltaG + KmRenal)
+		output.RenalExcretion = KRenal * deltaG
 	}
 
 	return output, derivs
