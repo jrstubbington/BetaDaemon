@@ -306,12 +306,17 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		gastricProteinBrake = 1.0 - (protRatio * 0.5)
 	}
 
-	ghrelinBoost := 1.0 + (0.50 * Ghrelin)
+	// ─── Fasting / Hunger Accelerator ───────────────────────────────────
+	// When fasted, stomach empties faster (Ghrelin up to 1.0)
+	ghrelinBoost := 1.0 + (1.00 * Ghrelin) // Up to 2x faster emptying when fully fasted
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	effectiveKGri := g.KGri * gastricFatBrake * circadianSlowing * ghrelinBoost * glycemicMotility
+	// We no longer apply hormonal/circadian brakes to grinding (KGri) to avoid
+	// mathematically squaring the penalties (double-damping). Grinding is mechanical,
+	// while the pyloric sphincter (kempt) handles the complex regulation.
+	effectiveKGri := g.KGri
 	if g.GIGastricBoost > 0 {
-		effectiveKGri *= g.GIGastricBoost
+		effectiveKGri *= g.GIGastricBoost // High-GI liquids bypass grinding delay
 	}
 
 	activeGrindingMass := Qsto1
@@ -346,44 +351,56 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	activeEmptying := baselineKempt - g.Kmin
 
-	// GI-dependent gastric boost (high-GI liquids accelerate pyloric relaxation)
-	// Apply ONLY to the active emptying phase so we don't blow open the baseline pyloric seal (Kmin leak)
-	if g.GIGastricBoost > 0 {
-		activeEmptying *= g.GIGastricBoost
-	}
-	
-	// Apply Ghrelin fasting boost and glycemic motility to active emptying
-	activeEmptying *= ghrelinBoost * glycemicMotility
+	// Combine environmental modifiers (Ghrelin + Glycemic)
+	envModifier := ghrelinBoost * glycemicMotility
 
-	// Apply brakes ONLY to the active emptying phase.
-	// Use the stronger of the three brakes (minimum value) rather than multiplying them
-	// multiplying them causes double-damping (e.g. 0.05 * 0.20 = 0.01, a 99% reduction!)
-	effectiveBrake := intestinalBrake
-	if gastricFatBrake < effectiveBrake {
-		effectiveBrake = gastricFatBrake
+	// Find the single dominant physical constraint (the strongest brake or boost)
+	dominantPhysicalConstraint := 1.0 // Default 100% speed
+
+	if g.GIGastricBoost > 1.0 {
+		// If it's a fast liquid (high GI), it overrides the brakes
+		dominantPhysicalConstraint = g.GIGastricBoost
+	} else {
+		// Otherwise, the strongest brake wins
+		if intestinalBrake < dominantPhysicalConstraint {
+			dominantPhysicalConstraint = intestinalBrake
+		}
+		if gastricFatBrake < dominantPhysicalConstraint {
+			dominantPhysicalConstraint = gastricFatBrake
+		}
+		if gastricProteinBrake < dominantPhysicalConstraint {
+			dominantPhysicalConstraint = gastricProteinBrake
+		}
 	}
-	if gastricProteinBrake < effectiveBrake {
-		effectiveBrake = gastricProteinBrake
-	}
-	activeEmptying *= effectiveBrake
+
+	// Apply cleanly
+	activeEmptying *= envModifier * dominantPhysicalConstraint
 
 	kempt := (g.Kmin + activeEmptying) * circadianSlowing
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 
-	// ─── Intestinal Carb Absorption ─────────────────────────────────────
+	// ─── Intestinal Carb Absorption (with SGLT1 Saturation) ─────────────
 	effectiveKabs := g.Kabs
 	if g.FiberSlowing > 0 {
 		effectiveKabs *= (1.0 - g.FiberSlowing)
 	}
-	dQgutdt := kempt*Qsto2 - effectiveKabs*Qgut
 
-	// ─── Glucose Appearance Rate (with SGLT1 Saturation) ────────────────
-	unclampedRa := effectiveKabs * Qgut / g.BW
-	// SGLT1 saturation prevents impossible amounts of glucose from entering blood
-	// creating a realistic tail-end plateau for massive meals.
-	maxRa := 6.0 // physiological maximum Ra in mg/kg/min
-	Ra := maxRa * unclampedRa / (unclampedRa + maxRa)
+	// Calculate the raw mass trying to leave the gut (mg/min)
+	rawAbsorptionFlux := effectiveKabs * Qgut
+
+	// Calculate the physical limit of the SGLT1 transporters (mg/min)
+	// BW * 6.0 mg/kg/min gives the absolute max mg/min the body can absorb
+	maxFluxLimit := 6.0 * g.BW
+
+	// Apply Michaelis-Menten saturation to the flux
+	actualAbsorptionFlux := maxFluxLimit * rawAbsorptionFlux / (rawAbsorptionFlux + maxFluxLimit)
+
+	// Update the ODE using the SATURATED flux to preserve Conservation of Mass
+	dQgutdt := kempt*Qsto2 - actualAbsorptionFlux
+
+	// ─── Glucose Appearance Rate ────────────────────────────────────────
+	Ra := actualAbsorptionFlux / g.BW
 
 	// ─── Portal Transit + Hepatic First-Pass Extraction ─────────────────
 	// Glucose from carb absorption enters the portal vein and transits
