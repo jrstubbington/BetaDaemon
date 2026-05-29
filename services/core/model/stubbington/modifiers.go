@@ -131,13 +131,13 @@ func GIToKabsMultiplier(gi float64) float64 {
 		speed float64
 	}
 	anchors := []anchor{
-		{15, 0.35}, // Very Slow floor
-		{30, 0.35}, // Very Slow ceiling
-		{45, 0.65}, // Slow
+		{15, 0.20}, // Very Slow floor
+		{30, 0.25}, // Very Slow ceiling
+		{45, 0.55}, // Slow
 		{55, 1.00}, // Medium (baseline)
-		{65, 1.50}, // Fast
-		{85, 2.20}, // Rapid
-		{100, 2.80}, // Extreme (pure glucose solution)
+		{65, 1.60}, // Fast
+		{85, 2.50}, // Rapid
+		{100, 3.50}, // Extreme (pure glucose solution)
 	}
 
 	if gi <= anchors[0].gi {
@@ -161,7 +161,7 @@ func GIToKabsMultiplier(gi float64) float64 {
 //   - Horowitz et al. 1993: Glucose load effects on emptying
 func GIToGastricBoost(gi float64) float64 {
 	if gi >= 75 {
-		return 1.0 + 0.6*(gi-75.0)/25.0 // 1.0× at GI=75, 1.6× at GI=100
+		return 1.0 + 1.0*(gi-75.0)/25.0 // 1.0× at GI=75, 2.0× at GI=100
 	}
-	return 1.0 - 0.15*(75.0-gi)/75.0 // 1.0× at GI=75, 0.85× at GI=0
+	return 1.0 - 0.50*(75.0-gi)/75.0 // 1.0× at GI=75, 0.50× at GI=0
 }
