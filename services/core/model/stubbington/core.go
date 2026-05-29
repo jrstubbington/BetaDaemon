@@ -248,12 +248,16 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KLymph = 0.012
 	p.Kdeg = 0.003
 
-	// Counter-regulatory
-	p.Kg1 = 0.10
-	p.Kg2 = 0.44
+	// Counter-regulatory (T1D Profile)
+	// In established T1D, the alpha-cell glucagon response to hypoglycemia is
+	// typically blunted or entirely absent (Cryer 2002). We reduce Kg1/Kg2 heavily
+	// so you don't "rocket back up" unrealistically. Defense relies on Epinephrine.
+	p.Kg1 = 0.01 // Blunted static glucagon sensitivity (was 0.10)
+	p.Kg2 = 0.05 // Blunted rate glucagon sensitivity (was 0.44)
 	p.Kg3 = 0.10
-	p.Kg4 = 0.05
+	p.Kg4 = 0.05 // Keep paradoxical meal response
 	p.BGThresholdGlucagon = 80.0
+	// Epinephrine kicks in slightly lower, providing the actual IR/EGP defense
 	p.KEpi1 = 0.005
 	p.KEpi2 = 0.01
 	p.KEpiDecay = 0.015
