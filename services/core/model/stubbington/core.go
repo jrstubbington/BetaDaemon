@@ -473,9 +473,7 @@ func (m *StubbingtonModel) GetPlasmaBG() float64 {
 }
 
 func (m *StubbingtonModel) GetStateVector() []float64 {
-	out := make([]float64, len(m.State))
-	copy(out, m.State)
-	return out
+	return m.State
 }
 
 func (m *StubbingtonModel) SetStateVector(s []float64) {
@@ -495,7 +493,11 @@ func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi f
 }
 
 func (m *StubbingtonModel) AddInsulin(units float64) {
-	m.State[StatePendingBolusU] += units
+	// Directly convert units to pmol and inject into T1 (start of SC chain)
+	// This avoids discrete ODE integration errors caused by finite step sizes
+	pmol := units * 6000.0 // 1 U = 6000 pmol
+	m.State[StateT1] += pmol
+	m.State[StateNia] += pmol
 }
 
 func (m *StubbingtonModel) SetBasalRate(rateUHr float64) {

@@ -173,7 +173,7 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 		// into the model's state rather than using SetStateVector (which would alias
 		// the scratch buffer, causing read-after-write corruption on the next step).
 		newState := solver.IntegrateFast(t, physModel.GetStateVector(), dt, eqInto, scratch)
-		copy(physModel.GetStateVector(), newState)
+		physModel.SetStateVector(newState)
 
 		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
 		if mm, ok := physModel.(solver.MetabolicModel); ok {
