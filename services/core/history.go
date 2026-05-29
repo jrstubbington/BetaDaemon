@@ -627,6 +627,10 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 	}
 
 	cutoff := time.Now().UTC().Add(-time.Duration(scanHours) * time.Hour)
+	may24th := time.Date(2026, time.May, 24, 0, 0, 0, 0, time.UTC)
+	if cutoff.Before(may24th) {
+		cutoff = may24th
+	}
 
 	// Fetch existing pinned event timestamps to avoid duplicates
 	existing := make(map[string]bool)
