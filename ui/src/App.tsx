@@ -599,7 +599,7 @@ function App() {
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
   const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
-  const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change'>('meal');
+  const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
     units: 0, type: 'rapid', location: 'Abdomen', notes: ''
@@ -910,6 +910,9 @@ function App() {
       } else if (logType === 'site_change') {
         endpoint = '/api/log/site_change';
         body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
+      } else if (logType === 'sensor_change') {
+        endpoint = '/api/log/sensor_change';
+        body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
       } else {
         endpoint = '/api/log/insulin';
         body = { units: logFormData.units, type: logFormData.type };
@@ -922,7 +925,7 @@ function App() {
       });
 
       if (res.ok) {
-        showNotification(`${logType === 'site_change' ? 'Site Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
+        showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
         setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', location: 'Abdomen', notes: '' });
         setMealComponents([]);
         if (results) {
@@ -1329,7 +1332,10 @@ function App() {
                   <Pill size={16} style={{ marginRight: '8px' }} /> Medication
                 </button>
                 <button className="tab-btn" style={{ background: logType === 'site_change' ? 'rgba(59, 130, 246, 0.15)' : 'transparent', color: logType === 'site_change' ? '#3b82f6' : 'var(--text-muted)' }} onClick={() => setLogType('site_change')}>
-                  <Activity size={16} style={{ marginRight: '8px' }} /> Site Change
+                  <Activity size={16} style={{ marginRight: '8px' }} /> Site
+                </button>
+                <button className="tab-btn" style={{ background: logType === 'sensor_change' ? 'rgba(236, 72, 153, 0.15)' : 'transparent', color: logType === 'sensor_change' ? '#ec4899' : 'var(--text-muted)' }} onClick={() => setLogType('sensor_change')}>
+                  <Activity size={16} style={{ marginRight: '8px' }} /> Sensor
                 </button>
               </div>
 
@@ -1475,8 +1481,38 @@ function App() {
                       <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Left side, slightly bruised" />
                     </div>
                   </>
+                ) : logType === 'sensor_change' ? (
+                  <>
+                    <div style={{ background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(219, 39, 119, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.2)', marginBottom: '1rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #ec4899, #db2777)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          <Activity size={20} color="white" />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>CGM Sensor Change</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Sensor Age & Biofouling Model</div>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                        Logs a fresh CGM sensor insertion. This resets the <strong style={{ color: '#ec4899' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and trauma/biofouling noise from the physics engine.
+                      </div>
+                    </div>
+                    <div className="input-group">
+                      <label>Sensor Location</label>
+                      <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
+                        <option value="Abdomen">Abdomen</option>
+                        <option value="Arm">Arm</option>
+                        <option value="Thigh">Thigh</option>
+                        <option value="Buttocks">Buttocks</option>
+                      </select>
+                    </div>
+                    <div className="input-group">
+                      <label>Notes (Optional)</label>
+                      <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Back of arm" />
+                    </div>
+                  </>
                 ) : null}
-                <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'meal' ? 'Meal' : 'Insulin'}</button>
+                <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType === 'meal' ? 'Meal' : 'Insulin'}</button>
               </form>
 
               {logType === 'meal' && (

@@ -14,6 +14,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
   const [tir, setTir] = useState<number>(0);
   const [avgBG, setAvgBG] = useState<number>(0);
   const [siteAgeHours, setSiteAgeHours] = useState<number | null>(null);
+  const [sensorAgeHours, setSensorAgeHours] = useState<number | null>(null);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -93,6 +94,21 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
         }
       } catch (e) {
         console.error('[Dashboard] Failed to fetch site age:', e);
+      }
+
+      try {
+        const sensorRes = await fetch('http://localhost:8080/api/sensor_change/latest');
+        if (sensorRes.ok) {
+          const sensorData = await sensorRes.json();
+          if (sensorData && sensorData.timestamp) {
+            const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
+            setSensorAgeHours(ageMs / (1000 * 60 * 60));
+          } else {
+            setSensorAgeHours(null);
+          }
+        }
+      } catch (e) {
+        console.error('[Dashboard] Failed to fetch sensor age:', e);
       }
     } catch (e) {
       console.error('[Dashboard] Failed to load:', e);
@@ -240,6 +256,12 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
             <span className="dash-stat-label">Site Age</span>
             <span className="dash-stat-value" style={{ color: siteAgeHours && siteAgeHours > 72 ? '#ef4444' : siteAgeHours && siteAgeHours > 48 ? '#f59e0b' : '#34d399' }}>
               {siteAgeHours !== null ? `${siteAgeHours.toFixed(1)}h` : '---'}
+            </span>
+          </div>
+          <div className="dash-stat glass-panel">
+            <span className="dash-stat-label">Sensor Age</span>
+            <span className="dash-stat-value" style={{ color: sensorAgeHours && sensorAgeHours > 240 ? '#ef4444' : sensorAgeHours && sensorAgeHours > 168 ? '#f59e0b' : '#ec4899' }}>
+              {sensorAgeHours !== null ? `${(sensorAgeHours / 24).toFixed(1)}d` : '---'}
             </span>
           </div>
         </div>

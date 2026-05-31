@@ -305,6 +305,17 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create site_changes table: %v", err)
 	}
+
+	// Sensor Changes - tracks when the CGM sensor was changed
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS sensor_changes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		location TEXT NOT NULL DEFAULT '',
+		notes TEXT NOT NULL DEFAULT ''
+	)`)
+	if err != nil {
+		log.Printf("Failed to create sensor_changes table: %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios
@@ -1305,6 +1316,55 @@ func GetLatestSiteChange() (*SiteChangeRecord, error) {
 		rec.Timestamp = pt
 	}
 
+	return &rec, nil
+}
+
+type SensorChangeRecord struct {
+	ID        int       `json:"id"`
+	Timestamp time.Time `json:"timestamp"`
+	Location  string    `json:"location"`
+	Notes     string    `json:"notes"`
+}
+
+func LogSensorChange(timestamp time.Time, location string, notes string) error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	if db == nil {
+		return fmt.Errorf("database not available")
+	}
+
+	_, err := db.Exec(`INSERT INTO sensor_changes (timestamp, location, notes) VALUES (?, ?, ?)`,
+		timestamp.UTC().Format("2006-01-02 15:04:05"), location, notes)
+	return err
+}
+
+func GetLatestSensorChange() (*SensorChangeRecord, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database not available")
+	}
+
+	var rec SensorChangeRecord
+	var tsStr string
+	err := db.QueryRow(`SELECT id, timestamp, location, notes FROM sensor_changes ORDER BY datetime(timestamp) DESC LIMIT 1`).
+		Scan(&rec.ID, &tsStr, &rec.Location, &rec.Notes)
+
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil // No sensor changes recorded
+		}
+		return nil, err
+	}
+
+	// Parse timestamp
+	if pt, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr); err == nil {
+		rec.Timestamp = pt
+	} else if pt, err := time.Parse(time.RFC3339, tsStr); err == nil {
+		rec.Timestamp = pt
+	} else if pt, err := time.Parse("2006-01-02 15:04:05", tsStr); err == nil {
+		rec.Timestamp = pt
+	}
+	
 	return &rec, nil
 }
 

@@ -28,6 +28,7 @@ type StubbingtonModel struct {
 	PrevBG                 float64
 	EnableGlucagonResponse bool
 	SiteAgeHours           float64
+	SensorAgeHours         float64
 
 	// Disposal cascade baseline — computed from initial basal rate.
 	// T1D SubQ pump insulin bypasses hepatic first-pass, so peripheral I
@@ -542,6 +543,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 		BW:               p.BW,
 		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
 		SiteAgeHours:     m.SiteAgeHours,
+		SensorAgeHours:   m.SensorAgeHours,
 	}
 
 	out := make([]float64, NumStates)
@@ -572,7 +574,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 
 	// 6. Sensor
 	plasmaBG := Gp / p.VG
-	out[StateGcgm] = m.Sensor.ComputeDerivatives(state, plasmaBG)
+	out[StateGcgm] = m.Sensor.ComputeDerivatives(state, plasmaBG, ctx)
 
 	// 7. MITL: Meal-Induced Transport Limitation
 	effectiveK1 := p.K1

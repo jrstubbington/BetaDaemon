@@ -137,6 +137,7 @@ type StepContext struct {
 	BW               float64 // Body weight (kg)
 	BasalInsulinRate float64 // Current basal insulin delivery (pmol/min)
 	SiteAgeHours     float64 // Infusion site age in hours (0.0 - 72.0+)
+	SensorAgeHours   float64 // CGM sensor age in hours (0.0 - 240.0+)
 }
 
 // GutOutput carries values from the gut subsystem to liver and core.

@@ -379,6 +379,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			stubModel.SiteAgeHours = bucketTime.Sub(lastSite.Timestamp).Hours()
 			if stubModel.SiteAgeHours < 0 {
 				stubModel.SiteAgeHours = 0
+		}
+
+		lastSensor, _ := GetLatestSensorChange()
+		if lastSensor != nil {
+			bucketTime := time.Now()
+			if len(history) > 0 {
+				if t, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
+					bucketTime = t
+				}
+			}
+			stubModel.SensorAgeHours = bucketTime.Sub(lastSensor.Timestamp).Hours()
+			if stubModel.SensorAgeHours < 0 {
+				stubModel.SensorAgeHours = 0
 			}
 		}
 
@@ -1468,6 +1481,8 @@ func main() {
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/log/site_change", handleLogSiteChange)
 	mux.HandleFunc("/api/site_change/latest", handleGetLatestSiteChange)
+	mux.HandleFunc("/api/log/sensor_change", handleLogSensorChange)
+	mux.HandleFunc("/api/sensor_change/latest", handleGetLatestSensorChange)
 	mux.HandleFunc("/api/log/execute", handleExecutePlan)
 	mux.HandleFunc("/api/log/medication", handleLogMedication)
 	mux.HandleFunc("/api/medications", func(w http.ResponseWriter, r *http.Request) {
@@ -1954,6 +1969,61 @@ func handleGetLatestSiteChange(w http.ResponseWriter, r *http.Request) {
 	rec, err := GetLatestSiteChange()
 	if err != nil {
 		http.Error(w, "Failed to fetch latest site change", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if rec == nil {
+		json.NewEncoder(w).Encode(map[string]interface{}{})
+		return
+	}
+	
+	json.NewEncoder(w).Encode(rec)
+}
+
+func handleLogSensorChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+
+	if r.Method == "OPTIONS" {
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Location string `json:"location"`
+		Notes    string `json:"notes"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// Always logs as "now" since sensor changes are usually logged right away.
+	err := LogSensorChange(time.Now(), req.Location, req.Notes)
+	if err != nil {
+		http.Error(w, "Failed to log sensor change", http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+func handleGetLatestSensorChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	if r.Method == "OPTIONS" {
+		return
+	}
+
+	rec, err := GetLatestSensorChange()
+	if err != nil {
+		http.Error(w, "Failed to fetch latest sensor change", http.StatusInternalServerError)
 		return
 	}
 
