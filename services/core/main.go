@@ -366,6 +366,22 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		trueFastingAnchor := 110.0
 		stubModel := stubbington.NewStubbingtonModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
+		
+		lastSite, _ := GetLatestSiteChange()
+		if lastSite != nil {
+			// Time from site change until the start of this simulation bucket
+			bucketTime := time.Now()
+			if len(history) > 0 {
+				if t, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
+					bucketTime = t
+				}
+			}
+			stubModel.SiteAgeHours = bucketTime.Sub(lastSite.Timestamp).Hours()
+			if stubModel.SiteAgeHours < 0 {
+				stubModel.SiteAgeHours = 0
+			}
+		}
+
 		champParams := FetchChampionParameters()
 		stubModel.ApplyTuning(champParams)
 
@@ -1450,6 +1466,8 @@ func main() {
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
+	mux.HandleFunc("/api/log/site_change", handleLogSiteChange)
+	mux.HandleFunc("/api/site_change/latest", handleGetLatestSiteChange)
 	mux.HandleFunc("/api/log/execute", handleExecutePlan)
 	mux.HandleFunc("/api/log/medication", handleLogMedication)
 	mux.HandleFunc("/api/medications", func(w http.ResponseWriter, r *http.Request) {
@@ -1891,4 +1909,59 @@ func handleEditFood(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+
+	if r.Method == "OPTIONS" {
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Location string `json:"location"`
+		Notes    string `json:"notes"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// Always logs as "now" since site changes are usually logged right away.
+	err := LogSiteChange(time.Now(), req.Location, req.Notes)
+	if err != nil {
+		http.Error(w, "Failed to log site change", http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+func handleGetLatestSiteChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	if r.Method == "OPTIONS" {
+		return
+	}
+
+	rec, err := GetLatestSiteChange()
+	if err != nil {
+		http.Error(w, "Failed to fetch latest site change", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if rec == nil {
+		json.NewEncoder(w).Encode(map[string]interface{}{})
+		return
+	}
+	
+	json.NewEncoder(w).Encode(rec)
 }

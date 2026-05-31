@@ -294,6 +294,17 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create ablation_results table: %v", err)
 	}
+
+	// Site Changes - tracks when the infusion site was changed and where
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS site_changes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		location TEXT NOT NULL DEFAULT '',
+		notes TEXT NOT NULL DEFAULT ''
+	)`)
+	if err != nil {
+		log.Printf("Failed to create site_changes table: %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios
@@ -1246,6 +1257,55 @@ func DeleteMeal(id int) error {
 	}
 	_, err := db.Exec(`DELETE FROM meals WHERE id=?`, id)
 	return err
+}
+
+type SiteChangeRecord struct {
+	ID        int       `json:"id"`
+	Timestamp time.Time `json:"timestamp"`
+	Location  string    `json:"location"`
+	Notes     string    `json:"notes"`
+}
+
+func LogSiteChange(timestamp time.Time, location string, notes string) error {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	if db == nil {
+		return fmt.Errorf("database not available")
+	}
+
+	_, err := db.Exec(`INSERT INTO site_changes (timestamp, location, notes) VALUES (?, ?, ?)`,
+		timestamp.UTC().Format("2006-01-02 15:04:05"), location, notes)
+	return err
+}
+
+func GetLatestSiteChange() (*SiteChangeRecord, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database not available")
+	}
+
+	var rec SiteChangeRecord
+	var tsStr string
+	err := db.QueryRow(`SELECT id, timestamp, location, notes FROM site_changes ORDER BY datetime(timestamp) DESC LIMIT 1`).
+		Scan(&rec.ID, &tsStr, &rec.Location, &rec.Notes)
+
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil // No site changes recorded
+		}
+		return nil, err
+	}
+
+	// Parse timestamp
+	if pt, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr); err == nil {
+		rec.Timestamp = pt
+	} else if pt, err := time.Parse(time.RFC3339, tsStr); err == nil {
+		rec.Timestamp = pt
+	} else if pt, err := time.Parse("2006-01-02 15:04:05", tsStr); err == nil {
+		rec.Timestamp = pt
+	}
+
+	return &rec, nil
 }
 
 func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {

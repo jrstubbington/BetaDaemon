@@ -13,6 +13,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
   const [chartData, setChartData] = useState<any[]>([]);
   const [tir, setTir] = useState<number>(0);
   const [avgBG, setAvgBG] = useState<number>(0);
+  const [siteAgeHours, setSiteAgeHours] = useState<number | null>(null);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -77,6 +78,21 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
         }
 
         setChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
+      }
+
+      try {
+        const siteRes = await fetch('http://localhost:8080/api/site_change/latest');
+        if (siteRes.ok) {
+          const siteData = await siteRes.json();
+          if (siteData && siteData.timestamp) {
+            const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
+            setSiteAgeHours(ageMs / (1000 * 60 * 60));
+          } else {
+            setSiteAgeHours(null);
+          }
+        }
+      } catch (e) {
+        console.error('[Dashboard] Failed to fetch site age:', e);
       }
     } catch (e) {
       console.error('[Dashboard] Failed to load:', e);
@@ -218,6 +234,12 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
             <span className="dash-stat-label">Readings</span>
             <span className="dash-stat-value">
               {historyData?.bg_readings?.length ?? 0}
+            </span>
+          </div>
+          <div className="dash-stat glass-panel">
+            <span className="dash-stat-label">Site Age</span>
+            <span className="dash-stat-value" style={{ color: siteAgeHours && siteAgeHours > 72 ? '#ef4444' : siteAgeHours && siteAgeHours > 48 ? '#f59e0b' : '#34d399' }}>
+              {siteAgeHours !== null ? `${siteAgeHours.toFixed(1)}h` : '---'}
             </span>
           </div>
         </div>
