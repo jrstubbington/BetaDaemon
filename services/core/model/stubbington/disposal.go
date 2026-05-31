@@ -305,6 +305,22 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		saturatedX = d.Kx * effectiveX / (effectiveX + d.Kx)
 	}
 
+	// ─── TISSUE MASS PERSONALIZATION ────────────────────────────────────
+	// User-specific physiology
+	userMuscleKg := 67.0 / 2.20462 // 30.39 kg
+	userAdiposeKg := ctx.BW * 0.26 // 21.29 kg
+
+	// Standard reference human (70kg, 40% muscle, 20% fat)
+	refMuscleKg := 70.0 * 0.40 // 28.0 kg
+	refAdiposeKg := 70.0 * 0.20 // 14.0 kg
+
+	// Calculate personalized scaling factors
+	muscleScale := (userMuscleKg / ctx.BW) / (refMuscleKg / 70.0)
+	adiposeScale := (userAdiposeKg / ctx.BW) / (refAdiposeKg / 70.0)
+
+	personalizedVmxMuscle := d.VmxMuscle * muscleScale
+	personalizedVmxAdipose := d.VmxAdipose * adiposeScale
+
 	// ─── MUSCLE DISPOSAL ────────────────────────────────────────────────
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
@@ -314,9 +330,14 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableMIIR {
 		// Inverse of FFA creates a powerful, traffic-jam resistance
 		// High FFA (> 1000) during fast will severely choke the muscle disposal capacity
-		randleBrake = 500.0 / (500.0 + ffa)
+		// We enforce a minimum floor (e.g. 0.50) so high-fat meals don't paralyze the muscle completely.
+		rawBrake := 500.0 / (500.0 + ffa)
+		if rawBrake < 0.50 {
+			rawBrake = 0.50
+		}
+		randleBrake = rawBrake
 	}
-	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor * fastingFactor * randleBrake
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * fastingFactor * randleBrake
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
@@ -341,7 +362,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
-	adiposeDisposalRate := d.VmAdipose + d.VmxAdipose*saturatedX*circadianFactor*fastingFactor
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*fastingFactor
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}
