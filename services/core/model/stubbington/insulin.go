@@ -112,6 +112,21 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		kFast = ins.BaseKtr
 	}
 
+	// ─── Site Age: Fibrous Encapsulation ────────────────────────────────
+	siteAge := ctx.SiteAgeHours // Ranges from 0.0 to 72.0+
+
+	// 1. The Fibrous Barrier Penalty (Slows Absorption)
+	// Drops kFast by up to 40% as the site approaches 72 hours
+	barrierPenalty := 0.0
+	if siteAge > 48.0 {
+		// Scales smoothly from 0% at 48h to ~40% at 72h
+		barrierPenalty = 0.40 * (siteAge - 48.0) / 24.0
+		if barrierPenalty > 0.60 {
+			barrierPenalty = 0.60 // Cap at 60% degradation
+		}
+	}
+	kFast *= (1.0 - barrierPenalty)
+
 	// Exercise-induced SC blood flow acceleration
 	if ins.EnableExerciseSCBloodFlow && ctx.ActivityLevel > 0 {
 		kFast *= ExerciseSCBloodFlowFactor(ctx.ActivityLevel)
@@ -184,7 +199,15 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// (temperature drop, fluid stagnation). Without this, fasting traps insulin
 	// in the tissue 20x longer while kdeg stays constant, destroying 80%+ of
 	// the bolus before it ever reaches the blood.
-	kdeg := ins.Kdeg * atbfClamp
+
+	// 2. The Macrophage Degradation Modifier (Destroys Insulin)
+	// Increases kdeg as the immune system swarms the site
+	immuneResponseModifier := 1.0
+	if siteAge > 24.0 {
+		// kdeg slowly doubles by hour 72
+		immuneResponseModifier = 1.0 + (siteAge - 24.0) / 48.0
+	}
+	kdeg := ins.Kdeg * atbfClamp * immuneResponseModifier
 
 	// Physically decouple Dissociation (T1->T3) from Diffusion (T4->T5)
 	// Niacinamide speeds up capillary diffusion (kDiff) via vasodilation.
