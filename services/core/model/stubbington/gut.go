@@ -329,7 +329,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	targetPhysicalConstraint = targetPhysicalConstraint + (1.0-targetPhysicalConstraint)*fastingBrakeOverride
 
 	// Apply GI Boost as a smooth scalar multiplier (removes the binary cliff)
-	targetPhysicalConstraint *= g.GIGastricBoost
+	if g.GIGastricBoost > 0 {
+		targetPhysicalConstraint *= g.GIGastricBoost
+	}
 
 	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
 	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
@@ -345,7 +347,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	envGrindModifier := ghrelinGrindBoost * glycemicMotility
 
-	effectiveKGri := g.KGri * envGrindModifier * actualPhysicalConstraint * circadianSlowing
+	effectiveKGri := g.KGri * envGrindModifier * circadianSlowing
+	if g.GIGastricBoost > 0 {
+		effectiveKGri *= g.GIGastricBoost
+	}
 
 	activeGrindingMass := Qsto1
 	if activeGrindingMass > 60000.0 {
@@ -494,12 +499,15 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Pool decays with tau ~4 hours.
 
 	lipolysis := 0.0
-	// Use delayed insulin to represent deep tissue insulin concentration
+	// 1. Low Insulin Drive (absolute drop below basal)
 	if insulinDelayed < g.Ipb && g.Ipb > 0 {
-		// As insulin drops from 100% basal to 0%, lipolysis scales up to add up to 1000mg FFA over time.
-		// A constant +10mg/min lipolysis flux balances a 240min decay at ~2400mg FFA (severe resistance).
-		lipolysis = 10.0 * ((g.Ipb - insulinDelayed) / g.Ipb)
+		lipolysis += 10.0 * ((g.Ipb - insulinDelayed) / g.Ipb)
 	}
+	
+	// 2. Fasting/Starvation Drive (Ghrelin)
+	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
+	// Max lipolysis from fasting is ~10.0 mg/min (causes up to 28% insulin resistance).
+	lipolysis += 10.0 * Ghrelin
 
 	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / 240.0)
 	derivs[StatePlasmaFFA] = dFFAdt
