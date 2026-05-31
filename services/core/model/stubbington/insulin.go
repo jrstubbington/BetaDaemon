@@ -131,6 +131,12 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// Apply depot penalty
 	kFast *= adjustedPenalty
 
+	// ATBF Trap (Fasting Vasoconstriction)
+	// When ghrelin is high (fasted), sympathetic tone restricts subcutaneous blood flow
+	ghrelin := state[StateGhrelin]
+	atbfClamp := 1.0 - 0.50*ghrelin
+	kFast *= atbfClamp
+
 	// ─── Dual-Pathway Fractions ─────────────────────────────────────────
 	fFast := 1.0
 	fSlow := 0.0
@@ -148,6 +154,7 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	if kLymph <= 0 {
 		kLymph = 0.012
 	}
+	kLymph *= atbfClamp
 
 	// ─── 5-Compartment Erlang Chain ODEs ─────────────────────────────────
 	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue)

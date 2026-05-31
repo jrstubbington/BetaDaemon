@@ -309,9 +309,12 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
 	// Also explicitly applying the Randle Cycle brake directly to Muscle capacity.
+	// Metabolic Inertia: cells full of FFA must burn fat before taking up glucose.
 	randleBrake := 1.0
 	if d.EnableMIIR {
-		randleBrake = 1.0 - 0.30*(ffa/(ffa+1000.0))
+		// Inverse of FFA creates a powerful, traffic-jam resistance
+		// High FFA (> 1000) during fast will severely choke the muscle disposal capacity
+		randleBrake = 500.0 / (500.0 + ffa)
 	}
 	effectiveVmxMuscle := d.VmxMuscle * Rup * circadianFactor * fastingFactor * randleBrake
 
