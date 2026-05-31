@@ -112,7 +112,11 @@ const (
 	StateSympGutXR   // 41: XR gut absorption compartment (mg)
 	StateSympGutIR   // 42: IR gut absorption compartment (mg)
 
-	NumStates // 43: Total number of ODE state variables
+	// ─── Gut Erlang & Lipid-Bound Biphasic Emptying (New) ───────────────
+	StateQsto1_Antrum    // 43: Lower stomach grinding zone (mg)
+	StateQsto_LipidBound // 44: Carbs physically trapped by fat, awaiting emulsification (mg)
+
+	NumStates // 45: Total number of ODE state variables
 )
 
 // =============================================================================

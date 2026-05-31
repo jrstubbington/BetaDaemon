@@ -141,8 +141,26 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 	if complexCarbs < 0 {
 		complexCarbs = 0
 	}
-	state[StateQsto1Carb] += complexCarbs * g.F * 1000.0 // mg
-	state[StateQsto2Carb] += sugars * g.F * 1000.0       // mg
+
+	// Calculate how much of the carbohydrate mass is physically trapped by the fat
+	lipidBoundFraction := 0.0
+	if fat > 15.0 {
+		// Every gram of fat over 15g traps ~1% of the complex carbs
+		lipidBoundFraction = (fat - 15.0) / 100.0
+		if lipidBoundFraction > 0.65 {
+			lipidBoundFraction = 0.65 // Maximum 65% of meal can be lipid-bound
+		}
+	}
+
+	freeCarbs := complexCarbs * (1.0 - lipidBoundFraction)
+	boundCarbs := complexCarbs * lipidBoundFraction
+
+	// Route the free carbs to the standard Fundus tank (StateQsto1Carb acts as Fundus) (Peak 1)
+	state[StateQsto1Carb] += freeCarbs * g.F * 1000.0
+	state[StateQsto2Carb] += sugars * g.F * 1000.0
+
+	// Route the trapped dough to a new Lipid-Bound state (Peak 2)
+	state[StateQsto_LipidBound] += boundCarbs * g.F * 1000.0
 
 	// Fat → own compartment
 	state[StateQstoFat] += fat * 1000.0
@@ -152,7 +170,7 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 
 	// Update meal dose for kempt calculation
 	// Mass-weighted: stacking meals accumulates
-	existingStomach := state[StateQsto1Carb] + state[StateQsto2Carb]
+	existingStomach := state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb]
 	newCarbsMg := totalCarbs * 1000.0
 
 	if existingStomach < 100.0 || newCarbsMg > 5000.0 {
@@ -209,10 +227,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	var output GutOutput
 
 	// Read carb stream states
-	Qsto1 := state[StateQsto1Carb]
+	Qsto1_Fundus := state[StateQsto1Carb]
 	Qsto2 := state[StateQsto2Carb]
 	Qgut := state[StateQgutCarb]
 	GPortal := state[StateGPortal]
+	
+	// Read new carb states
+	Qsto1_Antrum := state[StateQsto1_Antrum]
+	Qsto_LipidBound := state[StateQsto_LipidBound]
 
 	// Read fat stream states
 	QstoFat := state[StateQstoFat]
@@ -230,7 +252,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Read FFA state
 	FFA := state[StatePlasmaFFA]
 
-	Qsto := Qsto1 + Qsto2
+	Qsto := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2
 
 	// =====================================================================
 	// CARB STREAM: Solid → Liquid → Gut → Portal → Systemic
@@ -277,7 +299,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
 	gastricFatBrake := 1.0
-	totalStomachMass := Qsto1 + Qsto2 + QstoFat + QstoProt
+	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoFat + QstoProt
 	if QstoFat > 0 {
 		fatGrams := QstoFat / 1000.0
 		maxFatPenalty := 0.60
@@ -339,12 +361,30 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		effectiveKGri *= g.GIGastricBoost
 	}
 
-	activeGrindingMass := Qsto1
+	// ─── Emergent Lag Phase: The Peristaltic Erlang Chain ───────────────
+	// StateQsto1Carb (Fundus) -> StateQsto1_Antrum -> StateQsto2 (Liquid)
+	fundusTransitRate := 0.04 // ~25 minute transit time
+	fundusToAntrum := fundusTransitRate * Qsto1_Fundus
+
+	// Grinding only happens to food that has reached the Antrum
+	activeGrindingMass := Qsto1_Antrum
 	if activeGrindingMass > 60000.0 {
 		activeGrindingMass = 60000.0
 	}
 	grindingRate := effectiveKGri * activeGrindingMass
-	dQsto1dt := -grindingRate
+	
+	// ─── Emergent Biphasic Emptying: Lipid-Bound Pool Release ───────────
+	// Release the trapped carbs proportionally as the fat empties from the stomach
+	fatEmptyingRate := g.KemptFat * QstoFat
+	boundCarbRelease := 0.0
+	if QstoFat > 0 {
+		releaseFraction := fatEmptyingRate / QstoFat
+		boundCarbRelease = releaseFraction * Qsto_LipidBound
+	}
+
+	dQsto_LipidBound_dt := -boundCarbRelease
+	dQsto1_Fundus_dt := boundCarbRelease - fundusToAntrum
+	dQsto1_Antrum_dt := fundusToAntrum - grindingRate
 
 	// ─── Gastric Emptying Rate (kempt) ──────────────────────────────────
 	// Pure emergent "brake-only" model.
@@ -457,7 +497,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// =====================================================================
 	// Write Derivatives
 	// =====================================================================
-	derivs[StateQsto1Carb] = dQsto1dt
+	derivs[StateQsto1Carb] = dQsto1_Fundus_dt
+	derivs[StateQsto1_Antrum] = dQsto1_Antrum_dt
+	derivs[StateQsto_LipidBound] = dQsto_LipidBound_dt
 	derivs[StateQsto2Carb] = dQsto2dt
 	derivs[StateQgutCarb] = dQgutdt
 	derivs[StateGPortal] = dGPortaldt
