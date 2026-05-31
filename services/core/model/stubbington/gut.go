@@ -315,22 +315,37 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ghrelinGrindBoost := 1.0 + (0.3 * Ghrelin) // Up to 30% faster grinding when fully fasted (was 2x)
 	fastingBrakeOverride := Ghrelin * 0.20     // Ignore up to 20% of brakes when starving (was 80%)
 
+	// ─── LOW PASS FILTER (Stomach & Pyloric Brake Inertia) ──────────────
+	// Find the strongest physical brake target
+	targetPhysicalConstraint := intestinalBrake
+	if gastricFatBrake < targetPhysicalConstraint {
+		targetPhysicalConstraint = gastricFatBrake
+	}
+	if gastricProteinBrake < targetPhysicalConstraint {
+		targetPhysicalConstraint = gastricProteinBrake
+	}
+
+	// Apply Fasting Override: When starving, the stomach ignores most brakes
+	targetPhysicalConstraint = targetPhysicalConstraint + (1.0-targetPhysicalConstraint)*fastingBrakeOverride
+
+	// Apply GI Boost as a smooth scalar multiplier (removes the binary cliff)
+	targetPhysicalConstraint *= g.GIGastricBoost
+
+	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
+	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
+	// so that when the state is initialized to 0.0, the stomach is wide open.
+	targetBrakeStrength := 1.0 - targetPhysicalConstraint
+	actualBrakeStrength := state[StatePyloricBrake]
+	
+	tauBrake := 12.0 // roughly 10-15 minute physiological latency
+	derivs[StatePyloricBrake] = (targetBrakeStrength - actualBrakeStrength) / tauBrake
+	
+	actualPhysicalConstraint := 1.0 - actualBrakeStrength
+
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	envGrindModifier := ghrelinGrindBoost * glycemicMotility
 
-	// Pick the single strongest physical slow-down to avoid double-damping
-	dominantGrindConstraint := 1.0
-	if gastricFatBrake < dominantGrindConstraint {
-		dominantGrindConstraint = gastricFatBrake
-	}
-	if gastricProteinBrake < dominantGrindConstraint {
-		dominantGrindConstraint = gastricProteinBrake
-	}
-
-	effectiveKGri := g.KGri * envGrindModifier * dominantGrindConstraint * circadianSlowing
-	if g.GIGastricBoost > 0 {
-		effectiveKGri *= g.GIGastricBoost // High-GI liquids bypass grinding delay
-	}
+	effectiveKGri := g.KGri * envGrindModifier * actualPhysicalConstraint * circadianSlowing
 
 	activeGrindingMass := Qsto1
 	if activeGrindingMass > 60000.0 {
@@ -370,34 +385,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Combine environmental modifiers (Ghrelin + Glycemic)
 	// (ghrelinBoost removed, we now use glycemicMotility directly below)
-
-	// Find the strongest physical brake target
-	targetPhysicalConstraint := intestinalBrake
-	if gastricFatBrake < targetPhysicalConstraint {
-		targetPhysicalConstraint = gastricFatBrake
-	}
-	if gastricProteinBrake < targetPhysicalConstraint {
-		targetPhysicalConstraint = gastricProteinBrake
-	}
-
-	// Apply Fasting Override: When starving, the stomach ignores most brakes
-	// to get calories into the system as fast as possible.
-	targetPhysicalConstraint = targetPhysicalConstraint + (1.0-targetPhysicalConstraint)*fastingBrakeOverride
-
-	// Apply GI Boost as a smooth scalar multiplier (removes the binary cliff)
-	targetPhysicalConstraint *= g.GIGastricBoost
-
-	// --- LOW PASS FILTER (Pyloric Brake Inertia) ---
-	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
-	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
-	// so that when the state is initialized to 0.0, the stomach is wide open.
-	targetBrakeStrength := 1.0 - targetPhysicalConstraint
-	actualBrakeStrength := state[StatePyloricBrake]
-	
-	tauBrake := 12.0 // roughly 10-15 minute physiological latency
-	derivs[StatePyloricBrake] = (targetBrakeStrength - actualBrakeStrength) / tauBrake
-	
-	actualPhysicalConstraint := 1.0 - actualBrakeStrength
 
 	// Apply the actual inertial physical constraints ONLY to the active emptying above Kmin.
 	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
@@ -490,12 +477,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	derivs[StatePGlucose] = dPGlucosedt
 
 	// ─── Ghrelin / Fasting ODE ──────────────────────────────────────────
-	// When gut/stomach is empty (< 10g), Ghrelin rises (fasting/hunger builds up)
-	// When food is present (> 10g), Ghrelin decays (satiety)
+	// When gut/stomach is nearly empty (< 20g), Ghrelin rises (fasting/hunger builds up)
+	// When food is present (> 20g), Ghrelin decays (satiety)
 	totalDigestingMass := totalStomachMass + Qgut + QgutFat + QgutProt
 	dGhrelindt := 0.0
-	if totalDigestingMass < 10000.0 { // < 10g
-		dGhrelindt = (1.0 - Ghrelin) / 240.0 // Rise to 1.0 with tau 4 hours
+	if totalDigestingMass < 20000.0 { // < 20g (increased from 10g)
+		dGhrelindt = (1.0 - Ghrelin) / 120.0 // Rise to 1.0 with tau 2 hours (was 4 hours)
 	} else {
 		dGhrelindt = -Ghrelin / 30.0 // Decay to 0.0 with tau 30 mins
 	}
