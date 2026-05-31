@@ -1,7 +1,5 @@
 package stubbington
 
-import "math"
-
 // =============================================================================
 // Insulin Subsystem: SC Absorption + Plasma Kinetics
 // =============================================================================
@@ -88,18 +86,15 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// ─── Niacinamide Vasodilation ────────────────────────────────────────
 	derivs[StateNia] = insulinRate - ins.Kn*NiaSc
 
-	// ─── Depot Penalty (Square-Cube Law) ────────────────────────────────
+	// ─── Depot Penalty (Replaced by Dual-Pool Split) ───────────────────────
+	// We no longer use a dynamic penalty on kDissoc because it decays too quickly.
+	// Instead, we use Approach B: splitting large payloads into a deep-tissue compartment (TLymph).
+
 	totalDepot := T1 + T2 + T3 + T4 + T5
 	if TLymph > 0 {
 		totalDepot += TLymph
 	}
 
-	depotPenalty := 1.0
-	if ins.EnableDepotPenalty && totalDepot > 30000.0 {
-		depotPenalty = math.Pow(totalDepot/30000.0, -0.15)
-	}
-
-	// Niacinamide vasodilation negation of depot penalty
 	niaRatio := 0.0
 	if totalDepot > 0 {
 		niaRatio = NiaSc / totalDepot
@@ -107,12 +102,6 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	if niaRatio > 1.0 {
 		niaRatio = 1.0
 	}
-
-	vasoNegate := 0.0
-	if ins.EnableNiacinamide {
-		vasoNegate = 0.8 * niaRatio
-	}
-	adjustedPenalty := depotPenalty + vasoNegate*(1.0-depotPenalty)
 
 	// ─── Transit Rate ───────────────────────────────────────────────────
 	var kFast float64
@@ -128,13 +117,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		kFast *= ExerciseSCBloodFlowFactor(ctx.ActivityLevel)
 	}
 
-	// Apply depot penalty
-	kFast *= adjustedPenalty
-
 	// ATBF Trap (Fasting Vasoconstriction)
-	// When ghrelin is high (fasted), sympathetic tone restricts subcutaneous blood flow
+	// When ghrelin is high (fasted), sympathetic tone restricts subcutaneous blood flow.
+	// Clamped by up to 95% to heavily trap insulin until feeding starts (floodgate effect).
 	ghrelin := state[StateGhrelin]
-	atbfClamp := 1.0 - 0.50*ghrelin
+	atbfClamp := 1.0 - 0.95*ghrelin
 	kFast *= atbfClamp
 
 	// ─── Dual-Pathway Fractions ─────────────────────────────────────────
@@ -157,18 +144,68 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	kLymph *= atbfClamp
 
 	// ─── 5-Compartment Erlang Chain ODEs ─────────────────────────────────
-	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue)
-	kdeg := ins.Kdeg
+	// Fiasp contains a stabilized monomer fraction (~30%) that absorbs almost immediately,
+	// while the remaining hexamers (~70%) must dissociate (T1 -> T3).
+	monomerFraction := 0.0
+	if ins.EnableNiacinamide {
+		monomerFraction = 0.30 // Restored to actual chemical fraction (30% monomer/dimer)
+	}
+	
+	monomerRate := insulinRate * monomerFraction
+	hexamerRate := insulinRate * (1.0 - monomerFraction)
+	
+	// Approach B: Dual-Pool Split for Large Boluses
+	// A massive injection forces insulin deep into the subcutaneous tissue, where it is trapped 
+	// (surface area to volume ratio) and slowly leaks out over 5-6 hours.
+	deepFraction := 0.0
+	if totalDepot > 6000.0 { // 3.0U threshold
+		deepFraction = (totalDepot - 18000.0) / 42000.0 // scales up to max at ~10U
+		if deepFraction > 0.25 {
+			deepFraction = 0.25 // Max 25% of hexamers trapped in deep tissue (leaves 75% for the main peak)
+		}
+	}
+	
+	deepRate := hexamerRate * deepFraction
+	normalHexamerRate := hexamerRate * (1.0 - deepFraction)
 
-	derivs[StateT1] = insulinRate - kFast*T1 - kdeg*T1
-	derivs[StateT2] = kFast*T1 - kFast*T2 - kdeg*T2
-	derivs[StateT3] = kFast*T2 - kFast*T3 - kdeg*T3
-	derivs[StateT4] = fFast*kFast*T3 - kFast*T4
-	derivs[StateT5] = kFast*T4 - kFast*T5
-	derivs[StateTLymph] = fSlow*kFast*T3 - kLymph*TLymph
+	// Hydrostatic Pressure (The Physical Plunger)
+	// Large injection volumes physically stretch the tissue and force monomers across the capillary 
+	// wall faster than passive diffusion. This also literally tears hexamers apart faster.
+	hydrostaticMultiplier := 1.0
+	if totalDepot > 12000.0 { // Kicks in above ~2.0U
+		hydrostaticMultiplier = 1.0 + (totalDepot-12000.0)/15000.0 // +1.0 for every 2.5U
+		if hydrostaticMultiplier > 1.50 {
+			hydrostaticMultiplier = 1.50 // Cap at 1.5x speed to prevent artificially crushing massive meals
+		}
+	}
 
-	// Insulin appearance from both pathways
-	RaI := (kFast*T5 + kLymph*TLymph) / ctx.BW
+	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).
+	// Must scale with atbfClamp: vasoconstriction slows local enzymatic activity
+	// (temperature drop, fluid stagnation). Without this, fasting traps insulin
+	// in the tissue 20x longer while kdeg stays constant, destroying 80%+ of
+	// the bolus before it ever reaches the blood.
+	kdeg := ins.Kdeg * atbfClamp
+
+	// Physically decouple Dissociation (T1->T3) from Diffusion (T4->T5)
+	// Niacinamide speeds up capillary diffusion (kDiff) via vasodilation.
+	// We now apply the physical shear stress of the hydrostatic plunger 
+	// to the dissociation chain as well to prevent the "Hexamer Trap".
+	kDissoc := kFast * hydrostaticMultiplier
+	
+	kDiff := kFast * hydrostaticMultiplier
+
+	derivs[StateT1] = normalHexamerRate - kDissoc*T1 - kdeg*T1
+	derivs[StateT2] = kDissoc*T1 - kDissoc*T2 - kdeg*T2
+	derivs[StateT3] = kDissoc*T2 - kDissoc*T3 - kdeg*T3
+	derivs[StateT4] = monomerRate - kDiff*T4 // Monomers only
+	derivs[StateT5] = kDiff*T4 - kDiff*T5
+	derivs[StateTLymph] = deepRate + fSlow*kDissoc*T3 - kLymph*TLymph
+
+	// Insulin appearance from both pathways + direct 3-compartment hexamer dump.
+	// T5 exit rate uses kDiff (not kFast) to match the ODE exit velocity.
+	// Using kFast here when kDiff = kFast * hydrostaticMultiplier was deleting
+	// 33% of the monomer pool into the void (mass leak).
+	RaI := (kDiff*T5 + fFast*kDissoc*T3 + kLymph*TLymph) / ctx.BW
 
 	// ─── Plasma Kinetics ────────────────────────────────────────────────
 	HE := ins.M5 * Il
@@ -187,10 +224,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 	excessIp := Ip - basalIp
 
-	// KmIp is the half-saturation point for excess insulin. 
-	// For T1D, clinical clearance saturates earlier than in healthy subjects.
-	// We lower this to 100 pmol/L to create a very strong long-tail effect for large boluses.
-	KmIp := 100.0 * ins.VI
+	// KmIp is the half-saturation point for excess insulin.
+	// Old value of 100.0 created a clearance ceiling of 0.5 pmol/min, trapping
+	// insulin in plasma for 200+ hours. Raised to 2500.0 for a realistic
+	// ceiling of ~12 pmol/min, clearing a 1U bolus within 4-5 hours.
+	KmIp := 2500.0 * ins.VI
 
 	clearedBasal := ins.M4 * basalIp
 	clearedExcess := (ins.M4 * excessIp) / (1.0 + excessIp/KmIp)

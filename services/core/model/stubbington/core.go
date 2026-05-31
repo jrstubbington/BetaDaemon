@@ -170,7 +170,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGri = 0.0558
 	p.B = 0.80
 	p.C = 0.13
-	p.F = 1.00
+	p.F = 0.90 // Hepatic first-pass extraction: ~10% of ingested glucose is extracted by the liver
 	p.BaseKabs = 0.057
 
 	// Fat/protein stream defaults
@@ -182,7 +182,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KProtGNG1 = 0.005
 	p.KProtGNG2 = 0.004
 	p.CCKHalfSat = 2000.0
-	p.CCKMaxBrake = 0.85
+	p.CCKMaxBrake = 0.60 // Max 60% reduction in gastric emptying (was 85% which trapped food for hours)
 	p.FBaseExtract = 0.10
 	p.FInsulinExtract = 0.20
 	p.KPortal = 0.30
@@ -205,9 +205,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGNGGlucagon = 0.8       // Weaker activation than glycogenolysis
 	p.GlycogenMax = 1500.0     // mg/kg (100g for 67kg person)
 	p.GlycogenFasting = 1200.0 // mg/kg (post-meal, well-fed)
-	// NHGU: Moore 2012, Petersen 2001 — hepatic glucose uptake peaks at
-	// 1.5-2.0 mg/kg/min during mixed meals, driven by portal glucose + insulin.
-	p.VmaxNHGU = 2.0      // mg/kg/min max
+	// NHGU: Hepatic glucose uptake peaks at 2.0-4.0 mg/kg/min during 
+	// large high-carb meals, driven by portal glucose + insulin.
+	p.VmaxNHGU = 4.0      // mg/kg/min max (increased to allow sufficient first-pass extraction)
 	p.KmNHGUPortal = 50.0 // mg/kg portal glucose half-saturation
 	p.KNHGUInsulin = 1.5  // Insulin activation gain
 
@@ -221,8 +221,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// meaningless to the optimizer (stuck at ISM=1.3). VmMuscle=0.40 with
 	// VmxMuscle=1.0 gives 12-22% ISM contribution while fixing the BG=302
 	// fasting crash (old: 21 mg/dL/hr, new: 0.8 mg/dL/hr, actual: 4.8).
-	p.VmMuscle = 0.40  // mg/kg/min basal (GLUT1-driven, insulin-independent)
-	p.VmxMuscle = 0.30 // Insulin-dependent scaling (GLUT4 translocation).
+	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
+	p.VmxMuscle = 0.525 // Insulin-dependent scaling (GLUT4 translocation).
+	// Increased to 0.525 (1.75x) to provide the massive disposal ceiling required to clear meal spikes.
 	// Scaled to 0.30 so that even with ISM=0.58, peak disposal hits ~10-15 mg/kg/min
 	// (euglycemic clamp max) instead of falling short.
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
@@ -327,7 +328,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		KGlycInsulin:       p.KGlycInsulin, // Decoupled from ISM — hepatic insulin sensitivity is independent of peripheral
 		KGlycGlucagon:      p.KGlycGlucagon,
 		KmGlucagonGlyc:     p.KmGlucagonGlyc,
-		VmaxGNG:            p.VmaxGNG,
+		VmaxGNG:            p.VmaxGNG * p.EGP, // EGP tuning scales GNG too
 		KGNGInsulin:        p.KGNGInsulin,
 		KGNGGlucagon:       p.KGNGGlucagon,
 		GlycogenMax:        p.GlycogenMax,
@@ -493,11 +494,9 @@ func (m *StubbingtonModel) SetStateVector(s []float64) {
 func (m *StubbingtonModel) NumODEStates() int { return NumStates }
 
 func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi float64) {
-	bio := m.Params.Bio
-	if bio <= 0 {
-		bio = 1.0
-	}
-	tefCharge := m.Gut.AddMeal(m.State, totalCarbs*bio, sugars*bio, fat*bio, protein*bio, fiber*bio, gi)
+	// Bio multiplier removed: the optimizer must not be allowed to conjure
+	// or destroy food mass. Inputs are exactly what was logged.
+	tefCharge := m.Gut.AddMeal(m.State, totalCarbs, sugars, fat, protein, fiber, gi)
 	m.State[StateTEFGut] += tefCharge
 	m.CurrentTimeSinceMeal = 0
 }
@@ -773,16 +772,14 @@ func (m *StubbingtonModel) SetActivityLevel(level float64) {
 // AddStimulantDose adds a sympathomimetic (e.g. Adderall) dose for EGP boost.
 // isXR indicates extended release formulation.
 func (m *StubbingtonModel) AddStimulantDose(doseMg float64, isXR bool) {
-	// For Stubbington, sympathetic drive is a proper ODE state (StateSympPlasma).
-	// Add the dose to the gut absorption pool. XR gets split into IR+delayed.
+	// For Stubbington, sympathetic drive uses proper ODE states for gut absorption.
 	if isXR {
-		// XR: 50% immediate, 50% delayed (modeled as two boluses)
-		m.State[StateSympPlasma] += doseMg * 0.5
-		// The delayed component is simplified — charge the state directly
-		// with a reduced amount (the ODE decay handles the PK tail)
-		m.State[StateSympPlasma] += doseMg * 0.3 // Reduced delayed fraction
+		// XR: 50% immediate, 50% delayed (4 hour / 240m delay)
+		m.State[StateSympGutIR] += doseMg * 0.5
+		m.State[StateSympGutXR] += doseMg * 0.5
+		m.State[StateSympXRTimer] = 240.0 // Set timer to 4 hours (240 min)
 	} else {
-		m.State[StateSympPlasma] += doseMg
+		m.State[StateSympGutIR] += doseMg
 	}
 }
 
@@ -870,26 +867,22 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		p.RenalThreshold = 160.0 * params[17]
 	}
 
-	// Re-wire subsystems with the new parameters (ISM, IAS now scale correctly)
+	// p[2] = EGP multiplier — set BEFORE wireSubsystems so the liver
+	// initializes with the correct hepatic output. Previously this was
+	// applied after InitializeFastingState, causing the liver to start
+	// at EGP=1.0 and then jump to the actual value on the first ODE step.
+	p.EGP = params[2]
+
+	// Re-wire subsystems with the new parameters (ISM, IAS, EGP now scale correctly)
 	m.wireSubsystems()
 	m.InitializeFastingState()
-
-	// p[2] = EGP multiplier (applied after InitializeFastingState)
-	p.EGP = params[2]
-	// In Stubbington, EGP scales BOTH glycogenolysis and GNG to adjust total hepatic output.
-	// Previously only glycogenolysis was scaled, leaving GNG fixed at 1.0. This caused the
-	// optimizer to push p_egp=1.12 (fasting EGP=2.91, massive drift) because it couldn't
-	// reduce total EGP enough — GNG alone gave ~0.85 mg/kg/min regardless of p_egp.
-	m.Liver.VmaxGlycogenolysis *= params[2]
-	m.Liver.VmaxGNG *= params[2]
 
 	// p[5] = Fasting EGP Decay — NOT USED in Stubbington (glycogen depletion is emergent)
 	// Ignored for compatibility.
 
-	// p[4] = Carb Bioavailability — INERT in Stubbington model.
-	// F was removed from Ra (portal extraction handles first-pass explicitly).
-	// FBaseExtract is a fixed physical constant — NOT tunable.
-	// Giving the optimizer a food-delivery knob recreates the F×ISM degeneracy.
+	// p[4] = Carb Bioavailability — DISCONNECTED from AddMeal.
+	// Bio multiplier was removed from AddMeal to prevent the optimizer from
+	// conjuring or destroying food mass. p.Bio is still stored but has no effect.
 
 	// p[6] = Fat Delay Multiplier
 	if len(params) >= 7 {
@@ -952,6 +945,7 @@ type DiagnosticSnapshot struct {
 	Qsto, Qgut, TotalDepot             float64
 	GPortal, QgutFat                   float64
 	Glycogen                           float64
+	RaI                                float64
 }
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
@@ -1003,6 +997,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		GPortal:    s[StateGPortal],
 		QgutFat:    s[StateQgutFat],
 		Glycogen:   s[StateGlycogen],
+		RaI:        insOut.RaI,
 	}
 }
 

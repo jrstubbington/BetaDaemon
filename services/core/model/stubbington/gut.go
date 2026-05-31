@@ -189,20 +189,11 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 		g.FiberSlowing = 0.35 * fiberRatio / (fiberRatio + 0.3)
 	}
 
-	// Gastric flush: liquid sugars wash down delayed solid chyme
-	if complexCarbs <= 0 && sugars > 0 {
-		existingQsto1 := state[StateQsto1Carb]
-		if existingQsto1 > 100.0 {
-			// Liquid reduces the effective delay on existing solids
-			// by washing fat/protein past duodenal receptors
-			// (modeled as partial CCK signal reduction — fat in duodenum
-			// drops by 40% from the flush)
-			existingFatInGut := state[StateQgutFat]
-			if existingFatInGut > 100.0 {
-				state[StateQgutFat] *= 0.60 // 40% reduction in CCK signal
-			}
-		}
-	}
+	// Gastric flush: liquid sugars wash down delayed solid chyme.
+	// Previously this mutated StateQgutFat directly (*= 0.60), which
+	// violated Conservation of Mass by deleting physical fat matter.
+	// The CCK brake signal is now handled entirely by the ODE loop
+	// (intestinalBrake in ComputeDerivatives), so no state mutation is needed.
 
 	// TEF charge (thermic effect of food)
 	// Protein: 25% of calories, Carbs: 7.5%, Fat: 1.5% (Westerterp 2004)
@@ -288,15 +279,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	gastricFatBrake := 1.0
 	totalStomachMass := Qsto1 + Qsto2 + QstoFat + QstoProt
 	if QstoFat > 0 {
-		totalMass := totalStomachMass
-		if totalMass < 10.0 {
-			totalMass = 10.0
-		}
-		fatRatio := QstoFat / totalMass
-		gastricFatBrake = 1.0 - (fatRatio * 1.5)
-		if gastricFatBrake < 0.40 {
-			gastricFatBrake = 0.40
-		}
+		fatGrams := QstoFat / 1000.0
+		maxFatPenalty := 0.60
+		fatHalfMax := 25.0
+		fatFactor := fatGrams / (fatGrams + fatHalfMax)
+		gastricFatBrake = 1.0 - (maxFatPenalty * fatFactor)
 	}
 
 	gastricProteinBrake := 1.0
@@ -482,16 +469,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	derivs[StatePGlucose] = dPGlucosedt
 
 	// ─── Ghrelin / Fasting ODE ──────────────────────────────────────────
-	// When gut/stomach is nearly empty (< 20g), Ghrelin rises (fasting/hunger builds up)
-	// When food is present (> 20g), Ghrelin decays (satiety)
+	// Smooth Hill equation transition instead of a hard if/else cliff.
+	// The boolean cliff caused RK4 slope discontinuities at the 20g boundary,
+	// producing violent micro-oscillations in insulin absorption multipliers.
 	totalDigestingMass := totalStomachMass + Qgut + QgutFat + QgutProt
-	dGhrelindt := 0.0
-	if totalDigestingMass < 20000.0 { // < 20g (increased from 10g)
-		dGhrelindt = (1.0 - Ghrelin) / 120.0 // Rise to 1.0 with tau 2 hours (was 4 hours)
-	} else {
-		dGhrelindt = -Ghrelin / 30.0 // Decay to 0.0 with tau 30 mins
-	}
-	derivs[StateGhrelin] = dGhrelindt
+	satietyFactor := totalDigestingMass / (totalDigestingMass + 10000.0)
+	targetGhrelin := 1.0 - satietyFactor
+	tauGhrelin := 120.0 - (90.0 * satietyFactor) // Smoothly shifts from 120m (fasted) to 30m (fed)
+	derivs[StateGhrelin] = (targetGhrelin - Ghrelin) / tauGhrelin
 
 	// ─── Plasma FFA ODE (Randle Cycle / MIIR) ───────────────────────────
 	// 1. Exogenous: Fat absorption increases FFA pool.
@@ -506,10 +491,25 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	
 	// 2. Fasting/Starvation Drive (Ghrelin)
 	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
-	// Max lipolysis from fasting is ~10.0 mg/min (causes up to 28% insulin resistance).
-	lipolysis += 10.0 * Ghrelin
+	// Calibrated so fasting steady-state FFA ≈ 360 mg (lipolysis=1.5, tau=240 → 1.5*240=360).
+	// Old value of 10.0 produced FFA=2400, permanently locking the Randle brake at 17% capacity.
+	lipolysis += 1.5 * Ghrelin
+	// 3. Active Clearance: Insulin strongly accelerates FFA clearance (momentum shift from fat to carb oxidation).
+	// Basal clearance tau is ~4 hours (240.0). High insulin can drop this to ~40 mins.
+	insulinRatio := 1.0
+	if g.Ipb > 0 {
+		insulinRatio = insulinDelayed / g.Ipb
+	}
+	if insulinRatio < 1.0 {
+		insulinRatio = 1.0
+	}
+	if insulinRatio > 6.0 {
+		insulinRatio = 6.0 // Cap at 6x basal insulin (tau = 40 mins)
+	}
+	
+	clearanceTau := 240.0 / insulinRatio
 
-	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / 240.0)
+	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / clearanceTau)
 	derivs[StatePlasmaFFA] = dFFAdt
 
 	// =====================================================================

@@ -107,7 +107,12 @@ const (
 	StateAMPK     // 38: AMPK activity flux (persists insulin sensitivity post-exercise)
 	StatePlasmaFFA // 39: Plasma Free Fatty Acids (mg/dL or relative scale)
 
-	NumStates // 40: Total number of ODE state variables
+	// ─── Endocrine Sympathetic ODEs (New) ───────────────────────────────
+	StateSympXRTimer // 40: XR delayed-release timer (minutes)
+	StateSympGutXR   // 41: XR gut absorption compartment (mg)
+	StateSympGutIR   // 42: IR gut absorption compartment (mg)
+
+	NumStates // 43: Total number of ODE state variables
 )
 
 // =============================================================================

@@ -282,47 +282,24 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Liver glucose effectiveness: high plasma glucose directly suppresses
 	// net hepatic glucose output via mass action (glucose auto-inhibition).
-	// Corrected to 0.015: An increase of ~50 mg/dL now suppresses EGP by ~1.4 mg/kg/min,
-	// properly shutting down EGP during a meal spike.
+	// This only suppresses production; it cannot cause disposal.
+	// Clamped at zero to prevent EGP from going negative (which would
+	// create a phantom vacuum cleaner sucking glucose without insulin).
 	GpBasal := l.Gpb * l.VG
 	if Gp > GpBasal {
 		glucoseAutoInhibit := 0.015 * (Gp - GpBasal)
 		EGP -= glucoseAutoInhibit
-	}
-
-	// ─── HEPATIC AUTOREGULATION (EMERGENCY BRAKE) ───────────────────────
-	// When blood glucose gets very high (e.g. > 160), the liver physically
-	// senses hyperglycemia via GLUT2 transporters and autonomously shuts down
-	// EGP to protect against hyperosmolar shock, even if insulin is low.
-	// This prevents the "coasting high" bug where the model predicts massive
-	// skyrocketing just because insulin is low while BG is already 180.
-	if G > 160.0 {
-		brakeFactor := 1.0 - (G-160.0)/40.0
-		if brakeFactor < 0.0 {
-			brakeFactor = 0.0
+		if EGP < 0 {
+			EGP = 0
 		}
-		EGP *= brakeFactor
 	}
 
-	// Extension 19: Dynamic Insulin-Dependent EGP Floor
-	// Natural floor scales from baseline (~1.0) down to ~0.2 based on insulin
-	// This allows the liver to coast at 1.0 during fasting but still be
-	// aggressively suppressed to 0.2 by massive insulin boluses.
-	dynFloor := 1.0
-	if insulinRatio > 1.0 {
-		dynFloor = 1.0 * (1.0 - 0.8*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0))
-	}
-	if dynFloor < 0.2 {
-		dynFloor = 0.2 // Absolute minimum from residual GNG
-	}
-	if EGP < dynFloor {
-		EGP = dynFloor
-	}
-	
-	// If the emergency brake fully engaged (brakeFactor = 0), then EGP should be exactly 0
-	if G >= 200.0 {
-		EGP = 0.0
-	}
+	// HEPATIC AUTOREGULATION: Removed.
+	// The hardcoded brake at G>160 (and the G>=200 kill-switch) was a
+	// biological hallucination. In T1D, without insulin the liver continues
+	// to produce glucose even at BG=300+ (this drives DKA). The underlying
+	// ODE mechanisms (insulin suppression, glycogen depletion, auto-inhibition
+	// clamped at EGP>=0) naturally regulate hepatic output.
 
 	output.EGP = EGP
 
@@ -369,7 +346,10 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		nhguInsulinFactor = 1.0 + l.KNHGUInsulin*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
 	}
 
-	// Capacity factor: room remaining in the glycogen store
+	// Capacity factor: room remaining in the glycogen store.
+	// When glycogen is full, capacityFactor = 0 and NHGU stops.
+	// The old 0.30 floor was deleting mass: glucose was extracted from the
+	// blood but the glycogen clamp at line 403 refused to store it.
 	capacityFactor := 1.0 - Glycogen/l.GlycogenMax
 	if capacityFactor < 0 {
 		capacityFactor = 0
@@ -384,8 +364,8 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
-	if nhguRate > 3.0 {
-		nhguRate = 3.0 // Physiological max NHGU: ~3 mg/kg/min (Moore 2012)
+	if nhguRate > 5.0 {
+		nhguRate = 5.0 // Physiological max NHGU allowed during massive meals
 	}
 
 	output.NHGUDisposal = nhguRate

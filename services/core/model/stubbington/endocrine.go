@@ -44,10 +44,9 @@ type EndocrineSubsystem struct {
 	SympGain          float64 // EGP boost at peak tone (fraction)
 	SympDoseRef       float64 // Reference dose for normalization (mg)
 
-	// Sympathetic gut state (side-channel, managed by model)
-	SympGutIR   float64 // IR gut compartment (mg)
-	SympGutXR   float64 // XR gut compartment (mg)
-	SympXRTimer float64 // XR bead release countdown (minutes)
+	// SympGutIR, SympGutXR, and SympXRTimer were removed from here
+	// and promoted to proper ODE states (StateSympGutIR, etc.) to 
+	// prevent RK4 numerical integration state mutation violations.
 }
 
 // ComputeDerivatives calculates counter-regulatory hormone derivatives.
@@ -94,10 +93,12 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 
 	// Insulin-Mediated Glucagon Suppression (Cryer 2002, 2012)
 	// In T1D, elevated peripheral insulin directly suppresses alpha cells.
-	// Max suppression 95% at high insulin — near-total alpha cell shutdown.
+	// We raise the half-saturation from 0.5 to 5.0. This ensures alpha cells are
+	// heavily suppressed during a massive meal bolus peak, but can recover
+	// enough to fire a life-saving glucagon spike during a late-stage crash.
 	glucagonSuppression := 1.0
 	if insulinRatio > 1.0 {
-		glucagonSuppression = 1.0 - 0.95*(insulinRatio-1.0)/((insulinRatio-1.0)+0.5)
+		glucagonSuppression = 1.0 - 0.95*(insulinRatio-1.0)/((insulinRatio-1.0)+5.0)
 	}
 	staticGlucagon *= glucagonSuppression
 	rateGlucagon *= glucagonSuppression
@@ -158,34 +159,38 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 	sympPlasma := state[StateSympPlasma]
 
 	if e.EnableSympathetic && e.SympGain > 0 {
+		// Pull states directly from ODE array (RK4 compatible)
+		sympXRTimer := state[StateSympXRTimer]
+		sympGutXR := state[StateSympGutXR]
+		sympGutIR := state[StateSympGutIR]
+
 		// XR delayed-release timer
 		xrAbsorption := 0.0
-		if e.SympXRTimer > 0 {
-			e.SympXRTimer -= 1.0 // dt=1 per minute
-			if e.SympXRTimer < 0 {
-				e.SympXRTimer = 0
-			}
-		} else if e.SympGutXR > 0.001 {
-			xrAbsorption = e.SympKa * e.SympGutXR
-			e.SympGutXR -= xrAbsorption
-			if e.SympGutXR < 0 {
-				e.SympGutXR = 0
-			}
+		dSympXRTimer := 0.0
+		dSympGutXR := 0.0
+		if sympXRTimer > 0 {
+			dSympXRTimer = -1.0 // dt=1 per minute
+		} else if sympGutXR > 0.001 {
+			xrAbsorption = e.SympKa * sympGutXR
+			dSympGutXR = -xrAbsorption
 		}
 
 		// IR gut absorption
 		irAbsorption := 0.0
-		if e.SympGutIR > 0.001 {
-			irAbsorption = e.SympKa * e.SympGutIR
-			e.SympGutIR -= irAbsorption
-			if e.SympGutIR < 0 {
-				e.SympGutIR = 0
-			}
+		dSympGutIR := 0.0
+		if sympGutIR > 0.001 {
+			irAbsorption = e.SympKa * sympGutIR
+			dSympGutIR = -irAbsorption
 		}
 
-		// Plasma kinetics: promoted to proper ODE
+		// Plasma kinetics: proper ODE
 		elimination := e.SympKe * sympPlasma
 		derivs[StateSympPlasma] = irAbsorption + xrAbsorption - elimination
+		
+		// Write the new state derivatives (preserves RK4 immutability)
+		derivs[StateSympXRTimer] = dSympXRTimer
+		derivs[StateSympGutXR] = dSympGutXR
+		derivs[StateSympGutIR] = dSympGutIR
 
 		// Convert to EGP boost
 		sympatheticTone := sympPlasma / (e.SympDoseRef * 0.5)

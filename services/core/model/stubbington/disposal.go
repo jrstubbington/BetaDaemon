@@ -245,12 +245,10 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		cascadeInput = 0
 	}
 
-	// REVERTED TO 1-STEP X-STATE:
-	// To remove the "elastic band" overdamping lag, we collapse the 2-step cascade
-	// into the classic single-compartment model. We use d.KGlut4 (tau=20m) instead of
-	// effectiveKReceptor (tau=5m) so the X state acts with proper physiological pacing,
-	// not instantly snapping to the plasma insulin level.
-	p2 := d.KGlut4
+	// 1-STEP CASCADE: collapse receptor + GLUT4 into a single X compartment.
+	// We use effectiveKReceptor (which carries AMPK, MIIR, and exercise modifiers)
+	// so that those dynamic signals actually reach the disposal ODE.
+	p2 := effectiveKReceptor
 	derivs[StateX] = -p2*XGlut4 + p2*cascadeInput
 
 	// We no longer use StateXReceptor, so zero its derivative
@@ -307,7 +305,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 
 	// ─── TISSUE MASS PERSONALIZATION ────────────────────────────────────
 	// User-specific physiology
-	userMuscleKg := 67.0 / 2.20462 // 30.39 kg
+	userMuscleKg := 28.1 // kg — actual skeletal muscle mass from body composition
 	userAdiposeKg := ctx.BW * 0.26 // 21.29 kg
 
 	// Standard reference human (70kg, 40% muscle, 20% fat)
@@ -330,10 +328,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableMIIR {
 		// Inverse of FFA creates a powerful, traffic-jam resistance
 		// High FFA (> 1000) during fast will severely choke the muscle disposal capacity
-		// We enforce a minimum floor (e.g. 0.50) so high-fat meals don't paralyze the muscle completely.
+		// We enforce a minimum floor (0.25) so high-fat meals don't paralyze the muscle completely,
+		// but initial inertia is very strong until insulin clears the FFAs.
 		rawBrake := 500.0 / (500.0 + ffa)
-		if rawBrake < 0.50 {
-			rawBrake = 0.50
+		if rawBrake < 0.25 {
+			rawBrake = 0.25
 		}
 		randleBrake = rawBrake
 	}
@@ -401,17 +400,20 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── TOTAL INSULIN-DEPENDENT DISPOSAL ───────────────────────────────
 	Uid := UidMuscle + UidAdipose + UidExercise + UidTEF
 
-	// Apply MIIR reduction to total insulin-dependent disposal
-	if d.EnableMIIR && miirFactor < 1.0 {
-		// Uid is reduced during meal absorption
-		Uid *= miirFactor
-	}
+	// MIIR/Randle reduction is already applied via:
+	//   1. randleBrake on effectiveVmxMuscle (muscle capacity)
+	//   2. miirFactor on effectiveKReceptor (signaling speed)
+	// Do NOT apply a third multiplicative tax here — that was double-counting.
 
 	// ─── GLUCOSE TOXICITY (affects muscle GLUT4 only) ───────────────────
 	// Chronic hyperglycemia impairs GLUT4 translocation and insulin
 	// receptor substrate phosphorylation (Yki-Järvinen 1990).
 	if d.EnableGlucoseToxicity && G > 180.0 {
-		maxImpairment := 0.98 // Severe impairment at 300+ mg/dL (was 0.85)
+		// Glucose toxicity is a CHRONIC condition (weeks/months of high A1c),
+		// not an acute minute-by-minute reaction. A 98% impairment created a
+		// runaway death spiral: high BG → weak insulin → higher BG → weaker insulin.
+		// Cap at 15% to represent mild acute desensitization without the feedback loop.
+		maxImpairment := 0.15
 		excess := (G - 180.0) / 120.0
 		if excess > 1.0 {
 			excess = 1.0
