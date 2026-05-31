@@ -522,9 +522,9 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	if hoursNeeded < 48 {
 		hoursNeeded = 48
 	}
-	if hoursNeeded > 168 { // cap at 1 week
-		hoursNeeded = 168
-	}
+	// Removed the 168-hour cap. Pinned case studies from weeks ago need the 
+	// history fetcher to go back far enough so they don't clamp to contextStartIdx=0
+	// and duplicate the oldest available data window.
 	fullHistory := FetchExtendedHistoryFromDB(hoursNeeded)
 
 	if len(fullHistory) == 0 {
