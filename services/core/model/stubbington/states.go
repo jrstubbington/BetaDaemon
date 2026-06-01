@@ -115,8 +115,11 @@ const (
 	// ─── Gut Erlang & Lipid-Bound Biphasic Emptying (New) ───────────────
 	StateQsto1_Antrum    // 43: Lower stomach grinding zone (mg)
 	StateQsto_LipidBound // 44: Carbs physically trapped by fat, awaiting emulsification (mg)
+	
+	// ─── Stress Response ODEs (New) ─────────────────────────────────────
+	StateCortisol        // 45: Cortisol effect from prolonged insulin deficiency (dimensionless)
 
-	NumStates // 45: Total number of ODE state variables
+	NumStates // 46: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -190,4 +193,5 @@ type EndocrineOutput struct {
 	SRGlucagon      float64 // Glucagon-driven EGP boost (mg/kg/min)
 	EpiEffect       float64 // Epinephrine effect level (0–1, drives peripheral IR and EGP)
 	SympEGPBoost    float64 // Sympathetic drive EGP multiplier (1.0 = no boost)
+	CortisolEGPBoost float64 // Cortisol DKA stress response EGP multiplier (1.0 = no boost)
 }

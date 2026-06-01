@@ -43,6 +43,11 @@ type EndocrineSubsystem struct {
 	SympKe            float64 // Elimination rate (1/min)
 	SympGain          float64 // EGP boost at peak tone (fraction)
 	SympDoseRef       float64 // Reference dose for normalization (mg)
+	
+	// Cortisol (DKA Starvation Response)
+	CortisolTauUp   float64 // Time constant for cortisol buildup (min)
+	CortisolTauDown float64 // Time constant for cortisol clearance (min)
+	CortisolGain    float64 // Max EGP multiplier from cortisol
 
 	// SympGutIR, SympGutXR, and SympXRTimer were removed from here
 	// and promoted to proper ODE states (StateSympGutIR, etc.) to 
@@ -199,6 +204,26 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		}
 		output.SympEGPBoost = 1.0 + e.SympGain*sympatheticTone
 	}
+
+	// ─── Cortisol Dynamics (DKA Starvation Response) ────────────────────
+	// Driven by prolonged insulin deficiency (I < Ipb), which signals intracellular
+	// starvation. Cortisol drives EGP up to match renal excretion during DKA.
+	cortisol := state[StateCortisol]
+	dCortisol := 0.0
+	
+	if insulinRatio < 1.0 {
+		// Insulin deficient: build up cortisol
+		// The drive is proportional to the deficiency (0 to 1)
+		deficiency := 1.0 - insulinRatio
+		dCortisol = (deficiency - cortisol) / e.CortisolTauUp
+	} else {
+		// Insulin sufficient: clear cortisol
+		dCortisol = -cortisol / e.CortisolTauDown
+	}
+	derivs[StateCortisol] = dCortisol
+	
+	// Output the EGP boost. If cortisol is 0, multiplier is 1.0.
+	output.CortisolEGPBoost = 1.0 + e.CortisolGain*cortisol
 
 	// Clamp glucagon-driven EGP to physiological ceiling
 	const maxPhysiologicalEGP = 5.0

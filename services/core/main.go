@@ -379,6 +379,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			stubModel.SiteAgeHours = bucketTime.Sub(lastSite.Timestamp).Hours()
 			if stubModel.SiteAgeHours < 0 {
 				stubModel.SiteAgeHours = 0
+			}
 		}
 
 		lastSensor, _ := GetLatestSensorChange()

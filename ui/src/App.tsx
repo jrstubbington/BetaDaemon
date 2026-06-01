@@ -585,7 +585,7 @@ function App() {
     protein_g: 0.0,
     fiber_g: 0.0,
     infusion_site: 'Abdomen',
-    model_type: 'uva_padova',
+    model_type: 'stubbington',
     enable_lstm: true,
     simulate_only: false,
     manual_bolus: 0.0
@@ -2378,7 +2378,7 @@ function App() {
                           const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
                           const note = noteEl?.value || null;
                           const modelNames: Record<string, string> = {
-                            'uva_padova': 'Stubbington-Padova',
+                            'stubbington': 'Stubbington-Padova',
                             'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
                             'hovorka': 'Hovorka'
                           };
@@ -2435,7 +2435,7 @@ function App() {
                           const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
                           const note = noteEl?.value || null;
                           const modelNames: Record<string, string> = {
-                            'uva_padova': 'Stubbington-Padova',
+                            'stubbington': 'Stubbington-Padova',
                             'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
                             'hovorka': 'Hovorka'
                           };
@@ -2805,7 +2805,7 @@ function App() {
               <div className="input-group">
                 <label>Model Selection</label>
                 <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
-                  <option value="uva_padova">Stubbington-Padova</option>
+                  <option value="stubbington">Stubbington-Padova</option>
                   <option value="uva_padova_baseline">UVA/Padova — Dalla Man (2014)</option>
                   <option value="hovorka">Hovorka (2004)</option>
                 </select>

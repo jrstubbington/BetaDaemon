@@ -133,10 +133,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// ATBF Trap (Fasting Vasoconstriction)
-	// When ghrelin is high (fasted), sympathetic tone restricts subcutaneous blood flow.
-	// Clamped by up to 95% to heavily trap insulin until feeding starts (floodgate effect).
+	// Removed the 95% clamp. Trapping 95% of basal insulin created a massive
+	// unphysiological depot that flooded the system upon eating, simulating
+	// a huge endogenous insulin spike and causing the optimizer to recommend 0.0U.
 	ghrelin := state[StateGhrelin]
-	atbfClamp := 1.0 - 0.95*ghrelin
+	atbfClamp := 1.0 // 1.0 - 0.95*ghrelin
 	kFast *= atbfClamp
 
 	// ─── Dual-Pathway Fractions ─────────────────────────────────────────
@@ -195,10 +196,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).
-	// Must scale with atbfClamp: vasoconstriction slows local enzymatic activity
-	// (temperature drop, fluid stagnation). Without this, fasting traps insulin
-	// in the tissue 20x longer while kdeg stays constant, destroying 80%+ of
-	// the bolus before it ever reaches the blood.
+	// Vasoconstriction slows local enzymatic activity slightly (temperature drop), 
+	// but proteases still aggressively destroy trapped insulin. We use a much softer
+	// clamp (max 50% reduction) so that insulin trapped by fasting IS actually destroyed,
+	// matching real-world bioavailability loss during extreme vasoconstriction.
+	enzymaticClamp := 1.0 - 0.50*ghrelin
 
 	// 2. The Macrophage Degradation Modifier (Destroys Insulin)
 	// Increases kdeg as the immune system swarms the site
@@ -207,7 +209,7 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		// kdeg slowly doubles by hour 72
 		immuneResponseModifier = 1.0 + (siteAge - 24.0) / 48.0
 	}
-	kdeg := ins.Kdeg * atbfClamp * immuneResponseModifier
+	kdeg := ins.Kdeg * enzymaticClamp * immuneResponseModifier
 
 	// Physically decouple Dissociation (T1->T3) from Diffusion (T4->T5)
 	// Niacinamide speeds up capillary diffusion (kDiff) via vasodilation.

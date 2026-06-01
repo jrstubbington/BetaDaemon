@@ -363,7 +363,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Emergent Lag Phase: The Peristaltic Erlang Chain ───────────────
 	// StateQsto1Carb (Fundus) -> StateQsto1_Antrum -> StateQsto2 (Liquid)
-	fundusTransitRate := 0.04 // ~25 minute transit time
+	// When fasted, the stomach is empty and lacks tone, so food falls rapidly through the fundus.
+	baseFundusTransit := 0.04 // ~25 minute transit time (fed state)
+	fastingFundusBoost := 1.0 + (5 * Ghrelin) // Up to 5x faster transit when fully fasted (10 min transit)
+	fundusTransitRate := baseFundusTransit * fastingFundusBoost
 	fundusToAntrum := fundusTransitRate * Qsto1_Fundus
 
 	// Grinding only happens to food that has reached the Antrum
@@ -533,11 +536,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	
 	// 2. Fasting/Starvation Drive (Ghrelin)
 	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
-	// Calibrated so fasting steady-state FFA ≈ 360 mg (lipolysis=1.5, tau=240 → 1.5*240=360).
-	// Old value of 10.0 produced FFA=2400, permanently locking the Randle brake at 17% capacity.
+	// Calibrated so fasting steady-state FFA ≈ 450 mg (lipolysis=1.5, tau=300 → 1.5*300=450).
 	lipolysis += 1.5 * Ghrelin
-	// 3. Active Clearance: Insulin strongly accelerates FFA clearance (momentum shift from fat to carb oxidation).
-	// Basal clearance tau is ~4 hours (240.0). High insulin can drop this to ~40 mins.
+	
+	// 3. Active Clearance: Insulin accelerates FFA clearance (momentum shift from fat to carb oxidation).
+	// Basal clearance tau is ~5 hours (300.0). High insulin can drop this to < 30 mins.
+	// We allow high insulin to rapidly clear FFA. Because `insulinDelayed` naturally lags by 40-60 mins,
+	// this creates a perfect physiological delay: the resistance holds strong for the first hour,
+	// then rapidly collapses as insulin peaks, preventing the optimizer from panic-overdosing.
 	insulinRatio := 1.0
 	if g.Ipb > 0 {
 		insulinRatio = insulinDelayed / g.Ipb
@@ -545,13 +551,16 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if insulinRatio < 1.0 {
 		insulinRatio = 1.0
 	}
-	if insulinRatio > 6.0 {
-		insulinRatio = 6.0 // Cap at 6x basal insulin (tau = 40 mins)
+	// Cap removed: a large bolus (e.g. 10x basal) will drop tau to 30 mins, sweeping FFA away.
+	if insulinRatio > 15.0 {
+		insulinRatio = 15.0 // Absolute safety floor (tau = 20 mins)
 	}
 	
-	clearanceTau := 240.0 / insulinRatio
+	clearanceTau := 300.0 / insulinRatio
 
-	dFFAdt := (g.KabsFat * QgutFat) + lipolysis - (FFA / clearanceTau)
+	// Exogenous fat entering plasma must be scaled from raw milligrams to relative FFA pool units.
+	// 0.015 calibration: 30g fat adds ~216 to the FFA pool (dropping sensitivity from ~52% to ~42%).
+	dFFAdt := (g.KabsFat * QgutFat * 0.015) + lipolysis - (FFA / clearanceTau)
 	derivs[StatePlasmaFFA] = dFFAdt
 
 	// =====================================================================

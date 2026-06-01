@@ -114,6 +114,9 @@ type StubbingtonParameters struct {
 	BGThresholdGlucagon     float64
 	KEpi1, KEpi2, KEpiDecay float64
 	KEpiEGP, EpiIR          float64
+	CortisolTauUp           float64
+	CortisolTauDown         float64
+	CortisolGain            float64
 
 	// Sensor
 	TauCGM float64
@@ -274,6 +277,10 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KEpiEGP = 1.5
 	p.EpiIR = 0.25
 
+	p.CortisolTauUp = 180.0   // 3 hours to peak stress response
+	p.CortisolTauDown = 60.0  // 1 hour to clear when insulin returns
+	p.CortisolGain = 1.0      // +100% EGP (doubles basal EGP to ~4.0) to match renal excretion
+
 	// Sensor
 	p.TauCGM = 15.0
 
@@ -368,6 +375,14 @@ func (m *StubbingtonModel) wireSubsystems() {
 		BGThresholdGlucagon: p.BGThresholdGlucagon,
 		KEpi1:               p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
 		KEpiEGP: p.KEpiEGP, EpiIR: p.EpiIR,
+		CortisolTauUp:       p.CortisolTauUp,
+		CortisolTauDown:     p.CortisolTauDown,
+		CortisolGain:        p.CortisolGain,
+		EnableSympathetic:   false, // Medication model enabled via modifiers
+		SympKa:              0.02,  // Default: 35 min absorption
+		SympKe:              0.01,
+		SympGain:            1.5,
+		SympDoseRef:         30.0,
 	}
 
 	m.Sensor = SensorSubsystem{TauCGM: p.TauCGM}
@@ -377,7 +392,6 @@ func (m *StubbingtonModel) wireSubsystems() {
 func (m *StubbingtonModel) InitializeFastingState() {
 	p := &m.Params
 	Gp0 := p.Gpb * p.VG
-	Gt0 := p.K1 * Gp0 / p.K2
 
 	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
 
@@ -406,16 +420,24 @@ func (m *StubbingtonModel) InitializeFastingState() {
 
 	// Calculate steady-state kFast (finds equilibrium with NiaSc)
 	kFast := p.BaseKtr
+	
+	monomerFraction := 0.0
+	if m.Insulin.EnableNiacinamide {
+		monomerFraction = 0.30
+	}
+	monomerRate := basalPmolMin * monomerFraction
+	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
+
 	if m.Insulin.EnableNiacinamide && p.FiaspKtr > p.BaseKtr && kFast > 0 {
 		NiaSc := m.State[StateNia]
 		// Iterate to find equilibrium kFast
 		for i := 0; i < 20; i++ {
 			// Calculate exact steady state depot for current kFast
-			T1 := basalPmolMin / (kFast + kdeg)
+			T1 := hexamerRate / (kFast + kdeg)
 			T2 := (kFast * T1) / (kFast + kdeg)
 			T3 := (kFast * T2) / (kFast + kdeg)
-			T4 := (fFast * kFast * T3) / kFast
-			T5 := (kFast * T4) / kFast
+			T4 := monomerRate / kFast
+			T5 := T4
 			TLymph := (fSlow * kFast * T3) / kLymph
 
 			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
@@ -433,11 +455,11 @@ func (m *StubbingtonModel) InitializeFastingState() {
 
 	var RaI_basal float64
 	if kFast > 0 {
-		T1 := basalPmolMin / (kFast + kdeg)
+		T1 := hexamerRate / (kFast + kdeg)
 		T2 := (kFast * T1) / (kFast + kdeg)
 		T3 := (kFast * T2) / (kFast + kdeg)
-		T4 := (fFast * kFast * T3) / kFast
-		T5 := (kFast * T4) / kFast
+		T4 := monomerRate / kFast
+		T5 := T4
 		TLymph := (fSlow * kFast * T3) / kLymph
 
 		m.State[StateT1] = T1
@@ -448,30 +470,53 @@ func (m *StubbingtonModel) InitializeFastingState() {
 		m.State[StateTLymph] = TLymph
 
 		// Exact delivery into plasma accounting for kdeg loss
-		RaI_basal = (kFast*T5 + kLymph*TLymph) / p.BW
+		RaI_basal = (kFast*T5 + fFast*kFast*T3 + kLymph*TLymph) / p.BW
 	} else {
 		RaI_basal = basalPmolMin / p.BW
 	}
 
 	// Steady-state plasma insulin concentration (pmol/L)
-	Ip0 := RaI_basal / (p.M2 + p.M4)
-	Il0 := Ip0 * p.M2 / p.M1
+	// dIl/dt = m2*Ip - (m1+m3)*Il = 0  =>  Il = Ip * m2 / (m1+m3)
+	// dIp/dt = -(m2+m4)*Ip + m1*Il + RaI = 0
+	// RaI = (m2+m4)*Ip - m1*(Ip * m2 / (m1+m3))
+	// RaI = Ip * (m2 + m4 - m1*m2/(m1+m3))
+	denom := p.M2 + p.M4 - (p.M1 * p.M2 / (p.M1 + p.M6))
+	Ip0 := RaI_basal / denom
+	Il0 := Ip0 * p.M2 / (p.M1 + p.M6)
 	I_basal := Ip0 / p.VI
 
 	// DisposalIpb: cascade zero-point from basal pump rate
 	m.DisposalIpb = I_basal
 
 	m.State[StateGp] = Gp0
-	m.State[StateGt] = Gt0
 	m.State[StateIp] = Ip0
 	m.State[StateIl] = Il0
 	m.State[StateI1] = I_basal // Delayed insulin tracks actual plasma I, not Dalla Man Ipb
 	m.State[StateId] = I_basal
+	
+	// Pre-charge the X compartment (cascade) so it is in equilibrium with basal insulin
+	m.State[StateX] = 0 // Baseline is 0 because cascadeInput = I - IpbAdapt = 0
+	m.State[StateXs] = 0
+	m.State[StateXReceptor] = 0
+
+	// Compute Gt at true steady state with basal insulin disposal
+	effectiveVm := p.VmMuscle + p.VmAdipose
+	a := p.K2
+	b := p.K2*p.KmMuscle + effectiveVm - p.K1*Gp0
+	c := -p.K1 * Gp0 * p.KmMuscle
+	disc := b*b - 4*a*c
+	if disc >= 0 {
+		m.State[StateGt] = (-b + math.Sqrt(disc)) / (2 * a)
+	} else {
+		m.State[StateGt] = p.K1 * Gp0 / p.K2
+	}
+
 	m.State[StateGcgm] = p.Gpb
 	m.State[StateRup] = 1.0
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = I_basal // Adaptive zero-point starts at basal I
 	m.State[StateGhrelin] = 1.0      // Assume starting in fully fasted/hungry state
+	m.State[StatePlasmaFFA] = 450.0  // Steady state for fasting (lipolysis=1.5, clearanceTau=300)
 	m.PrevBG = p.Gpb
 }
 
@@ -501,6 +546,7 @@ func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi f
 	tefCharge := m.Gut.AddMeal(m.State, totalCarbs, sugars, fat, protein, fiber, gi)
 	m.State[StateTEFGut] += tefCharge
 	m.CurrentTimeSinceMeal = 0
+	m.EGPOffset = 0.0 // Reset offset when eating — let the carb physics drive everything
 }
 
 func (m *StubbingtonModel) AddInsulin(units float64) {
@@ -538,7 +584,7 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 	ctx := &StepContext{
 		T:                t,
 		TimeSinceMeal:    m.CurrentTimeSinceMeal,
-		WallClockHour:    m.WallClockHour,
+		WallClockHour:    m.WallClockHour + (t / 60.0),
 		ActivityLevel:    m.ActivityLevel,
 		BW:               p.BW,
 		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
@@ -568,8 +614,17 @@ func (m *StubbingtonModel) Equations(t float64, state []float64) []float64 {
 
 	// 5. Liver subsystem — use effective X from disposal output
 	effectiveX := dispOut.EffectiveX
+
+	// Decay the EGPOffset over time based on the integration time (t).
+	// t represents minutes into the current simulation block.
+	// During history replay, t loops 0->5, so decay is negligible.
+	// During MPC prediction, t goes 0->horizonMin, so the Kalman offset smoothly fades 
+	// back to 0, preventing the model from predicting a permanent freefall.
+	decayTimeConstant := 60.0 // 1 hour half-life for transient disturbances
+	decayedEGPOffset := m.EGPOffset * math.Exp(-t/decayTimeConstant)
+
 	liverOut, liverDeriv := m.Liver.ComputeDerivatives(state, ctx,
-		insOut, endoOut, gutOut, Gp, Gt, effectiveX, state[StateXs])
+		insOut, endoOut, gutOut, Gp, Gt, effectiveX, state[StateXs], decayedEGPOffset)
 	mergeDerivs(out, liverDeriv)
 
 	// 6. Sensor
@@ -787,25 +842,52 @@ func (m *StubbingtonModel) AddStimulantDose(doseMg float64, isXR bool) {
 	}
 }
 
-// AdaptEGPFromBGs performs Kalman-like EGP adaptation during burn-in.
-// Adjusts EGPOffset to match predicted BG to recent observed BGs.
+// AdaptEGPFromBGs dynamically tunes the EGP based on the recent CGM drift.
+// CRITICAL: We do NOT use an integral controller on absolute error. That causes infinite 
+// memory winding and extrapolates transient drops/climbs forever into the future. 
+// Instead, we extract the actual BG slope and apply a proportional, decaying EGPOffset.
 func (m *StubbingtonModel) AdaptEGPFromBGs(recentBGs []float64, timeSinceMeal float64) {
-	if len(recentBGs) < 2 {
+	if len(recentBGs) < 6 {
 		return
 	}
 
-	predictedBG := m.GetBG()
-	actualBG := recentBGs[len(recentBGs)-1]
-	error := actualBG - predictedBG
+	// Only adapt EGP if fasting (e.g. > 3 hours since meal to capture late-stage basal drift)
+	if timeSinceMeal < 180.0 {
+		m.EGPOffset = 0.0 // Reset offset when eating — let the carb physics drive everything
+		return
+	}
 
-	// Only adapt during fasting (>60 min since meal) to avoid fighting meal dynamics
-	if timeSinceMeal > 60.0 {
-		// Conservative adaptation: 5% of error per observation
-		adaptRate := 0.05
-		// Convert BG error to EGP adjustment:
-		// ΔBG ≈ ΔEGP × VG × dt, so ΔEGP ≈ ΔBG / (VG × dt)
-		// With VG≈1.88 and dt≈5 min: ΔEGP ≈ error / 9.4
-		m.EGPOffset += adaptRate * error / (m.Params.VG * 5.0)
+	// Calculate recent actual BG slope (last 30 minutes = 6 steps)
+	var sumX, sumY, sumXY, sumX2 float64
+	n := float64(len(recentBGs))
+	for i, bg := range recentBGs {
+		x := float64(i * 5) // 5 mins per step
+		sumX += x
+		sumY += bg
+		sumXY += x * bg
+		sumX2 += x * x
+	}
+
+	// slope in mg/dL per minute
+	slope := (n*sumXY - sumX*sumY) / (n*sumX2 - sumX*sumX)
+
+	// If slope is significant (e.g. > 0.1 mg/dL/min which is 6 mg/dL per hour)
+	if math.Abs(slope) > 0.1 {
+		// Convert slope (mg/dL/min) to EGP units (mg/kg/min)
+		egpAdjustment := slope * m.Params.VG * 2.0
+
+		// Clamp the offset to prevent extreme divergence
+		if egpAdjustment > 2.0 {
+			egpAdjustment = 2.0
+		} else if egpAdjustment < -2.0 {
+			egpAdjustment = -2.0
+		}
+
+		// Smooth transition: blend toward the new offset (don't snap instantly)
+		m.EGPOffset = m.EGPOffset*0.7 + egpAdjustment*0.3
+	} else {
+		// Slope is insignificant — decay the offset back toward zero
+		m.EGPOffset *= 0.9
 	}
 }
 
@@ -834,6 +916,9 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	p.Kmax *= params[1]
 	p.Kmin *= params[1]
 	p.KGri *= params[1]
+
+	// p[2] = EGP Multiplier
+	p.EGP = params[2]
 
 	// p[3] = IAS (Insulin Action Speed)
 	// In Stubbington: scales BOTH KReceptor and KGlut4 proportionally.
@@ -978,7 +1063,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		insOut, Gp, Gt, p.Gpb, p.VG, m.DisposalIpb, gutOut.Ra, s[StateEpiEffect], gutOut.FFA)
 	liverOut, _ := m.Liver.ComputeDerivatives(s, ctx,
 		insOut, EndocrineOutput{SRGlucagon: s[StateSRGlucagon], EpiEffect: s[StateEpiEffect]},
-		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs])
+		gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs], m.EGPOffset)
 
 	return DiagnosticSnapshot{
 		BG:         G,

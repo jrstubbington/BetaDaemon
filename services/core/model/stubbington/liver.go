@@ -161,7 +161,7 @@ type LiverSubsystem struct {
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ins InsulinOutput, endocrine EndocrineOutput,
 	gutOutput GutOutput, Gp, Gt float64,
-	effectiveX, Xs float64) (LiverOutput, [NumStates]float64) {
+	effectiveX, Xs, egpOffset float64) (LiverOutput, [NumStates]float64) {
 
 	var derivs [NumStates]float64
 	var output LiverOutput
@@ -225,11 +225,8 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Gut Signals (Incretin & Vagal Stretch) ─────────────────────────
 	// 1. Incretin Effect (GLP-1): Suppresses EGP when carbs are in the gut.
 	// Half-saturation at 30000mg (30g). Max suppression 60%.
-	incretinBrake := 1.0 - 0.60*(gutOutput.QgutCarb/(gutOutput.QgutCarb+30000.0))
-
-	// 2. Vagal-Hepatic Circuit: Stomach stretch physically suppresses EGP.
-	// Half-saturation at 100000mg (100g total mass). Max suppression 50%.
-	vagalBrake := 1.0 - 0.50*(gutOutput.TotalStomachMass/(gutOutput.TotalStomachMass+100000.0))
+	incretinBrake := 1.0 // - 0.60*(gutOutput.QgutCarb/(gutOutput.QgutCarb+30000.0))
+	vagalBrake := 1.0 // - 0.50*(gutOutput.TotalStomachMass/(gutOutput.TotalStomachMass+100000.0))
 
 	gutEGPBrake := incretinBrake * vagalBrake
 
@@ -271,6 +268,17 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		EGP += epiEGPBoost
 	}
 
+	// ─── DKA Starvation Response (Cortisol) ─────────────────────────────
+	// Prolonged insulin deficiency triggers a stress response that actively
+	// drives up EGP to match the massive passive renal clearance.
+	if endocrine.CortisolEGPBoost > 1.0 {
+		EGP *= endocrine.CortisolEGPBoost
+	}
+
+	// ─── Optimizer Kalman Adjustment ────────────────────────────────────
+	// Add the slope-tracking offset (non-cumulative) learned from recent BG history
+	EGP += egpOffset
+
 	// Physiological ceiling: phosphorylase + G6Pase capacity limit
 	// At full glycogen + max glucagon + max epi: ~5 mg/kg/min
 	// This is now MOSTLY emergent (glycogen limits glycogenolysis, GNG is
@@ -283,11 +291,24 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Liver glucose effectiveness: high plasma glucose directly suppresses
 	// net hepatic glucose output via mass action (glucose auto-inhibition).
 	// This only suppresses production; it cannot cause disposal.
-	// Clamped at zero to prevent EGP from going negative (which would
-	// create a phantom vacuum cleaner sucking glucose without insulin).
+	// Clamped at zero to prevent EGP from going negative.
+	//
+	// T1D Insulin-Gating: The liver only senses high blood glucose if there
+	// is sufficient insulin to trigger the intracellular signaling pathway.
+	// If insulin is deficient (I < Ipb), the liver ignores the high BG and
+	// continues to pump out glucose (which causes DKA in reality).
 	GpBasal := l.Gpb * l.VG
 	if Gp > GpBasal {
-		glucoseAutoInhibit := 0.015 * (Gp - GpBasal)
+		// Slope changed from 0.015 to 0.003 to match UvaPadova's Kp2 glucose effectiveness
+		glucoseAutoInhibit := 0.003 * (Gp - GpBasal)
+		
+		// Scale by insulin presence. If I < Ipb, the brake is disabled.
+		if insulinRatio < 1.0 {
+			// e.g. at 0% basal insulin, auto-inhibition is 0. 
+			// at 50% basal insulin, auto-inhibition is 50%.
+			glucoseAutoInhibit *= insulinRatio
+		}
+
 		EGP -= glucoseAutoInhibit
 		if EGP < 0 {
 			EGP = 0
