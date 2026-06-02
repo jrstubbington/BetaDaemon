@@ -966,36 +966,93 @@ button.primary:disabled {
    ═══════════════════════════════════════════════════════════ */
 
 @media (max-width: 768px) {
-  .dashboard-hero {
+  .app-container {
+    padding: 0.5rem;
+    height: auto;
+    min-height: 100vh;
+    display: flex;
     flex-direction: column;
   }
 
-  .bg-hero-card {
-    flex: none;
+  .grid {
+    grid-template-columns: 1fr !important;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .top-nav {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    margin-bottom: 0;
+    flex-direction: row;
+    overflow-x: auto;
+    background: var(--panel-bg);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    z-index: 1000;
+    border-radius: 16px 16px 0 0;
+    border-top: 1px solid var(--border-color);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.2);
+    padding: 0.75rem 0.5rem;
+    justify-content: flex-start;
+  }
+
+  .top-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .top-nav .tab-btn {
+    flex-direction: column;
+    padding: 0.5rem;
+    min-width: 70px;
+    gap: 4px;
+    font-size: 0.65rem;
+    border-radius: 12px;
+  }
+
+  .top-nav .tab-btn span {
+    margin-left: 0 !important;
+  }
+
+  .main-panel-scroll {
+    padding-bottom: 100px; /* Space for bottom nav */
+    overflow-y: visible; /* Let the container scroll on mobile */
+  }
+  
+  .custom-scroll {
+    overflow-y: visible; /* Prevent nested scrolling on mobile */
+  }
+
+  .dashboard-stats-row {
+    grid-template-columns: 1fr;
+  }
+
+  .result-cards {
+    grid-template-columns: 1fr 1fr; /* Stack into 2x2 instead of 4x1 */
+  }
+
+  .metrics-panel {
+    grid-template-columns: 1fr 1fr;
   }
 
   .bg-hero-value {
     font-size: 3.5rem;
   }
 
-  .dashboard-stats-row {
-    grid-template-columns: 1fr 1fr 1fr;
-  }
-
   .dash-stat-value {
     font-size: 1.5rem;
   }
 
-  .dashboard-bottom-row {
+  .dashboard-split-layout {
     grid-template-columns: 1fr;
+    overflow-y: visible;
   }
 
-  .grid {
-    grid-template-columns: 1fr !important;
-    grid-template-rows: auto 1fr;
-  }
-
-  .main-panel-scroll {
-    min-height: 60vh;
+  .sidebar-panel {
+    height: auto;
+    overflow: visible;
   }
 }

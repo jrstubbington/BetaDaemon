@@ -578,12 +578,14 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
 function App() {
   const [theme, setTheme] = useState('dark');
   const [formData, setFormData] = useState({
+    name: '',
     weight: 81.87,
     carbs_g: 0.0,
     sugar_g: 0.0,
     fat_g: 0.0,
     protein_g: 0.0,
     fiber_g: 0.0,
+    glycemic_index: 0,
     infusion_site: 'Abdomen',
     model_type: 'stubbington',
     enable_lstm: true,
@@ -618,6 +620,24 @@ function App() {
   const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
+
+  const [executeOverride, setExecuteOverride] = useState({
+    immediate: 0,
+    delayed: 0,
+    delayMin: 0,
+    preBolusMin: 0
+  });
+
+  useEffect(() => {
+    if (results && results.bolus_plan) {
+      setExecuteOverride({
+        immediate: results.bolus_plan.ImmediateUnits,
+        delayed: results.bolus_plan.DelayedUnits,
+        delayMin: results.bolus_plan.DelayMin,
+        preBolusMin: results.bolus_plan.PreBolusMin
+      });
+    }
+  }, [results]);
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
@@ -876,18 +896,18 @@ function App() {
         body = { medication: 'adderall_xr', dose_mg: 20.0 };
       } else if (logType === 'meal') {
         endpoint = '/api/log/meal';
-        let finalCarbs = logFormData.carbs_g;
-        let finalFat = logFormData.fat_g;
-        let finalProtein = logFormData.protein_g;
-        let finalSugar = logFormData.sugar_g;
-        let finalFiber = logFormData.fiber_g;
+        let finalCarbs = formData.carbs_g;
+        let finalFat = formData.fat_g;
+        let finalProtein = formData.protein_g;
+        let finalSugar = formData.sugar_g;
+        let finalFiber = formData.fiber_g;
         let finalGI = 0;
 
-        if (mealComponents.length > 0) {
+        if (optimizeMealComponents.length > 0) {
           finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
           let giWeightedSum = 0;
           let carbsForGI = 0;
-          mealComponents.forEach(mc => {
+          optimizeMealComponents.forEach(mc => {
             const f = foods.find(x => x.id === mc.foodId);
             if (f) {
               finalCarbs += f.carbs_g * mc.servings;
@@ -906,7 +926,7 @@ function App() {
             finalGI = Math.round(giWeightedSum / carbsForGI);
           }
         }
-        body = { name: logFormData.name, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGI };
+        body = { name: formData.name || 'Unnamed Meal', carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGI };
       } else if (logType === 'site_change') {
         endpoint = '/api/log/site_change';
         body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
@@ -926,8 +946,12 @@ function App() {
 
       if (res.ok) {
         showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
-        setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', location: 'Abdomen', notes: '' });
-        setMealComponents([]);
+        if (logType !== 'meal') {
+          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', location: 'Abdomen', notes: '' });
+        } else {
+          setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+          setOptimizeMealComponents([]);
+        }
         if (results) {
           handleSimulate(new Event('submit') as any);
         }
@@ -1161,10 +1185,7 @@ function App() {
           <LayoutDashboard size={18} /> <span style={{ marginLeft: '8px' }}>Dashboard</span>
         </button>
         <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
-          <Zap size={18} /> <span style={{ marginLeft: '8px' }}>Optimize</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'log' ? 'active' : ''}`} onClick={() => setActiveTab('log')}>
-          <Activity size={18} /> <span style={{ marginLeft: '8px' }}>Log Data</span>
+          <Zap size={18} /> <span style={{ marginLeft: '8px' }}>Log & Optimize</span>
         </button>
         <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
           <Clock size={18} /> <span style={{ marginLeft: '8px' }}>History</span>
@@ -1227,99 +1248,6 @@ function App() {
               </button>
             </div>
           ) : activeTab === 'optimize' ? (
-            <form className="controls-form" onSubmit={handleSimulate}>
-              <div className="input-group">
-                <label>Weight (kg)</label>
-                <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', marginTop: '1rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
-                </div>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
-                    ⚙️
-                  </button>
-                  <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
-                    + Food Library
-                  </button>
-                </div>
-              </div>
-
-              <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
-                {optimizeMealComponents.length > 0 ? (
-                  optimizeMealComponents.map((mc, idx) => {
-                    const f = foods.find(x => x.id === mc.foodId);
-                    return (
-                      <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
-                        <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
-                        <input
-                          type="number"
-                          min="0.1" step="0.1"
-                          value={mc.servings}
-                          onChange={(e) => {
-                            const newComps = [...optimizeMealComponents];
-                            newComps[idx].servings = parseFloat(e.target.value) || 0;
-                            setOptimizeMealComponents(newComps);
-                          }}
-                          style={{ width: '80px', padding: '4px 8px' }}
-                        />
-                        <span style={{ color: 'var(--text-muted)' }}>servings</span>
-                        <button type="button" onClick={() => {
-                          setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
-                        }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
-                    No foods added to meal yet. Select below or manually enter macros.
-                  </div>
-                )}
-
-                <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
-                  <button
-                    type="button"
-                    onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
-                    style={{
-                      width: '100%',
-                      background: 'var(--gradient-brand)',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      fontSize: '1rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '0.5rem',
-                      boxShadow: 'var(--shadow)'
-                    }}
-                  >
-                    + Open Fast Add Menu
-                  </button>
-                </div>
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem', marginBottom: '1rem' }}>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                  <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                  <div className="input-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}><label style={{ fontSize: '0.75rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                </div>
-              </div>
-
-              <button type="submit" className="primary" style={{ marginTop: '15px' }} disabled={isLoading}>
-                {isLoading ? 'Processing Physics...' : formData.simulate_only ? 'Run Simulation' : 'Execute Optimizer'}
-              </button>
-            </form>
-          ) : activeTab === 'log' ? (
             <div className="controls-form">
               <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem', flexWrap: 'wrap' }}>
                 <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
@@ -1339,8 +1267,162 @@ function App() {
                 </button>
               </div>
 
-              <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                {logType === 'medication' ? (
+              {logType === 'meal' ? (
+                <form onSubmit={handleSimulate}>
+                  <div className="input-group">
+                    <label>Weight (kg)</label>
+                    <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', marginTop: '1rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                      <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
+                        ⚙️
+                      </button>
+                      <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
+                        + Food Library
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="input-group">
+                    <label>Meal Name / Description</label>
+                    <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" />
+                  </div>
+
+                  <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
+                    {optimizeMealComponents.length > 0 ? (
+                      optimizeMealComponents.map((mc, idx) => {
+                        const f = foods.find(x => x.id === mc.foodId);
+                        return (
+                          <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+                            <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
+                            <input
+                              type="number"
+                              min="0.1" step="0.1"
+                              value={mc.servings}
+                              onChange={(e) => {
+                                const newComps = [...optimizeMealComponents];
+                                newComps[idx].servings = parseFloat(e.target.value) || 0;
+                                setOptimizeMealComponents(newComps);
+                              }}
+                              style={{ width: '80px', padding: '4px 8px' }}
+                            />
+                            <span style={{ color: 'var(--text-muted)' }}>servings</span>
+                            <button type="button" onClick={() => {
+                              setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
+                            }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
+                        No foods added to meal yet. Select below or manually enter macros.
+                      </div>
+                    )}
+
+                    <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
+                        style={{
+                          width: '100%',
+                          background: 'var(--gradient-brand)',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '8px',
+                          padding: '12px',
+                          fontSize: '1rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '0.5rem',
+                          boxShadow: 'var(--shadow)'
+                        }}
+                      >
+                        + Open Fast Add Menu
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem', marginBottom: '1rem' }}>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                      <div className="input-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}><label style={{ fontSize: '0.75rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '1rem', marginTop: '15px' }}>
+                    <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading}>
+                      {isLoading ? 'Processing Physics...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
+                    </button>
+                    <button type="button" className="secondary" style={{ flex: 1, border: '1px solid var(--accent-primary)', color: 'var(--accent-primary)', background: 'transparent' }} onClick={() => {
+                        handleLogSubmit(new Event('submit') as any);
+                    }}>
+                      Log Meal Only
+                    </button>
+                  </div>
+                  
+                  <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                    <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
+                    <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '250px', paddingRight: '4px' }}>
+                      {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No meals logged yet.</span>}
+                      {mealsList.map(meal => (
+                        <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                          {editingMealId === meal.id ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                              <input type="text" value={editMealData.name} onChange={e => setEditMealData({ ...editMealData, name: e.target.value })} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
+                              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({ ...editMealData, carbs_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
+                                <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({ ...editMealData, fat_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
+                                <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({ ...editMealData, protein_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
+                                <input type="number" value={editMealData.sugar_g || 0} onChange={e => setEditMealData({ ...editMealData, sugar_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Sugar" />
+                                <input type="number" value={editMealData.fiber_g || 0} onChange={e => setEditMealData({ ...editMealData, fiber_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fiber" />
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.25rem', fontSize: '0.65rem', color: 'var(--text-muted)', paddingLeft: '0.25rem' }}>
+                                <span style={{ width: '60px' }}>Carbs</span>
+                                <span style={{ width: '60px' }}>Fat</span>
+                                <span style={{ width: '60px' }}>Protein</span>
+                                <span style={{ width: '60px' }}>Sugar</span>
+                                <span style={{ width: '60px' }}>Fiber</span>
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                                <button type="button" onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
+                                <button type="button" onClick={() => setEditingMealId(null)} style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border-color)', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}>Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
+                                <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.9rem' }}>{meal.name || 'Unnamed Meal'}</div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                              </div>
+                              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
+                                {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                <button type="button" onClick={() => { setEditingMealId(meal.id); setEditMealData({ ...meal }); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
+                                <button type="button" onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                  {logType === 'medication' ? (
                   <>
                     <div style={{ background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.08), rgba(139, 92, 246, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
@@ -1359,213 +1441,83 @@ function App() {
                       </div>
                     </div>
                   </>
-                ) : logType === 'meal' ? (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                      <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
-                      <button type="button" className="tab-btn" onClick={() => { setModalContext('log'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
-                        + Food Library
-                      </button>
-                    </div>
-
-                    <div className="input-group">
-                      <label>Meal Name / Description</label>
-                      <input type="text" name="name" value={logFormData.name} onChange={handleLogInputChange} placeholder="e.g. Turkey Sandwich" />
-                    </div>
-
-                    <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
-                      {mealComponents.length > 0 ? (
-                        mealComponents.map((mc, idx) => {
-                          const f = foods.find(x => x.id === mc.foodId);
-                          return (
-                            <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
-                              <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
-                              <input
-                                type="number"
-                                min="0.1" step="0.1"
-                                value={mc.servings}
-                                onChange={(e) => {
-                                  const newComps = [...mealComponents];
-                                  newComps[idx].servings = parseFloat(e.target.value) || 0;
-                                  setMealComponents(newComps);
-                                }}
-                                style={{ width: '80px', padding: '4px 8px' }}
-                              />
-                              <span style={{ color: 'var(--text-muted)' }}>servings</span>
-                              <button type="button" onClick={() => {
-                                setMealComponents(mealComponents.filter((_, i) => i !== idx));
-                              }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
-                            </div>
-                          );
-                        })
-                      ) : (
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
-                          No foods added to meal yet. Select below or manually enter macros.
-                        </div>
-                      )}
-
-                      <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
-                        <button
-                          type="button"
-                          onClick={() => { setModalContext('log'); setIsFastAddModalOpen(true); }}
-                          style={{
-                            width: '100%',
-                            background: 'var(--gradient-brand)',
-                            color: 'white',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '12px',
-                            fontSize: '1rem',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '0.5rem',
-                            boxShadow: 'var(--shadow)'
-                          }}
-                        >
-                          + Open Fast Add Menu
-                        </button>
+                  ) : logType === 'insulin' ? (
+                    <>
+                      <div className="input-group"><label>Units</label><input type="number" name="units" value={logFormData.units} onChange={handleLogInputChange} step="0.1" /></div>
+                      <div className="input-group"><label>Type</label>
+                        <select name="type" value={logFormData.type} onChange={handleLogInputChange}>
+                          <option value="rapid">Rapid-Acting</option>
+                          <option value="long">Long-Acting</option>
+                        </select>
                       </div>
-                    </div>
-
-                    <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem' }}>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={logFormData.carbs_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={logFormData.sugar_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={logFormData.fat_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                        <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={logFormData.protein_g} onChange={handleLogInputChange} disabled={mealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                      </div>
-                    </div>
-                  </>
-                ) : logType === 'insulin' ? (
-                  <>
-                    <div className="input-group"><label>Units</label><input type="number" name="units" value={logFormData.units} onChange={handleLogInputChange} step="0.1" /></div>
-                    <div className="input-group"><label>Type</label>
-                      <select name="type" value={logFormData.type} onChange={handleLogInputChange}>
-                        <option value="rapid">Rapid-Acting</option>
-                        <option value="long">Long-Acting</option>
-                      </select>
-                    </div>
-                  </>
-                ) : logType === 'site_change' ? (
-                  <>
-                    <div style={{ background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(59, 130, 246, 0.2)', marginBottom: '1rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
-                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #3b82f6, #2563eb)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Activity size={20} color="white" />
-                        </div>
-                        <div>
-                          <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>Infusion Site Change</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Site Age in Physics Engine</div>
-                        </div>
-                      </div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                        Logs a fresh infusion site change. This resets the <strong style={{ color: '#3b82f6' }}>Site Age</strong> counter to 0 hours,
-                        restoring insulin absorption baseline and removing the fibrous barrier and macrophage penalties from the physical model.
-                      </div>
-                    </div>
-                    <div className="input-group">
-                      <label>Site Location</label>
-                      <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
-                        <option value="Abdomen">Abdomen</option>
-                        <option value="Arm">Arm</option>
-                        <option value="Thigh">Thigh</option>
-                        <option value="Buttocks">Buttocks</option>
-                      </select>
-                    </div>
-                    <div className="input-group">
-                      <label>Notes (Optional)</label>
-                      <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Left side, slightly bruised" />
-                    </div>
-                  </>
-                ) : logType === 'sensor_change' ? (
-                  <>
-                    <div style={{ background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(219, 39, 119, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.2)', marginBottom: '1rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
-                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #ec4899, #db2777)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Activity size={20} color="white" />
-                        </div>
-                        <div>
-                          <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>CGM Sensor Change</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Sensor Age & Biofouling Model</div>
-                        </div>
-                      </div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                        Logs a fresh CGM sensor insertion. This resets the <strong style={{ color: '#ec4899' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and trauma/biofouling noise from the physics engine.
-                      </div>
-                    </div>
-                    <div className="input-group">
-                      <label>Sensor Location</label>
-                      <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
-                        <option value="Abdomen">Abdomen</option>
-                        <option value="Arm">Arm</option>
-                        <option value="Thigh">Thigh</option>
-                        <option value="Buttocks">Buttocks</option>
-                      </select>
-                    </div>
-                    <div className="input-group">
-                      <label>Notes (Optional)</label>
-                      <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Back of arm" />
-                    </div>
-                  </>
-                ) : null}
-                <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType === 'meal' ? 'Meal' : 'Insulin'}</button>
-              </form>
-
-              {logType === 'meal' && (
-                <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
-                  <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
-                  <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '250px', paddingRight: '4px' }}>
-                    {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No meals logged yet.</span>}
-                    {mealsList.map(meal => (
-                      <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                        {editingMealId === meal.id ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            <input type="text" value={editMealData.name} onChange={e => setEditMealData({ ...editMealData, name: e.target.value })} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
-                            <div style={{ display: 'flex', gap: '0.5rem' }}>
-                              <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({ ...editMealData, carbs_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
-                              <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({ ...editMealData, fat_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
-                              <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({ ...editMealData, protein_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
-                              <input type="number" value={editMealData.sugar_g || 0} onChange={e => setEditMealData({ ...editMealData, sugar_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Sugar" />
-                              <input type="number" value={editMealData.fiber_g || 0} onChange={e => setEditMealData({ ...editMealData, fiber_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fiber" />
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.25rem', fontSize: '0.65rem', color: 'var(--text-muted)', paddingLeft: '0.25rem' }}>
-                              <span style={{ width: '60px' }}>Carbs</span>
-                              <span style={{ width: '60px' }}>Fat</span>
-                              <span style={{ width: '60px' }}>Protein</span>
-                              <span style={{ width: '60px' }}>Sugar</span>
-                              <span style={{ width: '60px' }}>Fiber</span>
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-                              <button onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
-                              <button onClick={() => setEditingMealId(null)} style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border-color)', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}>Cancel</button>
-                            </div>
+                    </>
+                  ) : logType === 'site_change' ? (
+                    <>
+                      <div style={{ background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(59, 130, 246, 0.2)', marginBottom: '1rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
+                          <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #3b82f6, #2563eb)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <Activity size={20} color="white" />
                           </div>
-                        ) : (
-                          <>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
-                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.9rem' }}>{meal.name || 'Unnamed Meal'}</div>
-                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
-                            </div>
-                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.5rem' }}>
-                              <button onClick={() => { setEditingMealId(meal.id); setEditMealData({ ...meal }); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
-                              <button onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
-                            </div>
-                          </>
-                        )}
+                          <div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>Infusion Site Change</div>
+                            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Site Age in Physics Engine</div>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                          Logs a fresh infusion site change. This resets the <strong style={{ color: '#3b82f6' }}>Site Age</strong> counter to 0 hours,
+                          restoring insulin absorption baseline and removing the fibrous barrier and macrophage penalties from the physical model.
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
+                      <div className="input-group">
+                        <label>Site Location</label>
+                        <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
+                          <option value="Abdomen">Abdomen</option>
+                          <option value="Arm">Arm</option>
+                          <option value="Thigh">Thigh</option>
+                          <option value="Buttocks">Buttocks</option>
+                        </select>
+                      </div>
+                      <div className="input-group">
+                        <label>Notes (Optional)</label>
+                        <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Left side, slightly bruised" />
+                      </div>
+                    </>
+                  ) : logType === 'sensor_change' ? (
+                    <>
+                      <div style={{ background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(219, 39, 119, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.2)', marginBottom: '1rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
+                          <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #ec4899, #db2777)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <Activity size={20} color="white" />
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>CGM Sensor Change</div>
+                            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Sensor Age & Biofouling Model</div>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                          Logs a fresh CGM sensor insertion. This resets the <strong style={{ color: '#ec4899' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and trauma/biofouling noise from the physics engine.
+                        </div>
+                      </div>
+                      <div className="input-group">
+                        <label>Sensor Location</label>
+                        <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
+                          <option value="Abdomen">Abdomen</option>
+                          <option value="Arm">Arm</option>
+                          <option value="Thigh">Thigh</option>
+                          <option value="Buttocks">Buttocks</option>
+                        </select>
+                      </div>
+                      <div className="input-group">
+                        <label>Notes (Optional)</label>
+                        <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Back of arm" />
+                      </div>
+                    </>
+                  ) : null}
+                  <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : 'Insulin'}</button>
+                </form>
               )}
             </div>
-          ) : activeTab === 'logbook' ? (
+) : activeTab === 'logbook' ? (
             <div className="controls-form">
               <p style={{ color: 'var(--text-muted)' }}>Track what the model recommended vs what you actually took. Add notes to build insight over time.</p>
             </div>
@@ -2301,7 +2253,7 @@ function App() {
                 {results.confidence_metrics && (
                   <div style={{
                     flex: 1,
-                    minWidth: '400px',
+                    minWidth: '250px',
                     background: 'rgba(30, 41, 59, 0.4)',
                     border: '1px solid var(--border-color)',
                     padding: '1rem',
@@ -2347,7 +2299,7 @@ function App() {
 
               {/* Take Action */}
               {results && (
-                <div style={{ flex: 1, minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
+                <div style={{ flex: 1, minWidth: '250px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                     <div style={{ padding: '0.5rem', background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(20, 184, 166, 0.1))', borderRadius: '8px', color: 'var(--accent-emerald)' }}>
                       <Zap size={20} />
@@ -2357,13 +2309,32 @@ function App() {
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Automatically record meal and bolus timings to your log data</div>
                     </div>
                   </div>
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Imm (U)</label>
+                      <input type="number" step="0.1" value={executeOverride.immediate} onChange={(e) => setExecuteOverride({...executeOverride, immediate: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (U)</label>
+                      <input type="number" step="0.1" value={executeOverride.delayed} onChange={(e) => setExecuteOverride({...executeOverride, delayed: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (min)</label>
+                      <input type="number" step="5" value={executeOverride.delayMin} onChange={(e) => setExecuteOverride({...executeOverride, delayMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Pre (min)</label>
+                      <input type="number" step="5" value={executeOverride.preBolusMin} onChange={(e) => setExecuteOverride({...executeOverride, preBolusMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                    </div>
+                  </div>
+                  
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
                     <input
                       type="text"
                       placeholder="Add a note (optional)..."
                       id="execute-note-input"
                       style={{
-                        flex: 1, minWidth: '200px', padding: '0.6rem 0.75rem', borderRadius: '10px',
+                        flex: 1, minWidth: '150px', padding: '0.6rem 0.75rem', borderRadius: '10px',
                         border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
                         color: 'var(--text-main)', fontSize: '0.85rem'
                       }}
@@ -2403,10 +2374,10 @@ function App() {
                             meal_carbs_g: logCarbs,
                             meal_fat_g: logFat,
                             meal_protein_g: logProtein,
-                            recommended_immediate: results.bolus_plan.ImmediateUnits,
-                            recommended_delayed: results.bolus_plan.DelayedUnits,
-                            recommended_delay_min: results.bolus_plan.DelayMin,
-                            recommended_prebolus_min: results.bolus_plan.PreBolusMin,
+                            recommended_immediate: executeOverride.immediate,
+                            recommended_delayed: executeOverride.delayed,
+                            recommended_delay_min: executeOverride.delayMin,
+                            recommended_prebolus_min: executeOverride.preBolusMin,
                             user_notes: note,
                             predicted_trajectory: results.bg_curve,
                           };
@@ -2483,10 +2454,10 @@ function App() {
                             sugar_g: logSugar,
                             fiber_g: logFiber,
                             glycemic_index: formData.glycemic_index,
-                            immediate_units: results.bolus_plan.ImmediateUnits,
-                            delayed_units: results.bolus_plan.DelayedUnits,
-                            prebolus_min: results.bolus_plan.PreBolusMin,
-                            delay_min: results.bolus_plan.DelayMin,
+                            immediate_units: executeOverride.immediate,
+                            delayed_units: executeOverride.delayed,
+                            prebolus_min: executeOverride.preBolusMin,
+                            delay_min: executeOverride.delayMin,
                             logbook_entry: logbookEntry,
                           };
                           try {

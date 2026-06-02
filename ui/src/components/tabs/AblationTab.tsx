@@ -238,7 +238,7 @@ const AblationTab: React.FC = () => {
   const chartDataTruncated = chartDataSlice.truncated;
 
   // CG-EGA chart data: sorted by overall clinical accuracy
-  const hasCGEGA = results.some(r => r.cgegaOverall > 0);
+
   const cgegaChartDataFull = filteredResults
     .filter(r => r.cgegaOverall > 0)
     .map(r => ({
@@ -717,7 +717,7 @@ const AblationTab: React.FC = () => {
                 const deltaPct = productionRMSE > 0 ? (delta / productionRMSE * 100) : 0;
                 const isProduction = r.configName === 'All Features (Production)';
                 const isBaseline = r.configName === 'Baseline Dalla Man';
-                const isReference = r.configName === 'Original Dalla Man 2014';
+
                 const hasCGEGA = r.cgegaOverall > 0;
                 return (
                   <tr key={i} onClick={() => setSelectedConfig(r.configName)}
@@ -1069,7 +1069,7 @@ const AblationTab: React.FC = () => {
                       itemStyle={{ color: '#f8fafc' }}
                       labelStyle={{ color: '#f8fafc', fontWeight: 700 }}
                       labelFormatter={(label) => `T+${label} min`}
-                      formatter={(value: any, name: string) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual CGM']}
+                      formatter={(value: any, name: any) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual CGM']}
                     />
                     <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="3 3" />
                     <ReferenceLine y={180} stroke="rgba(250,204,21,0.2)" strokeDasharray="3 3" />
