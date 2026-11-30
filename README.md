@@ -8,16 +8,19 @@
 
 ## Core Capabilities
 
-- **46-State Organ-Modular Physiological ODE Engine (`services/core/model/stubbington`):**
-  - Multi-stream gastrointestinal model (separate carb, fat/CCK pyloric brake, and 3-stage protein gluconeogenesis streams with enterocyte bioavailability $F = 0.90$).
-  - 5-compartment subcutaneous insulin Erlang transit chain with Fiasp niacinamide capillary bypass and lymphatic tail.
-  - Dual-pathway liver (glycogenolysis, Rothman reciprocity gluconeogenesis, portal NHGU, and renal excretion).
+- **47-State Organ-Modular Physiological ODE Engine (`services/core/model/stubbington`):**
+  - Multi-stream gastrointestinal model (separate solid/antrum/lipid-bound carb, fat/CCK pyloric brake, and 3-stage protein gluconeogenesis streams with enterocyte bioavailability $F = 0.90$).
+  - 5-compartment subcutaneous insulin Erlang transit chain with Fiasp niacinamide capillary bypass and slow lymphatic tail.
+  - Dual-pathway liver (depletable glycogenolysis, Rothman reciprocity gluconeogenesis, portal NHGU, and renal excretion).
+  - Dual-pulse XR/IR stimulant PK with slow sympathetic receptor tolerance (`StateSympTolerance`, `tau = 240 min`) driving biphasic daytime EGP amplification and evening withdrawal suppression (`M_symp`).
   - Strict one-way plant/sensor separation so capillary fingersticks read true plasma glucose (`GetPlasmaBG()`).
 - **15-Member Square-Root EnKF (`services/core/filter/enkf.go`):**
   - Deterministic Whitaker–Hamill EnSRF with distinct observation operators and noise models for fingerstick BGM ($h_{\mathrm{BGM}}$, plasma) vs. CGM ($h_{\mathrm{CGM}}$, interstitial lag).
   - Assimilates sparse checks into latent metabolic state (`EGPOffset`, residual gut carbs, insulin cascade), exposes 6-hour `[low, high]` uncertainty cones, detects suspected infusion-site occlusions, and supports meter `HI` (`>600 mg/dL`) safety lockouts.
-- **4-Parameter Bayesian MAP System Identification (`services/core/optimizer`):**
-  - Freezes population constants and identifies only 4 orthogonal personal multipliers (`ISM`, `GER`, `EGP`, `KtrMultiplier`) via seeded CMA-ES with $O(1/N)$ Gaussian priors and walk-forward validation.
+- **Multi-Stratum Bayesian MAP System Identification (`services/core/optimizer`):**
+  - Identifies 4 orthogonal personal multipliers (`ISM`, `GER`, `EGP`, `KtrMultiplier`)—and optionally joint 5D/6D stimulant PK-PD (`G_symp`, `G_withdraw`) across non-contiguous stimulant and non-stimulant date spans—via prior-sigma coordinate-normalized CMA-ES with Gauss-Newton Fisher/Laplace identifiability diagnostics.
+- **13-Feature Residual LSTM Hybrid (`services/ml`):**
+  - 2-layer Residual LSTM trained on true clamped lookback ODE residuals (`obs - pred`) plus stimulant features (`symp_sigma`, `symp_tolerance`, `hours_since_dose`) over a 6-hour horizon, with strictly leak-free offline LODO CV / locked evaluation (`services/ml/offline_eval.py`, with exact-BPTT pure-NumPy fallback when PyTorch is unavailable).
 - **Safety-Guarded MPC Bolus Optimizer (`services/core/mpc` & `services/core/main.go`):**
   - Throttles bolus recommendations whenever the EnKF 10th-percentile lower bound drops below `70 mg/dL`, and locks out dosing if the last BG reading is `>60 min` stale or meter `HI`.
 
@@ -58,6 +61,15 @@ cd ../..
 python3 papers/generate_stimulant_figures.py
 ```
 This exports structured benchmark metrics to `papers/stimulant_pk_benchmark.json` and `papers/stimulant_pk_evening_metrics.csv`, and regenerates the 300-DPI PNG and vector SVG figures referenced by [papers/stimulant_pk_jdst.tex](papers/stimulant_pk_jdst.tex).
+
+To run the newer **multi-stratum 6D biphasic stimulant withdrawal + leak-free LODO Residual LSTM** benchmark without overwriting the frozen JDST submission artifacts in `papers/`, export to `/tmp/`:
+```bash
+cd services/core
+go run ./cmd/benchmark -stimulant-eval -biphasic-withdrawal -nhgu-inhib 0.0 \
+  -calib-dates "2026-05-22,2026-05-23,2026-05-24,2026-05-25,2026-05-26,2026-06-10" \
+  -lstm-mode lodo -python-bin python3 -db ../../data/betadaemon.db \
+  -export-json /tmp/stimulant_biphasic_lodo.json
+```
 
 ---
 
