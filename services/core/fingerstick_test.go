@@ -534,3 +534,179 @@ func TestAutoCalibrationSkipsUnloggedMealWindowAndBadChampions(t *testing.T) {
 		t.Errorf("expected selected calibration window to contain >=15 meals from consistent 5d log (got %d in %q)", mealCount, label)
 	}
 }
+
+// flatForecast builds a forecast with a constant p50 (mean) value and a
+// fixed, narrow p10–p90 spread that triggers none of the first three rules
+// (no hypo floor, no rapid drop, no widening cone).
+func flatForecast(steps int, mean float64) []ForecastPoint {
+	fp := make([]ForecastPoint, steps+1)
+	for i := range fp {
+		fp[i] = ForecastPoint{
+			Timestamp: time.Now().UTC().Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			Mean:      mean,
+			Low:       mean - 10.0,
+			High:      mean + 10.0,
+		}
+	}
+	return fp
+}
+
+func TestNextCheckCoastingFallbackAnchoredToLastCheck(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	// Last check 100 min ago → 80 min remaining of the 180-min window.
+	last := now.Add(-100 * time.Minute)
+	nc := ComputeNextCheck(now, flatForecast(36, 140.0), &last)
+	if nc.MinutesFromNow != 80 {
+		t.Errorf("coasting fallback with last check 100m ago: minutes_from_now = %d, want 80", nc.MinutesFromNow)
+	}
+	if nc.Reason != "Stable trajectory — coasting" || nc.Urgency != "low" {
+		t.Errorf("coasting fallback reason/urgency = %q/%q, want %q/%q", nc.Reason, nc.Urgency, "Stable trajectory — coasting", "low")
+	}
+	wantTime := now.Add(80 * time.Minute).Format(time.RFC3339)
+	if nc.SuggestedTime != wantTime {
+		t.Errorf("coasting fallback suggested_time = %q, want %q", nc.SuggestedTime, wantTime)
+	}
+
+	// Last check 200 min ago → clamped to 0 ("Check now" on the frontend).
+	last = now.Add(-200 * time.Minute)
+	nc = ComputeNextCheck(now, flatForecast(36, 140.0), &last)
+	if nc.MinutesFromNow != 0 {
+		t.Errorf("coasting fallback with last check 200m ago: minutes_from_now = %d, want 0", nc.MinutesFromNow)
+	}
+	if nc.Reason != "Stable trajectory — coasting" || nc.Urgency != "low" {
+		t.Errorf("coasting fallback reason/urgency = %q/%q, want %q/%q", nc.Reason, nc.Urgency, "Stable trajectory — coasting", "low")
+	}
+
+	// No last check known → plain 180-min fallback.
+	nc = ComputeNextCheck(now, flatForecast(36, 140.0), nil)
+	if nc.MinutesFromNow != 180 {
+		t.Errorf("coasting fallback with unknown last check: minutes_from_now = %d, want 180", nc.MinutesFromNow)
+	}
+}
+
+func TestNextCheckDescendingSafelyCoasting(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	last := now.Add(-100 * time.Minute)
+
+	// Gentle descent: ~1.6 mg/dL per 5-min step → 15-min slope
+	// (148.0-160.0)/15 ≈ -0.32 mg/dL/min (< -0.3), while p10 stays
+	// safely above the 80 mg/dL hypo floor and no scan rule fires.
+	descending := make([]ForecastPoint, 37)
+	for i := range descending {
+		mean := 160.0 - float64(i)*1.6
+		descending[i] = ForecastPoint{
+			Timestamp: now.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			Mean:      mean,
+			Low:       mean - 10.0,
+			High:      mean + 10.0,
+		}
+	}
+	nc := ComputeNextCheck(now, descending, &last)
+	if nc.Reason != "Descending safely — coasting" {
+		t.Errorf("descending slope < -0.3 coasting reason = %q, want %q", nc.Reason, "Descending safely — coasting")
+	}
+	if nc.Urgency != "low" {
+		t.Errorf("descending coasting urgency = %q, want low", nc.Urgency)
+	}
+	if nc.MinutesFromNow != 80 {
+		t.Errorf("descending coasting minutes_from_now = %d, want 80 (anchored to last check)", nc.MinutesFromNow)
+	}
+
+	// Flat trajectory in the coasting fallback keeps the stable copy.
+	nc = ComputeNextCheck(now, flatForecast(36, 140.0), &last)
+	if nc.Reason != "Stable trajectory — coasting" {
+		t.Errorf("flat coasting reason = %q, want %q", nc.Reason, "Stable trajectory — coasting")
+	}
+
+	// Positive 15-min slope in the coasting fallback also keeps the stable copy.
+	rising := make([]ForecastPoint, 37)
+	for i := range rising {
+		mean := 140.0 + float64(i)*0.5
+		rising[i] = ForecastPoint{
+			Timestamp: now.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			Mean:      mean,
+			Low:       mean - 10.0,
+			High:      mean + 10.0,
+		}
+	}
+	nc = ComputeNextCheck(now, rising, &last)
+	if nc.Reason != "Stable trajectory — coasting" {
+		t.Errorf("positive-slope coasting reason = %q, want %q", nc.Reason, "Stable trajectory — coasting")
+	}
+}
+
+func TestNextCheckHyperglycemiaTrigger(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	// p50 already >= 220 now (t == 0) with last check 60+ min ago fires
+	// immediately: minutes_from_now = 0 and suggested_time = now, NOT a
+	// clamped 15-minute horizon (which would slide forward on re-checks).
+	last := now.Add(-60 * time.Minute)
+	fc := flatForecast(36, 230.0)
+	nc := ComputeNextCheck(now, fc, &last)
+	if nc.Reason != "Elevated / rising — verify before correcting" {
+		t.Errorf("p50=230 trigger reason = %q, want %q", nc.Reason, "Elevated / rising — verify before correcting")
+	}
+	if nc.Urgency != "medium" {
+		t.Errorf("p50=230 trigger urgency = %q, want medium", nc.Urgency)
+	}
+	if nc.MinutesFromNow != 0 {
+		t.Errorf("p50=230 at t=0 should fire immediately (0 min), got %d", nc.MinutesFromNow)
+	}
+	if want := now.Format(time.RFC3339); nc.SuggestedTime != want {
+		t.Errorf("p50=230 at t=0 suggested_time = %q, want %q (now)", nc.SuggestedTime, want)
+	}
+
+	// p50 crossing 220 at t > 0 (here t=1, i.e. +5 min) still clamps the
+	// suggested horizon to a minimum of 15 minutes.
+	crossing := flatForecast(36, 210.0)
+	for i := range crossing {
+		if i == 0 {
+			continue
+		}
+		crossing[i].Mean = 220.0
+		crossing[i].Low = 210.0
+		crossing[i].High = 230.0
+	}
+	nc = ComputeNextCheck(now, crossing, &last)
+	if nc.Reason != "Elevated / rising — verify before correcting" || nc.Urgency != "medium" {
+		t.Errorf("p50=210→220 crossing trigger = %q/%q, want elevated/rising medium", nc.Reason, nc.Urgency)
+	}
+	if nc.MinutesFromNow != 15 {
+		t.Errorf("p50=220 at t=1 (5 min) should clamp to 15, got %d", nc.MinutesFromNow)
+	}
+	if want := now.Add(15 * time.Minute).Format(time.RFC3339); nc.SuggestedTime != want {
+		t.Errorf("p50=220 at t=1 suggested_time = %q, want %q", nc.SuggestedTime, want)
+	}
+
+	// p50 in [200, 220) with a positive 15-min slope also fires.
+	rising := flatForecast(36, 205.0)
+	for i := 1; i < len(rising); i++ {
+		rising[i].Mean = 205.0 + float64(i)*2.0
+		rising[i].Low = rising[i].Mean - 10.0
+		rising[i].High = rising[i].Mean + 10.0
+	}
+	nc = ComputeNextCheck(now, rising, &last)
+	if nc.Reason != "Elevated / rising — verify before correcting" || nc.Urgency != "medium" {
+		t.Errorf("rising p50=205–207 trigger = %q/%q, want elevated/rising medium", nc.Reason, nc.Urgency)
+	}
+
+	// p50 in [200, 220) but flat (no positive slope) must NOT fire; falls
+	// back to the last-check-anchored coasting window (60 min remaining).
+	flatHigh := flatForecast(36, 205.0)
+	nc = ComputeNextCheck(now, flatHigh, &last)
+	if nc.Reason != "Stable trajectory — coasting" || nc.Urgency != "low" {
+		t.Errorf("flat p50=205 should coast, got %q/%q", nc.Reason, nc.Urgency)
+	}
+
+	// Same elevated trajectory, but last check only 30 min ago → gated off.
+	fresh := now.Add(-30 * time.Minute)
+	nc = ComputeNextCheck(now, fc, &fresh)
+	if nc.Reason == "Elevated / rising — verify before correcting" {
+		t.Errorf("p50=230 with fresh 30m check should be gated off, got %q (%d min)", nc.Reason, nc.MinutesFromNow)
+	}
+	if nc.MinutesFromNow != 150 { // coasting anchored to a 30m-old check
+		t.Errorf("fresh-check coasting fallback minutes = %d, want 150", nc.MinutesFromNow)
+	}
+}
