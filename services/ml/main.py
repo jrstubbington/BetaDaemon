@@ -3,24 +3,25 @@ import torch
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import List
+from features import INPUT_DIM, OUTPUT_DIM, extract_sequence
 from model.lstm import ResidualLSTM
 import trainer
 
-# Initialize the model 
+# Initialize the model
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
-# input_dim = 10 (bg_error, carbs, fat, protein, sugars, fiber, active_insulin, time_sin, time_cos, time_since_meal)
-model = ResidualLSTM(input_dim=10, hidden_dim=64, num_layers=2, output_dim=72)
+# input_dim = 13 (scaled ODE residual, macros, insulin, clock, tsm, symp_sigma, symp_tolerance, hours_since_dose)
+model = ResidualLSTM(input_dim=INPUT_DIM, hidden_dim=64, num_layers=2, output_dim=OUTPUT_DIM)
 
 if os.path.exists('model.pt'):
     try:
         model.load_state_dict(torch.load('model.pt', map_location=torch.device('cpu')))
         print("Successfully loaded trained weights from model.pt")
     except Exception as e:
-        print(f"Warning: Failed to load model.pt: {e}")
+        print(f"Warning: Failed to load model.pt (fresh weights will be used): {e}")
 
 # Initialize the optimizer
 import torch.optim as optim
-optimizer = optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-3)
+optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-2)
 
 model.eval()
 
@@ -51,25 +52,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 
                 # Convert input payload into a 2D sequence list
-                seq = []
-                for step in history:
-                    # Note: Go struct keys are exported so they might be capitalized or exactly as JSON tagged.
-                    # In Go `PredictRequest`, it's marshaled. Let's use the exact keys from the Go struct.
-                    seq.append([
-                        step.get('bg_error', 0.0),
-                        step.get('carbs_g', 0.0),
-                        step.get('fat_g', 0.0),
-                        step.get('protein_g', 0.0),
-                        step.get('sugars_g', 0.0),
-                        step.get('fiber_g', 0.0),
-                        step.get('active_insulin', 0.0),
-                        step.get('time_sin', 0.0),
-                        step.get('time_cos', 0.0),
-                        step.get('time_since_meal', 0.0)
-                    ])
-                
+                seq = extract_sequence(history)
+
                 # Reshape into a PyTorch tensor batch of size 1
-                # Shape: (1 batch, 24 timesteps, 10 features)
+                # Shape: (1 batch, 24 timesteps, 13 features)
                 x = torch.tensor([seq], dtype=torch.float32)
                 
                 # Run the forward pass without tracking gradients

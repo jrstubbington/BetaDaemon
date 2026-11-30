@@ -817,7 +817,12 @@ func main() {
 	stimulantEval := flag.Bool("stimulant-eval", false, "run locked Extension 29 evening withdrawal benchmark")
 	calibDates := flag.String("calib-dates", "", "optional comma-separated YYYY-MM-DD local dates for multi-stratum calibration (default: locked 2026-05-22..2026-05-25)")
 	jointGSymp := flag.Bool("joint-gsymp", false, "also run 5D joint CMA-ES (ISM,GER,EGP,Ktr,G_symp) + Laplace Hessian identifiability analysis")
-	biphasicWithdrawal := flag.Bool("biphasic-withdrawal", false, "enable biphasic evening stimulant withdrawal (G_withdraw, tau=240m) + sympathetic NHGU inhibition (0.50) in joint 6D calibration")
+	biphasicWithdrawal := flag.Bool("biphasic-withdrawal", false, "enable biphasic evening stimulant withdrawal (G_withdraw, tau=240m) in joint 6D calibration")
+	nhguInhib := flag.Float64("nhgu-inhib", 0.0, "sympathetic NHGU inhibition coefficient in biphasic mode (default 0.0)")
+	lstmMode := flag.String("lstm-mode", "", "leak-free residual LSTM evaluation mode: 'lodo' or 'locked' (empty = disabled)")
+	pythonBin := flag.String("python-bin", "../../services/ml/venv/bin/python", "Python interpreter with PyTorch for offline_eval.py")
+	lstmDatasetOut := flag.String("lstm-dataset-out", "", "optional path to export causal 13-feature residual LSTM dataset JSON and exit")
+	lstmPredsIn := flag.String("lstm-preds-in", "", "optional path to precomputed offline_eval.py predictions JSON for hybrid arm scoring")
 	dbPath := flag.String("db", "../../data/betadaemon.db", "path to SQLite database (opened read-only)")
 	tzName := flag.String("tz", "America/Chicago", "IANA local timezone for evening window alignment")
 	flag.Parse()
@@ -830,7 +835,7 @@ func main() {
 	defer db.Close()
 
 	if *stimulantEval {
-		runStimulantWithdrawalBenchmark(db, *tzName, *exportJSON, *exportCSV, *calibDates, *jointGSymp, *biphasicWithdrawal)
+		runStimulantWithdrawalBenchmark(db, *tzName, *exportJSON, *exportCSV, *calibDates, *jointGSymp, *biphasicWithdrawal, *nhguInhib, *lstmMode, *pythonBin, *lstmDatasetOut, *lstmPredsIn)
 		return
 	}
 

@@ -447,6 +447,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// We need 24+ hours to capture yesterday's dose still decaying (t½ ≈ 11hr)
 	medicationDoses, _ := GetRecentMedicationDoses(48)
 	medDoseIdx := 0
+	var doseTimes []time.Time
+	for _, md := range medicationDoses {
+		if dt, err := time.Parse(time.RFC3339, md.Timestamp); err == nil {
+			doseTimes = append(doseTimes, dt)
+		}
+	}
+	lstmHistory := make([]mpc.TimeStep, len(history))
+	copy(lstmHistory, history)
 
 	for _, step := range contextHistory {
 		var stepTime time.Time
@@ -586,13 +594,33 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 			}
 			timeMin := (i - len(history)) * 5
-			trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, enkf.PosteriorMeanModel()))
+			postModel := enkf.PosteriorMeanModel()
+			trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, postModel))
+			obsMode := "cgm"
+			if step.BGSource == "fingerstick" || step.BGSource == "fingerstick_hi" {
+				obsMode = "fingerstick"
+			}
+			predMeanPre, _, _, _, _ := enkf.Summary(obsMode)
+			if postModel != nil {
+				endo := postModel.Endocrine.GetCurrentOutputs(postModel.State)
+				lstmHistory[i].SympSigma = endo.SympTone
+				lstmHistory[i].SympTolerance = postModel.State[stubbington.StateSympTolerance]
+			}
+			lstmHistory[i].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+			if step.HasBG && step.BGError > 0 {
+				resid := step.BGError - predMeanPre
+				if resid > 250.0 {
+					resid = 250.0
+				} else if resid < -250.0 {
+					resid = -250.0
+				}
+				lstmHistory[i].BGError = resid
+			} else {
+				lstmHistory[i].BGError = 0.0
+			}
+
 			enkf.PredictStep(step, stepTime, activityLevel)
 			if step.HasBG && step.BGError > 0 {
-				obsMode := "cgm"
-				if step.BGSource == "fingerstick" || step.BGSource == "fingerstick_hi" {
-					obsMode = "fingerstick"
-				}
 				predMean, _, _, _, _ := enkf.Summary(obsMode)
 				simulatedBGs = append(simulatedBGs, predMean)
 				actualBGs = append(actualBGs, step.BGError)
@@ -659,6 +687,23 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		timeMin := (i - len(history)) * 5
 		trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, physModel))
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			endo := sm.Endocrine.GetCurrentOutputs(sm.State)
+			lstmHistory[i].SympSigma = endo.SympTone
+			lstmHistory[i].SympTolerance = sm.State[stubbington.StateSympTolerance]
+		}
+		lstmHistory[i].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+		if step.HasBG && step.BGError > 0 {
+			resid := step.BGError - physModel.GetBG()
+			if resid > 250.0 {
+				resid = 250.0
+			} else if resid < -250.0 {
+				resid = -250.0
+			}
+			lstmHistory[i].BGError = resid
+		} else {
+			lstmHistory[i].BGError = 0.0
+		}
 
 		// Integrate forward by 5 minutes
 		dt := 1.0
@@ -805,7 +850,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	} else {
 		log.Printf("[MPC Input] BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
-		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
+		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
 
 		// Chance-constrained EnKF hypo guard: protect 10th-percentile ensemble trajectory >= 70 mg/dL
 		if enkf != nil && (bestPlan.ImmediateUnits+bestPlan.DelayedUnits) > 0 {

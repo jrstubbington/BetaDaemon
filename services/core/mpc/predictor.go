@@ -32,10 +32,13 @@ type TimeStep struct {
 	GlycemicIndex float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
 	ActiveInsulin float64 `json:"active_insulin"`
 	BasalRateUHr  float64 `json:"basal_rate_u_hr"`
-	TimeSin       float64 `json:"time_sin"`
-	TimeCos       float64 `json:"time_cos"`
-	TimeSinceMeal float64 `json:"time_since_meal"`
-	StepRate      float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
+	TimeSin        float64 `json:"time_sin"`
+	TimeCos        float64 `json:"time_cos"`
+	TimeSinceMeal  float64 `json:"time_since_meal"`
+	StepRate       float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
+	SympSigma      float64 `json:"symp_sigma"`
+	SympTolerance  float64 `json:"symp_tolerance"`
+	HoursSinceDose float64 `json:"hours_since_dose"`
 }
 
 type PredictRequest struct {
@@ -245,4 +248,26 @@ func MergePredictions(physics []float64, residuals []float64) []float64 {
 	}
 
 	return final
+}
+
+// HoursSinceLastDose returns the hours elapsed since the most recent stimulant dose
+// at or before stepTime, capped at 48.0 hours (and returning 48.0 when none is within 48h).
+func HoursSinceLastDose(stepTime time.Time, doseTimes []time.Time) float64 {
+	if stepTime.IsZero() || len(doseTimes) == 0 {
+		return 48.0
+	}
+	minHours := 48.0
+	for _, dt := range doseTimes {
+		if dt.IsZero() || dt.After(stepTime) {
+			continue
+		}
+		h := stepTime.Sub(dt).Hours()
+		if h >= 0 && h < minHours {
+			minHours = h
+		}
+	}
+	if minHours > 48.0 {
+		return 48.0
+	}
+	return minHours
 }

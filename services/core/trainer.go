@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"math"
 	"net/http"
+	"sort"
 	"time"
 
-	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
 )
 
@@ -22,25 +25,93 @@ type TrainRequest struct {
 	Samples []TrainSample `json:"samples"`
 }
 
+func clampTrainerResidual(v float64) float64 {
+	if v > 250.0 {
+		return 250.0
+	}
+	if v < -250.0 {
+		return -250.0
+	}
+	return v
+}
+
+func loadTrainerMedDoses(hours int) ([]optimizer.MedicationDose, []time.Time) {
+	rawDoses, err := GetRecentMedicationDoses(hours)
+	if err != nil || len(rawDoses) == 0 {
+		return nil, nil
+	}
+	optMeds := make([]optimizer.MedicationDose, 0, len(rawDoses))
+	doseTimes := make([]time.Time, 0, len(rawDoses))
+	for _, d := range rawDoses {
+		optMeds = append(optMeds, optimizer.MedicationDose{
+			ID:         d.ID,
+			Timestamp:  d.Timestamp,
+			Medication: d.Medication,
+			DoseMg:     d.DoseMg,
+			Notes:      d.Notes,
+		})
+		if dt, err := time.Parse(time.RFC3339, d.Timestamp); err == nil {
+			doseTimes = append(doseTimes, dt)
+		}
+	}
+	sort.Slice(doseTimes, func(i, j int) bool { return doseTimes[i].Before(doseTimes[j]) })
+	return optMeds, doseTimes
+}
+
+func loadTrainerWeight() float64 {
+	weight := 81.87
+	if conn := getDB(); conn != nil {
+		var w float64
+		if err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w); err == nil && w > 30 && w < 250 {
+			weight = w
+		}
+	}
+	return weight
+}
+
+func applyTrainerStimulantDoses(sm *stubbington.StubbingtonModel, stepTime time.Time, optMeds []optimizer.MedicationDose, medIdx *int) {
+	if stepTime.IsZero() || medIdx == nil {
+		return
+	}
+	bucketEnd := stepTime.Add(5 * time.Minute)
+	for *medIdx < len(optMeds) {
+		doseTime, err := time.Parse(time.RFC3339, optMeds[*medIdx].Timestamp)
+		if err != nil {
+			*medIdx++
+			continue
+		}
+		if doseTime.Before(bucketEnd) {
+			isXR := optMeds[*medIdx].Medication == "adderall_xr"
+			sm.AddStimulantDose(optMeds[*medIdx].DoseMg, isXR)
+			*medIdx++
+		} else {
+			break
+		}
+	}
+}
+
 func StartAutonomousTrainer() {
 	go func() {
 		// Wait a bit before first run
 		time.Sleep(30 * time.Second)
 
 		for {
-			log.Println("[Trainer] Starting autonomous training cycle...")
+			log.Println("[Trainer] Starting autonomous 47-state Stubbington-Padova residual training cycle...")
 
 			// We need 96 steps total (24 context + 72 target)
-			// Let's fetch up to 28 days (8064 steps) to generate a rich dataset across weeks
+			// Fetch up to 28 days (8064 steps) to generate a rich dataset across weeks
 			history := FetchExtendedHistoryFromDB(28 * 24)
 
 			if len(history) < 96 {
 				log.Println("[Trainer] Not enough history to train ML model.")
 			} else {
 				var samples []TrainSample
-				weight := 70.0 // Default
+				weight := loadTrainerWeight()
+				champParams := FetchChampionParameters()
+				optMeds, doseTimes := loadTrainerMedDoses(28*24 + 48)
+				scratch := solver.NewScratchBuffer(stubbington.NumStates)
 
-				for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m) to increase sample density
+				for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m)
 					contextHistory := history[i : i+24]
 					targetHistory := history[i+24 : i+96]
 
@@ -49,99 +120,142 @@ func StartAutonomousTrainer() {
 						startingBG = 100.0
 					}
 
-					// Always train against UVA/Padova for now as it performs best
 					basalRate := contextHistory[0].BasalRateUHr
-					initialTimeSinceMeal := contextHistory[len(contextHistory)-1].TimeSinceMeal
-					
-					// Anchor to true physiological fasting baseline
-					trueFastingAnchor := 110.0
-					uvaModel := model.NewUvaPadovaModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-					uvaModel.ApplyTuning(FetchChampionParameters())
-					
-					// Gently inject the actual starting Dexcom reading
-					uvaModel.InjectBG(startingBG)
-					
-					var physModel solver.Model = uvaModel
-					// 1. Charge compartments using context
-					var recentBGs []float64
+					if basalRate <= 0 {
+						basalRate = 0.75
+					}
+					initialTSM := contextHistory[0].TimeSinceMeal
+					sm := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, initialTSM)
+					sm.ApplyTuning(champParams)
+					sm.EnableAutoBasal = false
 
-					for _, step := range contextHistory {
-						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+					medIdx := 0
+					if startTime, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
+						medIdx = optimizer.PreseedStimulantPKState(sm, startTime, optMeds)
+					}
+					sm.InjectBG(startingBG)
+
+					lstmContext := make([]mpc.TimeStep, len(contextHistory))
+					copy(lstmContext, contextHistory)
+
+					var recentContextBGs []float64
+					for k, step := range contextHistory {
+						if step.BasalRateUHr > 0 {
+							sm.SetBasalRate(step.BasalRateUHr)
+						}
+						sm.SetTimeSinceMeal(step.TimeSinceMeal)
+
+						var stepTime time.Time
+						if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+							stepTime = ts
+							localTS := ts.Local()
+							sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
+						}
+						applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
+
+						act := step.StepRate / 120.0
+						if act > 1.0 {
+							act = 1.0
+						}
+						sm.SetActivityLevel(act)
+
+						if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+							sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 						}
 						if step.ActiveInsulin > 0 {
-							physModel.AddInsulin(step.ActiveInsulin)
+							sm.AddInsulin(step.ActiveInsulin)
 						}
-						physModel.SetBasalRate(step.BasalRateUHr)
-						physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
-						// Train Liver (Kalman Filter), no teleportation
+						odePred := sm.GetBG()
+						odeResid := 0.0
 						if step.BGError > 0 {
-							recentBGs = append(recentBGs, step.BGError)
-							if len(recentBGs) > 6 {
-								recentBGs = recentBGs[1:]
-							}
-							if uva, ok := physModel.(*model.UvaPadovaModel); ok {
-								uva.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+							odeResid = clampTrainerResidual(step.BGError - odePred)
+							recentContextBGs = append(recentContextBGs, step.BGError)
+							if len(recentContextBGs) > 3 {
+								recentContextBGs = recentContextBGs[1:]
 							}
 						}
 
-						dt := 1.0
-						for t := 0.0; t < 5.0; t += dt {
-							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-							physModel.SetStateVector(newState)
+						endo := sm.Endocrine.GetCurrentOutputs(sm.State)
+						lstmContext[k].BGError = odeResid
+						lstmContext[k].SympSigma = endo.SympTone
+						lstmContext[k].SympTolerance = sm.State[stubbington.StateSympTolerance]
+						lstmContext[k].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+
+						for t := 0.0; t < 5.0; t += 1.0 {
+							next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
+							sm.SetStateVector(next)
 						}
 					}
 
-					// 2. Force match to actual BG at the start of evaluation window
-					latestContextBG := contextHistory[len(contextHistory)-1].BGError
-					physModel.InjectBG(latestContextBG)
+					// Force match to actual BG + rate at start of evaluation window
+					if len(recentContextBGs) > 0 {
+						latestContextBG := recentContextBGs[len(recentContextBGs)-1]
+						rate := 0.0
+						if len(recentContextBGs) == 3 {
+							rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
+						} else if len(recentContextBGs) == 2 {
+							rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
+						}
+						sm.InjectBGWithRate(latestContextBG, rate)
+					} else if latestBG := contextHistory[len(contextHistory)-1].BGError; latestBG > 0 {
+						sm.InjectBG(latestBG)
+					}
+					sm.SetEGPOffset(0.0)
 
-					// 3. Run evaluation window open-loop and calculate residuals
-					var targetResiduals []float64
+					// Run evaluation window open-loop and calculate residuals (actual - 47-state ODE)
+					targetResiduals := make([]float64, 0, len(targetHistory))
 					for _, step := range targetHistory {
-						if step.CarbsG > 0 {
-							physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+						if step.BasalRateUHr > 0 {
+							sm.SetBasalRate(step.BasalRateUHr)
+						}
+						sm.SetTimeSinceMeal(step.TimeSinceMeal)
+
+						var stepTime time.Time
+						if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+							stepTime = ts
+							localTS := ts.Local()
+							sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
+						}
+						applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
+
+						act := step.StepRate / 120.0
+						if act > 1.0 {
+							act = 1.0
+						}
+						sm.SetActivityLevel(act)
+
+						if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+							sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 						}
 						if step.ActiveInsulin > 0 {
-							physModel.AddInsulin(step.ActiveInsulin)
-						}
-						physModel.SetBasalRate(step.BasalRateUHr)
-						physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-
-						dt := 1.0
-						for t := 0.0; t < 5.0; t += dt {
-							newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-							physModel.SetStateVector(newState)
+							sm.AddInsulin(step.ActiveInsulin)
 						}
 
-						predicted := physModel.GetBG()
+						for t := 0.0; t < 5.0; t += 1.0 {
+							next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
+							sm.SetStateVector(next)
+						}
+
+						predicted := sm.GetBG()
 						actual := step.BGError
-						// If missing data, we fallback to predicting 0 residual,
-						// or we could skip. For robust training, let's skip invalid samples.
-						if actual <= 0 {
+						if actual <= 0 || math.IsNaN(predicted) || math.IsInf(predicted, 0) {
 							targetResiduals = nil
 							break
 						}
-
-						// Residual = Actual - Physics
 						targetResiduals = append(targetResiduals, actual-predicted)
 					}
 
 					if targetResiduals != nil && len(targetResiduals) == 72 {
-						// Create a copy of the context history for the sample
-						historyCopy := make([]mpc.TimeStep, len(contextHistory))
-						copy(historyCopy, contextHistory)
-
 						samples = append(samples, TrainSample{
-							History:         historyCopy,
+							History:         lstmContext,
 							TargetResiduals: targetResiduals,
 						})
 					}
 				}
 
 				if len(samples) > 0 {
-					log.Printf("[Trainer] Sending %d samples to ML service...", len(samples))
+					log.Printf("[Trainer] Sending %d 47-state residual samples to ML service...", len(samples))
 
 					reqBody, _ := json.Marshal(TrainRequest{Samples: samples})
 					resp, err := http.Post("http://127.0.0.1:8000/train", "application/json", bytes.NewBuffer(reqBody))
@@ -152,7 +266,7 @@ func StartAutonomousTrainer() {
 						log.Printf("[Trainer] Successfully sent training data. Status: %s", resp.Status)
 					}
 				} else {
-					log.Println("[Trainer] No valid training samples found in the last 24h.")
+					log.Println("[Trainer] No valid training samples found in the last 28d.")
 				}
 			}
 
