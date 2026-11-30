@@ -58,3 +58,9 @@ cd ../..
 python3 papers/generate_stimulant_figures.py
 ```
 This exports structured benchmark metrics to `papers/stimulant_pk_benchmark.json` and `papers/stimulant_pk_evening_metrics.csv`, and regenerates the 300-DPI PNG and vector SVG figures referenced by [papers/stimulant_pk_jdst.tex](papers/stimulant_pk_jdst.tex).
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
