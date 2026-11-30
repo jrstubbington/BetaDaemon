@@ -50,6 +50,12 @@ func configureDB(conn *sql.DB) {
 		log.Printf("Failed to enable WAL mode: %v", err)
 	}
 
+	// Wait up to 5s for the database lock instead of failing immediately
+	_, err = conn.Exec("PRAGMA busy_timeout=5000;")
+	if err != nil {
+		log.Printf("Failed to set busy_timeout: %v", err)
+	}
+
 	// Ensure the bg_readings table exists and supports source ('cgm' vs 'fingerstick')
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS bg_readings (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
