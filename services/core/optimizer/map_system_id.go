@@ -44,6 +44,17 @@ var MAPParamSpecs5D = []MAPParamSpec{
 	{Index: 14, Name: "GSymp", Prior: 0.15, Sigma: 0.12, Min: 0.0, Max: 0.50},
 }
 
+// MAPParamSpecs6D extends MAPParamSpecs with p[14] (GSymp) and p[18] (GWithdraw)
+// for joint multi-stratum calibration of biphasic daytime-boost / evening-withdrawal dynamics.
+var MAPParamSpecs6D = []MAPParamSpec{
+	MAPParamSpecs[0],
+	MAPParamSpecs[1],
+	MAPParamSpecs[2],
+	MAPParamSpecs[3],
+	{Index: 14, Name: "GSymp", Prior: 0.15, Sigma: 0.15, Min: 0.0, Max: 0.60},
+	{Index: 18, Name: "GWithdraw", Prior: 0.20, Sigma: 0.20, Min: 0.0, Max: 0.80},
+}
+
 // MAPOptimizeOptions configures the 4D CMA-ES MAP estimator.
 type MAPOptimizeOptions struct {
 	MaxGenerations int
@@ -62,7 +73,7 @@ func DefaultMAPOptimizeOptions() MAPOptimizeOptions {
 	}
 }
 
-// DefaultStubbingtonParams returns the calibrated 18-element neutral physics vector.
+// DefaultStubbingtonParams returns the calibrated 20-element neutral physics vector.
 func DefaultStubbingtonParams() []float64 {
 	return []float64{
 		1.0,  // 0: ISM
@@ -83,6 +94,8 @@ func DefaultStubbingtonParams() []float64 {
 		1.0,  // 15: Km0 (fixed at calibrated physical constant)
 		1.0,  // 16: KtrMultiplier
 		1.0,  // 17: RenalThresholdMultiplier
+		0.0,  // 18: SympWithdrawGain (biphasic evening withdrawal gain)
+		0.0,  // 19: SympNHGUInhib (sympathetic inhibition of glycogen storage)
 	}
 }
 
@@ -291,7 +304,7 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 	if m == nil || windowStart.IsZero() || len(medicationDoses) == 0 {
 		return advanceMedDoseIndex(windowStart, medicationDoses)
 	}
-	if !m.Endocrine.EnableSympathetic || m.Endocrine.SympGain <= 0 {
+	if !m.Endocrine.EnableSympathetic || (m.Endocrine.SympGain <= 0 && m.Endocrine.SympWithdrawGain <= 0) {
 		return advanceMedDoseIndex(windowStart, medicationDoses)
 	}
 
@@ -329,6 +342,8 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 	pkModel := stubbington.NewStubbingtonModel(m.Params.BW, 110.0, basal, 360.0)
 	full := DefaultStubbingtonParams()
 	full[14] = m.Endocrine.SympGain
+	full[18] = m.Endocrine.SympWithdrawGain
+	full[19] = m.Liver.SympNHGUInhib
 	pkModel.ApplyTuning(full)
 
 	loc := windowStart.Location()
@@ -362,10 +377,11 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 	m.State[stubbington.StateSympXRTimer] = st[stubbington.StateSympXRTimer]
 	m.State[stubbington.StateSympGutXR] = st[stubbington.StateSympGutXR]
 	m.State[stubbington.StateSympGutIR] = st[stubbington.StateSympGutIR]
+	m.State[stubbington.StateSympTolerance] = st[stubbington.StateSympTolerance]
 	return medIdx
 }
 
-func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool) (float64, int) {
+func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, outResiduals *[]float64) (float64, int) {
 	if len(history) < 2 {
 		return 0, 0
 	}
@@ -424,6 +440,9 @@ func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []m
 				pred = m.GetBG()
 			}
 			diff := pred - step.BGError
+			if outResiduals != nil {
+				*outResiduals = append(*outResiduals, diff)
+			}
 			sumSE += diff * diff
 			obsCount++
 
@@ -448,7 +467,7 @@ func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []m
 // sparse fingerstick or dense CGM observations using the appropriate observation function
 // (plasma BG for fingerstick, interstitial sensor BG for CGM).
 func EvaluateStubbingtonReplayRMSE(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool) (float64, int) {
-	sumSE, obsCount := evaluateStubbingtonSpanSE(weight, fullParams, history, medicationDoses, autoBasal, true)
+	sumSE, obsCount := evaluateStubbingtonSpanSE(weight, fullParams, history, medicationDoses, autoBasal, true, nil)
 	if obsCount == 0 {
 		return math.MaxFloat64, 0
 	}
@@ -462,7 +481,7 @@ func EvaluateStubbingtonSpansRMSE(weight float64, fullParams []float64, spans []
 	var totalSE float64
 	totalObs := 0
 	for _, span := range spans {
-		sumSE, obs := evaluateStubbingtonSpanSE(weight, fullParams, span, medicationDoses, autoBasal, true)
+		sumSE, obs := evaluateStubbingtonSpanSE(weight, fullParams, span, medicationDoses, autoBasal, true, nil)
 		if obs > 0 {
 			totalSE += sumSE
 			totalObs += obs
@@ -472,6 +491,16 @@ func EvaluateStubbingtonSpansRMSE(weight float64, fullParams []float64, spans []
 		return math.MaxFloat64, 0
 	}
 	return math.Sqrt(totalSE / float64(totalObs)), totalObs
+}
+
+// EvaluateStubbingtonSpansResiduals collects the signed point residuals (pred - actual) across
+// all spans in deterministic order for Gauss-Newton Jacobian / Fisher Information estimation.
+func EvaluateStubbingtonSpansResiduals(weight float64, fullParams []float64, spans [][]mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool) []float64 {
+	var residuals []float64
+	for _, span := range spans {
+		evaluateStubbingtonSpanSE(weight, fullParams, span, medicationDoses, autoBasal, true, &residuals)
+	}
+	return residuals
 }
 
 // CalibrationWindow pairs a pre-event physiological burn-in context with an open-loop evaluation slice.
@@ -571,12 +600,61 @@ func EvaluateStubbingtonWindowsRMSE(weight float64, fullParams []float64, window
 	return math.Sqrt(sumSE / float64(obsCount)), obsCount
 }
 
+func toNormalizedCoords(active []float64, specs []MAPParamSpec) []float64 {
+	u := make([]float64, len(specs))
+	for k, spec := range specs {
+		if k < len(active) && spec.Sigma > 0 {
+			u[k] = (active[k] - spec.Prior) / spec.Sigma
+		}
+	}
+	return u
+}
+
+func fromNormalizedCoords(u []float64, specs []MAPParamSpec) []float64 {
+	active := make([]float64, len(specs))
+	for k, spec := range specs {
+		val := spec.Prior
+		if k < len(u) {
+			val += spec.Sigma * u[k]
+		}
+		if val < spec.Min {
+			val = spec.Min
+		} else if val > spec.Max {
+			val = spec.Max
+		}
+		active[k] = val
+	}
+	return active
+}
+
+func normalizedBounds(specs []MAPParamSpec) [][2]float64 {
+	bounds := make([][2]float64, len(specs))
+	for k, spec := range specs {
+		bounds[k] = [2]float64{
+			(spec.Min - spec.Prior) / spec.Sigma,
+			(spec.Max - spec.Prior) / spec.Sigma,
+		}
+	}
+	return bounds
+}
+
+func normalizedSigma0(sigma0 float64) float64 {
+	uSigma0 := sigma0 / 0.30
+	if uSigma0 < 0.35 {
+		uSigma0 = 0.35
+	} else if uSigma0 > 1.0 {
+		uSigma0 = 1.0
+	}
+	return uSigma0
+}
+
 func optimizeMAPWithSpecsAndEval(baseParams []float64, specs []MAPParamSpec, opts MAPOptimizeOptions, evalFn func([]float64) (float64, int)) ([]float64, float64) {
 	if opts.MaxGenerations <= 0 {
 		opts = DefaultMAPOptimizeOptions()
 	}
 
-	obj := func(active []float64) float64 {
+	objU := func(u []float64) float64 {
+		active := fromNormalizedCoords(u, specs)
 		full := ExpandMAPParamsWithSpecs(baseParams, active, specs)
 		rmse, obs := evalFn(full)
 		if obs == 0 || math.IsInf(rmse, 0) || math.IsNaN(rmse) {
@@ -588,32 +666,33 @@ func optimizeMAPWithSpecsAndEval(baseParams []float64, specs []MAPParamSpec, opt
 	cmaOpts := CMAESOptions{
 		MaxGenerations: opts.MaxGenerations,
 		PopulationSize: opts.PopulationSize,
-		Sigma0:         opts.Sigma0,
-		Bounds:         mapBoundsWithSpecs(specs),
+		Sigma0:         normalizedSigma0(opts.Sigma0),
+		Bounds:         normalizedBounds(specs),
 		Seed:           opts.Seed,
 	}
 
 	xStart := ExtractMAPParamsWithSpecs(baseParams, specs)
-	bestActive, bestLoss := OptimizeCMAES(obj, xStart, cmaOpts)
+	uStart := toNormalizedCoords(xStart, specs)
+	bestU, bestLoss := OptimizeCMAES(objU, uStart, cmaOpts)
 
-	// If current base starts far from nominal priors, also run from prior mean
-	xPrior := make([]float64, len(specs))
+	// If current base starts far from nominal priors, also run from prior mean (u = 0)
+	uPrior := make([]float64, len(specs))
 	dist := 0.0
-	for i, spec := range specs {
-		xPrior[i] = spec.Prior
-		dist += math.Abs(xStart[i] - xPrior[i])
+	for i := range uStart {
+		dist += math.Abs(uStart[i])
 	}
-	if dist > 0.05 {
+	if dist > 0.20 {
 		if opts.Seed != 0 {
 			cmaOpts.Seed = opts.Seed + 1
 		}
-		priorActive, priorLoss := OptimizeCMAES(obj, xPrior, cmaOpts)
+		priorU, priorLoss := OptimizeCMAES(objU, uPrior, cmaOpts)
 		if priorLoss < bestLoss {
 			bestLoss = priorLoss
-			bestActive = priorActive
+			bestU = priorU
 		}
 	}
 
+	bestActive := fromNormalizedCoords(bestU, specs)
 	return ExpandMAPParamsWithSpecs(baseParams, bestActive, specs), bestLoss
 }
 
@@ -650,15 +729,32 @@ func OptimizeMAP5DSpans(weight float64, trainSpans [][]mpc.TimeStep, baseParams 
 	})
 }
 
+// OptimizeMAP6DSpans jointly fits [ISM, GER, EGP, KtrMultiplier, GSymp, GWithdraw] across multiple spans.
+func OptimizeMAP6DSpans(weight float64, trainSpans [][]mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions) ([]float64, float64) {
+	if opts.MaxGenerations <= 0 {
+		opts = MAPOptimizeOptions{
+			MaxGenerations: 75,
+			PopulationSize: 14,
+			Sigma0:         0.25,
+			Seed:           42,
+		}
+	}
+	return optimizeMAPWithSpecsAndEval(baseParams, MAPParamSpecs6D, opts, func(full []float64) (float64, int) {
+		return EvaluateStubbingtonSpansRMSE(weight, full, trainSpans, medicationDoses, autoBasal)
+	})
+}
+
 // IdentifiabilityReport summarizes Laplace posterior uncertainty and collinearity around a MAP optimum.
 type IdentifiabilityReport struct {
-	ParamNames    []string    `json:"param_names"`
-	Values        []float64   `json:"values"`
-	StdErrors     []float64   `json:"std_errors"`
-	CorrMatrix    [][]float64 `json:"corr_matrix"`
-	EGPGSympCorr  float64     `json:"egp_gsymp_corr"`
-	ConditionNum  float64     `json:"condition_number"`
-	HessianMinEig float64     `json:"hessian_min_eig"`
+	ParamNames        []string    `json:"param_names"`
+	Values            []float64   `json:"values"`
+	StdErrors         []float64   `json:"std_errors"`
+	CorrMatrix        [][]float64 `json:"corr_matrix"`
+	EGPGSympCorr      float64     `json:"egp_gsymp_corr"`
+	EGPWithdrawCorr   float64     `json:"egp_gwithdraw_corr,omitempty"`
+	GSympWithdrawCorr float64     `json:"gsymp_gwithdraw_corr,omitempty"`
+	ConditionNum      float64     `json:"condition_number"`
+	HessianMinEig     float64     `json:"hessian_min_eig"`
 }
 
 // symmetricEigen computes eigenvectors V and raw signed eigenvalues of a symmetric n×n matrix via Jacobi iteration.
@@ -720,9 +816,10 @@ func symmetricEigen(A [][]float64, n int) ([][]float64, []float64) {
 	return V, eigs
 }
 
-// ComputeMAPIdentifiability computes a finite-difference Hessian of the negative log-posterior
-// around fullParams and returns Laplace standard errors, correlation matrix, and conditioning.
-func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, evalFn func([]float64) (float64, int)) IdentifiabilityReport {
+// ComputeMAPIdentifiability computes the Gauss-Newton / Fisher Information Hessian
+// H = (1/sigma^2) * J^T * J + diag(1/Sigma_j^2) around fullParams and returns
+// Laplace standard errors, parameter correlation matrix, and conditioning.
+func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, residFn func([]float64) []float64) IdentifiabilityReport {
 	d := len(specs)
 	report := IdentifiabilityReport{
 		ParamNames: make([]string, d),
@@ -739,96 +836,86 @@ func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, evalF
 	}
 
 	theta0 := report.Values
-	rmse0, obs0 := evalFn(ExpandMAPParamsWithSpecs(fullParams, theta0, specs))
-	if obs0 == 0 || math.IsNaN(rmse0) || math.IsInf(rmse0, 0) {
+	r0 := residFn(ExpandMAPParamsWithSpecs(fullParams, theta0, specs))
+	nObs := len(r0)
+	if nObs == 0 {
 		return report
 	}
-	sigma2 := rmse0 * rmse0
-	if sigma2 < 1e-6 {
+	var sumSq float64
+	for _, v := range r0 {
+		sumSq += v * v
+	}
+	sigma2 := sumSq / float64(nObs)
+	if sigma2 < 1e-6 || math.IsNaN(sigma2) || math.IsInf(sigma2, 0) {
 		sigma2 = 1e-6
 	}
 
-	negLogPost := func(theta []float64) float64 {
-		full := ExpandMAPParamsWithSpecs(fullParams, theta, specs)
-		rmse, obs := evalFn(full)
-		if obs == 0 || math.IsNaN(rmse) || math.IsInf(rmse, 0) {
-			return 1e12
+	// Build N x d Jacobian using first-order finite differences (central when interior)
+	J := make([][]float64, d)
+	for j, spec := range specs {
+		hj := 0.05 * spec.Sigma
+		if hj <= 0 {
+			hj = 1e-3
 		}
-		nll := 0.5 * (float64(obs) * rmse * rmse) / sigma2
-		prior := 0.0
-		for j, s := range specs {
-			z := (theta[j] - s.Prior) / s.Sigma
-			prior += 0.5 * z * z
-		}
-		return nll + prior
-	}
+		canMinus := theta0[j]-hj >= spec.Min
+		canPlus := theta0[j]+hj <= spec.Max
 
-	f0 := negLogPost(theta0)
-	h := make([]float64, d)
-	for i, s := range specs {
-		h[i] = 0.02 * s.Sigma
-	}
+		col := make([]float64, nObs)
+		thP := make([]float64, d)
+		copy(thP, theta0)
+		thM := make([]float64, d)
+		copy(thM, theta0)
 
-	evalAt := func(deltas map[int]float64) float64 {
-		th := make([]float64, d)
-		copy(th, theta0)
-		for idx, dv := range deltas {
-			th[idx] += dv
+		if canMinus && canPlus {
+			thP[j] += hj
+			thM[j] -= hj
+			rp := residFn(ExpandMAPParamsWithSpecs(fullParams, thP, specs))
+			rm := residFn(ExpandMAPParamsWithSpecs(fullParams, thM, specs))
+			if len(rp) == nObs && len(rm) == nObs {
+				inv2h := 1.0 / (2.0 * hj)
+				for k := 0; k < nObs; k++ {
+					col[k] = (rp[k] - rm[k]) * inv2h
+				}
+			}
+		} else if canPlus {
+			thP[j] += hj
+			rp := residFn(ExpandMAPParamsWithSpecs(fullParams, thP, specs))
+			if len(rp) == nObs {
+				invh := 1.0 / hj
+				for k := 0; k < nObs; k++ {
+					col[k] = (rp[k] - r0[k]) * invh
+				}
+			}
+		} else if canMinus {
+			thM[j] -= hj
+			rm := residFn(ExpandMAPParamsWithSpecs(fullParams, thM, specs))
+			if len(rm) == nObs {
+				invh := 1.0 / hj
+				for k := 0; k < nObs; k++ {
+					col[k] = (r0[k] - rm[k]) * invh
+				}
+			}
 		}
-		return negLogPost(th)
+		J[j] = col
 	}
 
 	H := make([][]float64, d)
 	for i := 0; i < d; i++ {
 		H[i] = make([]float64, d)
 	}
-
+	invSigma2 := 1.0 / sigma2
 	for i := 0; i < d; i++ {
-		canMinus := theta0[i]-h[i] >= specs[i].Min
-		canPlus := theta0[i]+h[i] <= specs[i].Max
-		if canMinus && canPlus {
-			fp := evalAt(map[int]float64{i: h[i]})
-			fm := evalAt(map[int]float64{i: -h[i]})
-			H[i][i] = (fp - 2.0*f0 + fm) / (h[i] * h[i])
-		} else if theta0[i]+2.0*h[i] <= specs[i].Max {
-			f1 := evalAt(map[int]float64{i: h[i]})
-			f2 := evalAt(map[int]float64{i: 2.0 * h[i]})
-			H[i][i] = (f0 - 2.0*f1 + f2) / (h[i] * h[i])
-		} else if theta0[i]-2.0*h[i] >= specs[i].Min {
-			f1 := evalAt(map[int]float64{i: -h[i]})
-			f2 := evalAt(map[int]float64{i: -2.0 * h[i]})
-			H[i][i] = (f2 - 2.0*f1 + f0) / (h[i] * h[i])
-		}
-
-		for j := i + 1; j < d; j++ {
-			iCanM := theta0[i]-h[i] >= specs[i].Min
-			iCanP := theta0[i]+h[i] <= specs[i].Max
-			jCanM := theta0[j]-h[j] >= specs[j].Min
-			jCanP := theta0[j]+h[j] <= specs[j].Max
-
-			var hij float64
-			if iCanM && iCanP && jCanM && jCanP {
-				fpp := evalAt(map[int]float64{i: h[i], j: h[j]})
-				fpm := evalAt(map[int]float64{i: h[i], j: -h[j]})
-				fmp := evalAt(map[int]float64{i: -h[i], j: h[j]})
-				fmm := evalAt(map[int]float64{i: -h[i], j: -h[j]})
-				hij = (fpp - fpm - fmp + fmm) / (4.0 * h[i] * h[j])
-			} else {
-				si := h[i]
-				if !iCanP {
-					si = -h[i]
-				}
-				sj := h[j]
-				if !jCanP {
-					sj = -h[j]
-				}
-				fij := evalAt(map[int]float64{i: si, j: sj})
-				fi0 := evalAt(map[int]float64{i: si})
-				f0j := evalAt(map[int]float64{j: sj})
-				hij = (fij - fi0 - f0j + f0) / (si * sj)
+		for j := i; j < d; j++ {
+			var dot float64
+			for k := 0; k < nObs; k++ {
+				dot += J[i][k] * J[j][k]
 			}
-			H[i][j] = hij
-			H[j][i] = hij
+			val := dot * invSigma2
+			if i == j && specs[i].Sigma > 0 {
+				val += 1.0 / (specs[i].Sigma * specs[i].Sigma)
+			}
+			H[i][j] = val
+			H[j][i] = val
 		}
 	}
 
@@ -878,12 +965,14 @@ func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, evalF
 		}
 		report.StdErrors[i] = math.Sqrt(v)
 	}
-	egpIdx, gSympIdx := -1, -1
+	egpIdx, gSympIdx, gWithdrawIdx := -1, -1, -1
 	for i, s := range specs {
 		if s.Name == "EGP" {
 			egpIdx = i
 		} else if s.Name == "GSymp" {
 			gSympIdx = i
+		} else if s.Name == "GWithdraw" {
+			gWithdrawIdx = i
 		}
 		for j := 0; j < d; j++ {
 			denom := report.StdErrors[i] * report.StdErrors[j]
@@ -900,6 +989,12 @@ func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, evalF
 	}
 	if egpIdx >= 0 && gSympIdx >= 0 {
 		report.EGPGSympCorr = report.CorrMatrix[egpIdx][gSympIdx]
+	}
+	if egpIdx >= 0 && gWithdrawIdx >= 0 {
+		report.EGPWithdrawCorr = report.CorrMatrix[egpIdx][gWithdrawIdx]
+	}
+	if gSympIdx >= 0 && gWithdrawIdx >= 0 {
+		report.GSympWithdrawCorr = report.CorrMatrix[gSympIdx][gWithdrawIdx]
 	}
 
 	return report

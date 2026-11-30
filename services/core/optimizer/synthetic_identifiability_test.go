@@ -329,14 +329,14 @@ func TestSyntheticTwinJointMultiStratumIdentifiability(t *testing.T) {
 
 	mixedSpans := [][]mpc.TimeStep{dayNonStim, dayStimA}
 	fittedMixed, _ := OptimizeMAP5DSpans(81.87, mixedSpans, DefaultStubbingtonParams(), allMeds, false, opts5D)
-	mixedIdent := ComputeMAPIdentifiability(fittedMixed, MAPParamSpecs5D, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonSpansRMSE(81.87, full, mixedSpans, allMeds, false)
+	mixedIdent := ComputeMAPIdentifiability(fittedMixed, MAPParamSpecs5D, func(full []float64) []float64 {
+		return EvaluateStubbingtonSpansResiduals(81.87, full, mixedSpans, allMeds, false)
 	})
 
 	stimOnlySpans := [][]mpc.TimeStep{dayStimA, dayStimB}
 	fittedStimOnly, _ := OptimizeMAP5DSpans(81.87, stimOnlySpans, DefaultStubbingtonParams(), allMeds, false, opts5D)
-	stimOnlyIdent := ComputeMAPIdentifiability(fittedStimOnly, MAPParamSpecs5D, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonSpansRMSE(81.87, full, stimOnlySpans, allMeds, false)
+	stimOnlyIdent := ComputeMAPIdentifiability(fittedStimOnly, MAPParamSpecs5D, func(full []float64) []float64 {
+		return EvaluateStubbingtonSpansResiduals(81.87, full, stimOnlySpans, allMeds, false)
 	})
 
 	t.Logf("Mixed 5D fit:     ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f G_symp=%.3f | corr(EGP,G_symp)=%+.3f cond=%.1f",
@@ -353,5 +353,44 @@ func TestSyntheticTwinJointMultiStratumIdentifiability(t *testing.T) {
 	if math.Abs(mixedIdent.EGPGSympCorr) >= math.Abs(stimOnlyIdent.EGPGSympCorr) {
 		t.Errorf("expected multi-stratum |corr(EGP,G_symp)| (%.3f) < stimulant-only |corr(EGP,G_symp)| (%.3f)",
 			math.Abs(mixedIdent.EGPGSympCorr), math.Abs(stimOnlyIdent.EGPGSympCorr))
+	}
+}
+
+func TestSyntheticTwinBiphasic6DRecovery(t *testing.T) {
+	trueFull := ExpandMAPParamsWithSpecs(DefaultStubbingtonParams(), []float64{1.15, 0.95, 0.95, 1.05, 0.25, 0.35}, MAPParamSpecs6D)
+	trueFull[19] = 0.50
+
+	dayNonStim, _ := generateSyntheticStimulantSpan(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), 24, trueFull, 0.0, 2.0, 401)
+	dayStim, meds := generateSyntheticStimulantSpan(time.Date(2026, 6, 5, 0, 0, 0, 0, time.UTC), 24, trueFull, 20.0, 2.0, 402)
+
+	// Verify PreseedStimulantPKState carries over StateSympTolerance > 0 after a prior stimulant dose
+	mCheck := stubbington.NewStubbingtonModel(81.87, 110.0, 0.75, 360.0)
+	mCheck.ApplyTuning(trueFull)
+	PreseedStimulantPKState(mCheck, time.Date(2026, 6, 5, 23, 30, 0, 0, time.UTC), meds)
+	if mCheck.State[stubbington.StateSympTolerance] <= 0.1 {
+		t.Errorf("expected PreseedStimulantPKState to carry over StateSympTolerance > 0.1, got %.4f", mCheck.State[stubbington.StateSympTolerance])
+	}
+
+	base := DefaultStubbingtonParams()
+	base[19] = 0.50
+	spans := [][]mpc.TimeStep{dayNonStim, dayStim}
+	opts6D := MAPOptimizeOptions{MaxGenerations: 75, PopulationSize: 14, Sigma0: 0.25, Seed: 42}
+	fitted6D, obj6D := OptimizeMAP6DSpans(81.87, spans, base, meds, false, opts6D)
+	ident6D := ComputeMAPIdentifiability(fitted6D, MAPParamSpecs6D, func(full []float64) []float64 {
+		return EvaluateStubbingtonSpansResiduals(81.87, full, spans, meds, false)
+	})
+
+	t.Logf("Biphasic 6D fit (obj=%.2f): ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f G_symp=%.3f G_withdraw=%.3f | corr(EGP,G_symp)=%+.3f corr(EGP,G_w)=%+.3f corr(G_s,G_w)=%+.3f",
+		obj6D, fitted6D[0], fitted6D[1], fitted6D[2], fitted6D[16], fitted6D[14], fitted6D[18],
+		ident6D.EGPGSympCorr, ident6D.EGPWithdrawCorr, ident6D.GSympWithdrawCorr)
+
+	if math.Abs(fitted6D[2]-0.95) > 0.12 {
+		t.Errorf("6D EGP recovery error too large: got %.3f, want 0.95 (±0.12)", fitted6D[2])
+	}
+	if math.Abs(fitted6D[14]-0.25) > 0.15 {
+		t.Errorf("6D G_symp recovery error too large: got %.3f, want 0.25 (±0.15)", fitted6D[14])
+	}
+	if math.Abs(fitted6D[18]-0.35) > 0.15 {
+		t.Errorf("6D G_withdraw recovery error too large: got %.3f, want 0.35 (±0.15)", fitted6D[18])
 	}
 }

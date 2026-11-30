@@ -117,9 +117,10 @@ const (
 	StateQsto_LipidBound // 44: Carbs physically trapped by fat, awaiting emulsification (mg)
 	
 	// ─── Stress Response ODEs (New) ─────────────────────────────────────
-	StateCortisol        // 45: Cortisol effect from prolonged insulin deficiency (dimensionless)
+	StateCortisol      // 45: Cortisol effect from prolonged insulin deficiency (dimensionless)
+	StateSympTolerance // 46: Slow sympathetic receptor desensitization / withdrawal state (dimensionless)
 
-	NumStates // 46: Total number of ODE state variables
+	NumStates // 47: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -190,8 +191,9 @@ type LiverOutput struct {
 
 // EndocrineOutput carries counter-regulatory signals to liver and disposal.
 type EndocrineOutput struct {
-	SRGlucagon      float64 // Glucagon-driven EGP boost (mg/kg/min)
-	EpiEffect       float64 // Epinephrine effect level (0–1, drives peripheral IR and EGP)
-	SympEGPBoost    float64 // Sympathetic drive EGP multiplier (1.0 = no boost)
+	SRGlucagon       float64 // Glucagon-driven EGP boost (mg/kg/min)
+	EpiEffect        float64 // Epinephrine effect level (0–1, drives peripheral IR and EGP)
+	SympTone         float64 // Normalized sympathetic tone sigma(t) (0–1.5)
+	SympEGPBoost     float64 // Sympathetic drive EGP multiplier (1.0 = baseline, <1.0 = withdrawal)
 	CortisolEGPBoost float64 // Cortisol DKA stress response EGP multiplier (1.0 = no boost)
 }

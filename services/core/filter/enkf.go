@@ -58,8 +58,8 @@ func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float
 	if basalRate <= 0 {
 		basalRate = 0.75
 	}
-	base := make([]float64, 18)
-	copy(base, []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0})
+	base := make([]float64, 20)
+	copy(base, []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0, 0.0, 0.0})
 	for i := 0; i < len(champParams) && i < len(base); i++ {
 		if i == 0 || i == 2 || i == 1 || i == 16 || i == 8 || i == 17 {
 			if champParams[i] > 0 {

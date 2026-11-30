@@ -389,3 +389,47 @@ func TestStimulantXRPkAndEGPModifier(t *testing.T) {
 		t.Errorf("expected residual SympEGPBoost > 1.0 at 16h, got %.4f", endo16h.SympEGPBoost)
 	}
 }
+
+func TestBiphasicStimulantWithdrawalAndGlycogenCoupling(t *testing.T) {
+	// Verify biphasic M_symp (daytime > 1.05, evening withdrawal < 0.98) and NHGU glycogen suppression
+	runCase := func(nhguInhib float64) (boost5h, boost14h, glyc12h float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+		params := []float64{
+			1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0,
+			0.01, 0.02, 0.0, 1.0, 0.25, 1.0, 1.0, 1.0,
+			0.35, nhguInhib,
+		}
+		m.ApplyTuning(params)
+		m.AddStimulantDose(20.0, true)
+
+		for min := 1; min <= 16*60; min++ {
+			if min == 5*60 {
+				m.AddMeal(60.0, 15.0, 12.0, 20.0, 4.0, 60.0)
+				m.AddInsulin(6.0)
+			}
+			stepModel(m, 1)
+			if min == 5*60 {
+				boost5h = m.Endocrine.GetCurrentOutputs(m.GetStateVector()).SympEGPBoost
+			} else if min == 12*60 {
+				glyc12h = m.State[StateGlycogen]
+			} else if min == 14*60 {
+				boost14h = m.Endocrine.GetCurrentOutputs(m.GetStateVector()).SympEGPBoost
+			}
+		}
+		return boost5h, boost14h, glyc12h
+	}
+
+	b5NoInhib, b14NoInhib, glycNoInhib := runCase(0.0)
+	b5WithInhib, b14WithInhib, glycWithInhib := runCase(0.50)
+
+	if b5WithInhib <= 1.05 {
+		t.Errorf("expected daytime (+5h) SympEGPBoost > 1.05, got %.4f", b5WithInhib)
+	}
+	if b14WithInhib >= 0.98 {
+		t.Errorf("expected evening withdrawal (+14h) SympEGPBoost < 0.98, got %.4f (noInhib=%.4f)", b14WithInhib, b14NoInhib)
+	}
+	if glycWithInhib >= glycNoInhib {
+		t.Errorf("expected SympNHGUInhib=0.50 to lower +12h StateGlycogen vs 0.0: %.2f >= %.2f", glycWithInhib, glycNoInhib)
+	}
+	_ = b5NoInhib
+}
