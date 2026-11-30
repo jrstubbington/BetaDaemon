@@ -227,6 +227,23 @@ func FetchResiduals(history []TimeStep, expectedOutputLen int) []float64 {
 	return residuals
 }
 
+// MaxAbsDelta returns the maximum absolute difference (mg/dL) between two
+// aligned 5-minute glucose curves — e.g. the hybrid LSTM trajectory vs. the
+// pure-ODE baseline — across their shared horizon.
+func MaxAbsDelta(hybrid []float64, ode []float64) float64 {
+	n := len(hybrid)
+	if len(ode) < n {
+		n = len(ode)
+	}
+	maxDelta := 0.0
+	for i := 0; i < n; i++ {
+		if d := math.Abs(hybrid[i] - ode[i]); d > maxDelta {
+			maxDelta = d
+		}
+	}
+	return maxDelta
+}
+
 // MergePredictions adds the physics trajectory and the ML residuals together.
 func MergePredictions(physics []float64, residuals []float64) []float64 {
 	final := make([]float64, len(physics))

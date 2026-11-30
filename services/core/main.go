@@ -105,6 +105,11 @@ type OptimizeResponse struct {
 	CoherenceReason        string                   `json:"coherence_reason"`
 	Stability              StabilityAssessment      `json:"stability"`
 	ClinicalRecommendation ClinicalRecommendation   `json:"clinical_recommendation"`
+	// Pure ODE (47-state, pre-LSTM-residual) glucose baseline across the horizon.
+	// Only populated when LSTM residuals are merged into the hybrid forecast.
+	OdeBaselineMgDl        []float64                `json:"ode_baseline_mgdl,omitempty"`
+	// Maximum |hybrid - ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
+	LstmMaxAbsDelta       float64                  `json:"lstm_max_abs_delta"`
 	SensorAnomaly          bool                     `json:"-"` // Internal flag, surfaced via Stability
 }
 
@@ -829,6 +834,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var trajectory []float64
 	var metrics mpc.ConfidenceMetrics
 
+	// Pure ODE vs Hybrid LSTM overlay (populated only when LSTM residuals are merged)
+	var odeBaselineMgdl []float64
+	lstmMaxAbsDelta := 0.0
+
 	if req.SimulateOnly {
 		bestPlan = mpc.BolusPlan{
 			ImmediateUnits: req.ManualBolus,
@@ -851,6 +860,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		log.Printf("[MPC Input] BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
+
+		// Pure ODE vs Hybrid LSTM overlay: when LSTM residuals are merged into the
+		// live forecast inside OptimizeBolus, capture the pre-merge 47-state ODE
+		// glucose curve and the max |hybrid - ODE| deviation across the horizon.
+		if req.EnableLSTM {
+			odeBaseline, _ := mpc.PredictTrajectory(physModel.Clone(), bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			if len(odeBaseline) > 0 {
+				odeBaselineMgdl = odeBaseline
+				lstmMaxAbsDelta = mpc.MaxAbsDelta(trajectory, odeBaseline)
+				log.Printf("[MPC LSTM Overlay] ODE baseline captured (%d pts), max |hybrid-ODE| = %.1f mg/dL",
+					len(odeBaseline), lstmMaxAbsDelta)
+			}
+		}
 
 		// Chance-constrained EnKF hypo guard: protect 10th-percentile ensemble trajectory >= 70 mg/dL
 		if enkf != nil && (bestPlan.ImmediateUnits+bestPlan.DelayedUnits) > 0 {
@@ -926,6 +948,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		ConfidenceMetrics: metrics,
 		IsCoherent:        isCoherent,
 		CoherenceReason:   coherenceReason,
+		OdeBaselineMgDl:   odeBaselineMgdl,
+		LstmMaxAbsDelta:   lstmMaxAbsDelta,
 		SensorAnomaly:     sensorFlagged,
 		ClinicalRecommendation: ClinicalRecommendation{
 			CarbDose:       carbDose,
