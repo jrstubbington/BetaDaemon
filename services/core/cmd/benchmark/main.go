@@ -815,6 +815,8 @@ func main() {
 	exportJSON := flag.String("export-json", "", "optional path to write structured benchmark JSON report")
 	exportCSV := flag.String("export-csv", "", "optional path to write per-day stimulant eval CSV")
 	stimulantEval := flag.Bool("stimulant-eval", false, "run locked Extension 29 evening withdrawal benchmark")
+	calibDates := flag.String("calib-dates", "", "optional comma-separated YYYY-MM-DD local dates for multi-stratum calibration (default: locked 2026-05-22..2026-05-25)")
+	jointGSymp := flag.Bool("joint-gsymp", false, "also run 5D joint CMA-ES (ISM,GER,EGP,Ktr,G_symp) + Laplace Hessian identifiability analysis")
 	dbPath := flag.String("db", "../../data/betadaemon.db", "path to SQLite database (opened read-only)")
 	tzName := flag.String("tz", "America/Chicago", "IANA local timezone for evening window alignment")
 	flag.Parse()
@@ -827,7 +829,7 @@ func main() {
 	defer db.Close()
 
 	if *stimulantEval {
-		runStimulantWithdrawalBenchmark(db, *tzName, *exportJSON, *exportCSV)
+		runStimulantWithdrawalBenchmark(db, *tzName, *exportJSON, *exportCSV, *calibDates, *jointGSymp)
 		return
 	}
 

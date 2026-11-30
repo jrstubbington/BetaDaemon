@@ -185,3 +185,173 @@ func TestSyntheticTwinSparseFingerstickRecovery(t *testing.T) {
 		t.Errorf("expected Day-3 unseen fingerstick RMSE to beat baseline substantially: fitted=%.2f vs base=%.2f", holdoutRMSE, baseRMSE)
 	}
 }
+
+func generateSyntheticStimulantSpan(startTime time.Time, hours int, trueFull []float64, stimDoseMg float64, noiseStd float64, seed int64) ([]mpc.TimeStep, []MedicationDose) {
+	const weight = 81.87
+	const basal = 0.75
+	stepsCount := hours * 12
+
+	m := stubbington.NewStubbingtonModel(weight, 110.0, basal, 360.0)
+	m.ApplyTuning(trueFull)
+	m.EnableAutoBasal = false
+	m.InjectBG(120.0)
+
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	rng := rand.New(rand.NewSource(seed))
+	timeline := make([]mpc.TimeStep, stepsCount)
+	var meds []MedicationDose
+	tsm := 360.0
+
+	for i := 0; i < stepsCount; i++ {
+		t := startTime.Add(time.Duration(i*5) * time.Minute)
+		hour := float64(t.Hour()) + float64(t.Minute())/60.0
+		todStep := i % 288
+
+		var carbs, sugars, fat, prot, bolus float64
+		switch todStep {
+		case 7*12 + 3: // 07:15 breakfast
+			carbs, sugars, fat, prot, bolus = 50, 12, 10, 18, 4.0
+		case 12*12 + 3: // 12:15 lunch
+			carbs, sugars, fat, prot, bolus = 65, 15, 18, 25, 5.0
+		case 18*12 + 3: // 18:15 dinner
+			carbs, sugars, fat, prot, bolus = 80, 18, 25, 30, 6.0
+		}
+		if stimDoseMg > 0 && todStep == 7*12+6 { // 07:30 morning stimulant XR
+			m.AddStimulantDose(stimDoseMg, true)
+			meds = append(meds, MedicationDose{
+				Timestamp:  t.Format(time.RFC3339),
+				Medication: "adderall_xr",
+				DoseMg:     stimDoseMg,
+			})
+		}
+
+		if carbs > 0 {
+			tsm = 0
+		} else {
+			tsm += 5
+		}
+
+		m.SetBasalRate(basal)
+		m.SetTimeSinceMeal(tsm)
+		m.SetWallClockHour(hour)
+		if carbs > 0 {
+			m.AddMeal(carbs, sugars, fat, prot, 4.0, 55.0)
+		}
+		if bolus > 0 {
+			m.AddInsulin(bolus)
+		}
+
+		obs := math.Max(40.0, m.GetBG()+rng.NormFloat64()*noiseStd)
+		timeline[i] = mpc.TimeStep{
+			Timestamp:     t.Format(time.RFC3339),
+			BGError:       obs,
+			HasBG:         true,
+			BGSource:      "cgm",
+			CarbsG:        carbs,
+			SugarsG:       sugars,
+			FatG:          fat,
+			ProteinG:      prot,
+			FiberG:        4.0,
+			GlycemicIndex: 55.0,
+			ActiveInsulin: bolus,
+			BasalRateUHr:  basal,
+			TimeSinceMeal: tsm,
+		}
+
+		for sub := 0.0; sub < 5.0; sub += 1.0 {
+			next := solver.IntegrateFast(sub, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
+			m.SetStateVector(next)
+		}
+	}
+
+	return timeline, meds
+}
+
+func TestPreseedStimulantPKStateAndBaseParamPreservation(t *testing.T) {
+	doseTime := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+	windowStart := doseTime.Add(16 * time.Hour)
+	meds := []MedicationDose{
+		{Timestamp: doseTime.Format(time.RFC3339), Medication: "adderall_xr", DoseMg: 20.0},
+		{Timestamp: windowStart.Add(2 * time.Hour).Format(time.RFC3339), Medication: "adderall_xr", DoseMg: 20.0},
+	}
+
+	mOn := stubbington.NewStubbingtonModel(81.87, 110.0, 0.75, 360.0)
+	fullOn := DefaultStubbingtonParams()
+	fullOn[14] = 0.22
+	mOn.ApplyTuning(fullOn)
+	idx := PreseedStimulantPKState(mOn, windowStart, meds)
+	if idx != 1 {
+		t.Fatalf("expected next medIdx=1, got %d", idx)
+	}
+	if mOn.State[stubbington.StateSympPlasma] <= 0.1 {
+		t.Errorf("expected non-zero carried-over StateSympPlasma at +16h, got %.6f", mOn.State[stubbington.StateSympPlasma])
+	}
+
+	mOff := stubbington.NewStubbingtonModel(81.87, 110.0, 0.75, 360.0)
+	fullOff := DefaultStubbingtonParams()
+	fullOff[14] = 0.0
+	mOff.ApplyTuning(fullOff)
+	PreseedStimulantPKState(mOff, windowStart, meds)
+	if mOff.State[stubbington.StateSympPlasma] != 0 {
+		t.Errorf("expected 0 plasma when G_symp=0, got %.6f", mOff.State[stubbington.StateSympPlasma])
+	}
+
+	mEmpty := stubbington.NewStubbingtonModel(81.87, 110.0, 0.75, 360.0)
+	mEmpty.ApplyTuning(fullOn)
+	PreseedStimulantPKState(mEmpty, windowStart, nil)
+	if mEmpty.State[stubbington.StateSympPlasma] != 0 {
+		t.Errorf("expected 0 plasma with no prior doses, got %.6f", mEmpty.State[stubbington.StateSympPlasma])
+	}
+
+	// Verify OptimizeMAP4DSpans preserves fixed G_symp = 0.0 and 0.25 from baseParams
+	span, _ := generateSyntheticStimulantSpan(doseTime, 12, fullOff, 0, 2.0, 11)
+	fittedZero, _ := OptimizeMAP4DSpans(81.87, [][]mpc.TimeStep{span}, fullOff, nil, false, MAPOptimizeOptions{MaxGenerations: 5, PopulationSize: 6, Sigma0: 0.2, Seed: 7})
+	if fittedZero[14] != 0.0 {
+		t.Errorf("OptimizeMAP4DSpans clobbered G_symp=0.0 to %.3f", fittedZero[14])
+	}
+	full25 := DefaultStubbingtonParams()
+	full25[14] = 0.25
+	fitted25, _ := OptimizeMAP4DSpans(81.87, [][]mpc.TimeStep{span}, full25, nil, false, MAPOptimizeOptions{MaxGenerations: 5, PopulationSize: 6, Sigma0: 0.2, Seed: 7})
+	if fitted25[14] != 0.25 {
+		t.Errorf("OptimizeMAP4DSpans clobbered G_symp=0.25 to %.3f", fitted25[14])
+	}
+}
+
+func TestSyntheticTwinJointMultiStratumIdentifiability(t *testing.T) {
+	trueFull := ExpandMAPParamsWithSpecs(DefaultStubbingtonParams(), []float64{1.20, 0.90, 0.88, 1.10, 0.25}, MAPParamSpecs5D)
+
+	dayNonStim, _ := generateSyntheticStimulantSpan(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), 24, trueFull, 0.0, 4.0, 301)
+	dayStimA, medsA := generateSyntheticStimulantSpan(time.Date(2026, 6, 5, 0, 0, 0, 0, time.UTC), 24, trueFull, 20.0, 4.0, 302)
+	dayStimB, medsB := generateSyntheticStimulantSpan(time.Date(2026, 6, 9, 0, 0, 0, 0, time.UTC), 24, trueFull, 20.0, 4.0, 303)
+
+	allMeds := append(append([]MedicationDose{}, medsA...), medsB...)
+	opts5D := MAPOptimizeOptions{MaxGenerations: 60, PopulationSize: 12, Sigma0: 0.25, Seed: 42}
+
+	mixedSpans := [][]mpc.TimeStep{dayNonStim, dayStimA}
+	fittedMixed, _ := OptimizeMAP5DSpans(81.87, mixedSpans, DefaultStubbingtonParams(), allMeds, false, opts5D)
+	mixedIdent := ComputeMAPIdentifiability(fittedMixed, MAPParamSpecs5D, func(full []float64) (float64, int) {
+		return EvaluateStubbingtonSpansRMSE(81.87, full, mixedSpans, allMeds, false)
+	})
+
+	stimOnlySpans := [][]mpc.TimeStep{dayStimA, dayStimB}
+	fittedStimOnly, _ := OptimizeMAP5DSpans(81.87, stimOnlySpans, DefaultStubbingtonParams(), allMeds, false, opts5D)
+	stimOnlyIdent := ComputeMAPIdentifiability(fittedStimOnly, MAPParamSpecs5D, func(full []float64) (float64, int) {
+		return EvaluateStubbingtonSpansRMSE(81.87, full, stimOnlySpans, allMeds, false)
+	})
+
+	t.Logf("Mixed 5D fit:     ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f G_symp=%.3f | corr(EGP,G_symp)=%+.3f cond=%.1f",
+		fittedMixed[0], fittedMixed[1], fittedMixed[2], fittedMixed[16], fittedMixed[14], mixedIdent.EGPGSympCorr, mixedIdent.ConditionNum)
+	t.Logf("Stim-only 5D fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f G_symp=%.3f | corr(EGP,G_symp)=%+.3f cond=%.1f",
+		fittedStimOnly[0], fittedStimOnly[1], fittedStimOnly[2], fittedStimOnly[16], fittedStimOnly[14], stimOnlyIdent.EGPGSympCorr, stimOnlyIdent.ConditionNum)
+
+	if math.Abs(fittedMixed[2]-0.88) > 0.12 {
+		t.Errorf("mixed EGP recovery error too large: got %.3f, want 0.88 (±0.12)", fittedMixed[2])
+	}
+	if math.Abs(fittedMixed[14]-0.25) > 0.12 {
+		t.Errorf("mixed G_symp recovery error too large: got %.3f, want 0.25 (±0.12)", fittedMixed[14])
+	}
+	if math.Abs(mixedIdent.EGPGSympCorr) >= math.Abs(stimOnlyIdent.EGPGSympCorr) {
+		t.Errorf("expected multi-stratum |corr(EGP,G_symp)| (%.3f) < stimulant-only |corr(EGP,G_symp)| (%.3f)",
+			math.Abs(mixedIdent.EGPGSympCorr), math.Abs(stimOnlyIdent.EGPGSympCorr))
+	}
+}

@@ -22,11 +22,9 @@ func applyDallaMan4D(m *model.UvaPadovaModel, active4 []float64) {
 	m.Params.Kp1 *= active4[2]
 }
 
-// EvaluateDallaManReplayRMSE evaluates the baseline Dalla Man 2014 UVA/Padova model
-// under the same 4-parameter personal subspace and replay/re-anchor cadence as StubbingtonModel.
-func EvaluateDallaManReplayRMSE(weight float64, active4 []float64, history []mpc.TimeStep) (float64, int) {
+func evaluateDallaManSpanSE(weight float64, active4 []float64, history []mpc.TimeStep) (float64, int) {
 	if len(history) < 2 {
-		return math.MaxFloat64, 0
+		return 0, 0
 	}
 
 	useHasBG := false
@@ -45,7 +43,7 @@ func EvaluateDallaManReplayRMSE(weight float64, active4 []float64, history []mpc
 		}
 	}
 	if startIdx < 0 || startIdx >= len(history)-1 {
-		return math.MaxFloat64, 0
+		return 0, 0
 	}
 
 	basalRate := history[startIdx].BasalRateUHr
@@ -103,20 +101,42 @@ func EvaluateDallaManReplayRMSE(weight float64, active4 []float64, history []mpc
 		stepsSinceAnchor++
 	}
 
+	return sumSE, obsCount
+}
+
+// EvaluateDallaManReplayRMSE evaluates the baseline Dalla Man 2014 UVA/Padova model
+// under the same 4-parameter personal subspace and replay/re-anchor cadence as StubbingtonModel.
+func EvaluateDallaManReplayRMSE(weight float64, active4 []float64, history []mpc.TimeStep) (float64, int) {
+	sumSE, obsCount := evaluateDallaManSpanSE(weight, active4, history)
 	if obsCount == 0 {
 		return math.MaxFloat64, 0
 	}
 	return math.Sqrt(sumSE / float64(obsCount)), obsCount
 }
 
-// OptimizeMAP4DDallaMan fits the same 4 personal parameters (ISM, GER, EGP, Ktr)
-// for the baseline Dalla Man 2014 model under identical Gaussian MAP priors and CMA-ES budget.
-func OptimizeMAP4DDallaMan(weight float64, trainHistory []mpc.TimeStep, opts MAPOptimizeOptions) ([]float64, float64) {
+// EvaluateDallaManSpansRMSE evaluates pooled open-loop Dalla Man 2014 replay RMSE across multiple spans.
+func EvaluateDallaManSpansRMSE(weight float64, active4 []float64, spans [][]mpc.TimeStep) (float64, int) {
+	var totalSE float64
+	totalObs := 0
+	for _, span := range spans {
+		sumSE, obs := evaluateDallaManSpanSE(weight, active4, span)
+		if obs > 0 {
+			totalSE += sumSE
+			totalObs += obs
+		}
+	}
+	if totalObs == 0 {
+		return math.MaxFloat64, 0
+	}
+	return math.Sqrt(totalSE / float64(totalObs)), totalObs
+}
+
+func optimizeMAP4DDallaManWithEval(opts MAPOptimizeOptions, evalFn func([]float64) (float64, int)) ([]float64, float64) {
 	if opts.MaxGenerations <= 0 {
 		opts = DefaultMAPOptimizeOptions()
 	}
 	obj := func(active4 []float64) float64 {
-		rmse, obs := EvaluateDallaManReplayRMSE(weight, active4, trainHistory)
+		rmse, obs := evalFn(active4)
 		if obs == 0 || math.IsInf(rmse, 0) || math.IsNaN(rmse) {
 			return math.MaxFloat64
 		}
@@ -130,4 +150,19 @@ func OptimizeMAP4DDallaMan(weight float64, trainHistory []mpc.TimeStep, opts MAP
 		Seed:           opts.Seed,
 	}
 	return OptimizeCMAES(obj, []float64{1.0, 1.0, 1.0, 1.0}, cmaOpts)
+}
+
+// OptimizeMAP4DDallaMan fits the same 4 personal parameters (ISM, GER, EGP, Ktr)
+// for the baseline Dalla Man 2014 model under identical Gaussian MAP priors and CMA-ES budget.
+func OptimizeMAP4DDallaMan(weight float64, trainHistory []mpc.TimeStep, opts MAPOptimizeOptions) ([]float64, float64) {
+	return optimizeMAP4DDallaManWithEval(opts, func(active4 []float64) (float64, int) {
+		return EvaluateDallaManReplayRMSE(weight, active4, trainHistory)
+	})
+}
+
+// OptimizeMAP4DDallaManSpans fits the 4 personal parameters for Dalla Man 2014 across multiple spans.
+func OptimizeMAP4DDallaManSpans(weight float64, trainSpans [][]mpc.TimeStep, opts MAPOptimizeOptions) ([]float64, float64) {
+	return optimizeMAP4DDallaManWithEval(opts, func(active4 []float64) (float64, int) {
+		return EvaluateDallaManSpansRMSE(weight, active4, trainSpans)
+	})
 }
