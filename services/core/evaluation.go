@@ -11,6 +11,7 @@ import (
 	"betadaemon/core/model"
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
 )
 
@@ -132,18 +133,20 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		fullHistory = FetchExtendedHistoryFromDB(6 + evalHours)
 	}
 
+	inferAutoBasal := optimizer.InferAutoBasalFromHistory(fullHistory)
 	models := []struct {
-		Name       string
-		ModelType  string
-		EnableLSTM bool
-		IsBaseline bool
+		Name            string
+		ModelType       string
+		EnableLSTM      bool
+		IsBaseline      bool
+		EnableAutoBasal bool
 	}{
-		{"Hovorka", "hovorka", false, false},
-		{"Hovorka + LSTM", "hovorka", true, false},
-		{"UVA/Padova (Dalla Man 2014)", "uva_padova_baseline", false, true},
-		{"UVA/Padova (Champion)", "uva_padova_legacy", false, false},
-		{"Stubbington-Padova", "stubbington", false, false},
-		{"Stubbington-Padova + LSTM", "stubbington", true, false},
+		{"Hovorka", "hovorka", false, false, false},
+		{"Hovorka + LSTM", "hovorka", true, false, false},
+		{"UVA/Padova (Dalla Man 2014)", "uva_padova_baseline", false, true, false},
+		{"UVA/Padova (Champion)", "uva_padova_legacy", false, false, false},
+		{"Stubbington-Padova", "stubbington", false, false, inferAutoBasal},
+		{"Stubbington-Padova + LSTM", "stubbington", true, false, inferAutoBasal},
 	}
 
 	var finalScores []ModelScore
@@ -268,13 +271,70 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 	return finalScores, recentActualBGs
 }
 
+func ageHoursAt(changes []time.Time, t time.Time, maxHours float64) float64 {
+	if t.IsZero() || len(changes) == 0 {
+		return 0.0
+	}
+	for i := len(changes) - 1; i >= 0; i-- {
+		if !changes[i].After(t) {
+			hrs := t.Sub(changes[i]).Hours()
+			// Ignore stale logs older than 14 days so missing historical logs don't trigger false wear penalties.
+			if hrs > 14.0*24.0 {
+				return 0.0
+			}
+			if hrs > maxHours {
+				return maxHours
+			}
+			return hrs
+		}
+	}
+	return 0.0
+}
+
 func evaluateSingleWindow(mConfig struct {
-	Name       string
-	ModelType  string
-	EnableLSTM bool
-	IsBaseline bool
+	Name            string
+	ModelType       string
+	EnableLSTM      bool
+	IsBaseline      bool
+	EnableAutoBasal bool
 }, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
 	startingBG := contextHistory[0].BGError
+
+	var windowStart, windowEnd time.Time
+	if len(contextHistory) > 0 {
+		windowStart, _ = time.Parse(time.RFC3339, contextHistory[0].Timestamp)
+	}
+	if len(evalHistory) > 0 {
+		if tEnd, err := time.Parse(time.RFC3339, evalHistory[len(evalHistory)-1].Timestamp); err == nil {
+			windowEnd = tEnd.Add(5 * time.Minute)
+		}
+	}
+
+	var rawMedDoses []MedicationDose
+	if !windowStart.IsZero() && !windowEnd.IsZero() {
+		rawMedDoses, _ = GetMedicationDosesInRange(windowStart.Add(-48*time.Hour), windowEnd)
+	} else {
+		rawMedDoses, _ = GetRecentMedicationDoses(72)
+	}
+	optMedDoses := make([]optimizer.MedicationDose, 0, len(rawMedDoses))
+	doseTimes := make([]time.Time, 0, len(rawMedDoses))
+	for _, md := range rawMedDoses {
+		optMedDoses = append(optMedDoses, optimizer.MedicationDose{
+			ID:         md.ID,
+			Timestamp:  md.Timestamp,
+			Medication: md.Medication,
+			DoseMg:     md.DoseMg,
+			Notes:      md.Notes,
+		})
+		if dt, err := parseFlexibleTimestamp(md.Timestamp); err == nil {
+			doseTimes = append(doseTimes, dt)
+		}
+	}
+	var siteChanges, sensorChanges []time.Time
+	if !windowEnd.IsZero() {
+		siteChanges, _ = GetSiteChangeTimesUpTo(windowEnd)
+		sensorChanges, _ = GetSensorChangeTimesUpTo(windowEnd)
+	}
 
 	var physModel solver.Model
 	if mConfig.ModelType == "stubbington" {
@@ -284,9 +344,13 @@ func evaluateSingleWindow(mConfig struct {
 		trueFastingAnchor := 110.0
 		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		stubModel.ApplyTuning(FetchChampionParameters())
-		// Historical CGM-connected Omnipod 5 replay operates in Automated Mode.
-		stubModel.EnableAutoBasal = true
+		stubModel.EnableAutoBasal = mConfig.EnableAutoBasal
+		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, 168.0)
+		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, 360.0)
 		stubModel.InjectBG(startingBG)
+		if !windowStart.IsZero() && len(optMedDoses) > 0 {
+			optimizer.PreseedStimulantPKState(stubModel, windowStart, optMedDoses)
+		}
 
 		physModel = stubModel
 	} else if mConfig.ModelType == "uva_padova_legacy" {
@@ -317,21 +381,37 @@ func evaluateSingleWindow(mConfig struct {
 
 	// 1. Charge compartments using context
 	var recentBGs []float64
-	rawMedDoses, _ := GetRecentMedicationDoses(72)
-	var doseTimes []time.Time
-	for _, md := range rawMedDoses {
-		if dt, err := time.Parse(time.RFC3339, md.Timestamp); err == nil {
-			doseTimes = append(doseTimes, dt)
+	medDoseIdx := 0
+	if !windowStart.IsZero() {
+		for medDoseIdx < len(rawMedDoses) {
+			if dt, err := parseFlexibleTimestamp(rawMedDoses[medDoseIdx].Timestamp); err != nil || dt.Before(windowStart) {
+				medDoseIdx++
+				continue
+			}
+			break
 		}
 	}
-	medDoseIdx := 0
-	if len(contextHistory) > 0 {
-		if t0, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
-			for medDoseIdx < len(rawMedDoses) {
-				if dt, err := time.Parse(time.RFC3339, rawMedDoses[medDoseIdx].Timestamp); err != nil || dt.Before(t0) {
-					medDoseIdx++
-					continue
-				}
+	injectDosesAtStep := func(stepTime time.Time) {
+		if stepTime.IsZero() {
+			return
+		}
+		sm, ok := physModel.(*stubbington.StubbingtonModel)
+		if !ok {
+			return
+		}
+		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, 168.0)
+		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, 360.0)
+		stepEnd := stepTime.Add(5 * time.Minute)
+		for medDoseIdx < len(rawMedDoses) {
+			dt, err := parseFlexibleTimestamp(rawMedDoses[medDoseIdx].Timestamp)
+			if err != nil || dt.Before(stepTime) {
+				medDoseIdx++
+				continue
+			}
+			if dt.Before(stepEnd) {
+				sm.AddStimulantDose(rawMedDoses[medDoseIdx].DoseMg, rawMedDoses[medDoseIdx].Medication == "adderall_xr")
+				medDoseIdx++
+			} else {
 				break
 			}
 		}
@@ -351,21 +431,7 @@ func evaluateSingleWindow(mConfig struct {
 			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
-		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok && !stepTime.IsZero() {
-			for medDoseIdx < len(rawMedDoses) {
-				dt, err := time.Parse(time.RFC3339, rawMedDoses[medDoseIdx].Timestamp)
-				if err != nil {
-					medDoseIdx++
-					continue
-				}
-				if dt.Before(stepTime.Add(5 * time.Minute)) {
-					sm.AddStimulantDose(rawMedDoses[medDoseIdx].DoseMg, rawMedDoses[medDoseIdx].Medication == "adderall_xr")
-					medDoseIdx++
-				} else {
-					break
-				}
-			}
-		}
+		injectDosesAtStep(stepTime)
 
 		// Propagate exercise intensity from step count
 		// Normalization: 120 steps/min = brisk walking = 1.0 activity level
@@ -455,12 +521,15 @@ func evaluateSingleWindow(mConfig struct {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
-		// Propagate local wall-clock hour for circadian modifiers
+		// Propagate local wall-clock hour and replay historical stimulant/site age
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			localTS := ts.Local()
 			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
+		injectDosesAtStep(stepTime)
 
 		// Propagate exercise intensity from step count
 		activityLevel := step.StepRate / 120.0
@@ -560,48 +629,31 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	contextSteps := 72 // 6 hours context (charging)
 	evalSteps := 72    // 6 hours eval
 
+	autoBasal := r.URL.Query().Get("auto_basal") == "true"
+	modelLabel := "Stubbington-Padova (Open-Loop)"
+	if autoBasal {
+		modelLabel = "Stubbington-Padova (Auto-Basal Sim)"
+	}
+
 	pinned := FetchCaseStudies()
 	if len(pinned) == 0 {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(CaseStudyResponse{
-			ModelName: "Stubbington-Padova",
+			ModelName: modelLabel,
 			Windows:   []CaseStudyWindow{},
 		})
 		return
 	}
 
-	// Fetch enough history to cover all pinned events
-	// Find the oldest event and fetch from 7 hours before it
-	oldestEvent := pinned[len(pinned)-1].EventTimestamp // they're sorted DESC
-	oldestTime, _ := time.Parse(time.RFC3339, oldestEvent)
-	if oldestTime.IsZero() {
-		oldestTime, _ = time.Parse("2006-01-02 15:04:05.999999999Z07:00", oldestEvent)
-	}
-
-	hoursNeeded := int(time.Since(oldestTime).Hours()) + 13 // 6hr context + 6hr eval + 1hr buffer
-	if hoursNeeded < 48 {
-		hoursNeeded = 48
-	}
-	// Removed the 168-hour cap. Pinned case studies from weeks ago need the 
-	// history fetcher to go back far enough so they don't clamp to contextStartIdx=0
-	// and duplicate the oldest available data window.
-	fullHistory := FetchExtendedHistoryFromDB(hoursNeeded)
-
-	if len(fullHistory) == 0 {
-		http.Error(w, "No history data available", http.StatusServiceUnavailable)
-		return
-	}
-
-	// Build a time-to-index map for the history
-	historyStartTime, _ := time.Parse(time.RFC3339, fullHistory[0].Timestamp)
-
 	mConfig := struct {
-		Name       string
-		ModelType  string
-		EnableLSTM bool
-		IsBaseline bool
-	}{"Stubbington-Padova", "stubbington", false, false}
+		Name            string
+		ModelType       string
+		EnableLSTM      bool
+		IsBaseline      bool
+		EnableAutoBasal bool
+	}{modelLabel, "stubbington", false, false, autoBasal}
 
+	nowUTC := time.Now().UTC()
 	var windows []CaseStudyWindow
 	for _, cs := range pinned {
 		eventTime, _ := time.Parse(time.RFC3339, cs.EventTimestamp)
@@ -613,30 +665,26 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Position the event at t+5 (1 eval step in):
-		// Context window starts 6hr + 5min before the event
-		contextStartTime := eventTime.Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute)
-		contextStartIdx := int(contextStartTime.Sub(historyStartTime).Minutes() / 5)
-
-		if contextStartIdx < 0 {
-			contextStartIdx = 0
+		// Context window starts 6hr + 5min before the event, fetched directly per window
+		// via FetchHistoryIntervals to avoid scanning months of intermediate buckets.
+		contextStartTime := eventTime.UTC().Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute).Truncate(5 * time.Minute)
+		maxEvalSteps := evalSteps
+		if endCap := contextStartTime.Add(time.Duration(contextSteps+maxEvalSteps) * 5 * time.Minute); endCap.After(nowUTC) {
+			avail := int(nowUTC.Sub(contextStartTime).Minutes()/5.0) - contextSteps
+			if avail < maxEvalSteps {
+				maxEvalSteps = avail
+			}
 		}
-		evalStartIdx := contextStartIdx + contextSteps
-		evalEndIdx := evalStartIdx + evalSteps
-
-		if evalEndIdx > len(fullHistory) {
-			// Not enough future data for full eval window — truncate
-			evalEndIdx = len(fullHistory)
-		}
-		if evalStartIdx >= len(fullHistory) || contextStartIdx+contextSteps > len(fullHistory) {
-			continue // skip — insufficient data
-		}
-
-		contextHistory := fullHistory[contextStartIdx : contextStartIdx+contextSteps]
-		actualEvalSteps := evalEndIdx - evalStartIdx
-		if actualEvalSteps < 6 { // need at least 30 min of eval
+		if maxEvalSteps < 6 {
 			continue
 		}
-		evalHistory := fullHistory[evalStartIdx:evalEndIdx]
+
+		windowHist := spreadMealMacros(FetchHistoryIntervals(contextStartTime, contextSteps+maxEvalSteps))
+		if len(windowHist) < contextSteps+6 {
+			continue
+		}
+		contextHistory := windowHist[:contextSteps]
+		evalHistory := windowHist[contextSteps:]
 
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
 		_, rmse, _ := calculateMetrics(predictions, actuals)
@@ -707,7 +755,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CaseStudyResponse{
-		ModelName: "Stubbington-Padova",
+		ModelName: modelLabel,
 		Windows:   windows,
 	})
 }

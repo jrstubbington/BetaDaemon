@@ -1008,14 +1008,30 @@ func RunMultiWindowSystemIdPipeline(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
-	clampedChampion := ExpandMAPParams(DefaultStubbingtonParams(), ExtractMAPParams(currentChampion))
+	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
 	if len(windows) < 6 {
 		return false, clampedChampion, 0, 0
 	}
 
 	var trainWindows, evalWindows []CalibrationWindow
 	var combinedTrain []mpc.TimeStep
+	var earliestStart, latestEnd time.Time
 	for i, win := range windows {
+		if len(win.Context) > 0 {
+			if ts, err := time.Parse(time.RFC3339, win.Context[0].Timestamp); err == nil {
+				if earliestStart.IsZero() || ts.Before(earliestStart) {
+					earliestStart = ts
+				}
+			}
+		}
+		if len(win.Eval) > 0 {
+			if ts, err := time.Parse(time.RFC3339, win.Eval[len(win.Eval)-1].Timestamp); err == nil {
+				endTs := ts.Add(5 * time.Minute)
+				if latestEnd.IsZero() || endTs.After(latestEnd) {
+					latestEnd = endTs
+				}
+			}
+		}
 		if i%3 == 1 {
 			evalWindows = append(evalWindows, win)
 		} else {
@@ -1027,20 +1043,50 @@ func RunMultiWindowSystemIdPipeline(
 		return false, clampedChampion, 0, 0
 	}
 
-	autoBasal := InferAutoBasalFromHistory(combinedTrain)
-	log.Printf("[SystemID-MAP] Starting 4D CMA-ES multi-window fit (train=%d, eval=%d windows, autoBasal=%v)",
-		len(trainWindows), len(evalWindows), autoBasal)
+	hasRelevantStim := false
+	if len(medicationDoses) > 0 && !earliestStart.IsZero() && !latestEnd.IsZero() {
+		stimStart := earliestStart.Add(-24 * time.Hour)
+		for _, md := range medicationDoses {
+			if ts, err := time.Parse(time.RFC3339, md.Timestamp); err == nil && md.DoseMg > 0 {
+				if !ts.Before(stimStart) && ts.Before(latestEnd) {
+					hasRelevantStim = true
+					break
+				}
+			}
+		}
+	}
 
-	challengerParams, trainMapObj := optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), func(full []float64) (float64, int) {
+	autoBasal := InferAutoBasalFromHistory(combinedTrain)
+	var challengerParams []float64
+	var trainMapObj float64
+	evalFn := func(full []float64) (float64, int) {
 		return EvaluateStubbingtonWindowsRMSE(weight, full, trainWindows, medicationDoses, autoBasal)
-	})
+	}
+	if hasRelevantStim {
+		opts6D := MAPOptimizeOptions{
+			MaxGenerations: 55,
+			PopulationSize: 12,
+			Sigma0:         0.25,
+			Seed:           42,
+		}
+		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES multi-window fit (train=%d, eval=%d windows, autoBasal=%v)",
+			len(trainWindows), len(evalWindows), autoBasal)
+		challengerParams, trainMapObj = optimizeMAPWithSpecsAndEval(clampedChampion, MAPParamSpecs6D, opts6D, evalFn)
+		if len(challengerParams) > 19 {
+			challengerParams[19] = 0.0 // locked NHGU_inh = 0.0
+		}
+	} else {
+		log.Printf("[SystemID-MAP] Starting 4D CMA-ES multi-window fit (train=%d, eval=%d windows, autoBasal=%v)",
+			len(trainWindows), len(evalWindows), autoBasal)
+		challengerParams, trainMapObj = optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
+	}
 
 	champRMSE, champObs := EvaluateStubbingtonWindowsRMSE(weight, clampedChampion, evalWindows, medicationDoses, autoBasal)
 	chalRMSE, chalObs := EvaluateStubbingtonWindowsRMSE(weight, challengerParams, evalWindows, medicationDoses, autoBasal)
 
-	log.Printf("[SystemID-MAP] Multi-window Holdout (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f",
+	log.Printf("[SystemID-MAP] Multi-window Holdout (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f GSymp=%.3f GWithdraw=%.3f",
 		chalObs, champRMSE, chalRMSE, trainMapObj,
-		challengerParams[0], challengerParams[1], challengerParams[2], challengerParams[16])
+		challengerParams[0], challengerParams[1], challengerParams[2], challengerParams[16], challengerParams[14], challengerParams[18])
 
 	if chalObs > 0 && champObs > 0 && chalRMSE < champRMSE*0.98 && (champRMSE-chalRMSE) > 1.0 {
 		log.Printf("[SystemID-MAP] PROMOTION! Challenger improved multi-window holdout RMSE %.2f -> %.2f", champRMSE, chalRMSE)

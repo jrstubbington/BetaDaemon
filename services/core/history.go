@@ -247,6 +247,8 @@ func configureDB(conn *sql.DB) {
 
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ktr_mult REAL NOT NULL DEFAULT 1.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL NOT NULL DEFAULT 1.0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy'`)
 
 	// Recommendation logbook — tracks what the model suggested vs what the user did
@@ -568,10 +570,22 @@ func GetRecentMedicationDoses(hours int) ([]MedicationDose, error) {
 	if db == nil {
 		return nil, nil
 	}
-	cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)
+	now := time.Now().UTC()
+	return GetMedicationDosesInRange(now.Add(-time.Duration(hours)*time.Hour), now.Add(5*time.Minute))
+}
+
+// GetMedicationDosesInRange returns medication doses overlapping [start, end) in chronological order.
+func GetMedicationDosesInRange(start, end time.Time) ([]MedicationDose, error) {
+	if db == nil {
+		return nil, nil
+	}
+	startStr := start.UTC().Format("2006-01-02 15:04:05")
+	endStr := end.UTC().Format("2006-01-02 15:04:05")
 	rows, err := db.Query(
-		`SELECT id, timestamp, medication, dose_mg, COALESCE(notes, '') 
-		 FROM medication_doses WHERE timestamp > ? ORDER BY timestamp ASC`, cutoff,
+		`SELECT id, timestamp, medication, dose_mg, COALESCE(notes, '')
+		 FROM medication_doses
+		 WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`, startStr, endStr,
 	)
 	if err != nil {
 		return nil, err
@@ -587,6 +601,43 @@ func GetRecentMedicationDoses(hours int) ([]MedicationDose, error) {
 		doses = append(doses, d)
 	}
 	return doses, nil
+}
+
+// GetSiteChangeTimesUpTo returns chronologically sorted infusion site change timestamps up to end.
+func GetSiteChangeTimesUpTo(end time.Time) ([]time.Time, error) {
+	return getChangeTimesUpTo("site_changes", end)
+}
+
+// GetSensorChangeTimesUpTo returns chronologically sorted CGM sensor change timestamps up to end.
+func GetSensorChangeTimesUpTo(end time.Time) ([]time.Time, error) {
+	return getChangeTimesUpTo("sensor_changes", end)
+}
+
+func getChangeTimesUpTo(table string, end time.Time) ([]time.Time, error) {
+	if db == nil {
+		return nil, nil
+	}
+	endStr := end.UTC().Format("2006-01-02 15:04:05")
+	rows, err := db.Query(
+		`SELECT timestamp FROM `+table+` WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+		endStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var times []time.Time
+	for rows.Next() {
+		var tsStr string
+		if err := rows.Scan(&tsStr); err != nil {
+			continue
+		}
+		if t, err := parseFlexibleTimestamp(tsStr); err == nil {
+			times = append(times, t.UTC())
+		}
+	}
+	return times, nil
 }
 
 // DeleteMedicationDose removes a medication dose by ID.
@@ -1221,6 +1272,9 @@ func queryHistoryBucket(conn *sql.DB, bucketTime time.Time, lastMealTime *time.T
 	var activeBasalRate sql.NullFloat64
 	_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`,
 		bucketEndStr).Scan(&activeBasalRate)
+	if !activeBasalRate.Valid || activeBasalRate.Float64 <= 0 {
+		_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE rate_u_hr > 0 ORDER BY datetime(timestamp) ASC LIMIT 1`).Scan(&activeBasalRate)
+	}
 
 	var sumSteps sql.NullFloat64
 	_ = conn.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
@@ -2207,14 +2261,17 @@ func FetchChampionParameters() []float64 {
 
 	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG float64
 	var pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult float64
+	var pSympWithdraw, pSympNHGUInhib float64
 	err := db.QueryRow(`
 		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg,
-		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult
+		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult,
+		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0)
 		FROM patient_parameters
 		WHERE ` + validChampionWhere + `
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
-		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult)
+		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,
+		&pSympWithdraw, &pSympNHGUInhib)
 	if err != nil {
 		return defaultParams
 	}
@@ -2222,6 +2279,7 @@ func FetchChampionParameters() []float64 {
 	return []float64{
 		pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG,
 		pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult,
+		pSympWithdraw, pSympNHGUInhib,
 	}
 }
 
@@ -2307,6 +2365,14 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 17 {
 		pRenalMult = params[17]
 	}
+	var pSympWithdraw float64 = 0.0
+	if len(params) > 18 {
+		pSympWithdraw = params[18]
+	}
+	var pSympNHGUInhib float64 = 0.0
+	if len(params) > 19 {
+		pSympNHGUInhib = params[19]
+	}
 
 	// Auto-migrate columns if needed
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL DEFAULT 0.02`)
@@ -2315,12 +2381,14 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ktr_mult REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL DEFAULT 1.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT DEFAULT 'legacy'`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, model_version, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, "stubbington_map_v4", rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, model_version, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, "stubbington_map_v4", rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

@@ -666,7 +666,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           <div className="bio-stats-panel glass-panel">
             <div className="bio-stats-header">
               <h3>Live Metabolic Telemetry</h3>
-              <span className="bio-stats-badge">46-State ODE · 15-Member EnKF</span>
+              <span className="bio-stats-badge">47-State ODE · 15-Member EnKF</span>
             </div>
             <div className="bio-stats-grid">
               {currentState.bio_stats.stats.map((stat) => {

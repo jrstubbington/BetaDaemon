@@ -143,8 +143,8 @@ export const fetchMedications = (hours: number = 48) =>
   request<any[]>(`/api/medications?hours=${hours}`).catch(() => []);
 
 // ── Case Studies ────────────────────────────────────────
-export const fetchCaseStudies = () =>
-  request<any>('/api/casestudies');
+export const fetchCaseStudies = (autoBasal: boolean = false) =>
+  request<any>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}`);
 
 export const saveCaseStudy = (data: {
   event_timestamp: string;

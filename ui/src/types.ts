@@ -234,9 +234,30 @@ export interface EndoAGPPoint {
   source: string;
 }
 
+export interface EndoEstimatedTIR {
+  available: boolean;
+  method: string;
+  max_gap_hours: number;
+  covered_hours: number;
+  covered_steps: number;
+  span_count: number;
+  mean_bg: number;
+  tbr_very_low_pct: number;
+  tbr_low_pct: number;
+  tbr_total_pct: number;
+  tir_pct: number;
+  tir_low_pct: number;
+  tir_high_pct: number;
+  tar_high_pct: number;
+  tar_very_high_pct: number;
+  tar_total_pct: number;
+}
+
 export interface EndoReportResponse {
   period: EndoReportPeriod;
   kpis: EndoKPIs;
+  estimated_tir?: EndoEstimatedTIR;
+  estimated_agp_hourly?: EndoHourlyAGP[];
   agp_hourly: EndoHourlyAGP[];
   fingerstick_points: EndoAGPPoint[];
   daily_log: EndoDailyLog[];

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"betadaemon/core/filter"
+	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 )
 
@@ -137,14 +139,37 @@ type EndoAGPPoint struct {
 	Source      string  `json:"source"`
 }
 
+// EndoEstimatedTIR represents gap-capped EnKF continuous trajectory Time in Ranges
+// reconstructed between fingerstick checks to mitigate check-time sampling bias.
+type EndoEstimatedTIR struct {
+	Available      bool    `json:"available"`
+	Method         string  `json:"method"`        // "enkf_47state_continuous"
+	MaxGapHours    float64 `json:"max_gap_hours"` // 8.0
+	CoveredHours   float64 `json:"covered_hours"`
+	CoveredSteps   int     `json:"covered_steps"`
+	SpanCount      int     `json:"span_count"`
+	MeanBG         float64 `json:"mean_bg"`
+	TBRVeryLowPct  float64 `json:"tbr_very_low_pct"`
+	TBRLowPct      float64 `json:"tbr_low_pct"`
+	TBRTotalPct    float64 `json:"tbr_total_pct"`
+	TIRPct         float64 `json:"tir_pct"`
+	TIRLowPct      float64 `json:"tir_low_pct"`  // Ensemble p10 TIR across 15 EnKF members
+	TIRHighPct     float64 `json:"tir_high_pct"` // Ensemble p90 TIR across 15 EnKF members
+	TARHighPct     float64 `json:"tar_high_pct"`
+	TARVeryHighPct float64 `json:"tar_very_high_pct"`
+	TARTotalPct    float64 `json:"tar_total_pct"`
+}
+
 // EndoReportResponse is the complete JSON payload returned by GET /api/report/endo.
 type EndoReportResponse struct {
-	Period            EndoReportPeriod `json:"period"`
-	KPIs              EndoKPIs         `json:"kpis"`
-	AGPHourly         []EndoHourlyAGP  `json:"agp_hourly"`
-	FingerstickPoints []EndoAGPPoint   `json:"fingerstick_points"`
-	DailyLog          []EndoDailyLog   `json:"daily_log"`
-	Insights          []EndoInsight    `json:"insights"`
+	Period             EndoReportPeriod  `json:"period"`
+	KPIs               EndoKPIs          `json:"kpis"`
+	EstimatedTIR       *EndoEstimatedTIR `json:"estimated_tir,omitempty"`
+	EstimatedAGPHourly []EndoHourlyAGP   `json:"estimated_agp_hourly,omitempty"`
+	AGPHourly          []EndoHourlyAGP   `json:"agp_hourly"`
+	FingerstickPoints  []EndoAGPPoint    `json:"fingerstick_points"`
+	DailyLog           []EndoDailyLog    `json:"daily_log"`
+	Insights           []EndoInsight     `json:"insights"`
 }
 
 type rawBGEvent struct {
@@ -267,6 +292,12 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 	dailyLog := buildDailyLogs(bgEvents, mealEvents, bolusEvents, allSites, startLocal, endLocal)
 	insights := generateClinicalInsights(kpis, bgEvents, mealEvents, allSites, dataMode, isCalibrated)
 
+	var estTIR *EndoEstimatedTIR
+	var estAGP []EndoHourlyAGP
+	if dataMode == "fingerstick" || (dataMode == "hybrid" && kpis.CGMActivePct < 50.0) {
+		estTIR, estAGP = computeEstimatedContinuousTIR(conn, bgEvents, bolusEvents, basalChanges, allSites, startUTC, endUTC, loc)
+	}
+
 	return &EndoReportResponse{
 		Period: EndoReportPeriod{
 			StartDate:      startLocal.Format("2006-01-02"),
@@ -279,11 +310,13 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 			LatestDBDate:   latestDB,
 			LatestCGMDate:  latestCGM,
 		},
-		KPIs:              kpis,
-		AGPHourly:         agpHourly,
-		FingerstickPoints: fsPoints,
-		DailyLog:          dailyLog,
-		Insights:          insights,
+		KPIs:               kpis,
+		EstimatedTIR:       estTIR,
+		EstimatedAGPHourly: estAGP,
+		AGPHourly:          agpHourly,
+		FingerstickPoints:  fsPoints,
+		DailyLog:           dailyLog,
+		Insights:           insights,
 	}, nil
 }
 
@@ -1337,4 +1370,373 @@ func round2(v float64) float64 {
 		return 0
 	}
 	return math.Round(v*100.0) / 100.0
+}
+
+type richReportMeal struct {
+	ts                            time.Time
+	carbs, fat, protein, su, fi   float64
+	gi                            float64
+}
+
+func computeEstimatedContinuousTIR(
+	conn *sql.DB,
+	bgEvents []rawBGEvent,
+	boluses []rawBolusEvent,
+	basals []rawBasalChange,
+	allSites []rawSiteChange,
+	startUTC, endUTC time.Time,
+	loc *time.Location,
+) (*EndoEstimatedTIR, []EndoHourlyAGP) {
+	const maxGapHours = 8.0
+	const maxGap = 8 * time.Hour
+
+	anchors := make([]rawBGEvent, 0, len(bgEvents))
+	for _, b := range bgEvents {
+		if b.source == "fingerstick_hi" || b.value <= 0 || b.value >= 600.0 {
+			continue
+		}
+		anchors = append(anchors, b)
+	}
+	if len(anchors) < 2 {
+		return nil, nil
+	}
+
+	// Partition anchors into contiguous spans separated by at most maxGap (8h).
+	var clusters [][]rawBGEvent
+	currCluster := []rawBGEvent{anchors[0]}
+	for i := 1; i < len(anchors); i++ {
+		if anchors[i].ts.Sub(anchors[i-1].ts) <= maxGap {
+			currCluster = append(currCluster, anchors[i])
+		} else {
+			if len(currCluster) >= 2 {
+				clusters = append(clusters, currCluster)
+			}
+			currCluster = []rawBGEvent{anchors[i]}
+		}
+	}
+	if len(currCluster) >= 2 {
+		clusters = append(clusters, currCluster)
+	}
+	if len(clusters) == 0 {
+		return nil, nil
+	}
+
+	weight := 81.87
+	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 20 {
+		weight = w
+	}
+	champParams := FetchChampionParameters()
+
+	firstStart := clusters[0][0].ts.Add(-4 * time.Hour)
+	lastEnd := clusters[len(clusters)-1][len(clusters[len(clusters)-1])-1].ts.Add(5 * time.Minute)
+	if !firstStart.After(startUTC.Add(-4 * time.Hour)) {
+		firstStart = startUTC.Add(-4 * time.Hour)
+	}
+
+	var richMeals []richReportMeal
+	if rows, err := conn.Query(
+		`SELECT timestamp, COALESCE(carbs_g,0), COALESCE(fat_g,0), COALESCE(protein_g,0),
+		        COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0)
+		 FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		firstStart.UTC().Format("2006-01-02 15:04:05"),
+		lastEnd.UTC().Format("2006-01-02 15:04:05"),
+	); err == nil {
+		for rows.Next() {
+			var tsStr string
+			var rm richReportMeal
+			if err := rows.Scan(&tsStr, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi); err == nil {
+				if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+					rm.ts = ts
+					richMeals = append(richMeals, rm)
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	rawMeds, _ := GetMedicationDosesInRange(firstStart.Add(-48*time.Hour), lastEnd)
+	optMeds := make([]optimizer.MedicationDose, 0, len(rawMeds))
+	for _, md := range rawMeds {
+		optMeds = append(optMeds, optimizer.MedicationDose{
+			ID:         md.ID,
+			Timestamp:  md.Timestamp,
+			Medication: md.Medication,
+			DoseMg:     md.DoseMg,
+			Notes:      md.Notes,
+		})
+	}
+	siteTimes := make([]time.Time, 0, len(allSites))
+	for _, s := range allSites {
+		siteTimes = append(siteTimes, s.ts)
+	}
+	sensorTimes, _ := GetSensorChangeTimesUpTo(lastEnd)
+
+	basalRateAt := func(t time.Time) float64 {
+		rate := 1.125
+		for _, bc := range basals {
+			if !bc.ts.After(t) {
+				rate = bc.rate
+			} else {
+				break
+			}
+		}
+		return rate
+	}
+
+	agpBuckets := make([][]float64, 24)
+	var coveredSteps int
+	var veryLow, low, inRange, high, veryHigh int
+	var sumBG float64
+	const nMembers = 15
+	memberInRange := make([]int, nMembers)
+
+	for _, cluster := range clusters {
+		cStart := cluster[0].ts.Truncate(5 * time.Minute)
+		cEnd := cluster[len(cluster)-1].ts.Truncate(5 * time.Minute)
+		numSteps := int(cEnd.Sub(cStart).Minutes()/5.0) + 1
+		if numSteps < 2 {
+			continue
+		}
+
+		steps := make([]mpc.TimeStep, numSteps)
+		for i := 0; i < numSteps; i++ {
+			t := cStart.Add(time.Duration(i*5) * time.Minute)
+			localT := t.In(loc)
+			hr := float64(localT.Hour()) + float64(localT.Minute())/60.0
+			steps[i] = mpc.TimeStep{
+				Timestamp:     t.Format(time.RFC3339),
+				BasalRateUHr:  basalRateAt(t.Add(5 * time.Minute)),
+				TimeSin:       math.Sin(2.0 * math.Pi * hr / 24.0),
+				TimeCos:       math.Cos(2.0 * math.Pi * hr / 24.0),
+				TimeSinceMeal: 720.0,
+			}
+		}
+
+		// Populate boluses in [cStart, cEnd+5m)
+		for _, bo := range boluses {
+			if bo.ts.Before(cStart) || !bo.ts.Before(cEnd.Add(5*time.Minute)) {
+				continue
+			}
+			idx := int(bo.ts.Sub(cStart).Minutes() / 5.0)
+			if idx >= 0 && idx < numSteps {
+				steps[idx].ActiveInsulin += bo.units
+			}
+		}
+
+		// Track last meal and spread overlapping meals matching history.go / benchmark
+		lastMealTS := cStart.Add(-12 * time.Hour)
+		mealPtr := 0
+		for mealPtr < len(richMeals) && richMeals[mealPtr].ts.Before(cStart) {
+			if richMeals[mealPtr].carbs > 0 {
+				lastMealTS = richMeals[mealPtr].ts
+			}
+			totalMass := richMeals[mealPtr].carbs + richMeals[mealPtr].fat + richMeals[mealPtr].protein + richMeals[mealPtr].fi
+			if totalMass > 0 {
+				durMin := int(math.Max(1.0, math.Ceil(totalMass/22.0)))
+				spread := int(math.Ceil(float64(durMin) / 5.0))
+				if spread < 1 {
+					spread = 1
+				}
+				mStartIdx := int(math.Floor(richMeals[mealPtr].ts.Sub(cStart).Minutes() / 5.0))
+				for j := 0; j < spread; j++ {
+					k := mStartIdx + j
+					if k >= 0 && k < numSteps {
+						steps[k].CarbsG += richMeals[mealPtr].carbs / float64(spread)
+						steps[k].FatG += richMeals[mealPtr].fat / float64(spread)
+						steps[k].ProteinG += richMeals[mealPtr].protein / float64(spread)
+						steps[k].SugarsG += richMeals[mealPtr].su / float64(spread)
+						steps[k].FiberG += richMeals[mealPtr].fi / float64(spread)
+						if steps[k].GlycemicIndex == 0 && richMeals[mealPtr].carbs > 0 && richMeals[mealPtr].gi > 0 {
+							steps[k].GlycemicIndex = richMeals[mealPtr].gi
+						}
+					}
+				}
+			}
+			mealPtr++
+		}
+		for i := 0; i < numSteps; i++ {
+			t := cStart.Add(time.Duration(i*5) * time.Minute)
+			tEnd := t.Add(5 * time.Minute)
+			for mealPtr < len(richMeals) && richMeals[mealPtr].ts.Before(tEnd) {
+				rm := richMeals[mealPtr]
+				if rm.carbs > 0 {
+					lastMealTS = rm.ts
+				}
+				totalMass := rm.carbs + rm.fat + rm.protein + rm.fi
+				if totalMass > 0 {
+					durMin := int(math.Max(1.0, math.Ceil(totalMass/22.0)))
+					spread := int(math.Ceil(float64(durMin) / 5.0))
+					if spread < 1 {
+						spread = 1
+					}
+					for j := 0; j < spread && i+j < numSteps; j++ {
+						steps[i+j].CarbsG += rm.carbs / float64(spread)
+						steps[i+j].FatG += rm.fat / float64(spread)
+						steps[i+j].ProteinG += rm.protein / float64(spread)
+						steps[i+j].SugarsG += rm.su / float64(spread)
+						steps[i+j].FiberG += rm.fi / float64(spread)
+						if steps[i+j].GlycemicIndex == 0 && rm.carbs > 0 && rm.gi > 0 {
+							steps[i+j].GlycemicIndex = rm.gi
+						}
+					}
+				}
+				mealPtr++
+			}
+			tsm := t.Sub(lastMealTS).Minutes()
+			if tsm < 0 {
+				tsm = 0
+			}
+			steps[i].TimeSinceMeal = tsm
+		}
+
+		initTSM := steps[0].TimeSinceMeal
+		initBasal := steps[0].BasalRateUHr
+		enkf := filter.NewEnKF(weight, initBasal, initTSM, cluster[0].value, champParams, false)
+		for _, sm := range enkf.Models {
+			if len(optMeds) > 0 {
+				optimizer.PreseedStimulantPKState(sm, cStart, optMeds)
+			}
+		}
+
+		medIdx := 0
+		for medIdx < len(optMeds) {
+			if dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp); err != nil || dt.Before(cStart) {
+				medIdx++
+				continue
+			}
+			break
+		}
+		anchorIdx := 0
+
+		for i := 0; i < numSteps; i++ {
+			t := cStart.Add(time.Duration(i*5) * time.Minute)
+			tEnd := t.Add(5 * time.Minute)
+			enkf.SetAges(ageHoursAt(siteTimes, t, 168.0), ageHoursAt(sensorTimes, t, 360.0))
+
+			for medIdx < len(optMeds) {
+				dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)
+				if err != nil || dt.Before(t) {
+					medIdx++
+					continue
+				}
+				if dt.Before(tEnd) {
+					enkf.AddStimulantDose(optMeds[medIdx].DoseMg, optMeds[medIdx].Medication == "adderall_xr")
+					medIdx++
+				} else {
+					break
+				}
+			}
+
+			if i > 0 {
+				enkf.PredictStep(steps[i], t, 0.0)
+			}
+			for anchorIdx < len(cluster) && cluster[anchorIdx].ts.Before(tEnd) {
+				if !cluster[anchorIdx].ts.Before(t) {
+					src := cluster[anchorIdx].source
+					if src != "cgm" {
+						src = "fingerstick"
+					}
+					enkf.AssimilateObservation(cluster[anchorIdx].value, src)
+				}
+				anchorIdx++
+			}
+
+			meanBG, _, _, _, _ := enkf.Summary("fingerstick")
+			if math.IsNaN(meanBG) || math.IsInf(meanBG, 0) || meanBG < 20.0 {
+				meanBG = 40.0
+			}
+			sumBG += meanBG
+			coveredSteps++
+
+			switch {
+			case meanBG < 54.0:
+				veryLow++
+			case meanBG < 70.0:
+				low++
+			case meanBG <= 180.0:
+				inRange++
+			case meanBG <= 250.0:
+				high++
+			default:
+				veryHigh++
+			}
+
+			for mi, sm := range enkf.Models {
+				if mi < nMembers {
+					mbg := sm.GetPlasmaBG()
+					if mbg >= 70.0 && mbg <= 180.0 {
+						memberInRange[mi]++
+					}
+				}
+			}
+
+			hrIdx := t.In(loc).Hour()
+			if hrIdx >= 0 && hrIdx < 24 {
+				agpBuckets[hrIdx] = append(agpBuckets[hrIdx], meanBG)
+			}
+		}
+	}
+
+	if coveredSteps == 0 {
+		return nil, nil
+	}
+
+	total := float64(coveredSteps)
+	memberTIRs := make([]float64, nMembers)
+	for mi := 0; mi < nMembers; mi++ {
+		memberTIRs[mi] = 100.0 * float64(memberInRange[mi]) / total
+	}
+	sort.Float64s(memberTIRs)
+
+	estAGP := make([]EndoHourlyAGP, 24)
+	for h := 0; h < 24; h++ {
+		vals := agpBuckets[h]
+		label := fmt.Sprintf("%02d:00", h)
+		if len(vals) == 0 {
+			estAGP[h] = EndoHourlyAGP{Hour: h, Label: label}
+			continue
+		}
+		sort.Float64s(vals)
+		var bSum float64
+		for _, v := range vals {
+			bSum += v
+		}
+		estAGP[h] = EndoHourlyAGP{
+			Hour:   h,
+			Label:  label,
+			Count:  len(vals),
+			P10:    round1(linearPercentile(vals, 0.10)),
+			P25:    round1(linearPercentile(vals, 0.25)),
+			Median: round1(linearPercentile(vals, 0.50)),
+			P75:    round1(linearPercentile(vals, 0.75)),
+			P90:    round1(linearPercentile(vals, 0.90)),
+			Mean:   round1(bSum / float64(len(vals))),
+		}
+	}
+
+	return &EndoEstimatedTIR{
+		Available:      true,
+		Method:         "enkf_47state_continuous",
+		MaxGapHours:    maxGapHours,
+		CoveredHours:   round1(total * 5.0 / 60.0),
+		CoveredSteps:   coveredSteps,
+		SpanCount:      len(clusters),
+		MeanBG:         round1(sumBG / total),
+		TBRVeryLowPct:  round1(100.0 * float64(veryLow) / total),
+		TBRLowPct:      round1(100.0 * float64(low) / total),
+		TBRTotalPct:    round1(100.0 * float64(veryLow+low) / total),
+		TIRPct:         round1(100.0 * float64(inRange) / total),
+		TIRLowPct:      round1(linearPercentile(memberTIRs, 0.10)),
+		TIRHighPct:     round1(linearPercentile(memberTIRs, 0.90)),
+		TARHighPct:     round1(100.0 * float64(high) / total),
+		TARVeryHighPct: round1(100.0 * float64(veryHigh) / total),
+		TARTotalPct:    round1(100.0 * float64(high+veryHigh) / total),
+	}, estAGP
+}
+
+func queryPatientProfileWeight(conn *sql.DB) (float64, string, error) {
+	var w float64
+	err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w)
+	return w, "", err
 }

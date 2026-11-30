@@ -1410,7 +1410,33 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		}
 	}
 
-	rawMedDoses, _ := GetRecentMedicationDoses(180 * 24)
+	var rawMedDoses []MedicationDose
+	if useCaseStudies && len(csWindows) > 0 {
+		var earliestStart, latestEnd time.Time
+		for _, w := range csWindows {
+			if len(w.Context) > 0 {
+				if ts, err := parseFlexibleTimestamp(w.Context[0].Timestamp); err == nil {
+					if earliestStart.IsZero() || ts.Before(earliestStart) {
+						earliestStart = ts
+					}
+				}
+			}
+			if len(w.Eval) > 0 {
+				if ts, err := parseFlexibleTimestamp(w.Eval[len(w.Eval)-1].Timestamp); err == nil {
+					endTs := ts.Add(5 * time.Minute)
+					if latestEnd.IsZero() || endTs.After(latestEnd) {
+						latestEnd = endTs
+					}
+				}
+			}
+		}
+		if !earliestStart.IsZero() && !latestEnd.IsZero() {
+			rawMedDoses, _ = GetMedicationDosesInRange(earliestStart.Add(-48*time.Hour), latestEnd)
+		}
+	}
+	if len(rawMedDoses) == 0 {
+		rawMedDoses, _ = GetRecentMedicationDoses(180 * 24)
+	}
 	var medDoses []optimizer.MedicationDose
 	for _, d := range rawMedDoses {
 		medDoses = append(medDoses, optimizer.MedicationDose{
