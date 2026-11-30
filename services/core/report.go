@@ -160,10 +160,24 @@ type EndoEstimatedTIR struct {
 	TARTotalPct    float64 `json:"tar_total_pct"`
 }
 
+// EndoProfile captures the user's clinical dosing settings (ICR/CF/target) and,
+// when a calibrated champion exists, the CF/ICR ratios discovered from the
+// calibrated ODE rollout.
+type EndoProfile struct {
+	ICR      float64 `json:"icr"`       // Insulin-to-carb ratio (g/U)
+	CF       float64 `json:"cf"`        // Correction factor (mg/dL/U)
+	TargetBG float64 `json:"target_bg"` // Target blood glucose (mg/dL)
+
+	IsCalibrated  bool    `json:"is_calibrated"`
+	DiscoveredCF  float64 `json:"discovered_cf"`  // Model-discovered CF (mg/dL/U)
+	DiscoveredICR float64 `json:"discovered_icr"` // Model-discovered ICR (g/U)
+}
+
 // EndoReportResponse is the complete JSON payload returned by GET /api/report/endo.
 type EndoReportResponse struct {
 	Period             EndoReportPeriod  `json:"period"`
 	KPIs               EndoKPIs          `json:"kpis"`
+	Profile            EndoProfile       `json:"profile"`
 	EstimatedTIR       *EndoEstimatedTIR `json:"estimated_tir,omitempty"`
 	EstimatedAGPHourly []EndoHourlyAGP   `json:"estimated_agp_hourly,omitempty"`
 	AGPHourly          []EndoHourlyAGP   `json:"agp_hourly"`
@@ -298,6 +312,8 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 		estTIR, estAGP = computeEstimatedContinuousTIR(conn, bgEvents, bolusEvents, basalChanges, allSites, startUTC, endUTC, loc)
 	}
 
+	profile := buildEndoProfile(conn, isCalibrated)
+
 	return &EndoReportResponse{
 		Period: EndoReportPeriod{
 			StartDate:      startLocal.Format("2006-01-02"),
@@ -311,6 +327,7 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 			LatestCGMDate:  latestCGM,
 		},
 		KPIs:               kpis,
+		Profile:            profile,
 		EstimatedTIR:       estTIR,
 		EstimatedAGPHourly: estAGP,
 		AGPHourly:          agpHourly,
@@ -318,6 +335,39 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 		DailyLog:           dailyLog,
 		Insights:           insights,
 	}, nil
+}
+
+// buildEndoProfile assembles the user's clinical settings and, when a valid
+// calibrated champion exists, the emergent CF/ICR ratios discovered from the
+// calibrated ODE rollout.
+func buildEndoProfile(conn *sql.DB, isCalibrated bool) EndoProfile {
+	settings := GetUserSettings()
+	profile := EndoProfile{
+		ICR:      settings.ICR,
+		CF:       settings.CF,
+		TargetBG: settings.TargetBG,
+	}
+	if !isCalibrated {
+		return profile
+	}
+
+	params := FetchChampionParameters()
+	if len(params) < 20 {
+		// No usable champion vector; leave discovered ratios zeroed.
+		return profile
+	}
+
+	profile.IsCalibrated = true
+
+	weight := 81.87
+	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 20 {
+		weight = w
+	}
+	ratios := optimizer.DiscoverEmergentClinicalRatios(weight, params)
+	profile.DiscoveredCF = ratios.DiscoveredCF
+	profile.DiscoveredICR = ratios.DiscoveredICR
+
+	return profile
 }
 
 func resolveReportWindow(startParam, endParam string, days int, loc *time.Location, nowLocal time.Time) (time.Time, time.Time, int, error) {
