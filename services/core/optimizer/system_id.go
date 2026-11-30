@@ -103,9 +103,10 @@ func getParameterBounds() [][2]float64 {
 		{0.0, 1.0},    // 11: Glucagon Rate Response (Kg2)
 		{0.0, 1.0},    // 12: T1D Paradoxical Glucagon (Kg4)
 		{0.2, 2.0},    // 13: Sensor Lag (TauCGM)
+		{0.0, 0.5},    // 14: Sympathetic EGP Gain (p_symp_gain)
 		{1.0, 1.0},    // 15: Km0 FIXED — molecular constant (GLUT4 affinity), not patient-specific
 		{0.2, 1.5},    // 16: Insulin Absorption Speed — accounts for site age/degradation.
-		{0.8, 2.0},    // 17: Renal Threshold Multiplier — SGLT2 upregulation. 1.0 = 160 mg/dL, 1.5 = 240 mg/dL
+		{0.8, 1.5},    // 17: Renal Threshold Multiplier — SGLT2 upregulation. 1.0 = 200 mg/dL
 	}
 }
 

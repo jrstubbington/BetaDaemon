@@ -284,6 +284,8 @@ func evaluateSingleWindow(mConfig struct {
 		trueFastingAnchor := 110.0
 		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		stubModel.ApplyTuning(FetchChampionParameters())
+		// Historical CGM-connected Omnipod 5 replay operates in Automated Mode.
+		stubModel.EnableAutoBasal = true
 		stubModel.InjectBG(startingBG)
 
 		physModel = stubModel
@@ -320,9 +322,10 @@ func evaluateSingleWindow(mConfig struct {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
-		// Propagate wall-clock hour for circadian modifiers
+		// Propagate local wall-clock hour for circadian modifiers
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			localTS := ts.Local()
+			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
 
@@ -396,9 +399,10 @@ func evaluateSingleWindow(mConfig struct {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
-		// Propagate wall-clock hour for circadian modifiers
+		// Propagate local wall-clock hour for circadian modifiers
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+			localTS := ts.Local()
+			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
 
@@ -701,13 +705,13 @@ func handleAutoDetectCaseStudies(w http.ResponseWriter, r *http.Request) {
 			hours = parsed
 		}
 	}
-	count, err := AutoDetectCaseStudies(hours)
+	summary, err := AutoDetectCaseStudiesWithSummary(hours)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]int{"pinned": count})
+	json.NewEncoder(w).Encode(summary)
 }
 
 func handleCaseStudyStar(w http.ResponseWriter, r *http.Request) {

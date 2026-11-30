@@ -1,0 +1,536 @@
+package main
+
+import (
+	"database/sql"
+	"math"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"betadaemon/core/filter"
+	"betadaemon/core/mpc"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+func setupTestDB(t *testing.T) {
+	t.Helper()
+	tmpPath := filepath.Join(t.TempDir(), "test.db")
+	conn, err := sql.Open("sqlite3", tmpPath)
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	configureDB(conn)
+
+	dbMu.Lock()
+	oldDB := db
+	oldPath := dbPath
+	db = conn
+	dbPath = tmpPath
+	dbMu.Unlock()
+
+	t.Cleanup(func() {
+		dbMu.Lock()
+		db = oldDB
+		dbPath = oldPath
+		dbMu.Unlock()
+		conn.Close()
+	})
+}
+
+func TestFingerstickNoDataMode(t *testing.T) {
+	setupTestDB(t)
+
+	state, err := ComputeCurrentState(81.87)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState error: %v", err)
+	}
+	if state.Mode != "no_data" {
+		t.Errorf("empty DB mode = %q, want no_data", state.Mode)
+	}
+	if !state.NeedsFingerstick {
+		t.Errorf("expected NeedsFingerstick=true on empty DB")
+	}
+	if state.EstimatedBG != nil || state.LastBG != nil {
+		t.Errorf("expected nil EstimatedBG/LastBG on empty DB (no fake 100.0), got est=%v last=%v", state.EstimatedBG, state.LastBG)
+	}
+
+	// FetchHistoryIntervals must NOT fabricate 100.0 mg/dL
+	hist := FetchHistoryIntervals(time.Now().UTC().Add(-2*time.Hour), 24)
+	for i, step := range hist {
+		if step.HasBG || step.BGError != 0.0 {
+			t.Fatalf("step %d fabricated BG: HasBG=%v BGError=%.1f", i, step.HasBG, step.BGError)
+		}
+	}
+}
+
+func TestFingerstickAnchoredPropagationAndCone(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	if err := LogBGReading(now.Add(-30*time.Minute), 165.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	state, err := ComputeCurrentState(81.87)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState: %v", err)
+	}
+	if state.Mode != "fingerstick" {
+		t.Errorf("mode = %q, want fingerstick", state.Mode)
+	}
+	if state.LastBG == nil || *state.LastBG != 165.0 {
+		t.Errorf("LastBG = %v, want 165.0", state.LastBG)
+	}
+	if state.EstimatedBG == nil || *state.EstimatedBG <= 30.0 {
+		t.Errorf("invalid EstimatedBG: %v", state.EstimatedBG)
+	}
+	if len(state.Forecast) != 73 {
+		t.Fatalf("len(Forecast) = %d, want 73 (0..360m)", len(state.Forecast))
+	}
+	if len(state.HistoryTrajectory) == 0 {
+		t.Fatalf("expected non-empty HistoryTrajectory connecting past 6h into Forecast[0]")
+	}
+	lastHist := state.HistoryTrajectory[len(state.HistoryTrajectory)-1]
+	if lastHist.Timestamp != state.Forecast[0].Timestamp || math.Abs(lastHist.Mean-state.Forecast[0].Mean) > 0.1 {
+		t.Errorf("HistoryTrajectory end (%s, %.1f) does not connect seamlessly to Forecast[0] (%s, %.1f)",
+			lastHist.Timestamp, lastHist.Mean, state.Forecast[0].Timestamp, state.Forecast[0].Mean)
+	}
+
+	spread0 := state.Forecast[0].High - state.Forecast[0].Low
+	spreadEnd := state.Forecast[71].High - state.Forecast[71].Low
+	if spreadEnd <= spread0 {
+		t.Errorf("expected uncertainty cone to widen over 6h: spread0=%.2f, spreadEnd=%.2f", spread0, spreadEnd)
+	}
+}
+
+func TestFingerstickStaleBGGuard(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	if err := LogBGReading(now.Add(-150*time.Minute), 240.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	state, err := ComputeCurrentState(81.87)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState: %v", err)
+	}
+	if !state.NeedsFingerstick {
+		t.Errorf("expected NeedsFingerstick=true when last BG was 150m ago")
+	}
+
+	resp, err := RunOptimization(OptimizeRequest{
+		Weight:       81.87,
+		CarbsG:       60.0,
+		InfusionSite: "Abdomen",
+		ModelType:    "stubbington",
+	})
+	if err != nil {
+		t.Fatalf("RunOptimization: %v", err)
+	}
+	if resp.IsCoherent {
+		t.Errorf("expected IsCoherent=false when BG is >60 min stale")
+	}
+	if resp.BolusPlan.ImmediateUnits != 0 || resp.BolusPlan.DelayedUnits != 0 {
+		t.Errorf("expected zero bolus when BG is stale, got %.2f + %.2f",
+			resp.BolusPlan.ImmediateUnits, resp.BolusPlan.DelayedUnits)
+	}
+}
+
+func TestEnKFObservationNarrowingAndDriftLearning(t *testing.T) {
+	baseParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0}
+	enkf := filter.NewEnKF(81.87, 0.75, 360.0, 140.0, baseParams, false)
+
+	// Step forward 1 hour to build ensemble covariance
+	t0 := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+	for step := 0; step < 12; step++ {
+		enkf.PredictStep(mpc.TimeStep{
+			BasalRateUHr:  0.75,
+			TimeSinceMeal: 360.0,
+		}, t0.Add(time.Duration(step*5)*time.Minute), 0)
+	}
+
+	preMean, preLow, preHigh, _, _ := enkf.Summary("fingerstick")
+	preSpread := preHigh - preLow
+
+	// Repeatedly observe BG 40 mg/dL higher than prior mean across 3 checks (30 min apart)
+	targetObs := preMean + 40.0
+	enkf.AssimilateObservation(targetObs, "fingerstick")
+	_, postLow, postHigh, _, _ := enkf.Summary("fingerstick")
+	postSpread := postHigh - postLow
+	if postSpread >= preSpread {
+		t.Errorf("expected EnKF spread to narrow after fingerstick assimilation: pre=%.2f, post=%.2f", preSpread, postSpread)
+	}
+
+	for repeat := 0; repeat < 3; repeat++ {
+		for s := 0; s < 6; s++ {
+			enkf.PredictStep(mpc.TimeStep{BasalRateUHr: 0.75, TimeSinceMeal: 360.0}, t0.Add(time.Hour), 0)
+		}
+		enkf.AssimilateObservation(targetObs, "fingerstick")
+	}
+	if egpOff := enkf.MeanEGPOffset(); egpOff <= 0.05 {
+		t.Errorf("expected EnKF to learn positive hidden EGP drift after repeated high BG checks, got %.4f", egpOff)
+	}
+
+	// Verify tighter pull for fingerstick (R_BGM) vs CGM (R_CGM) from identical prior
+	fBGM := filter.NewEnKF(81.87, 0.75, 360.0, 140.0, baseParams, false)
+	fCGM := filter.NewEnKF(81.87, 0.75, 360.0, 140.0, baseParams, false)
+	for step := 0; step < 12; step++ {
+		ts := t0.Add(time.Duration(step*5) * time.Minute)
+		fBGM.PredictStep(mpc.TimeStep{BasalRateUHr: 0.75, TimeSinceMeal: 360.0}, ts, 0)
+		fCGM.PredictStep(mpc.TimeStep{BasalRateUHr: 0.75, TimeSinceMeal: 360.0}, ts, 0)
+	}
+	obs := 200.0
+	fBGM.AssimilateObservation(obs, "fingerstick")
+	fCGM.AssimilateObservation(obs, "cgm")
+	mBGM, _, _, _, _ := fBGM.Summary("fingerstick")
+	mCGM, _, _, _, _ := fCGM.Summary("cgm")
+	if math.Abs(obs-mBGM) >= math.Abs(obs-mCGM) {
+		t.Errorf("expected fingerstick (h_BGM, smaller R) to pull closer to %.0f than cgm (h_CGM): mBGM=%.1f mCGM=%.1f",
+			obs, mBGM, mCGM)
+	}
+}
+
+func TestRunOptimizationWithEnKFAndBolusGuard(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	if err := LogBGReading(now.Add(-15*time.Minute), 135.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	resp, err := RunOptimization(OptimizeRequest{
+		Weight:       81.87,
+		CarbsG:       45.0,
+		InfusionSite: "Abdomen",
+		ModelType:    "stubbington",
+	})
+	if err != nil {
+		t.Fatalf("RunOptimization: %v", err)
+	}
+	if !resp.IsCoherent {
+		t.Errorf("expected IsCoherent=true for fresh fingerstick (reason=%q)", resp.CoherenceReason)
+	}
+	if len(resp.BgCurve) == 0 {
+		t.Fatalf("expected non-empty predicted BgCurve")
+	}
+	minTraj := resp.BgCurve[0]
+	for _, bg := range resp.BgCurve {
+		if bg < minTraj {
+			minTraj = bg
+		}
+	}
+	if minTraj < 50.0 {
+		t.Errorf("expected trajectory under guarded bolus to stay safe (>=50 mg/dL), got min=%.1f", minTraj)
+	}
+}
+
+func TestCensoredHighAndSiteOcclusionGuard(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	if err := LogBGReading(now.Add(-5*time.Minute), 600.0, "fingerstick_hi", "HI"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	state, err := ComputeCurrentState(81.87)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState: %v", err)
+	}
+	if !state.NeedsFingerstick {
+		t.Errorf("expected NeedsFingerstick=true for censored meter HI reading")
+	}
+	if !state.SiteOcclusionSuspected || state.OcclusionReason == "" {
+		t.Errorf("expected SiteOcclusionSuspected=true with reason, got %v (%q)",
+			state.SiteOcclusionSuspected, state.OcclusionReason)
+	}
+
+	resp, err := RunOptimization(OptimizeRequest{
+		Weight:       81.87,
+		CarbsG:       40.0,
+		InfusionSite: "Abdomen",
+		ModelType:    "stubbington",
+	})
+	if err != nil {
+		t.Fatalf("RunOptimization: %v", err)
+	}
+	if resp.IsCoherent {
+		t.Errorf("expected IsCoherent=false when meter HI is active")
+	}
+	if resp.BolusPlan.ImmediateUnits != 0 || resp.BolusPlan.DelayedUnits != 0 {
+		t.Errorf("expected zero bolus when meter HI is logged, got %.2f + %.2f",
+			resp.BolusPlan.ImmediateUnits, resp.BolusPlan.DelayedUnits)
+	}
+}
+
+func TestIOBPreservedWithStaleSiteChange(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		now.Add(-90*time.Minute).Format("2006-01-02 15:04:05"), 8.4, "rapid"); err != nil {
+		t.Fatalf("insert 8.4U bolus: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		now.Add(-25*time.Minute).Format("2006-01-02 15:04:05"), 4.65, "rapid"); err != nil {
+		t.Fatalf("insert 4.65U bolus: %v", err)
+	}
+	if err := LogBGReading(now.Add(-15*time.Minute), 390.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	freshState, err := ComputeCurrentState(80.0)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState fresh: %v", err)
+	}
+
+	if err := LogSiteChange(now.Add(-168*24*time.Hour), "Abdomen", "stale site log"); err != nil {
+		t.Fatalf("LogSiteChange: %v", err)
+	}
+	staleState, err := ComputeCurrentState(80.0)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState stale: %v", err)
+	}
+
+	if freshState.IOB <= 0.5 || staleState.IOB <= 0.5 {
+		t.Fatalf("expected non-trivial IOB > 0.5U after recent boluses, got fresh=%.2fU stale=%.2fU",
+			freshState.IOB, staleState.IOB)
+	}
+	if math.Abs(staleState.IOB-freshState.IOB) >= 0.05 {
+		t.Errorf("168d stale site log altered IOB: fresh=%.2fU vs stale=%.2fU", freshState.IOB, staleState.IOB)
+	}
+}
+
+func TestEnKFOnlineISMAdaptation(t *testing.T) {
+	baseParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0}
+	enkf := filter.NewEnKF(80.0, 1.0, 360.0, 395.0, baseParams, false)
+
+	t0 := time.Date(2026, 11, 29, 22, 40, 0, 0, time.UTC)
+	for step := 0; step < 15; step++ { // 75 minutes after 8U bolus
+		bolus := 0.0
+		if step == 0 {
+			bolus = 8.0
+		}
+		enkf.PredictStep(mpc.TimeStep{
+			BasalRateUHr:  1.0,
+			ActiveInsulin: bolus,
+			TimeSinceMeal: 360.0,
+		}, t0.Add(time.Duration(step*5)*time.Minute), 0)
+		if step == 7 || step == 14 {
+			enkf.AssimilateObservation(395.0, "fingerstick")
+		}
+	}
+
+	if meanISM := enkf.MeanISM(); meanISM >= 0.85*enkf.BaseISM {
+		t.Errorf("expected online EnKF ISM to adapt down (<0.85) when 8U bolus failed to drop 395 mg/dL BG, got %.3f", meanISM)
+	}
+}
+
+func TestEnKFLearnsResistanceAndFlagsEmpiricalOcclusion(t *testing.T) {
+	setupTestDB(t)
+
+	now := time.Now().UTC()
+	firstBGTime := now.Add(-130 * time.Minute)
+	if err := LogBGReading(firstBGTime, 400.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 400: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		firstBGTime.Format("2006-01-02 15:04:05"), 8.4, "rapid"); err != nil {
+		t.Fatalf("insert 8.4U bolus: %v", err)
+	}
+	if err := LogBGReading(now.Add(-60*time.Minute), 393.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 393: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		now.Add(-45*time.Minute).Format("2006-01-02 15:04:05"), 4.65, "rapid"); err != nil {
+		t.Fatalf("insert 4.65U bolus: %v", err)
+	}
+
+	state, err := ComputeCurrentState(80.0)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState: %v", err)
+	}
+	if len(state.HistoryTrajectory) < 2 {
+		t.Fatalf("expected non-empty HistoryTrajectory, got %d points", len(state.HistoryTrajectory))
+	}
+	firstPtTime, err := time.Parse(time.RFC3339, state.HistoryTrajectory[0].Timestamp)
+	if err != nil {
+		t.Fatalf("parse HistoryTrajectory[0].Timestamp: %v", err)
+	}
+	if math.Abs(firstPtTime.Sub(firstBGTime).Minutes()) > 10.0 {
+		t.Errorf("HistoryTrajectory should start near first real reading (-130m), got %s (diff=%.1fm)",
+			firstPtTime.Format(time.RFC3339), firstPtTime.Sub(firstBGTime).Minutes())
+	}
+	if !state.SiteOcclusionSuspected || state.OcclusionReason == "" {
+		t.Errorf("expected SiteOcclusionSuspected=true when 8.4U yielded 400->393, got %v (%q)",
+			state.SiteOcclusionSuspected, state.OcclusionReason)
+	}
+	if state.EstimatedBG == nil || *state.EstimatedBG <= 260.0 {
+		t.Errorf("expected EstimatedBG > 260 after resistance adaptation, got %v", state.EstimatedBG)
+	}
+	lastHist := state.HistoryTrajectory[len(state.HistoryTrajectory)-1]
+	if lastHist.Timestamp != state.Forecast[0].Timestamp || math.Abs(lastHist.Mean-state.Forecast[0].Mean) > 0.1 {
+		t.Errorf("HistoryTrajectory end does not connect cleanly to Forecast[0]")
+	}
+}
+
+func TestClinicalExponentialIOBAndStackedFastDrop(t *testing.T) {
+	now := time.Now().UTC()
+	boluses := []rawBolusEvent{
+		{ts: now.Add(-147 * time.Minute), units: 8.4, kind: "rapid"},
+		{ts: now.Add(-64 * time.Minute), units: 4.65, kind: "rapid"},
+	}
+	iob := ComputeClinicalIOB(boluses, now, 60.0, 300.0)
+	if iob < 4.5 || iob > 6.5 {
+		t.Errorf("ComputeClinicalIOB(8.4U @ -147m, 4.65U @ -64m) = %.2fU, want in [4.5, 6.5]", iob)
+	}
+	if expired := ComputeClinicalIOB(boluses, now.Add(300*time.Minute), 60.0, 300.0); expired > 0.01 {
+		t.Errorf("expected 0.0U IOB after DIA+300m, got %.3fU", expired)
+	}
+
+	setupTestDB(t)
+	if err := LogBGReading(now.Add(-147*time.Minute), 400.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 400: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		now.Add(-147*time.Minute).Format("2006-01-02 15:04:05"), 8.4, "rapid"); err != nil {
+		t.Fatalf("insert 8.4U: %v", err)
+	}
+	if err := LogBGReading(now.Add(-75*time.Minute), 393.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 393: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		now.Add(-64*time.Minute).Format("2006-01-02 15:04:05"), 4.65, "rapid"); err != nil {
+		t.Fatalf("insert 4.65U: %v", err)
+	}
+	if err := LogBGReading(now.Add(-1*time.Minute), 198.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 198: %v", err)
+	}
+
+	state, err := ComputeCurrentState(80.0)
+	if err != nil {
+		t.Fatalf("ComputeCurrentState: %v", err)
+	}
+	if state.IOB < 4.5 {
+		t.Errorf("expected state.IOB >= 4.5U with stacked boluses, got %.2fU", state.IOB)
+	}
+	if !state.NeedsFingerstick || state.FingerstickReason == "" {
+		t.Errorf("expected stacked-insulin / falling fast safety warning, got NeedsFingerstick=%v reason=%q",
+			state.NeedsFingerstick, state.FingerstickReason)
+	}
+}
+
+func TestAutoCalibrationBootstrapsFromHistoricalCGM(t *testing.T) {
+	setupTestDB(t)
+
+	// Seed 3 days of historical CGM + meal + bolus data 90 days ago
+	histStart := time.Now().UTC().Add(-90 * 24 * time.Hour).Truncate(5 * time.Minute)
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		histStart.Add(-1*time.Hour).Format("2006-01-02 15:04:05"), 1.0); err != nil {
+		t.Fatalf("insert basal: %v", err)
+	}
+
+	steps := 3 * 288
+	for i := 0; i < steps; i++ {
+		ts := histStart.Add(time.Duration(i*5) * time.Minute)
+		minOfDay := (i * 5) % 1440
+		bg := 135.0
+		if minOfDay == 480 || minOfDay == 780 {
+			if _, err := db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, protein_g, fat_g) VALUES (?, ?, ?, ?, ?)`,
+				ts.Format("2006-01-02 15:04:05"), "Meal", 45.0, 20.0, 10.0); err != nil {
+				t.Fatalf("insert meal: %v", err)
+			}
+			if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+				ts.Format("2006-01-02 15:04:05"), 3.0, "rapid"); err != nil {
+				t.Fatalf("insert bolus: %v", err)
+			}
+		}
+		if minOfDay > 480 && minOfDay < 660 {
+			bg = 155.0
+		}
+		if err := LogBGReading(ts, bg, "cgm", "Flat"); err != nil {
+			t.Fatalf("LogBGReading cgm step=%d: %v", i, err)
+		}
+	}
+
+	// Only 1 recent fingerstick today -> recent window lacks dense CGM
+	if err := LogBGReading(time.Now().UTC().Add(-15*time.Minute), 160.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading recent: %v", err)
+	}
+
+	res, err := RunAutoCalibration(81.87, false)
+	if err != nil {
+		t.Fatalf("RunAutoCalibration: %v", err)
+	}
+	if !res.IsCalibrated || !HasCalibratedChampion() {
+		t.Errorf("expected IsCalibrated=true and HasCalibratedChampion=true, got res=%+v", res)
+	}
+	if !strings.HasPrefix(res.WindowLabel, "Historical CGM") {
+		t.Errorf("expected WindowLabel starting with 'Historical CGM', got %q", res.WindowLabel)
+	}
+	if res.Ratios.DiscoveredCF <= 5.0 || res.Ratios.DiscoveredICR <= 2.0 {
+		t.Errorf("expected valid discovered CF/ICR, got %+v", res.Ratios)
+	}
+}
+
+func TestAutoCalibrationSkipsUnloggedMealWindowAndBadChampions(t *testing.T) {
+	setupTestDB(t)
+
+	// Insert a polluted/rail-pinned champion row (ISM=0.35, EGP=1.80, RMSE=100.6)
+	if err := SaveChallengerParameters([]float64{0.35, 0.64, 1.80, 1.0, 1.0, 0, 1, 1, 1.5, 1, 0.01, 0.02, 0, 1, 0.15, 1, 0.79, 1}, 100.64, true); err != nil {
+		t.Fatalf("SaveChallengerParameters polluted: %v", err)
+	}
+	if HasCalibratedChampion() {
+		t.Fatalf("expected HasCalibratedChampion=false for boundary-pinned RMSE=100.64 champion")
+	}
+
+	now := time.Now().UTC()
+	// 1. Clean 5-day CGM + well-logged meals window 90 days ago (20 meals, 15 boluses)
+	cleanStart := now.Add(-90 * 24 * time.Hour).Truncate(5 * time.Minute)
+	for day := 0; day < 5; day++ {
+		for s := 0; s < 288; s++ {
+			ts := cleanStart.Add(time.Duration(day*288+s) * 5 * time.Minute)
+			_ = LogBGReading(ts, 130.0, "cgm", "Flat")
+			if s == 96 || s == 144 || s == 204 || s == 240 {
+				_, _ = db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, protein_g, fat_g) VALUES (?, ?, ?, ?, ?)`,
+					ts.Format("2006-01-02 15:04:05"), "Clean Meal", 45.0, 20.0, 10.0)
+			}
+			if s == 96 || s == 144 || s == 204 {
+				_, _ = db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+					ts.Format("2006-01-02 15:04:05"), 4.0, "rapid")
+			}
+		}
+	}
+
+	// 2. Newer patchy 5-day CGM window 30 days ago (10 meals concentrated on only 2 days, 0 meals on the other 3 days)
+	badStart := now.Add(-30 * 24 * time.Hour).Truncate(5 * time.Minute)
+	for day := 0; day < 5; day++ {
+		for s := 0; s < 288; s++ {
+			ts := badStart.Add(time.Duration(day*288+s) * 5 * time.Minute)
+			_ = LogBGReading(ts, 235.0, "cgm", "Flat")
+			if s == 96 || s == 144 || s == 204 {
+				_, _ = db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+					ts.Format("2006-01-02 15:04:05"), 4.0, "rapid")
+			}
+			if (day == 2 || day == 3) && (s == 72 || s == 108 || s == 144 || s == 180 || s == 216) {
+				_, _ = db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, protein_g, fat_g) VALUES (?, ?, ?, ?, ?)`,
+					ts.Format("2006-01-02 15:04:05"), "Patchy Meal", 50.0, 15.0, 10.0)
+			}
+		}
+	}
+
+	hist, label, _, err := FetchCalibrationHistory(5)
+	if err != nil {
+		t.Fatalf("FetchCalibrationHistory: %v", err)
+	}
+	expectedCleanDate := cleanStart.Format("2006-01-02")
+	if strings.Contains(label, badStart.Format("2006-01-02")) {
+		t.Errorf("FetchCalibrationHistory selected patchy window %q instead of consistent clean window (~%s)",
+			label, expectedCleanDate)
+	}
+	if _, mealCount, _ := windowQuality(hist); mealCount < 15 {
+		t.Errorf("expected selected calibration window to contain >=15 meals from consistent 5d log (got %d in %q)", mealCount, label)
+	}
+}

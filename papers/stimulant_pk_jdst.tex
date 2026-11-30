@@ -1,0 +1,278 @@
+\documentclass[11pt,twoside]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{setspace}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\onehalfspacing
+
+\title{\textbf{Mechanistic Modeling of Extended-Release Sympathomimetic Pharmacokinetics and Evening Glycemic Dynamics in Type 1 Diabetes: A Single-Subject Feasibility Study}}
+
+\author{
+  James Stubbington$^{1,*}$ \\
+  \small $^{1}$Independent Researcher, United States \\
+  \small $^{*}$Corresponding author: \texttt{jamesrstubbington@gmail.com} \;\textbar{}\; ORCID: \texttt{0009-0004-2255-2209}
+}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Extended-release (XR) mixed amphetamine salts provide prolonged sympathomimetic drive that may elevate hepatic glucose production and alter evening glycemia in type 1 diabetes. We implemented a dual-pulse XR pharmacokinetic module ($K_a=0.01167\text{ min}^{-1}$, $K_e=0.00105\text{ min}^{-1}$, $\tau_{\mathrm{XR}}=240\text{ min}$) inside an extended 46-state UVA/Padova framework and 15-member Square-Root Ensemble Kalman Filter. Across 21 hygiene-filtered days (1,461 evening 18:00--24:00 continuous glucose monitoring readings; 11 stimulant, 10 non-stimulant), the stimulant-calibrated extended framework outperformed a matched Dalla Man 2014 baseline on stimulant evenings (RMSE 91.6 vs. 110.5 mg/dL; Wilcoxon $p=0.0244$). However, enabling the strictly additive pharmacokinetic modifier ($G_{\mathrm{symp}}=0.20$) matched $G_{\mathrm{symp}}=0$ (91.6 vs. 91.3 mg/dL, $p=0.6377$) because baseline hepatic output absorbed its $\sim$11-hour decay, leaving positive stimulant-evening bias ($+34.7$ mg/dL) and missed hypoglycemia ($0/3$ events).
+\end{abstract}
+
+\noindent\textbf{Keywords:} automated insulin delivery, endogenous glucose production, ensemble Kalman filter, hypoglycemia, sympathomimetic pharmacokinetics, type 1 diabetes
+
+\vspace{4pt}
+\noindent\textbf{Abbreviations:} ADHD, attention-deficit/hyperactivity disorder; AID, automated insulin delivery; CDT, Central Daylight Time; CGM, continuous glucose monitoring; CMA-ES, Covariance Matrix Adaptation Evolution Strategy; EGP, endogenous glucose production; EnKF, Ensemble Kalman Filter; GER, gastric emptying rate; ICR, insulin-to-carbohydrate ratio; ISM, insulin sensitivity multiplier; MAE, mean absolute error; MAP, maximum a posteriori; MARD, mean absolute relative difference; ODE, ordinary differential equation; PK, pharmacokinetic; RMSE, root mean square error; T1D, type 1 diabetes; TBR, Time Below Range; XR, extended-release.
+
+\section{Introduction}
+
+Comorbid attention-deficit/hyperactivity disorder (ADHD) is prevalent among individuals with type 1 diabetes (T1D). Large population-based and multicenter pediatric/adolescent cohorts have documented elevated ADHD prevalence and psychiatric comorbidity in T1D alongside measurable glycemic management challenges \cite{butwicka2015,hilgard2017}. First-line pharmacotherapy commonly employs once-daily extended-release (XR) mixed amphetamine salts, whose dual-pulsed bead formulation delivers an immediate-release bolus followed 4 hours later by a delayed-release pulse, yielding blended $d$- and $l$-amphetamine elimination half-lives of approximately 10 to 13 hours in adults \cite{fda_nda21303}.
+
+Beyond executive function, catecholaminergic stimulation exerts direct hepatic metabolic effects. Classic human clamp and tracer studies established that adrenergic activation stimulates hepatic glycogenolysis and attenuates insulin-mediated peripheral glucose clearance \cite{rizza1980,sacca1982}. Although those mechanistic studies utilized intravenous epinephrine infusions in non-diabetic adults rather than oral amphetamine in T1D, sustained daytime sympathomimetic tone represents a plausible exogenous perturbation to endogenous glucose production (EGP) that is absent from standard physiological simulators \cite{dallaman2014}. Modern automated insulin delivery (AID) systems titrate basal micro-boluses continuously based on recent continuous glucose monitoring (CGM) trends \cite{brown2021}; if daytime sympathomimetic EGP elevation is followed by evening pharmacokinetic decay or relative hepatic depletion, open-loop models calibrated under daytime conditions could mispredict evening glucose drift.
+
+In this single-subject ($N=1$) clinical-engineering feasibility study, we integrated an explicit dual-pulse XR amphetamine pharmacokinetic (PK) and hepatic glycogenolysis modifier into an extended 46-state anatomical UVA/Padova framework coupled to a 4-parameter maximum a posteriori (MAP) Covariance Matrix Adaptation Evolution Strategy (CMA-ES) estimator and a 15-member deterministic Square-Root Ensemble Kalman Filter (EnKF) \cite{dallaman2014,hansen2006,whitaker2002}. Using a locked, automated data-hygiene pipeline and apples-to-apples evening withdrawal benchmarks (18:00--24:00 local time), we tested three specific questions: (1) whether the extended framework improves evening trajectory accuracy over a MAP-tuned Dalla Man 2014 baseline, (2) whether incorporating the morning stimulant PK-to-EGP pathway improves evening prediction relative to disabling it ($G_{\mathrm{symp}}=0$), and (3) whether parameter identifiability or directional evening bias limits an additive sympathomimetic EGP formulation.
+
+\section{Methods}
+
+\subsection{Dataset and Automated Data-Hygiene Protocol}
+
+Retrospective observational data were analyzed under read-only database access for one adult male subject with T1D (body weight $81.87$ kg; prescribed clinical insulin-to-carbohydrate ratio [ICR] $1:10.0$ g/U). This investigation was conducted as a retrospective $N=1$ self-study analyzing exclusively the author's own personal device telemetry; because it involves no external human participants, it is exempt from institutional review board (IRB) oversight and proceeds with full author self-consent for analysis and publication. Archived records spanned 71 calendar days with CGM readings between May 16, 2026 and November 30, 2026 in local Central Daylight Time (\texttt{America/Chicago}), combining 5-minute interstitial CGM traces, insulin pump basal rates and boluses, structured meal logs, step-count telemetry, cannula site age, CGM sensor age, and timestamped medication logs. Fourteen oral doses of XR mixed amphetamine salts (20 mg each) were recorded between May 22 and June 20, 2026, all administered in the morning (07:06--09:52 CDT).
+
+Before day-level evaluation, rapid pump synchronization duplicates in bolus logs (adjacent non-basal doses within $\le 5$ minutes differing by $\le 0.15$ U) were automatically deduplicated, removing 2 duplicate bolus entries across candidate days. To exclude unlogged meal days, sensor outages, and pump telemetry dropouts (notably May 27, 2026) without manual cherry-picking, every candidate local day was subjected to an automated four-part hygiene filter: (1) daily CGM coverage $\ge 200$ of 288 5-minute epochs ($\ge 69.4\%$); (2) evening window (18:00--24:00 CDT) CGM coverage $\ge 45$ of 72 epochs ($\ge 62.5\%$) plus valid morning burn-in (00:00--06:30 CDT) and pre-evening anchor (17:45--18:00 CDT) CGM observations; (3) logged daily carbohydrates $\ge 60.0$ g and deduplicated bolus $>0$ U; and (4) implied daily carb-to-bolus ratio ($\text{Carbs}_g / \text{Bolus}_U$) within $[0.35\times, 2.0\times]$ the clinical ICR ($[3.5, 20.0]$ g/U). Retained days were stratified into \textit{stimulant} (same-day 20 mg XR dose), \textit{active-era non-stimulant} ($\ge$ May 22 without logged dose), and \textit{pre-tracking non-stimulant} ($<$ May 22, prior to medication logging initiation).
+
+\subsection{Physiological Framework and Dual-Pulse Stimulant PK/PD}
+
+The baseline control model was the published 2014 UVA/Padova T1D simulator \cite{dallaman2014}. The comparator architecture extends the glucose-insulin minimal model into a 46-state coupled ordinary differential equation (ODE) framework separating hepatic glycogenolysis and gluconeogenesis, lipid/protein gastric braking, muscle versus adipose GLUT4 disposal, glucagon and epinephrine counterregulation, and 5-compartment subcutaneous insulin transit. The full 46-state ODE implementation and reproducible benchmark scripts are publicly available in our open-source repository (\url{https://github.com/jrstubbington/BetaDaemon}; an archived Zenodo DOI will be deposited upon acceptance) so reviewers can inspect every subsystem equation directly.
+
+For sympathomimetic pharmacology, an oral XR dose $D$ (mg) is partitioned equally between an immediate-release gut compartment $Q_{\mathrm{IR}}$ and a delayed-release gut compartment $Q_{\mathrm{XR}}$ with a fixed bead-release delay timer $\tau_{\mathrm{XR}} = 240.0$ minutes \cite{fda_nda21303}:
+\begin{equation}
+Q_{\mathrm{IR}}(t_0^+) = Q_{\mathrm{IR}}(t_0^-) + 0.5\,D, \qquad
+Q_{\mathrm{XR}}(t_0^+) = Q_{\mathrm{XR}}(t_0^-) + 0.5\,D, \qquad
+\tau(t_0^+) = 240.0\text{ min}.
+\end{equation}
+During fourth-order Runge--Kutta integration ($\Delta t = 1.0$ min), gut absorption and first-order plasma elimination evolve as:
+\begin{align}
+\frac{d\tau}{dt} &= \begin{cases} -1, & \tau > 0, \\ 0, & \tau \le 0, \end{cases} \\
+\frac{dQ_{\mathrm{IR}}}{dt} &= -K_a Q_{\mathrm{IR}}, \qquad
+\frac{dQ_{\mathrm{XR}}}{dt} = \begin{cases} 0, & \tau > 0, \\ -K_a Q_{\mathrm{XR}}, & \tau \le 0, \end{cases} \\
+\frac{dA_{\mathrm{plasma}}}{dt} &= K_a Q_{\mathrm{IR}} + K_a Q_{\mathrm{XR}}\,\mathbf{1}_{\{\tau \le 0\}} - K_e A_{\mathrm{plasma}},
+\end{align}
+where $K_a = 0.01167\text{ min}^{-1}$ ($0.70\text{ h}^{-1}$), $K_e = 0.00105\text{ min}^{-1}$ ($0.063\text{ h}^{-1}$, blended half-life $\approx 11.0$ h), and $A_{\mathrm{plasma}}$ represents the circulating plasma mass equivalent (mg) \cite{fda_nda21303}. Normalized sympathetic tone $\sigma(t)$ scales plasma mass against half the reference dose ($D_{\mathrm{ref}} = 20.0$ mg) and enters hepatic glycogenolysis linearly via gain $G_{\mathrm{symp}}$:
+\begin{equation}
+\sigma(t) = \min\!\left(1.5,\; \frac{\max(0, A_{\mathrm{plasma}}(t))}{0.5\,D_{\mathrm{ref}}}\right), \qquad
+M_{\mathrm{symp}}(t) = 1.0 + G_{\mathrm{symp}}\,\sigma(t),
+\end{equation}
+where $EGP_{\mathrm{glyc}}(t)$ is multiplied by $M_{\mathrm{symp}}(t)$ while hepatic gluconeogenesis remains unaffected. Setting $G_{\mathrm{symp}} = 0$ disables compartment integration and clamps $M_{\mathrm{symp}}(t) \equiv 1.0$. Residual doses within 48 hours preceding a window's start were pre-integrated through the PK ODEs to preserve multi-day plasma carryover.
+
+\subsection{4D MAP Calibration and Square-Root EnKF Estimation}
+
+For apples-to-apples comparison, all three configurations were tuned solely on a locked 4-day contiguous calibration block (May 22--25, 2026; 1,138 CGM observations; 4 consecutive stimulant days) using 4D CMA-ES optimization (45 generations, population size 10, initial $\sigma_0 = 0.25$, seed 42) over four orthogonal physiological multipliers: peripheral insulin sensitivity ($\mathrm{ISM} \in [0.35, 3.00]$, prior $1.0 \pm 0.40$), gastric emptying rate ($\mathrm{GER} \in [0.50, 2.00]$, prior $1.0 \pm 0.30$), baseline EGP ($\mathrm{EGP} \in [0.50, 1.80]$, prior $1.0 \pm 0.25$), and subcutaneous insulin absorption ($\mathrm{Ktr} \in [0.50, 1.80]$, prior $1.0 \pm 0.25$) \cite{hansen2006}. Training minimized open-loop 6-hour re-anchored CGM RMSE plus a Gaussian MAP penalty $\lambda \sum_{k=1}^4 ((\theta_k - 1.0)/\sigma_k)^2$, where $\lambda = \max(0.50, \min(3.0, 3.0/\sqrt{N_{\mathrm{obs}}/36}))$.
+
+Three model configurations were locked: (1) \textit{MAP Dalla Man 2014}, (2) \textit{Extended UVA/Padova ($G_{\mathrm{symp}}=0$)} without stimulant doses, and (3) \textit{Extended UVA/Padova + Stimulant PK}. To select $G_{\mathrm{symp}}$ without test-set leakage, a grid sweep $G_{\mathrm{symp}} \in \{0.05, 0.10, 0.15, 0.20, 0.25, 0.30\}$ was optimized on the May 22--25 training block alone, locking $G_{\mathrm{symp}} = 0.20$ (minimum MAP objective 34.10 vs. 34.23 at $G_{\mathrm{symp}}=0$). We also evaluated a 15-member deterministic Whitaker--Hamill Square-Root EnKF \cite{whitaker2002} initialized around the calibrated Extended UVA/Padova + Stimulant PK parameter vector with symmetric perturbations across ISM ($\pm 18\%$), EGP ($\pm 12\%$), meal carbohydrates ($\pm 15\%$), baseline EGP offset ($\pm 0.25$), and starting glucose ($\pm 6$ mg/dL).
+
+\subsection{Evening Benchmark Protocol and Statistical Analysis}
+
+Each clean day underwent daytime open-loop burn-in from its first valid CGM observation (00:00--06:30 CDT) until 18:00 CDT using historical meals, deduplicated boluses, pump basal rates, activity, and morning stimulant doses (when enabled). At the latest CGM reading in 17:45--18:00 CDT, interstitial and plasma states were rate-anchored with zero EGP offset, and open-loop prediction proceeded from 18:00 to 24:00 CDT (72 epochs) without CGM assimilation. For the EnKF, 5-minute CGM assimilation occurred during daytime burn-in and was frozen at 18:00 CDT, propagating all 15 members open-loop to yield ensemble mean, 10th-percentile ($p_{10}$), and 90th-percentile ($p_{90}$) cones.
+
+Primary metrics included pooled RMSE, mean per-day RMSE, mean absolute error (MAE), mean bias ($\mathrm{Predicted} - \mathrm{Actual}$), MARD, 2-hour/4-hour/6-hour horizon error, exact Clarke Error Grid Zone A and Zone A+B percentages \cite{clarke1987}, Time Below Range ($<70$ mg/dL, TBR$_{70}$), and event-level hypoglycemia detection ($\ge 1$ reading $<70$ mg/dL per evening) for point predictions and EnKF $p_{10}<70$. Within-stratum paired day-level comparisons used two-sided paired $t$-tests and exact two-sided Wilcoxon signed-rank tests.
+
+\section{Results}
+
+\subsection{Data Hygiene and Calibration Identifiability}
+
+Across 71 candidate calendar days, automated filtering retained 21 clean days (29.6\%, 1,461 evening CGM points; mean $69.6$ points/evening) and excluded 50 days: 38 for logged carbohydrates $<60$ g, 6 for daily CGM coverage $<200$ epochs, 5 for evening CGM coverage $<45$ epochs, and 1 (May 27, 2026) for an implausible carb-to-bolus ratio ($356$ g / $13.5$ U $= 26.3$ g/U) reflecting pump synchronization loss (Table~\ref{tab:hygiene}). Clean days comprised 11 stimulant days (4 training: May 22--25; 7 holdout: May 28--June 8) and 10 non-stimulant days (5 active-era: May 26--June 17; 5 pre-tracking: May 17--21).
+
+\begin{table}[htbp]
+\centering
+\caption{Automated Data-Hygiene Cohort Summary Across 71 Candidate Days.}
+\label{tab:hygiene}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Cohort / Exclusion Category & Days ($n$) & Evening CGM Pts & Hypo Evenings ($<70$ mg/dL) \\
+\midrule
+Candidate calendar days with CGM & 71 & --- & --- \\
+Excluded: Daily carbohydrates $<60$ g & 38 & --- & --- \\
+Excluded: Daily CGM $<200$ epochs & 6 & --- & --- \\
+Excluded: Evening CGM $<45$ epochs & 5 & --- & --- \\
+Excluded: Carb/bolus ratio $\notin [3.5, 20.0]$ g/U & 1 & --- & --- \\
+\midrule
+\textbf{Included clean days (total)} & \textbf{21} & \textbf{1,461} & \textbf{7} \\
+\quad Out-of-sample holdout days & 17 & 1,176 & 5 \\
+\quad Stimulant-logged days (all / holdout) & 11 / 7 & 771 / 486 & 3 / 1 \\
+\quad Non-stimulant active-era days & 5 & 358 & 1 \\
+\quad Non-stimulant pre-tracking days & 5 & 332 & 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:pkpd} illustrates the 24-hour PK/PD profile of a 20 mg XR dose at 08:00 CDT for $G_{\mathrm{symp}}=0.20$. Following the 4-hour delayed bead release at 12:00 CDT, $A_{\mathrm{plasma}}(t)$ peaked at $14.74$ mg ($\sigma=1.474$, $M_{\mathrm{symp}}=1.295$) at 7.0 hours post-dose (15:00 CDT). Across the 18:00--24:00 evening window (10--16 hours post-dose), $A_{\mathrm{plasma}}$ declined smoothly from $13.21$ mg ($\sigma=1.321$, $M_{\mathrm{symp}}=1.264$) to $9.17$ mg ($\sigma=0.917$, $M_{\mathrm{symp}}=1.183$). Across the 11 stimulant days, carried-over multi-day evening $\sigma(t)$ averaged $1.058$--$1.420$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig1_stimulant_pk_pd.png}
+\caption{Simulated 24-hour dual-pulse XR amphetamine pharmacokinetics (A) and hepatic glycogenolysis modifier trajectory (B) for a 20 mg dose at 08:00 CDT with $G_{\mathrm{symp}}=0.20$. Shaded region marks the 18:00--24:00 CDT evaluation window.}
+\label{fig:pkpd}
+\end{figure}
+
+Table~\ref{tab:calib} summarizes the locked 4D MAP fits on the 4-day training block (1,138 CGM points). Both extended 46-state configurations reduced training RMSE relative to MAP Dalla Man 2014 (33.91--33.95 vs. 40.69 mg/dL). Across the training $G_{\mathrm{symp}}$ sweep (0.05--0.30), training RMSE varied by only 0.05 mg/dL (33.90--33.95 mg/dL) and MAP objective by 0.07 mg/dL (34.10--34.17 mg/dL), while calibrated baseline EGP decreased monotonically from $1.084$ ($G_{\mathrm{symp}}=0$) to $1.008$ ($G_{\mathrm{symp}}=0.30$) and ISM shifted from $1.233$ to $1.197$ (Figure~\ref{fig:bench}D). Thus, baseline EGP linearly absorbed the slow-decaying $\sim$11-hour daytime PK elevation.
+
+\begin{table}[htbp]
+\centering
+\caption{Locked 4D MAP Parameter Identification and Training $G_{\mathrm{symp}}$ Sweep (May 22--25, 2026; $N_{\mathrm{obs}}=1{,}138$).}
+\label{tab:calib}
+\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Configuration & $G_{\mathrm{symp}}$ & ISM & GER & EGP & Ktr & Train RMSE / MAP Obj \\
+\midrule
+MAP Dalla Man 2014 & 0.00 & 0.967 & 0.807 & 1.108 & 1.206 & 40.69 / 41.38 \\
+Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 0.00 & 1.233 & 0.972 & 1.084 & 1.061 & 33.95 / 34.23 \\
+Ext. UVA/Padova + PK sweep & 0.05 & 1.225 & 0.979 & 1.071 & 1.063 & 33.93 / 34.17 \\
+Ext. UVA/Padova + PK sweep & 0.10 & 1.220 & 0.978 & 1.060 & 1.064 & 33.90 / 34.13 \\
+Ext. UVA/Padova + PK sweep & 0.15 & 1.215 & 0.980 & 1.044 & 1.064 & 33.90 / 34.11 \\
+\textbf{Ext. UVA/Padova + PK (locked)} & \textbf{0.20} & \textbf{1.207} & \textbf{0.979} & \textbf{1.030} & \textbf{1.063} & \textbf{33.91 / 34.10} \\
+Ext. UVA/Padova + PK sweep & 0.25 & 1.202 & 0.982 & 1.019 & 1.062 & 33.93 / 34.10 \\
+Ext. UVA/Padova + PK sweep & 0.30 & 1.197 & 0.987 & 1.008 & 1.063 & 33.95 / 34.12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evening Withdrawal Benchmark and Stratified Performance}
+
+Table~\ref{tab:results} and Figure~\ref{fig:bench} present stratified open-loop evening evaluation metrics. Across all 21 clean days, pooled RMSE was 98.2 mg/dL for MAP Dalla Man 2014 (mean day RMSE 87.2, MAE 71.0, bias $+34.7$ mg/dL, Clarke Zone A 39.8\%, A+B 75.4\%), 92.7 mg/dL for the extended framework with $G_{\mathrm{symp}}=0$ (mean 76.4, MAE 61.8, bias $+10.0$ mg/dL, Zone A 42.6\%, A+B 81.9\%), 93.0 mg/dL for the extended framework with stimulant PK enabled (mean 76.6, MAE 61.9, bias $+10.2$ mg/dL, Zone A 42.2\%, A+B 81.9\%), and 93.0 mg/dL for EnKF Mean (mean 77.6, MAE 63.3, bias $+18.8$ mg/dL, Zone A 43.7\%, A+B 81.0\%). On the 17 out-of-sample holdout days, corresponding pooled RMSE values were 106.7, 102.0, 102.3, and 101.7 mg/dL.
+
+\begin{table}[htbp]
+\centering
+\caption{Stratified Evening Withdrawal (18:00--24:00 CDT) Open-Loop Performance and Hypoglycemia Detection.}
+\label{tab:results}
+{\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+Stratum ($n$ days / pts) & Model & RMSE & MeanDay & MAE & Bias & Zone A & Zone A+B & Pred TBR & Act TBR & EvHypo \\
+ & & (mg/dL) & RMSE & (mg/dL) & (mg/dL) & (\%) & (\%) & ($<70$, \%) & ($<70$, \%) & (TP/Act, FP) \\
+\midrule
+All Clean & MAP Dalla Man 2014 & 98.2 & 87.2 & 71.0 & $+34.7$ & 39.8 & 75.4 & 0.7 & 3.1 & 0/7, 1 \\
+(21 / 1,461) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 92.7 & 76.4 & 61.8 & $+10.0$ & 42.6 & 81.9 & 0.3 & 3.1 & 0/7, 1 \\
+ & Ext. UVA/Padova + PK & 93.0 & 76.6 & 61.9 & $+10.2$ & 42.2 & 81.9 & 0.3 & 3.1 & 0/7, 1 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 93.0 & 77.6 & 63.3 & $+18.8$ & 43.7 & 81.0 & 0.6$^{\dagger}$ & 3.1 & 1/7$^{\dagger}$, 2 \\
+\midrule
+Holdout Only & MAP Dalla Man 2014 & 106.7 & 96.3 & 78.6 & $+39.7$ & 36.6 & 70.8 & 0.9 & 3.2 & 0/5, 1 \\
+(17 / 1,176) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 102.0 & 86.7 & 70.1 & $+14.1$ & 37.9 & 78.1 & 0.4 & 3.2 & 0/5, 1 \\
+ & Ext. UVA/Padova + PK & 102.3 & 86.9 & 70.3 & $+14.3$ & 37.7 & 78.1 & 0.4 & 3.2 & 0/5, 1 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 101.7 & 86.5 & 70.5 & $+21.3$ & 40.4 & 77.3 & 0.8$^{\dagger}$ & 3.2 & 1/5$^{\dagger}$, 2 \\
+\midrule
+Stimulant (All) & MAP Dalla Man 2014 & 110.5 & 96.6 & 80.9 & $+65.9$ & 37.6 & 69.4 & 0.0 & 1.3 & 0/3, 0 \\
+(11 / 771) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 91.3 & 72.9 & 60.6 & $+34.5$ & 41.4 & 83.5 & 0.0 & 1.3 & 0/3, 0 \\
+ & Ext. UVA/Padova + PK & 91.6 & 72.9 & 60.6 & $+34.7$ & 41.1 & 83.5 & 0.0 & 1.3 & 0/3, 0 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 93.6 & 72.6 & 60.7 & $+42.7$ & 46.6 & 84.4 & 0.0$^{\dagger}$ & 1.3 & 0/3$^{\dagger}$, 0 \\
+\midrule
+Stimulant (Holdout) & MAP Dalla Man 2014 & 134.0 & 124.1 & 104.9 & $+96.3$ & 28.8 & 54.7 & 0.0 & 0.6 & 0/1, 0 \\
+(7 / 486) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 112.2 & 96.0 & 80.0 & $+58.7$ & 29.4 & 75.5 & 0.0 & 0.6 & 0/1, 0 \\
+ & Ext. UVA/Padova + PK & 112.6 & 96.0 & 80.0 & $+58.9$ & 29.4 & 75.5 & 0.0 & 0.6 & 0/1, 0 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 113.7 & 91.4 & 76.8 & $+62.5$ & 40.3 & 77.4 & 0.0$^{\dagger}$ & 0.6 & 0/1$^{\dagger}$, 0 \\
+\midrule
+Non-Stim Active & MAP Dalla Man 2014 & 84.7 & 77.3 & 61.0 & $-43.8$ & 48.3 & 82.1 & 0.0 & 2.8 & 0/1, 0 \\
+(5 / 358) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 103.0 & 93.5 & 77.0 & $-68.6$ & 36.6 & 75.7 & 1.4 & 2.8 & 0/1, 1 \\
+ & Ext. UVA/Padova + PK & 103.1 & 93.6 & 77.1 & $-68.9$ & 35.8 & 75.7 & 1.4 & 2.8 & 0/1, 1 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 99.6 & 90.7 & 75.0 & $-65.3$ & 38.8 & 72.3 & 2.0$^{\dagger}$ & 2.8 & 0/1$^{\dagger}$, 2 \\
+\midrule
+Non-Stim (All) & MAP Dalla Man 2014 & 82.3 & 76.8 & 60.0 & $-0.1$ & 42.2 & 82.2 & 1.4 & 5.1 & 0/4, 1 \\
+(10 / 690) & Ext. UVA/Padova ($G_{\mathrm{symp}}=0$) & 94.1 & 80.3 & 63.2 & $-17.3$ & 43.9 & 80.0 & 0.7 & 5.1 & 0/4, 1 \\
+ & Ext. UVA/Padova + PK & 94.4 & 80.6 & 63.4 & $-17.2$ & 43.5 & 80.0 & 0.7 & 5.1 & 0/4, 1 \\
+ & EnKF Mean / $p_{10}^{\dagger}$ & 92.3 & 83.1 & 66.1 & $-7.8$ & 40.4 & 77.2 & 1.3$^{\dagger}$ & 5.1 & 1/4$^{\dagger}$, 2 \\
+\bottomrule
+\end{tabular}}}
+\par\vspace{2pt}\raggedright\scriptsize$^{\dagger}$EnKF RMSE, MAE, Bias, and Clarke Zone accuracy are evaluated on the ensemble mean; Pred TBR and EvHypo sensitivity/false positives in the EnKF row use the $p_{10} < 70$ mg/dL alert threshold.
+\end{table}
+
+On the 11 stimulant-logged days, the extended framework with stimulant PK outperformed MAP Dalla Man 2014 in pooled RMSE (91.6 vs. 110.5 mg/dL), mean day RMSE (72.9 vs. 96.6 mg/dL; paired $\Delta\mathrm{RMSE} = -23.65$ mg/dL, improved on $9/11$ days, paired $t = -2.60$, $p = 0.0267$; exact Wilcoxon $p = 0.0244$), and Clarke Zone A+B accuracy (83.5\% vs. 69.4\%; EnKF Mean Zone A 46.6\%, A+B 84.4\%). Across the 2-hour, 4-hour, and 6-hour sub-horizons of stimulant evenings, the extended framework achieved RMSEs of 38.4, 85.7, and 128.0 mg/dL versus 47.8, 136.1, and 125.5 mg/dL for MAP Dalla Man 2014, reducing 4-hour mean overprediction bias from $+105.3$ to $+46.0$ mg/dL.
+
+In direct paired comparison on stimulant days ($n=11$), however, enabling $G_{\mathrm{symp}}=0.20$ versus disabling it ($G_{\mathrm{symp}}=0$) altered pooled RMSE minimally (91.6 vs. 91.3 mg/dL; paired $\Delta\mathrm{RMSE} = +0.05$ mg/dL, improved on $7/11$ days, $t=0.26$, $p=0.8006$; Wilcoxon $p=0.6377$) and shifted mean bias by $+0.19$ mg/dL. On the 7 holdout stimulant days, paired $\Delta\mathrm{RMSE}$ was $+0.07$ mg/dL ($p=0.8198$; Wilcoxon $p=0.6875$).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{fig2_evening_benchmark.png}
+\caption{Stratified evening withdrawal benchmark. Pooled 6-hour RMSE (A), directional bias showing positive stimulant-evening error vs. negative active-era non-stimulant error (B), per-day stimulant RMSE trajectories (C), and training-block collinearity between baseline EGP and $G_{\mathrm{symp}}$ (D).}
+\label{fig:bench}
+\end{figure}
+
+\subsection{Directional Bias Asymmetry and Hypoglycemia Detection}
+
+A sharp cross-stratum bias reversal emerged (Figure~\ref{fig:bench}B): models calibrated on May 22--25 stimulant days systematically overpredicted evening glucose on stimulant days (bias $+34.5$ to $+65.9$ mg/dL overall; $+58.7$ to $+96.3$ mg/dL on stimulant holdout days), yet substantially underpredicted on active-era non-stimulant days ($n=5$, bias $-43.8$ to $-68.9$ mg/dL; extended framework RMSE 103.1 vs. MAP Dalla Man 84.7 mg/dL, paired $\Delta = +16.34$ mg/dL, Wilcoxon $p=0.1875$). One outlier stimulant holdout evening (June 8, 2026; 523 g daily carbs, ratio $16.9$ g/U) exhibited high error across all models (231.6--247.4 mg/dL).
+
+Across all 21 evenings, 7 included CGM excursions $<70$ mg/dL (3.1\% overall TBR$_{70}$; 1.3\% on stimulant days across May 22 [nadir 57 mg/dL], May 23 [52 mg/dL], and May 28 [56 mg/dL]). All deterministic point forecasts failed to detect any of the 7 hypoglycemic evenings ($0/7$; point sensitivity 0.0\%, specificity 99.3--99.6\%). EnKF $p_{10} < 70$ detected $1/7$ hypoglycemic evenings overall (May 21 non-stimulant nadir 39 mg/dL, $p_{10}$ nadir 69.3 mg/dL, 2 false positives on non-stimulant days) and $0/3$ stimulant-day lows ($p_{10}$ nadirs 73.7, 92.0, and 115.7 mg/dL; Figure~\ref{fig:traj}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{fig3_evening_trajectories.png}
+\caption{Representative open-loop 18:00--24:00 CDT predictions on all three stimulant-logged hypoglycemic evenings: May 22 (A, training), May 23 (B, training), and May 28 (C, out-of-sample holdout). Dashed horizontal line marks 70 mg/dL; shaded purple band depicts the 15-member EnKF $p_{10}$--$p_{90}$ cone.}
+\label{fig:traj}
+\end{figure}
+
+\section{Discussion and Limitations}
+
+This retrospective $N=1$ feasibility study yields two concrete engineering lessons for integrating sympathomimetic pharmacokinetics into T1D physiological predictors and AID feedforward controllers. First, on days following morning XR amphetamine administration, the extended 46-state anatomical architecture significantly improved evening prediction accuracy and Clarke clinical zone alignment over a parameter-matched 2014 UVA/Padova baseline ($\Delta\mathrm{RMSE} = -23.65$ mg/dL, Wilcoxon $p=0.0244$; Zone A+B 83.5\% vs. 69.4\%). Second, adding a strictly non-negative, slow-clearing glycogenolysis multiplier ($M_{\mathrm{symp}}(t) \ge 1.0$) failed to improve open-loop evening predictions beyond $G_{\mathrm{symp}}=0$ (91.6 vs. 91.3 mg/dL, $p=0.6377$).
+
+Three mechanistic factors explain this null incremental result. First, with a blended elimination half-life near 11 hours ($K_e = 0.00105\text{ min}^{-1}$), modeled sympathetic tone remains elevated throughout the 18:00--24:00 window ($\sigma = 1.32 \to 0.92$, Figure~\ref{fig:pkpd}B). Because the locked May 22--25 calibration block contained only consecutive stimulant days, 4D MAP optimization absorbed the quasi-constant elevation cleanly into a $-5.0\%$ downward shift in baseline EGP ($1.084 \to 1.030$, Figure~\ref{fig:bench}D), creating structural non-identifiability. Second, the monotonic formulation $M_{\mathrm{symp}} \ge 1.0$ cannot express sub-baseline evening withdrawal rebound ($M_{\mathrm{symp}} < 1.0$) or hepatic glycogen depletion resulting from sustained daytime glycogenolysis. Third, empirical evening residuals actually moved opposite to simple withdrawal underprediction: models calibrated on stimulant days retained $+34.7$ mg/dL positive bias on stimulant evenings (missing all three $<70$ mg/dL events) while showing $-68.9$ mg/dL negative bias on active-era non-stimulant evenings. This asymmetry indicates that stimulant-day versus non-stimulant-day physiological differences (e.g., daytime behavioral timing, missed micro-meals, altered gastric transit, or catecholamine-mediated EGP shifts) were partially absorbed into the 4D training fit on May 22--25, pulling calibrated baseline EGP downward and/or ISM upward when stimulant action was absent. Joint multi-stratum calibration across both stimulant and non-stimulant days, coupled with a biphasic withdrawal-rebound or glycogen-depletion term, is therefore required before testing closed-loop basal modulation.
+
+Several mechanistic implications follow for next-generation AID control and physiological state estimation. In conventional reactive AID algorithms that infer insulin sensitivity or EGP disturbances exclusively from trailing 30--120 minute CGM innovations \cite{brown2021}, a slow-decaying exogenous sympathetic stimulus cannot be distinguished easily from diurnal insulin resistance shifts unless dosing metadata is explicitly supplied as a feedforward input. Even with feedforward logging, however, our data indicate that modeling only plasma-proportional hepatic enhancement ($M_{\mathrm{symp}} \ge 1.0$) is insufficient when parameter estimation is confined to stimulant-only blocks. Future implementations should decouple short-timescale sympathomimetic pharmacokinetics from baseline hepatic tone through joint multi-regime MAP estimation across verified stimulant and non-stimulant days, introduce an explicit hepatic glycogen budget or biphasic evening withdrawal conductance allowing $M_{\mathrm{symp}}$ to fall below unity during receptor desensitization, and propagate pharmacokinetic uncertainty across EnKF ensemble members so lower-quantile hypoglycemia cones ($p_{10}$) widen appropriately during late-evening decay.
+
+Several limitations constrain interpretation. This is a single-subject ($N=1$) retrospective open-loop replay rather than a closed-loop or multi-patient study. Endogenous sympathetic stressors, sleep restriction, cortisol rhythms, and concurrent stimulants such as caffeine were unmeasured. Linking plasma amphetamine concentration directly to glycogenolysis extrapolates intravenous epinephrine clamp studies \cite{rizza1980,sacca1982} to oral mixed amphetamine salts without direct tracer validation in T1D. The PK model used a fixed 240-minute delayed release and ignored meal-induced $T_{\max}$ shifts, whereas high-fat meals prolong XR amphetamine $T_{\max}$ by approximately 2.5 hours \cite{fda_nda21303}. Although automated hygiene filtering excluded pump sync-dropout and unlogged days (reducing 71 days to 21), unlogged carbohydrate rescues before or during evening lows may contribute to residual errors. Finally, medication logging began May 22, 2026; pre-tracking days (May 17--21) cannot confirm absence of dosing, which is why active-era non-stimulant days were analyzed separately.
+
+\section*{Acknowledgments}
+
+The author thanks the open-source contributors whose foundational T1D simulation work informed this pipeline. An AI coding and writing assistant was used to assist with software refactoring, benchmark execution scripting, statistical verification, and manuscript drafting; the author reviewed, verified, and assumes full responsibility for all code, data hygiene rules, mathematical formulations, and reported metrics. No external funding was received. The author reports no conflicts of interest.
+
+\begin{thebibliography}{10}
+
+\bibitem{butwicka2015}
+Butwicka A, Fris\'en L, Almqvist C, Zethelius B, Lichtenstein P. Risks of psychiatric disorders and suicide attempts in children and adolescents with type 1 diabetes: a population-based cohort study. \textit{Diabetes Care}. 2015;38(3):453-459. doi:10.2337/dc14-0262.
+
+\bibitem{hilgard2017}
+Hilgard D, Konrad K, Meusers M, et al. Comorbidity of attention deficit hyperactivity disorder and type 1 diabetes in children and adolescents: analysis based on the multicentre DPV registry. \textit{Pediatr Diabetes}. 2017;18(8):706-713. doi:10.1111/pedi.12431.
+
+\bibitem{fda_nda21303}
+Shire US Inc. \textit{ADDERALL XR (mixed salts of a single-entity amphetamine product) Extended-Release Capsules: Prescribing Information (NDA 21-303)}. US Food and Drug Administration; 2001 (revised 2023).
+
+\bibitem{rizza1980}
+Rizza RA, Cryer PE, Haymond MW, Gerich JE. Adrenergic mechanisms for the effects of epinephrine on glucose production and clearance in man. \textit{J Clin Invest}. 1980;65(3):682-689. doi:10.1172/JCI109714.
+
+\bibitem{sacca1982}
+Sacc\`a L, Vigorito C, Cicala M, Ungaro B, Sherwin RS. Mechanisms of epinephrine-induced glucose intolerance in normal humans. \textit{J Clin Invest}. 1982;69(2):284-293. doi:10.1172/JCI110451.
+
+\bibitem{dallaman2014}
+Dalla Man C, Micheletto F, Lv D, Breton M, Kovatchev B, Cobelli C. The UVA/PADOVA Type 1 Diabetes Simulator: new features. \textit{J Diabetes Sci Technol}. 2014;8(1):26-34. doi:10.1177/1932296813514502.
+
+\bibitem{brown2021}
+Brown SA, Forlenza GP, Bode BW, et al. Multicenter trial of a tubeless, on-body automated insulin delivery system with customizable glycemic targets in pediatric and adult participants with type 1 diabetes. \textit{Diabetes Care}. 2021;44(7):1630-1640. doi:10.2337/dc21-0172.
+
+\bibitem{hansen2006}
+Hansen N. The CMA evolution strategy: a comparing review. In: Lozano JA, Larra\~naga P, Inza I, Bengoetxea E, eds. \textit{Towards a New Evolutionary Computation}. Studies in Fuzziness and Soft Computing, vol 192. Springer; 2006:75-102. doi:10.1007/11007937\_4.
+
+\bibitem{whitaker2002}
+Whitaker JS, Hamill TM. Ensemble data assimilation without perturbed observations. \textit{Mon Wea Rev}. 2002;130(7):1913-1924. doi:10.1175/1520-0493(2002)130$<$1913:EDAWPO$>$2.0.CO;2.
+
+\bibitem{clarke1987}
+Clarke WL, Cox D, Gonder-Frederick LA, Carter W, Pohl SL. Evaluating clinical accuracy of systems for self-monitoring of blood glucose. \textit{Diabetes Care}. 1987;10(5):622-628. doi:10.2337/diacare.10.5.622.
+
+\end{thebibliography}
+
+\end{document}

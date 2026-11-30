@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
+import EndoReportTab from './components/tabs/EndoReportTab';
+import { triggerPhysiologyCalibration, fetchSyncStatus } from './api';
+import type { SyncStatusResponse } from './types';
 import './index.css';
 
 interface FoodItem {
@@ -596,7 +599,7 @@ function App() {
   const [results, setResults] = useState<ResultsData | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report'>('dashboard');
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -614,7 +617,7 @@ function App() {
 
   // Food Library State
   const [foods, setFoods] = useState<FoodItem[]>([]);
-  const [mealComponents, setMealComponents] = useState<MealComponent[]>([]);
+  const [, setMealComponents] = useState<MealComponent[]>([]);
   const [optimizeMealComponents, setOptimizeMealComponents] = useState<MealComponent[]>([]);
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
@@ -656,6 +659,28 @@ function App() {
   // Physiology State
   const [physiologyData, setPhysiologyData] = useState<any>(null);
   const [isPhysiologyLoading, setIsPhysiologyLoading] = useState(false);
+
+  // Sync Health Notification State
+  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
+  const [showSyncPopover, setShowSyncPopover] = useState(false);
+  const [dismissedAlertKey, setDismissedAlertKey] = useState<string>('');
+
+  const loadSyncStatus = async () => {
+    try {
+      const s = await fetchSyncStatus();
+      setSyncStatus(s);
+    } catch {
+      // Ignore transient network errors when backend is restarting
+    }
+  };
+
+  useEffect(() => {
+    loadSyncStatus();
+    const timer = setInterval(loadSyncStatus, 60000);
+    return () => clearInterval(timer);
+  }, []);
+  const [isCalibrating, setIsCalibrating] = useState(false);
+  const [calibrationStatus, setCalibrationStatus] = useState<string | null>(null);
 
   // Clinical Settings State (ICR, CF, Target BG)
   const [clinicalSettings, setClinicalSettings] = useState({ icr: 10, cf: 40, target_bg: 110 });
@@ -1165,6 +1190,23 @@ function App() {
     }
   };
 
+  const handleCalibratePhysiology = async () => {
+    setIsCalibrating(true);
+    setCalibrationStatus(null);
+    try {
+      const res = await triggerPhysiologyCalibration();
+      const statusMsg = res.promoted
+        ? `Calibrated on ${res.window_label} (RMSE ${Number(res.champion_rmse).toFixed(1)} -> ${Number(res.challenger_rmse).toFixed(1)}): Discovered CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`
+        : `Evaluated ${res.window_label} (RMSE ${Number(res.challenger_rmse).toFixed(1)}): kept active parameters (CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g)`;
+      setCalibrationStatus(statusMsg);
+      await loadPhysiology();
+    } catch (err: any) {
+      showNotification(err?.message || 'Calibration failed', 'error');
+    } finally {
+      setIsCalibrating(false);
+    }
+  };
+
   return (
     <div className="app-container">
       <header className="header">
@@ -1175,9 +1217,141 @@ function App() {
             <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.15em', textTransform: 'uppercase' }}>Command Center</span>
           </div>
         </div>
-        <button className="theme-toggle" onClick={toggleTheme}>
-          {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', position: 'relative' }}>
+          {syncStatus && (
+            <button
+              onClick={() => setShowSyncPopover(prev => !prev)}
+              title="View telemetry sync status"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                padding: '0.4rem 0.85rem',
+                borderRadius: '999px',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background:
+                  syncStatus.overall_status === 'alert'
+                    ? 'rgba(239, 68, 68, 0.14)'
+                    : syncStatus.overall_status === 'degraded'
+                      ? 'rgba(245, 158, 11, 0.14)'
+                      : 'rgba(16, 185, 129, 0.12)',
+                border:
+                  syncStatus.overall_status === 'alert'
+                    ? '1px solid rgba(239, 68, 68, 0.45)'
+                    : syncStatus.overall_status === 'degraded'
+                      ? '1px solid rgba(245, 158, 11, 0.45)'
+                      : '1px solid rgba(16, 185, 129, 0.35)',
+                color:
+                  syncStatus.overall_status === 'alert'
+                    ? '#f87171'
+                    : syncStatus.overall_status === 'degraded'
+                      ? '#fbbf24'
+                      : '#34d399',
+              }}
+            >
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background:
+                    syncStatus.overall_status === 'alert'
+                      ? '#ef4444'
+                      : syncStatus.overall_status === 'degraded'
+                        ? '#f59e0b'
+                        : '#10b981',
+                }}
+              />
+              {syncStatus.overall_status === 'alert'
+                ? 'Sync Alert'
+                : syncStatus.overall_status === 'degraded'
+                  ? 'Sync Notice'
+                  : 'Synced'}
+            </button>
+          )}
+          <button className="theme-toggle" onClick={toggleTheme}>
+            {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
+          </button>
+
+          {showSyncPopover && syncStatus && (
+            <div
+              className="glass-panel"
+              style={{
+                position: 'absolute',
+                top: '115%',
+                right: 0,
+                width: '340px',
+                padding: '1rem',
+                zIndex: 1000,
+                boxShadow: '0 18px 40px rgba(0,0,0,0.45)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>Data Sync Health</span>
+                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <button
+                    onClick={loadSyncStatus}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
+                    title="Refresh sync status"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                  <button
+                    onClick={() => setShowSyncPopover(false)}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginBottom: syncStatus.alerts.length ? '0.85rem' : 0 }}>
+                {syncStatus.streams.map(st => (
+                  <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.4rem 0.55rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)' }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{st.name}</div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{st.detail}</div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        color: st.status === 'ok' ? '#34d399' : st.status === 'stale' ? '#fbbf24' : 'var(--text-muted)',
+                      }}
+                    >
+                      {st.age_label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {syncStatus.alerts.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.65rem' }}>
+                  {syncStatus.alerts.map(al => (
+                    <div
+                      key={al.code}
+                      style={{
+                        fontSize: '0.75rem',
+                        padding: '0.5rem 0.6rem',
+                        borderRadius: '8px',
+                        background: al.severity === 'error' ? 'rgba(239,68,68,0.12)' : 'rgba(245,158,11,0.12)',
+                        border: al.severity === 'error' ? '1px solid rgba(239,68,68,0.3)' : '1px solid rgba(245,158,11,0.3)',
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, color: al.severity === 'error' ? '#f87171' : '#fbbf24' }}>{al.title}</div>
+                      <div style={{ color: 'var(--text-main)', marginTop: '2px', lineHeight: 1.35 }}>{al.message}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {syncStatus.alerts.length === 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', color: '#34d399', marginTop: '0.6rem' }}>
+                  <CheckCircle2 size={14} /> All telemetry streams look coherent
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
       <div className="top-nav">
@@ -1208,10 +1382,60 @@ function App() {
         <button className={`tab-btn ${activeTab === 'ablation' ? 'active' : ''}`} onClick={() => setActiveTab('ablation')}>
           <Layers size={18} /> <span style={{ marginLeft: '8px' }}>Ablation</span>
         </button>
+        <button className={`tab-btn ${activeTab === 'report' ? 'active' : ''}`} onClick={() => setActiveTab('report')}>
+          <FileText size={18} /> <span style={{ marginLeft: '8px' }}>Endo Report</span>
+        </button>
       </div>
 
-      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'no-sidebar' : ''}`}>
-        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' ? 'hidden' : ''}`}>
+      {(() => {
+        if (!syncStatus || syncStatus.alerts.length === 0) return null;
+        const primary = syncStatus.alerts.find(a => a.severity === 'error') || syncStatus.alerts[0];
+        const alertKey = syncStatus.alerts.map(a => a.code).join(',');
+        if (dismissedAlertKey === alertKey) return null;
+        const isErr = primary.severity === 'error';
+        return (
+          <div
+            className="no-print"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              padding: '0.55rem 0.9rem',
+              marginBottom: '0.75rem',
+              borderRadius: '10px',
+              fontSize: '0.82rem',
+              background: isErr ? 'rgba(239, 68, 68, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+              border: isErr ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+              <AlertTriangle size={16} style={{ color: isErr ? '#f87171' : '#fbbf24', flexShrink: 0 }} />
+              <span>
+                <strong style={{ color: isErr ? '#f87171' : '#fbbf24' }}>{primary.title}:</strong> {primary.message}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+              <button
+                onClick={() => setShowSyncPopover(true)}
+                style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.2rem 0.55rem', fontSize: '0.74rem', color: 'var(--text-main)', cursor: 'pointer' }}
+              >
+                Details
+              </button>
+              <button
+                onClick={() => setDismissedAlertKey(alertKey)}
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
+                title="Dismiss alert"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' || activeTab === 'report' ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' || activeTab === 'report' ? 'hidden' : ''}`}>
 
           {activeTab === 'dashboard' ? (
             <div className="controls-form">
@@ -1914,12 +2138,57 @@ function App() {
                     Personalized metabolic constants derived via System Identification alongside your clinical parameters.
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {physiologyData && (
+                    <span
+                      style={{
+                        padding: '0.35rem 0.75rem',
+                        borderRadius: '999px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        background: physiologyData.is_calibrated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+                        color: physiologyData.is_calibrated ? '#10b981' : '#f59e0b',
+                      }}
+                    >
+                      {physiologyData.is_calibrated ? 'MAP-Calibrated' : 'Population Baseline'}
+                    </span>
+                  )}
+                  <button
+                    className="action-btn"
+                    onClick={() => handleCalibratePhysiology()}
+                    disabled={isCalibrating}
+                    style={{
+                      padding: '0.55rem 1rem',
+                      borderRadius: '10px',
+                      border: '1px solid var(--accent-primary)',
+                      background: 'rgba(20, 184, 166, 0.14)',
+                      color: 'var(--accent-primary)',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isCalibrating ? 'Discovering...' : 'Discover Physiology Now'}
+                  </button>
                   <button className="action-btn primary" onClick={() => loadPhysiology()} disabled={isPhysiologyLoading}>
                     {isPhysiologyLoading ? 'Refreshing...' : 'Refresh Multipliers'}
                   </button>
                 </div>
               </div>
+
+              {calibrationStatus && (
+                <div
+                  className="glass-panel"
+                  style={{
+                    padding: '0.85rem 1.25rem',
+                    borderColor: 'rgba(16, 185, 129, 0.4)',
+                    background: 'rgba(16, 185, 129, 0.08)',
+                    fontSize: '0.88rem',
+                    color: 'var(--text-main)',
+                  }}
+                >
+                  {calibrationStatus}
+                </div>
+              )}
 
               {isPhysiologyLoading || !physiologyData ? (
                 <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '1.1rem' }}>
@@ -1933,11 +2202,34 @@ function App() {
                     <div className="glass-panel" style={{ padding: '2rem', background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '16px', boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)' }}>
                       <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <Zap size={22} style={{ color: 'var(--accent-primary)' }} />
-                        Identified Model Multipliers
+                        Identified Model Multipliers &amp; Discovered Ratios
                       </h3>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.6 }}>
-                        These multipliers scale the baseline UVA/Padova metabolic equations to customize the glucose-insulin dynamics specifically for your body. The Nelder-Mead optimizer automatically adjusts these daily based on your CGM response history.
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem', lineHeight: 1.6 }}>
+                        BetaDaemon&apos;s 4D MAP CMA-ES optimizer calibrates insulin sensitivity, gastric emptying, hepatic output, and subcutaneous absorption against your real history, then simulates your ODEs to discover your emergent Correction Factor (CF) and Carb Ratio (ICR).
                       </p>
+
+                      {/* Highlight Cards: Model-Discovered CF and ICR */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.12), transparent)', padding: '1.35rem', borderRadius: '16px', border: '1px solid rgba(16, 185, 129, 0.4)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Model-Discovered Correction Factor (CF)</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.45rem 0', color: '#10b981' }}>
+                            ~{Math.round(physiologyData.discovered_cf || 0)} mg/dL / U
+                          </div>
+                          <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            Expected 5-hour glucose drop per 1U bolus from calibrated ODE physics (Peak action ~{physiologyData.peak_action_min || 60} min).
+                          </div>
+                        </div>
+
+                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(56, 189, 248, 0.12), transparent)', padding: '1.35rem', borderRadius: '16px', border: '1px solid rgba(56, 189, 248, 0.4)' }}>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Model-Discovered Carb Ratio (ICR)</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.45rem 0', color: '#38bdf8' }}>
+                            1 : {Math.round(physiologyData.discovered_icr || 0)}g
+                          </div>
+                          <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            Grams of carbohydrate covered cleanly by 1U rapid insulin over 5 hours.
+                          </div>
+                        </div>
+                      </div>
 
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
                         <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(20, 184, 166, 0.08), transparent)', borderColor: 'var(--accent-primary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
@@ -1965,10 +2257,10 @@ function App() {
                         </div>
 
                         <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(236, 72, 153, 0.08), transparent)', borderColor: '#ec4899', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Insulin Action Speed</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.insulin_action_speed_multiplier ? physiologyData.insulin_action_speed_multiplier.toFixed(2) : "1.00"}x</div>
+                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>SubQ Absorption Speed (Ktr)</span>
+                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.ktr_multiplier ? physiologyData.ktr_multiplier.toFixed(2) : "1.00"}x</div>
                           <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.insulin_action_speed_multiplier > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average."}
+                            {(physiologyData.ktr_multiplier || 1.0) >= 1.0 ? "Subcutaneous insulin enters circulation at normal/fast speed." : "Subcutaneous insulin absorbs more slowly into plasma."}
                           </div>
                         </div>
 
@@ -2112,6 +2404,8 @@ function App() {
             <CaseStudiesTab theme={theme} />
           ) : activeTab === 'ablation' ? (
             <AblationTab />
+          ) : activeTab === 'report' ? (
+            <EndoReportTab theme={theme} />
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (

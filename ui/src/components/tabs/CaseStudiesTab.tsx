@@ -45,6 +45,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [detectNote, setDetectNote] = useState<string | null>(null);
   const [showStarredOnly, setShowStarredOnly] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -64,8 +65,17 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
 
   const handleAutoDetect = async () => {
     setIsDetecting(true);
+    setDetectNote(null);
     try {
       const result = await autoDetectCaseStudies(168);
+      if (result.skipped > 0) {
+        const firstReason = result.skipped_reasons?.[0] ? ` (${result.skipped_reasons[0]})` : '';
+        setDetectNote(`Pinned ${result.pinned} coherent case(s); skipped ${result.skipped} with incomplete sync/bolus data${firstReason}.`);
+      } else if (result.pinned > 0) {
+        setDetectNote(`Pinned ${result.pinned} coherent case(s).`);
+      } else {
+        setDetectNote('No new coherent case studies found in the last 7 days.');
+      }
       if (result.pinned > 0) {
         await loadData();
       }
@@ -171,6 +181,31 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
           </button>
         </div>
       </div>
+
+      {/* Auto-detect coherence summary note */}
+      {detectNote && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '0.65rem 1rem',
+            fontSize: '0.82rem',
+            color: 'var(--text-main)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+            borderColor: 'rgba(20, 184, 166, 0.35)',
+          }}
+        >
+          <span>{detectNote}</span>
+          <button
+            onClick={() => setDetectNote(null)}
+            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.8rem' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Aggregate Stats */}
       {windows.length > 0 && (

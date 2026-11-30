@@ -174,9 +174,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// A massive injection forces insulin deep into the subcutaneous tissue, where it is trapped 
 	// (surface area to volume ratio) and slowly leaks out over 5-6 hours.
 	deepFraction := 0.0
-	if totalDepot > 6000.0 { // 3.0U threshold
+	if totalDepot > 18000.0 { // 3.0U threshold (18,000 pmol)
 		deepFraction = (totalDepot - 18000.0) / 42000.0 // scales up to max at ~10U
-		if deepFraction > 0.25 {
+		if deepFraction < 0.0 {
+			deepFraction = 0.0
+		} else if deepFraction > 0.25 {
 			deepFraction = 0.25 // Max 25% of hexamers trapped in deep tissue (leaves 75% for the main peak)
 		}
 	}
@@ -184,14 +186,15 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	deepRate := hexamerRate * deepFraction
 	normalHexamerRate := hexamerRate * (1.0 - deepFraction)
 
-	// Hydrostatic Pressure (The Physical Plunger)
-	// Large injection volumes physically stretch the tissue and force monomers across the capillary 
-	// wall faster than passive diffusion. This also literally tears hexamers apart faster.
-	hydrostaticMultiplier := 1.0
-	if totalDepot > 12000.0 { // Kicks in above ~2.0U
-		hydrostaticMultiplier = 1.0 + (totalDepot-12000.0)/15000.0 // +1.0 for every 2.5U
-		if hydrostaticMultiplier > 1.50 {
-			hydrostaticMultiplier = 1.50 // Cap at 1.5x speed to prevent artificially crushing massive meals
+	// Binder (1984) / Søeborg (2009) Large-Bolus Depot Slowing:
+	// Larger subcutaneous boluses (>3U) have a lower surface-area-to-volume ratio,
+	// slowing hexamer dilution/dissociation and shifting absorption into the 1–4h tail.
+	depotSpeedFactor := 1.0
+	if ins.EnableDepotPenalty && totalDepot > 18000.0 {
+		excessU := (totalDepot - 18000.0) / 6000.0
+		depotSpeedFactor = 1.0 / (1.0 + 0.11*excessU)
+		if depotSpeedFactor < 0.55 {
+			depotSpeedFactor = 0.55
 		}
 	}
 
@@ -206,18 +209,19 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// Increases kdeg as the immune system swarms the site
 	immuneResponseModifier := 1.0
 	if siteAge > 24.0 {
-		// kdeg slowly doubles by hour 72
-		immuneResponseModifier = 1.0 + (siteAge - 24.0) / 48.0
+		// kdeg slowly doubles by hour 72 and caps at 3.0 (120h wear)
+		immuneResponseModifier = 1.0 + (siteAge-24.0)/48.0
+		if immuneResponseModifier > 3.0 {
+			immuneResponseModifier = 3.0
+		}
 	}
 	kdeg := ins.Kdeg * enzymaticClamp * immuneResponseModifier
 
 	// Physically decouple Dissociation (T1->T3) from Diffusion (T4->T5)
 	// Niacinamide speeds up capillary diffusion (kDiff) via vasodilation.
-	// We now apply the physical shear stress of the hydrostatic plunger 
-	// to the dissociation chain as well to prevent the "Hexamer Trap".
-	kDissoc := kFast * hydrostaticMultiplier
-	
-	kDiff := kFast * hydrostaticMultiplier
+	kDissoc := kFast * depotSpeedFactor
+
+	kDiff := kFast * depotSpeedFactor
 
 	derivs[StateT1] = normalHexamerRate - kDissoc*T1 - kdeg*T1
 	derivs[StateT2] = kDissoc*T1 - kDissoc*T2 - kdeg*T2

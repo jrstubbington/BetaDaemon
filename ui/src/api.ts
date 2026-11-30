@@ -56,9 +56,25 @@ export const fetchLatestPrediction = async () => {
 export const fetchCGM = (start: string, duration: number) =>
   request<any[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`);
 
-// ── Dashboard ───────────────────────────────────────────
+// ── Dashboard & Fingerstick ─────────────────────────────
 export const fetchCurrentBG = () =>
   request<{ value: number; timestamp: string; trend?: string }>('/api/cgm/current').catch(() => null);
+
+export const fetchCurrentState = () =>
+  request<import('./types').CurrentStateResponse>('/api/state/current').catch(() => null);
+
+export const logBG = (value_mgdl: number, source = 'fingerstick', censored_high = false) =>
+  post<{ status: string; value_mgdl: number; source: string; timestamp: string }>('/api/log/bg', {
+    value_mgdl,
+    source,
+    censored_high,
+  });
+
+export const logSiteChange = (location = 'Abdomen', notes = '') =>
+  post<{ status: string }>('/api/log/site_change', {
+    location,
+    notes,
+  });
 
 // ── Optimize ────────────────────────────────────────────
 export const runOptimizer = (data: unknown) =>
@@ -106,6 +122,9 @@ export const fetchTrends = (days: number = 7) =>
 export const fetchPhysiology = () =>
   request<any>('/api/physiology');
 
+export const triggerPhysiologyCalibration = () =>
+  post<any>('/api/physiology/calibrate', {});
+
 // ── Logbook ─────────────────────────────────────────────
 export const fetchLogbook = () =>
   request<any[]>('/api/logbook').catch(() => []);
@@ -140,10 +159,23 @@ export const deleteCaseStudy = (id: number) =>
   del<any>('/api/casestudies', { id });
 
 export const autoDetectCaseStudies = (hours: number = 168) =>
-  post<any>(`/api/casestudies/autodetect?hours=${hours}`, {});
+  post<import('./types').AutoDetectCaseStudiesResponse>(`/api/casestudies/autodetect?hours=${hours}`, {});
+
+export const fetchSyncStatus = () =>
+  request<import('./types').SyncStatusResponse>('/api/sync/status');
 
 export const toggleCaseStudyStar = (id: number) =>
   put<any>('/api/casestudies/star', { id });
 
 export const updateCaseStudyNotes = (id: number, notes: string) =>
   put<any>('/api/casestudies/notes', { id, notes });
+
+// ── Endocrinologist Report ──────────────────────────────
+export const fetchEndoReport = (params?: { days?: number; start?: string; end?: string }) => {
+  const qs = new URLSearchParams();
+  if (params?.days) qs.set('days', String(params.days));
+  if (params?.start) qs.set('start', params.start);
+  if (params?.end) qs.set('end', params.end);
+  qs.set('tz_offset', String(new Date().getTimezoneOffset()));
+  return request<import('./types').EndoReportResponse>(`/api/report/endo?${qs.toString()}`);
+};

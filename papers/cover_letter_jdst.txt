@@ -1,0 +1,8 @@
+Dear Editor-in-Chief,
+
+Please find enclosed our Technology Report manuscript, "Mechanistic Modeling of Extended-Release Sympathomimetic Pharmacokinetics and Evening Glycemic Dynamics in Type 1 Diabetes: A Single-Subject Feasibility Study," for consideration in the Journal of Diabetes Science and Technology. This retrospective N = 1 self-study evaluates an explicit dual-pulse extended-release mixed amphetamine salts pharmacokinetic and hepatic glycogenolysis module integrated into an extended 46-state UVA/Padova framework and 15-member deterministic Square-Root Ensemble Kalman Filter across 21 hygiene-filtered days (1,461 evening continuous glucose monitoring observations). We report both the significant accuracy gain of the extended anatomical framework over a MAP-tuned 2014 UVA/Padova baseline on stimulant evenings and the null incremental effect of a strictly additive hepatic glycogenolysis multiplier under stimulant-only calibration, along with parameter identifiability limitations relevant to feedforward automated insulin delivery design. This manuscript is original, has not been published and is not under consideration elsewhere, involves no external human subjects or conflicts of interest, and transparently discloses limited AI coding and writing assistance under full author verification and responsibility.
+
+Sincerely,
+James Stubbington
+Independent Researcher, United States
+jamesrstubbington@gmail.com

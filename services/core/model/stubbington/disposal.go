@@ -198,12 +198,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// breaking the degeneracy that plagued the single-compartment model.
 
 	// ─── Adaptive Disposal Zero-Point (Receptor Desensitization) ────────
-	// IpbAdapt slowly tracks ambient I with τ≈200 min.
-	// Sustained autobasal → IpbAdapt ≈ I → cascade silent.
-	// Fast bolus spike → I >> IpbAdapt → cascade fires.
+	// IpbAdapt slowly tracks chronic hyperinsulinemia with τ=24 hours (1440 min).
+	// Previously τ=200 min stole 35-50% of active bolus tails and sustained basal changes.
 	// Physiology: receptor internalization / tachyphylaxis (Gavin 1974).
 	IpbAdapt := state[StateIpbAdapt]
-	KAdaptDisposal := 0.005 // 1/min → τ = 200 min adaptation time constant
+	KAdaptDisposal := 1.0 / 1440.0 // 1/min → τ = 24h chronic receptor adaptation
 	derivs[StateIpbAdapt] = KAdaptDisposal * (I - IpbAdapt)
 
 	// Step 1: Receptor/Akt activation
@@ -224,15 +223,8 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 
 	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) / Randle Cycle ──────────────
-	// During active fat absorption, high FFA concentrations directly inhibit
-	// GLUT4 translocation and insulin receptor signaling.
-	miirFactor := 1.0
-	if d.EnableMIIR {
-		// Half-saturation at 1000mg FFA. Max reduction 40% (0.6 multiplier).
-		miirReduction := 0.40 * (ffa / (ffa + 1000.0))
-		miirFactor = 1.0 - miirReduction
-		effectiveKReceptor *= miirFactor
-	}
+	// FFA substrate competition slows muscle GLUT4 disposal capacity via randleBrake
+	// below (Wolpert 2013); avoid double-penalizing receptor signaling speed here.
 
 	// Physics cap: receptor activation can't be faster than binding kinetics
 	// (minimum ~2 min for receptor autophosphorylation, Saltiel 2001)
@@ -264,11 +256,13 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 
 	// ─── Fasting Receptor Up-Regulation ─────────────────────────────────
+	// Only upregulate insulin receptors during normoglycemic fasting; during
+	// hyperglycemia (>180 mg/dL), fasting does not confer +50% insulin sensitivity.
 	if d.EnableFastingReceptorUpReg {
 		targetRup := 1.0
 		tauRup := 60.0
-		if Ra < 0.1 {
-			targetRup = 2.0
+		if Ra < 0.1 && G <= 180.0 {
+			targetRup = 1.5 // Physiologically bounded max +50% upregulation
 			tauRup = 180.0
 		}
 		derivs[StateRup] = (targetRup - Rup) / tauRup
@@ -288,12 +282,9 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── Circadian Modulation of Insulin Sensitivity ────────────────────
 	circadianFactor := 1.0
 	if d.EnableCircadianInsulinSens && ctx.WallClockHour >= 0 {
-		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 20.0, 0.15)
+		// T1D dawn-phenomenon profile (Hinshaw 2013): -10% AM sensitivity nadir (~8 AM), +10% PM peak (~8 PM).
+		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 20.0, 0.10)
 	}
-	
-	// ─── Fasting Receptor Upregulation ──────────────────────────────────
-	// Prolonged fasting upregulates receptors, boosting sensitivity to the next bolus.
-	fastingFactor := FastingReceptorUpregulationFactor(ctx.TimeSinceMeal)
 
 	// ─── GLUT4 Saturation (shared between muscle and adipose) ───────────
 	// At high X, GLUT4 translocation saturates (limited vesicles).
@@ -323,20 +314,16 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
 	// Also explicitly applying the Randle Cycle brake directly to Muscle capacity.
-	// Metabolic Inertia: cells full of FFA must burn fat before taking up glucose.
+	// Randle Cycle / MIIR: normalized to 1.0 at fasting baseline (FFA = 450 mg/dL).
+	// Postprandial FFA surges from high-fat meals induce physiological insulin resistance
+	// up to -35% (0.65x floor, Wolpert 2013), without paralyzing bolus action.
 	randleBrake := 1.0
-	if d.EnableMIIR {
-		// Inverse of FFA creates a powerful, traffic-jam resistance
-		// High FFA (> 1000) during fast will severely choke the muscle disposal capacity
-		// We enforce a minimum floor (0.25) so high-fat meals don't paralyze the muscle completely,
-		// but initial inertia is very strong until insulin clears the FFAs.
-		rawBrake := 500.0 / (500.0 + ffa)
-		if rawBrake < 0.25 {
-			rawBrake = 0.25
-		}
-		randleBrake = rawBrake
+	if d.EnableMIIR && ffa > 450.0 {
+		excessFFA := ffa - 450.0
+		reduction := 0.35 * (excessFFA / (excessFFA + 600.0))
+		randleBrake = 1.0 - reduction
 	}
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * fastingFactor * randleBrake
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
@@ -361,7 +348,8 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*fastingFactor
+	adiposeRup := 1.0 + 0.5*(Rup-1.0)
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}

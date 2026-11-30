@@ -253,7 +253,21 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		glucagonGNGFactor = 1.0 + l.KGNGGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
 
-	EGP_gng := l.VmaxGNG * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake
+	// Rothman 1991: as hepatic glycogen depletes below fasting equilibrium,
+	// gluconeogenesis increases reciprocally from lactate/glycerol/amino acids.
+	fastingGlycFactor := 0.6923
+	if l.GlycogenFasting > 0 && l.KmGlycogen > 0 {
+		fastingGlycFactor = l.GlycogenFasting / (l.GlycogenFasting + l.KmGlycogen)
+	}
+	gngReciprocity := 1.0
+	if glycogenFactor < fastingGlycFactor {
+		gngReciprocity = 1.0 + (fastingGlycFactor-glycogenFactor)/fastingGlycFactor
+		if gngReciprocity > 1.8 {
+			gngReciprocity = 1.8
+		}
+	}
+
+	EGP_gng := l.VmaxGNG * gngReciprocity * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake
 
 	// =====================================================================
 	// TOTAL EGP
@@ -297,15 +311,15 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// is sufficient insulin to trigger the intracellular signaling pathway.
 	// If insulin is deficient (I < Ipb), the liver ignores the high BG and
 	// continues to pump out glucose (which causes DKA in reality).
+	// Liver glucose effectiveness: Dalla Man 2008/2014 T1D kp2 = 0.0007 min⁻¹
+	// (Basu 2004; Tonelli/Kishore: hepatic glucose effectiveness is blunted in T1D).
+	// T1D Insulin-Gating: If insulin is deficient (I < Ipb), auto-inhibition scales down.
 	GpBasal := l.Gpb * l.VG
+	const kp2T1D = 0.0007
 	if Gp > GpBasal {
-		// Slope changed from 0.015 to 0.003 to match UvaPadova's Kp2 glucose effectiveness
-		glucoseAutoInhibit := 0.003 * (Gp - GpBasal)
-		
-		// Scale by insulin presence. If I < Ipb, the brake is disabled.
+		glucoseAutoInhibit := kp2T1D * (Gp - GpBasal)
+
 		if insulinRatio < 1.0 {
-			// e.g. at 0% basal insulin, auto-inhibition is 0. 
-			// at 50% basal insulin, auto-inhibition is 50%.
 			glucoseAutoInhibit *= insulinRatio
 		}
 
@@ -313,6 +327,13 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		if EGP < 0 {
 			EGP = 0
 		}
+	} else if Gp < GpBasal {
+		// Symmetric relief of glucose auto-inhibition below fasting anchor
+		relief := kp2T1D * (GpBasal - Gp)
+		if relief > 0.3 {
+			relief = 0.3
+		}
+		EGP += relief
 	}
 
 	// HEPATIC AUTOREGULATION: Removed.
@@ -347,7 +368,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if raExcess > sigma {
 		derivs[StateSigma] = 0.5 * (raExcess - sigma)
 	} else {
-		derivs[StateSigma] = -sigma / 182.0
+		derivs[StateSigma] = -sigma / 120.0
 	}
 
 	GPortal := state[StateGPortal]
@@ -376,12 +397,11 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		capacityFactor = 0
 	}
 
-	// Also activate NHGU when systemic glucose is elevated (non-portal route)
-	// Glucokinase responds to any glucose above its Km
+	// Systemic hyperglycemia without portal glucose produces minimal NHGU unless insulin is elevated (Cherrington 1999; Moore 2012)
 	systemicDrive := 0.0
-	if G > 160.0 {
-		systemicDrive = 0.2 * (G - 160.0) / ((G - 160.0) + 100.0) // Weaker than portal; raised threshold
-		// from 140→160 to let postprandial peaks emerge before NHGU clamps them
+	if G > 160.0 && insulinRatio > 1.0 {
+		insAct := (insulinRatio - 1.0) / ((insulinRatio - 1.0) + 1.0)
+		systemicDrive = 0.2 * insAct * (G - 160.0) / ((G - 160.0) + 100.0)
 	}
 
 	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
@@ -443,13 +463,13 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	
 	threshold := l.RenalThreshold
 	if threshold == 0 {
-		threshold = 160.0
+		threshold = 200.0
 	}
-	
+
 	if G > threshold {
 		slope := l.RenalSlope
 		if slope == 0 {
-			slope = 0.017
+			slope = 0.0005 * l.VG
 		}
 		deltaG := G - threshold
 		output.RenalExcretion = slope * deltaG

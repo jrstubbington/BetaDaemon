@@ -142,25 +142,25 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 		complexCarbs = 0
 	}
 
-	// Calculate how much of the carbohydrate mass is physically trapped by the fat
+	// Calculate how much of the carbohydrate mass is physically trapped by high dietary fat
 	lipidBoundFraction := 0.0
-	if fat > 15.0 {
-		// Every gram of fat over 15g traps ~1% of the complex carbs
-		lipidBoundFraction = (fat - 15.0) / 100.0
-		if lipidBoundFraction > 0.65 {
-			lipidBoundFraction = 0.65 // Maximum 65% of meal can be lipid-bound
+	if fat > 20.0 {
+		lipidBoundFraction = (fat - 20.0) / 140.0
+		if lipidBoundFraction > 0.40 {
+			lipidBoundFraction = 0.40 // Max 40% of complex carbs trapped in lipid phase
 		}
 	}
 
 	freeCarbs := complexCarbs * (1.0 - lipidBoundFraction)
 	boundCarbs := complexCarbs * lipidBoundFraction
 
-	// Route the free carbs to the standard Fundus tank (StateQsto1Carb acts as Fundus) (Peak 1)
-	state[StateQsto1Carb] += freeCarbs * g.F * 1000.0
-	state[StateQsto2Carb] += sugars * g.F * 1000.0
+	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
+	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
+	state[StateQsto1Carb] += freeCarbs * 1000.0
+	state[StateQsto2Carb] += sugars * 1000.0
 
 	// Route the trapped dough to a new Lipid-Bound state (Peak 2)
-	state[StateQsto_LipidBound] += boundCarbs * g.F * 1000.0
+	state[StateQsto_LipidBound] += boundCarbs * 1000.0
 
 	// Fat → own compartment
 	state[StateQstoFat] += fat * 1000.0
@@ -279,22 +279,20 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.20, 20.0)
 	}
 
-	circadianMultiplier := 1.0 / circadianSlowing
-	totalBrake *= circadianMultiplier
-
-	if totalBrake > 0.75 {
-		totalBrake = 0.75
+	if totalBrake > 0.65 {
+		totalBrake = 0.65
 	}
 
 	intestinalBrake := 1.0 - totalBrake
 	output.CCKSignal = totalBrake
 
 	// ─── Glycemic Motility ──────────────────────────────────────────────
-	glycemicMotility := 1.0 - 0.5*(G-100.0)/100.0
-	if glycemicMotility < 0.5 {
-		glycemicMotility = 0.5
-	} else if glycemicMotility > 1.4 {
-		glycemicMotility = 1.4
+	// Horowitz 1996 / Schvarcz 1997: acute hyperglycemia slows gastric emptying ~25-40%.
+	glycemicMotility := 1.0 - 0.40*(G-100.0)/125.0
+	if glycemicMotility < 0.60 {
+		glycemicMotility = 0.60
+	} else if glycemicMotility > 1.35 {
+		glycemicMotility = 1.35
 	}
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
@@ -302,8 +300,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoFat + QstoProt
 	if QstoFat > 0 {
 		fatGrams := QstoFat / 1000.0
-		maxFatPenalty := 0.60
-		fatHalfMax := 25.0
+		maxFatPenalty := 0.50
+		fatHalfMax := 30.0
 		fatFactor := fatGrams / (fatGrams + fatHalfMax)
 		gastricFatBrake = 1.0 - (maxFatPenalty * fatFactor)
 	}
@@ -451,7 +449,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	dQgutdt := kempt*Qsto2 - actualAbsorptionFlux
 
 	// ─── Glucose Appearance Rate ────────────────────────────────────────
-	Ra := actualAbsorptionFlux / g.BW
+	// Apply intestinal enterocyte bioavailability F (~0.90, Dalla Man 2007/2014)
+	fBio := g.F
+	if fBio <= 0 {
+		fBio = 0.90
+	}
+	Ra := fBio * actualAbsorptionFlux / g.BW
 
 	// ─── Portal Transit + Hepatic First-Pass Extraction ─────────────────
 	// Glucose from carb absorption enters the portal vein and transits

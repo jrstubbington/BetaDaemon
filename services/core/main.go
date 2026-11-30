@@ -2,13 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
+	"sync"
 	"time"
 
+	"betadaemon/core/filter"
 	"betadaemon/core/model"
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
@@ -24,9 +28,9 @@ var (
 	// Tracks recent raw MPC recommendations to apply EMA smoothing and detect jitter.
 	// Without this, single-tick BG noise can swing the recommendation by >1U between
 	// consecutive 5-minute CGM readings ("bang-bang control"), which is dangerous.
-	doseHistory     []DoseHistoryEntry
-	doseHistoryLock = &struct{}{} // simple mutex placeholder — single-goroutine server
-	lastDoseInputKey string       // tracks macro/model inputs to reset history on change
+	doseHistory      []DoseHistoryEntry
+	doseHistoryMu    sync.Mutex
+	lastDoseInputKey string // tracks macro/model inputs to reset history on change
 )
 
 type OptimizeRequest struct {
@@ -236,49 +240,11 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 	case *stubbington.StubbingtonModel:
 		sm := typedModel
 
-		// Total SC insulin depot (T1-T5 + lymphatic)
 		totalDepot := state[stubbington.StateT1] + state[stubbington.StateT2] +
 			state[stubbington.StateT3] + state[stubbington.StateT4] +
 			state[stubbington.StateT5] + state[stubbington.StateTLymph]
 
-		// Steady-state basal depot calculation (same niacinamide-aware formula)
-		I_in := sm.BasalRateUHr * 6000.0 / 60.0 // Convert U/hr → pmol/min
-		Kn := sm.Params.Kn
-		if Kn <= 0 {
-			Kn = 0.05
-		}
-		niaSS := I_in / Kn
-		niaMix := niaSS / (niaSS + 2000.0)
-		kFastSS := sm.Params.BaseKtr + niaMix*(sm.Params.FiaspKtr-sm.Params.BaseKtr)
-		kCap := 0.25
-		kLymph := 0.012
-		fSlow := 0.20
-		lymphSS := fSlow * I_in / kLymph
-		basalIOB := (3*(I_in/kFastSS) + 2*(I_in/kCap) + lymphSS) / 6000.0
-
-		subcutaneousIOB := (totalDepot / 6000.0) - basalIOB
-		if subcutaneousIOB < 0 {
-			subcutaneousIOB = 0
-		}
-
-		// Plasma insulin above basal
-		Ip_ss := sm.Params.Ipb * sm.Params.VI
-		Il_ss := Ip_ss * sm.Params.M2 / (sm.Params.M1 + sm.Params.M6)
-		plasmaExcess := (state[stubbington.StateIp] - Ip_ss) + (state[stubbington.StateIl] - Il_ss)
-		if plasmaExcess < 0 {
-			plasmaExcess = 0
-		}
-		plasmaIOB := plasmaExcess / 6000.0
-
-		// Insulin action chain above steady state
-		actionExcess := state[stubbington.StateX] + state[stubbington.StateXReceptor] +
-			(state[stubbington.StateI1] - sm.Params.Ipb) + (state[stubbington.StateId] - sm.Params.Ipb)
-		if actionExcess < 0 {
-			actionExcess = 0
-		}
-		actionIOB := actionExcess * sm.Params.VI / 6000.0
-
-		reportedIOB := subcutaneousIOB + plasmaIOB + actionIOB
+		reportedIOB := sm.ComputeIOB()
 
 		// COB: all gut macronutrient pools
 		totalCOBmg := state[stubbington.StateQsto1Carb] + state[stubbington.StateQsto2Carb] +
@@ -334,19 +300,36 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	if len(history) == 0 {
-		return nil, fmt.Errorf("insufficient recent CGM history to run optimizer")
+		return nil, fmt.Errorf("insufficient recent history to run optimizer")
 	}
 
-	latestBG := 100.0
-	if len(history) > 0 {
-		latestBG = history[len(history)-1].BGError
+	lastReading, _ := GetLatestBGReading()
+	if lastReading == nil || time.Since(lastReading.Timestamp) > 24*time.Hour {
+		return nil, fmt.Errorf("no blood glucose reading in the last 24 hours — log a fingerstick reading first")
+	}
+	minutesSinceLastBG := time.Since(lastReading.Timestamp).Minutes()
+	if minutesSinceLastBG < 0 {
+		minutesSinceLastBG = 0
 	}
 
-	startingBG := 100.0
-	if len(contextHistory) > 0 {
-		startingBG = contextHistory[0].BGError
-	} else if len(history) > 0 {
-		startingBG = history[0].BGError
+	latestBG := lastReading.ValueMgDl
+	latestSource := lastReading.Source
+	for i := len(fullHistory) - 1; i >= 0; i-- {
+		if fullHistory[i].HasBG && fullHistory[i].BGError > 0 {
+			latestBG = fullHistory[i].BGError
+			if fullHistory[i].BGSource != "" {
+				latestSource = fullHistory[i].BGSource
+			}
+			break
+		}
+	}
+
+	startingBG := lastReading.ValueMgDl
+	for _, step := range fullHistory {
+		if step.HasBG && step.BGError > 0 {
+			startingBG = step.BGError
+			break
+		}
 	}
 
 	basalRate := 1.0
@@ -354,8 +337,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		basalRate = fullHistory[0].BasalRateUHr
 	}
 
-	// 2. Initialize Model
+	// 2. Initialize Model (Stubbington uses 15-member Square-Root EnKF; legacy models stay single-instance)
 	var physModel solver.Model
+	var enkf *filter.EnKF
+	hasFreshCGM := (latestSource == "cgm" && minutesSinceLastBG <= 20.0)
 	if req.ModelType == "uva_padova" || req.ModelType == "stubbington" || req.ModelType == "" {
 		initialTimeSinceMeal := 0.0
 		if len(contextHistory) > 0 {
@@ -364,45 +349,28 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			initialTimeSinceMeal = history[0].TimeSinceMeal
 		}
 
-		trueFastingAnchor := 110.0
-		stubModel := stubbington.NewStubbingtonModel(req.Weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-		
-		lastSite, _ := GetLatestSiteChange()
-		if lastSite != nil {
-			// Time from site change until the start of this simulation bucket
-			bucketTime := time.Now()
-			if len(history) > 0 {
-				if t, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
-					bucketTime = t
-				}
-			}
-			stubModel.SiteAgeHours = bucketTime.Sub(lastSite.Timestamp).Hours()
-			if stubModel.SiteAgeHours < 0 {
-				stubModel.SiteAgeHours = 0
-			}
-		}
-
-		lastSensor, _ := GetLatestSensorChange()
-		if lastSensor != nil {
-			bucketTime := time.Now()
-			if len(history) > 0 {
-				if t, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
-					bucketTime = t
-				}
-			}
-			stubModel.SensorAgeHours = bucketTime.Sub(lastSensor.Timestamp).Hours()
-			if stubModel.SensorAgeHours < 0 {
-				stubModel.SensorAgeHours = 0
-			}
-		}
-
 		champParams := FetchChampionParameters()
-		stubModel.ApplyTuning(champParams)
+		enkf = filter.NewEnKF(req.Weight, basalRate, initialTimeSinceMeal, startingBG, champParams, hasFreshCGM)
 
-		// Gently inject the actual starting Dexcom reading
-		stubModel.InjectBG(startingBG)
-
-		physModel = stubModel
+		var siteAge, sensorAge float64
+		bucketTime := time.Now()
+		if len(history) > 0 {
+			if t, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
+				bucketTime = t
+			}
+		}
+		if lastSite, _ := GetLatestSiteChange(); lastSite != nil {
+			if age := bucketTime.Sub(lastSite.Timestamp).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
+				siteAge = age
+			}
+		}
+		if lastSensor, _ := GetLatestSensorChange(); lastSensor != nil {
+			if age := bucketTime.Sub(lastSensor.Timestamp).Hours(); age > 0 && age <= maxTrackedSensorAgeHours {
+				sensorAge = age
+			}
+		}
+		enkf.SetAges(siteAge, sensorAge)
+		physModel = enkf.PosteriorMeanModel()
 	} else if req.ModelType == "uva_padova_legacy" {
 		initialTimeSinceMeal := 0.0
 		if len(contextHistory) > 0 {
@@ -481,14 +449,55 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	medDoseIdx := 0
 
 	for _, step := range contextHistory {
-		physModel.SetBasalRate(step.BasalRateUHr)
-		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-
-		// Propagate wall-clock hour for circadian modifiers
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 			stepTime = ts
-			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+		}
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+
+		if enkf != nil {
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						enkf.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+			enkf.PredictStep(step, stepTime, activityLevel)
+			if step.HasBG && step.BGError > 0 {
+				src := step.BGSource
+				if src == "fingerstick_hi" {
+					src = "fingerstick"
+				} else if src == "" {
+					src = latestSource
+					if src == "fingerstick_hi" {
+						src = "fingerstick"
+					}
+				}
+				enkf.AssimilateObservation(step.BGError, src)
+			}
+			continue
+		}
+
+		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		// Propagate local wall-clock hour for circadian modifiers
+		if !stepTime.IsZero() {
+			localTS := stepTime.Local()
+			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
 
@@ -513,11 +522,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 		}
 
-		// Propagate exercise intensity from step count
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {
@@ -527,8 +531,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			physModel.AddInsulin(step.ActiveInsulin)
 		}
 
-		// Train Liver (Kalman Filter), no teleportation
-		if step.BGError > 0 {
+		if step.HasBG && step.BGError > 0 {
+			if step.BGSource == "fingerstick" {
+				physModel.InjectBG(step.BGError)
+			}
 			recentBGs = append(recentBGs, step.BGError)
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
@@ -545,31 +551,69 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 	}
 
-	// Force match to actual BG at the start of evaluation window
-	if len(contextHistory) > 0 {
+	// Force match to actual BG at the start of evaluation window for single-model legacy paths
+	if enkf == nil && len(contextHistory) > 0 && contextHistory[len(contextHistory)-1].HasBG {
 		latestContextBG := contextHistory[len(contextHistory)-1].BGError
 		physModel.InjectBG(latestContextBG)
 	}
 
-	// Replay history to evaluate the 6-hour window and record states for UI.
-	// CRITICAL: Unlike the Ranks page (which free-runs to measure prediction accuracy),
-	// the optimizer CONTINUES Kalman-like EGP corrections through the evaluation window.
-	// The Ranks page tests "how good is the model over 6h without feedback?"
-	// The optimizer needs "what is the best possible state estimate RIGHT NOW?"
-	//
-	// Without this, the model drifts 20-30 mg/dL over 6 hours of free-running,
-	// causing the sensor guard to flag anomalies and the MPC to start from a
-	// completely wrong internal state (wrong insulin compartments, wrong gut state,
-	// wrong liver production rate).
+	// Replay evaluation history window through EnKF (or legacy single model)
 	for i, step := range history {
-		physModel.SetBasalRate(step.BasalRateUHr)
-		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
-
-		// Propagate wall-clock hour for circadian modifiers
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 			stepTime = ts
-			wallHour := float64(ts.Hour()) + float64(ts.Minute())/60.0
+		}
+		activityLevel := step.StepRate / 120.0
+		if activityLevel > 1.0 {
+			activityLevel = 1.0
+		}
+
+		if enkf != nil {
+			if !stepTime.IsZero() {
+				for medDoseIdx < len(medicationDoses) {
+					doseTime, err := time.Parse(time.RFC3339, medicationDoses[medDoseIdx].Timestamp)
+					if err != nil {
+						medDoseIdx++
+						continue
+					}
+					if doseTime.Before(stepTime.Add(5 * time.Minute)) {
+						isXR := medicationDoses[medDoseIdx].Medication == "adderall_xr"
+						enkf.AddStimulantDose(medicationDoses[medDoseIdx].DoseMg, isXR)
+						medDoseIdx++
+					} else {
+						break
+					}
+				}
+			}
+			timeMin := (i - len(history)) * 5
+			trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(timeMin, enkf.PosteriorMeanModel()))
+			enkf.PredictStep(step, stepTime, activityLevel)
+			if step.HasBG && step.BGError > 0 {
+				obsMode := "cgm"
+				if step.BGSource == "fingerstick" || step.BGSource == "fingerstick_hi" {
+					obsMode = "fingerstick"
+				}
+				predMean, _, _, _, _ := enkf.Summary(obsMode)
+				simulatedBGs = append(simulatedBGs, predMean)
+				actualBGs = append(actualBGs, step.BGError)
+				src := step.BGSource
+				if src == "fingerstick_hi" {
+					src = "fingerstick"
+				} else if src == "" {
+					src = obsMode
+				}
+				enkf.AssimilateObservation(step.BGError, src)
+			}
+			continue
+		}
+
+		physModel.SetBasalRate(step.BasalRateUHr)
+		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
+
+		// Propagate local wall-clock hour for circadian modifiers
+		if !stepTime.IsZero() {
+			localTS := stepTime.Local()
+			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
 
@@ -591,11 +635,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 		}
 
-		// Propagate exercise intensity from step count
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {
@@ -605,9 +644,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			physModel.AddInsulin(step.ActiveInsulin)
 		}
 
-		// Kalman-like correction: continuously adapt EGP to track reality
-		// This keeps the model's liver production aligned with CGM trends
-		if step.BGError > 0 {
+		if step.HasBG && step.BGError > 0 {
+			if step.BGSource == "fingerstick" {
+				physModel.InjectBG(step.BGError)
+			}
 			recentBGs = append(recentBGs, step.BGError)
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
@@ -626,8 +666,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 			physModel.SetStateVector(newState)
 		}
-		simulatedBGs = append(simulatedBGs, physModel.GetBG())
-		actualBGs = append(actualBGs, step.BGError)
+		if step.HasBG && step.BGError > 0 {
+			simulatedBGs = append(simulatedBGs, physModel.GetBG())
+			actualBGs = append(actualBGs, step.BGError)
+		}
+	}
+
+	if enkf != nil {
+		physModel = enkf.PosteriorMeanModel()
 	}
 
 	// Calculate RMSE to determine if model is coherent
@@ -647,138 +693,91 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		isCoherent = false
 		coherenceReason = fmt.Sprintf("Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
 	}
-	// ─── Sensor Fault Detection ("Lie Detector") ───────────────────────────────
-	// Use the physics model as a rigid physiological anchor to detect CGM noise,
-	// compression lows, and sensor artifacts that would corrupt MPC optimization.
-	//
-	// The "Innovation" = CGM_reading - Model_prediction. If this exceeds what is
-	// physiologically possible given the current insulin/food/exercise state, the
-	// reading is flagged as a sensor anomaly and blended with the model's prediction.
-	//
-	// Ref: Kovatchev et al. 2006 (Innovation sequence in glucose estimation)
-	modelBG := physModel.GetBG()
-	innovation := latestBG - modelBG
 
-	// Dynamic threshold based on current metabolic state
-	// Base: Dexcom G6 MARD ~9%, plus sensor noise floor of ~8 mg/dL
-	// At higher BGs, the absolute error allowed must be larger.
-	sensorThreshold := math.Max(10.0, latestBG*0.09)
 	sensorFlagged := false
+	if latestSource == "cgm" && minutesSinceLastBG <= 20.0 {
+		// ─── Sensor Fault Detection ("Lie Detector") ─────────────────────────
+		modelBG := physModel.GetBG()
+		innovation := latestBG - modelBG
+		sensorThreshold := math.Max(10.0, latestBG*0.09)
 
-	if mm, ok := physModel.(solver.MetabolicModel); ok {
-		// Insulin action: when insulin is actively pulling BG down,
-		// rapid changes are physiologically plausible → widen threshold
-		insulinAction := mm.GetInsulinAction()
-		if insulinAction > 0.01 {
-			sensorThreshold += 10.0
-		}
-
-		// Active digestion: absorption spikes can cause rapid BG changes → widen threshold
-		activeFood := mm.GetActiveFood()
-		if activeFood > 500.0 {
-			sensorThreshold += 8.0
-		}
-
-		// Exercise: muscle uptake can cause rapid BG drops that are real, not sensor noise
-		if mm.GetActivityLevelValue() > 0.3 {
-			sensorThreshold += 5.0
-		}
-	}
-
-	if math.Abs(innovation) > sensorThreshold && isCoherent {
-		// Only reject if the model itself is coherent (RMSE < 35).
-		// If the model is incoherent, we can't trust it as a sensor validator.
-		sensorFlagged = true
-
-		// TREND-AWARE SENSOR GUARD
-		// The original SensorGuard blended CGM readings toward the model regardless
-		// of direction. This masked real hypos (blending 57→94) when the model was wrong.
-		//
-		// The fix: check the TREND in recent CGM history to distinguish:
-		//   - Compression low: sudden single-point dip with no prior downtrend → blend
-		//   - Real hypoglycemia: consistent multi-point downtrend → trust CGM
-		//
-		// For HIGH anomalies (CGM > model), always blend (false highs cause over-dosing).
-		if innovation < 0 {
-			// CGM reads LOWER than model — is this a compression low or a real drop?
-			// Check if the last 4 CGM readings show a consistent downtrend.
-			trendConfirmsLow := false
-			if len(actualBGs) >= 4 {
-				last4 := actualBGs[len(actualBGs)-4:]
-				downSteps := 0
-				for j := 1; j < len(last4); j++ {
-					if last4[j] < last4[j-1] {
-						downSteps++
-					}
-				}
-				// 3 out of 3 transitions are downward → strong downtrend
-				// 2 out of 3 → moderate trend (still trust CGM if BG is dangerously low)
-				trendConfirmsLow = downSteps >= 2
+		if mm, ok := physModel.(solver.MetabolicModel); ok {
+			if mm.GetInsulinAction() > 0.01 {
+				sensorThreshold += 10.0
 			}
+			if mm.GetActiveFood() > 500.0 {
+				sensorThreshold += 8.0
+			}
+			if mm.GetActivityLevelValue() > 0.3 {
+				sensorThreshold += 5.0
+			}
+		}
 
-			if trendConfirmsLow || latestBG < 70 {
-				// Trend supports the low, or BG is dangerously low regardless.
-				// At <70 mg/dL, the safe action is ALWAYS to trust the CGM —
-				// even if it IS a compression low, recommending insulin would be lethal.
-				log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → TRUSTING CGM (trend confirms: %v, BG<70: %v)",
-					latestBG, modelBG, innovation, trendConfirmsLow, latestBG < 70)
-				// latestBG stays as raw CGM
+		if math.Abs(innovation) > sensorThreshold && isCoherent {
+			sensorFlagged = true
+			if innovation < 0 {
+				trendConfirmsLow := false
+				if len(actualBGs) >= 4 {
+					last4 := actualBGs[len(actualBGs)-4:]
+					downSteps := 0
+					for j := 1; j < len(last4); j++ {
+						if last4[j] < last4[j-1] {
+							downSteps++
+						}
+					}
+					trendConfirmsLow = downSteps >= 2
+				}
+
+				if trendConfirmsLow || latestBG < 70 {
+					log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → TRUSTING CGM",
+						latestBG, modelBG, innovation)
+				} else {
+					blendedBG := 0.7*modelBG + 0.3*latestBG
+					log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → Blended=%.1f",
+						latestBG, modelBG, innovation, blendedBG)
+					latestBG = blendedBG
+				}
 			} else {
-				// Single-point dip with no supporting trend → probable compression low
 				blendedBG := 0.7*modelBG + 0.3*latestBG
-				log.Printf("[SensorGuard] ANOMALY (LOW): CGM=%.1f Model=%.1f Innovation=%.1f → Blended=%.1f (no downtrend, probable compression)",
+				log.Printf("[SensorGuard] ANOMALY (HIGH): CGM=%.1f Model=%.1f Innovation=%.1f → Blended=%.1f",
 					latestBG, modelBG, innovation, blendedBG)
 				latestBG = blendedBG
 			}
-		} else {
-			// CGM reads HIGHER than model → blend to prevent over-dosing from false highs
-			blendedBG := 0.7*modelBG + 0.3*latestBG
-			log.Printf("[SensorGuard] ANOMALY (HIGH): CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f) → Blended=%.1f",
-				latestBG, modelBG, innovation, sensorThreshold, blendedBG)
-			latestBG = blendedBG
 		}
-	} else {
-		log.Printf("[SensorGuard] OK: CGM=%.1f Model=%.1f Innovation=%.1f (threshold=±%.1f)",
-			latestBG, modelBG, innovation, sensorThreshold)
-	}
-	_ = sensorFlagged // Will be surfaced to the UI in stability assessment
 
-	// Force glucose compartments to match (validated) current BG to eliminate drift safely.
-	// Compute the observed BG rate of change from the last 3 CGM readings (~15 min)
-	// so the prediction inherits the slope rather than starting flat.
-	bgRateMgDlMin := 0.0
-	if len(actualBGs) >= 3 {
-		// Linear regression over the last 3 points (15 minutes at 5-min intervals)
-		// to get a robust rate estimate that smooths out single-point noise.
-		// Least-squares slope for 3 equally-spaced points: (bg2 - bg0) / (2 * dt)
-		bg0 := actualBGs[len(actualBGs)-3] // t-10min
-		bg2 := actualBGs[len(actualBGs)-1] // t-0min (latest)
-		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0) // mg/dL per minute
-	} else if len(actualBGs) >= 2 {
-		bg0 := actualBGs[len(actualBGs)-2]
-		bg1 := actualBGs[len(actualBGs)-1]
-		bgRateMgDlMin = (bg1 - bg0) / 5.0
-	}
-	if mm, ok := physModel.(solver.MetabolicModel); ok {
-		mm.InjectBGWithRate(latestBG, bgRateMgDlMin)
+		bgRateMgDlMin := 0.0
+		if len(actualBGs) >= 3 {
+			bg0 := actualBGs[len(actualBGs)-3]
+			bg2 := actualBGs[len(actualBGs)-1]
+			bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0)
+		} else if len(actualBGs) >= 2 {
+			bg0 := actualBGs[len(actualBGs)-2]
+			bg1 := actualBGs[len(actualBGs)-1]
+			bgRateMgDlMin = (bg1 - bg0) / 5.0
+		}
+		if mm, ok := physModel.(solver.MetabolicModel); ok {
+			mm.InjectBGWithRate(latestBG, bgRateMgDlMin)
+		} else {
+			physModel.InjectBG(latestBG)
+		}
+	} else if enkf != nil {
+		// Fingerstick / stale CGM mode: forward-propagated EnKF plasma posterior mean at t=now
+		meanBG, _, _, _, _ := enkf.Summary("fingerstick")
+		latestBG = meanBG
 	} else {
-		physModel.InjectBG(latestBG)
+		// Legacy fingerstick / stale CGM mode
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			latestBG = sm.GetPlasmaBG()
+		} else {
+			latestBG = physModel.GetBG()
+		}
 	}
-
-	// NOTE: We intentionally do NOT reset EGPOffset here, unlike evaluation.go.
-	// The evaluation page resets EGPOffset to benchmark pure physics prediction accuracy.
-	// The optimizer must KEEP the Kalman-adapted offset because it represents the best
-	// estimate of the user's current liver glucose production rate. If the Kalman filter
-	// learned EGPOffset = -3.0 (meaning real EGP is lower than the model's baseline Kp1),
-	// resetting to 0 would make the model predict BG rising 60+ mg/dL higher than reality,
-	// triggering dangerously large correction boluses (e.g., 9.4U at 160 mg/dL).
-	// The optimizer needs the BEST forecast, not the most unbiased one.
 
 	// Add t=0 state
 	trajectoryStates = append(trajectoryStates, mapStateToTrajectoryState(0, physModel))
 
-	// 4. Run MPC Optimizer
-	horizonMin := 600 // 10 hours - long enough to fully resolve high-fat meals and late insulin
+	// 4. Run MPC Optimizer (blocked if BG is stale > 60 min and not SimulateOnly)
+	horizonMin := 600
 	maxBolus := 30.0
 
 	var bestPlan mpc.BolusPlan
@@ -791,11 +790,46 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 		physModelForSim := physModel.Clone()
 		trajectory, _ = mpc.PredictTrajectory(physModelForSim, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
-		// No confidence metrics for manual simulation
+	} else if latestSource == "fingerstick_hi" {
+		isCoherent = false
+		coherenceReason = "Meter read HI (>600 mg/dL) — follow your clinical high-BG/ketone protocol and check infusion site; log a numeric BG before using MPC dosing."
+		bestPlan = mpc.BolusPlan{}
+		physModelForZero := physModel.Clone()
+		trajectory, _ = mpc.PredictTrajectory(physModelForZero, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+	} else if minutesSinceLastBG > 60.0 {
+		isCoherent = false
+		coherenceReason = fmt.Sprintf("Last BG check was %.0f min ago — log a fresh fingerstick before calculating a bolus.", minutesSinceLastBG)
+		bestPlan = mpc.BolusPlan{}
+		physModelForZero := physModel.Clone()
+		trajectory, _ = mpc.PredictTrajectory(physModelForZero, bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 	} else {
 		log.Printf("[MPC Input] BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
 		bestPlan, trajectory, metrics = mpc.OptimizeBolus(physModel, history, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
+
+		// Chance-constrained EnKF hypo guard: protect 10th-percentile ensemble trajectory >= 70 mg/dL
+		if enkf != nil && (bestPlan.ImmediateUnits+bestPlan.DelayedUnits) > 0 {
+			p10Min, _ := enkf.PredictBolusLowerBound(bestPlan, 360, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			throttled := false
+			for iter := 0; iter < 10 && p10Min < 70.0 && (bestPlan.ImmediateUnits+bestPlan.DelayedUnits) > 0.1; iter++ {
+				bestPlan.ImmediateUnits = math.Round(bestPlan.ImmediateUnits*0.85*10) / 10
+				if bestPlan.ImmediateUnits < 0.1 {
+					bestPlan.ImmediateUnits = 0
+				}
+				bestPlan.DelayedUnits = math.Round(bestPlan.DelayedUnits*0.85*10) / 10
+				if bestPlan.DelayedUnits < 0.1 {
+					bestPlan.DelayedUnits = 0
+				}
+				throttled = true
+				p10Min, _ = enkf.PredictBolusLowerBound(bestPlan, 360, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			}
+			if throttled {
+				log.Printf("[EnKF-Guard] Throttled bolus to %.1fU+%.1fU to protect 10th-percentile lower bound (p10Min=%.1f)",
+					bestPlan.ImmediateUnits, bestPlan.DelayedUnits, p10Min)
+				trajectory, _ = mpc.PredictTrajectory(physModel.Clone(), bestPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			}
+		}
+
 		log.Printf("[MPC Result] Immediate=%.1fU Delayed=%.1fU PreBolus=%dmin Delay=%dmin",
 			bestPlan.ImmediateUnits, bestPlan.DelayedUnits, bestPlan.PreBolusMin, bestPlan.DelayMin)
 	}
@@ -878,16 +912,19 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// If the current BG and inputs are identical to the last run, return cached result.
 	// Since we extracted RunOptimization, we can do cache check here or inside it.
 	// We'll do it here.
-	latestBG := 100.0
-	history := FetchHistoryFromDB()
-	if len(history) > 0 {
-		latestBG = history[len(history)-1].BGError
+	latestBG := 0.0
+	if lastReading, err := GetLatestBGReading(); err == nil && lastReading != nil {
+		latestBG = lastReading.ValueMgDl
 	}
 	cacheKey := fmt.Sprintf("%f-%f-%f-%f-%f-%s-%s-%t-%f",
 		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, req.ModelType, req.EnableLSTM, latestBG)
-	if lastResponse != nil && lastCacheKey == cacheKey {
+	doseHistoryMu.Lock()
+	cached := lastResponse
+	cachedKey := lastCacheKey
+	doseHistoryMu.Unlock()
+	if cached != nil && cachedKey == cacheKey {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(lastResponse)
+		json.NewEncoder(w).Encode(cached)
 		return
 	}
 
@@ -900,11 +937,9 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// --- Dose Smoothing & Confidence Assessment ---
 	// Skip smoothing for manual simulation mode (user is exploring "what-if" scenarios)
 	if !req.SimulateOnly {
+		doseHistoryMu.Lock()
 		rawDose := resp.BolusPlan.ImmediateUnits + resp.BolusPlan.DelayedUnits
 
-		// 0. Reset dose history if the optimization INPUTS changed.
-		// Food boluses and corrections are fundamentally different problems —
-		// averaging a 10U food bolus with a 0.8U correction produces nonsense.
 		inputKey := fmt.Sprintf("%f-%f-%f-%f-%s-%s-%t",
 			req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.InfusionSite, req.ModelType, req.EnableLSTM)
 		if inputKey != lastDoseInputKey {
@@ -913,7 +948,6 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			lastDoseInputKey = inputKey
 		}
 
-		// 1. Record this raw MPC output
 		now := time.Now()
 		doseHistory = append(doseHistory, DoseHistoryEntry{
 			Timestamp: now,
@@ -921,7 +955,6 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			TotalDose: rawDose,
 		})
 
-		// Prune entries older than 15 minutes
 		cutoff := now.Add(-15 * time.Minute)
 		pruned := make([]DoseHistoryEntry, 0, len(doseHistory))
 		for _, e := range doseHistory {
@@ -931,14 +964,9 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		}
 		doseHistory = pruned
 
-		// 2. Apply Exponential Moving Average (EMA) smoothing
-		//    Alpha = 2/(N+1) where N = number of samples in window.
-		//    With 3 samples (15 min at 5-min ticks): alpha = 0.50
-		//    With 1 sample (first tick): use raw dose directly
 		smoothedDose := rawDose
 		if len(doseHistory) > 1 {
 			alpha := 2.0 / (float64(len(doseHistory)) + 1.0)
-			// Start EMA from the oldest entry, roll forward
 			ema := doseHistory[0].TotalDose
 			for i := 1; i < len(doseHistory); i++ {
 				ema = alpha*doseHistory[i].TotalDose + (1.0-alpha)*ema
@@ -946,7 +974,6 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			smoothedDose = ema
 		}
 
-		// 3. Calculate variance over the window
 		var sumDose, sumDose2 float64
 		for _, e := range doseHistory {
 			sumDose += e.TotalDose
@@ -956,16 +983,13 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		meanDose := sumDose / n
 		variance := (sumDose2 / n) - (meanDose * meanDose)
 		if variance < 0 {
-			variance = 0 // floating-point guard
+			variance = 0
 		}
 
-		// 4. Assess confidence
 		confidence := "high"
 		confidenceNote := ""
 		isStable := true
 
-		// Check temporal variance (jitter detection)
-		// Variance > 0.25 U² means std dev > 0.5U — significant oscillation
 		if variance > 0.25 && len(doseHistory) >= 2 {
 			isStable = false
 			confidence = "low"
@@ -973,9 +997,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			confidenceNote = fmt.Sprintf("Dose recommendation is volatile (σ=%.1fU over %d readings). Consider waiting for stabilization.", stdDev, len(doseHistory))
 		}
 
-		// Check physics vs LSTM divergence (if LSTM is enabled)
 		if req.EnableLSTM && confidence != "low" {
-			// Run physics-only to compare
 			physicsReq := req
 			physicsReq.EnableLSTM = false
 			physicsResp, physErr := RunOptimization(physicsReq)
@@ -994,32 +1016,24 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Check if we have enough history for a confident recommendation
-		// Instead of blindly requiring 2+ ticks (which forces a 5-10 min wait),
-		// use the model's own stability as evidence. If the last 2 CGM readings
-		// are within ±5 mg/dL and the model is coherent, the physics engine
-		// already validates the BG trajectory — a single MPC result is trustworthy.
 		if len(doseHistory) < 2 && confidence == "high" {
 			recentBGStable := false
 			if len(resp.History) >= 2 {
-				last := resp.History[len(resp.History)-1].BGError
-				prev := resp.History[len(resp.History)-2].BGError
-				if math.Abs(last-prev) <= 5.0 {
+				last := resp.History[len(resp.History)-1]
+				prev := resp.History[len(resp.History)-2]
+				if last.HasBG && prev.HasBG && math.Abs(last.BGError-prev.BGError) <= 5.0 {
 					recentBGStable = true
 				}
 			}
 
 			if !recentBGStable || !resp.IsCoherent {
-				// BG is changing rapidly or model is incoherent — not safe to trust single tick
 				confidence = "medium"
 				if confidenceNote == "" {
 					confidenceNote = "First reading with unstable BG — wait for 1 additional CGM tick to confirm."
 				}
 			}
-			// If BG is stable and model is coherent, keep "high" — no wait needed
 		}
 
-		// Check for sensor anomaly (from physics-based fault detection)
 		if resp.SensorAnomaly {
 			if confidence == "high" {
 				confidence = "medium"
@@ -1032,23 +1046,15 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 5. Clamp smoothed dose to the confidence metric range
-		// The EMA can smooth WITHIN the safe zone but must never push beyond what
-		// the current MPC evaluation considers safe. Without this, stale history
-		// (e.g., a 9.4U from a broken build) can poison the output for 15 minutes.
 		maxSafe := resp.ConfidenceMetrics.MaxTotalDose
 		minSafe := resp.ConfidenceMetrics.MinTotalDose
 		if maxSafe > 0 && smoothedDose > maxSafe {
-			log.Printf("[Optimizer] Clamping smoothed dose %.1fU → %.1fU (confidence ceiling)", smoothedDose, maxSafe)
 			smoothedDose = maxSafe
 		}
 		if minSafe > 0 && smoothedDose < minSafe {
-			log.Printf("[Optimizer] Clamping smoothed dose %.1fU → %.1fU (confidence floor)", smoothedDose, minSafe)
 			smoothedDose = minSafe
 		}
 
-		// Apply smoothed dose back to the plan
-		// Preserve the original split ratio but scale to the smoothed total
 		if rawDose > 0 {
 			scale := smoothedDose / rawDose
 			resp.BolusPlan.ImmediateUnits *= scale
@@ -1064,17 +1070,27 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 			IsStable:       isStable,
 			SensorAnomaly:  resp.SensorAnomaly,
 		}
+		winLen := len(doseHistory)
+		doseHistoryMu.Unlock()
 
 		log.Printf("[Optimizer] Raw=%.1fU Smoothed=%.1fU Confidence=%s Variance=%.3f Window=%d",
-			rawDose, smoothedDose, confidence, variance, len(doseHistory))
+			rawDose, smoothedDose, confidence, variance, winLen)
 	}
 
 	// Update cache
+	doseHistoryMu.Lock()
 	lastCacheKey = cacheKey
 	lastResponse = resp
+	doseHistoryMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+func invalidateOptCache() {
+	doseHistoryMu.Lock()
+	lastCacheKey = ""
+	doseHistoryMu.Unlock()
 }
 
 type LogMealRequest struct {
@@ -1102,7 +1118,7 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	lastCacheKey = "" // Invalidate cache on new data
+	invalidateOptCache()
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1126,7 +1142,7 @@ func handleLogInsulin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	lastCacheKey = "" // Invalidate cache on new data
+	invalidateOptCache()
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1191,7 +1207,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lastCacheKey = "" // Invalidate cache on new data
+	invalidateOptCache()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]int64{"logbook_id": id})
 }
@@ -1284,42 +1300,159 @@ func StartAutonomousPredictor() {
 	}
 }
 
+var calibrationMu sync.Mutex
+
+// CalibrationResponse reports the result of automatic or on-demand 4D MAP System ID tuning.
+type CalibrationResponse struct {
+	Promoted       bool                             `json:"promoted"`
+	IsCalibrated   bool                             `json:"is_calibrated"`
+	WindowLabel    string                           `json:"window_label"`
+	ChampionRMSE   float64                          `json:"champion_rmse"`
+	ChallengerRMSE float64                          `json:"challenger_rmse"`
+	Ratios         optimizer.EmergentClinicalRatios `json:"ratios"`
+}
+
+// RunAutoCalibration tunes the 4 orthogonal personal parameters (ISM, GER, EGP, Ktr)
+// on recent CGM data (falling back to the latest historical CGM+meal era when in a sensor gap)
+// and computes emergent CF and ICR from the calibrated physiological ODEs.
+func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error) {
+	if weight <= 0 {
+		weight = 81.87
+	}
+	calibrationMu.Lock()
+	defer calibrationMu.Unlock()
+
+	alreadyCalibrated := HasCalibratedChampion()
+	currentChampion := FetchChampionParameters()
+	history, windowLabel, isRecent, err := FetchCalibrationHistory(5)
+	if err != nil {
+		return nil, err
+	}
+
+	useCaseStudies := false
+	var csWindows []optimizer.CalibrationWindow
+	if !isRecent {
+		if wins, csLabel, csErr := FetchCaseStudyCalibrationWindows(); csErr == nil && len(wins) >= 6 {
+			csWindows = wins
+			windowLabel = csLabel
+			useCaseStudies = true
+		}
+	}
+
+	if !force && alreadyCalibrated && !isRecent {
+		return &CalibrationResponse{
+			Promoted:     false,
+			IsCalibrated: true,
+			WindowLabel:  windowLabel,
+			Ratios:       optimizer.DiscoverEmergentClinicalRatios(weight, currentChampion),
+		}, nil
+	}
+
+	if !useCaseStudies {
+		obsCount := 0
+		for _, s := range history {
+			if s.HasBG && s.BGError > 0 {
+				obsCount++
+			}
+		}
+		if obsCount < 24 {
+			return &CalibrationResponse{
+				Promoted:     false,
+				IsCalibrated: alreadyCalibrated,
+				WindowLabel:  windowLabel,
+				Ratios:       optimizer.DiscoverEmergentClinicalRatios(weight, currentChampion),
+			}, nil
+		}
+	}
+
+	rawMedDoses, _ := GetRecentMedicationDoses(180 * 24)
+	var medDoses []optimizer.MedicationDose
+	for _, d := range rawMedDoses {
+		medDoses = append(medDoses, optimizer.MedicationDose{
+			ID:         d.ID,
+			Timestamp:  d.Timestamp,
+			Medication: d.Medication,
+			DoseMg:     d.DoseMg,
+			Notes:      d.Notes,
+		})
+	}
+
+	isValidFit := func(params []float64, rmse float64) bool {
+		if len(params) < 3 || math.IsNaN(rmse) || math.IsInf(rmse, 0) || rmse <= 0 || rmse > 65.0 {
+			return false
+		}
+		if !(params[0] > 0.38 && params[0] < 2.95 && params[2] > 0.52 && params[2] < 1.78) {
+			return false
+		}
+		return optimizer.ComputeCoherenceScore(params).Score >= 70
+	}
+
+	var promoted bool
+	var newParams []float64
+	var champRMSE, chalRMSE float64
+	if useCaseStudies {
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses)
+	} else {
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, history, currentChampion, medDoses)
+	}
+	bootstrapped := false
+	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {
+		promoted = true
+		bootstrapped = true
+	} else if !alreadyCalibrated && !promoted && isValidFit(currentChampion, champRMSE) {
+		newParams = currentChampion
+		chalRMSE = champRMSE
+		promoted = true
+		bootstrapped = true
+	}
+	if !isValidFit(newParams, chalRMSE) {
+		if promoted || bootstrapped {
+			coherence := optimizer.ComputeCoherenceScore(newParams)
+			log.Printf("[SystemID] Rejected invalid/low-coherence fit (%s): RMSE=%.2f Coherence=%.0f/100 ISM=%.2f EGP=%.2f",
+				windowLabel, chalRMSE, coherence.Score, newParams[0], newParams[2])
+		}
+		promoted = false
+	}
+
+	activeParams := currentChampion
+	if promoted {
+		coherence := optimizer.ComputeCoherenceScore(newParams)
+		log.Printf("[SystemID] Saving calibrated parameters (%s, bootstrap=%v, coherence=%.0f/100): RMSE %.2f -> %.2f",
+			windowLabel, bootstrapped, coherence.Score, champRMSE, chalRMSE)
+		_ = SaveChallengerParameters(newParams, chalRMSE, true)
+		activeParams = newParams
+	} else {
+		_ = SaveChallengerParameters(newParams, chalRMSE, false)
+	}
+
+	ratios := optimizer.DiscoverEmergentClinicalRatios(weight, activeParams)
+	return &CalibrationResponse{
+		Promoted:       promoted,
+		IsCalibrated:   HasCalibratedChampion(),
+		WindowLabel:    windowLabel,
+		ChampionRMSE:   champRMSE,
+		ChallengerRMSE: chalRMSE,
+		Ratios:         ratios,
+	}, nil
+}
+
 func StartDailySystemIdPipeline() {
 	// Wait 5 seconds before first run to ensure system is up
 	time.Sleep(5 * time.Second)
 
-	// We'll run it immediately on startup, and then every 24 hours.
+	// Run on startup and every 24 hours.
 	for {
 		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
-		weight := 81.87 // Default weight for now
-
-		// 28 days of history (4 weeks) for broad parameter estimation
-		history := FetchExtendedHistoryFromDB(28 * 24)
-		currentChampion := FetchChampionParameters()
-
-		// Fetch medication doses spanning the training window + 48hr PK tail
-		// so the SystemID can properly model Adderall-driven EGP boosts
-		// instead of compensating with extreme IS/IA values.
-		rawMedDoses, _ := GetRecentMedicationDoses(28*24 + 48)
-		var medDoses []optimizer.MedicationDose
-		for _, d := range rawMedDoses {
-			medDoses = append(medDoses, optimizer.MedicationDose{
-				ID:         d.ID,
-				Timestamp:  d.Timestamp,
-				Medication: d.Medication,
-				DoseMg:     d.DoseMg,
-				Notes:      d.Notes,
-			})
-		}
-
-		promoted, newParams, champRMSE, chalRMSE := optimizer.RunSystemIdPipeline(weight, history, currentChampion, medDoses)
-
-		if promoted {
-			log.Printf("[SystemID] Saving new challenger parameters! RMSE improved from %.2f to %.2f", champRMSE, chalRMSE)
-			_ = SaveChallengerParameters(newParams, chalRMSE, true)
+		res, err := RunAutoCalibration(81.87, false)
+		if err != nil {
+			log.Printf("[SystemID] Calibration skipped/error: %v", err)
 		} else {
-			// Save challenger for telemetry/history but don't promote
-			_ = SaveChallengerParameters(newParams, chalRMSE, false)
+			champ := FetchChampionParameters()
+			coherence := optimizer.ComputeCoherenceScore(champ)
+			log.Printf("[SystemID] Window=%s Calibrated=%v Promoted=%v | CF=%.1f mg/dL/U ICR=1:%.1fg | ISM=%.2fx EGP=%.2fx GER=%.2fx Ktr=%.2fx | Coherence=%.0f/100",
+				res.WindowLabel, res.IsCalibrated, res.Promoted,
+				res.Ratios.DiscoveredCF, res.Ratios.DiscoveredICR,
+				res.Ratios.ISM, res.Ratios.EGP, res.Ratios.GER, res.Ratios.Ktr, coherence.Score)
 		}
 
 		// Sleep 24 hours
@@ -1328,28 +1461,49 @@ func StartDailySystemIdPipeline() {
 }
 
 func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
 	params := FetchChampionParameters()
-
-	// Compute coherence score against clinical norms
 	coherence := optimizer.ComputeCoherenceScore(params)
+	ratios := optimizer.DiscoverEmergentClinicalRatios(81.87, params)
+
+	ktrMult := 1.0
+	if len(params) > 16 && params[16] > 0 {
+		ktrMult = params[16]
+	}
 
 	resp := struct {
-		InsulinSensitivity    float64                  `json:"insulin_sensitivity_multiplier"`
-		GastricEmptyingRate   float64                  `json:"gastric_emptying_multiplier"`
-		EndogenousGlucoseProd float64                  `json:"egp_multiplier"`
-		InsulinActionSpeed    float64                  `json:"insulin_action_speed_multiplier"`
-		CarbBioavailability   float64                  `json:"carb_bioavailability_multiplier"`
-		Km0Multiplier         float64                  `json:"km0_multiplier"`
+		IsCalibrated          bool                      `json:"is_calibrated"`
+		InsulinSensitivity    float64                   `json:"insulin_sensitivity_multiplier"`
+		GastricEmptyingRate   float64                   `json:"gastric_emptying_multiplier"`
+		EndogenousGlucoseProd float64                   `json:"egp_multiplier"`
+		InsulinActionSpeed    float64                   `json:"insulin_action_speed_multiplier"`
+		CarbBioavailability   float64                   `json:"carb_bioavailability_multiplier"`
+		Km0Multiplier         float64                   `json:"km0_multiplier"`
+		KtrMultiplier         float64                   `json:"ktr_multiplier"`
+		DiscoveredCF          float64                   `json:"discovered_cf"`
+		DiscoveredICR         float64                   `json:"discovered_icr"`
+		PeakActionMin         int                       `json:"peak_action_min"`
 		Coherence             optimizer.CoherenceResult `json:"coherence"`
 	}{
+		IsCalibrated:          HasCalibratedChampion(),
 		InsulinSensitivity:    params[0],
 		GastricEmptyingRate:   params[1],
 		EndogenousGlucoseProd: params[2],
+		KtrMultiplier:         ktrMult,
+		DiscoveredCF:          ratios.DiscoveredCF,
+		DiscoveredICR:         ratios.DiscoveredICR,
+		PeakActionMin:         ratios.PeakActionMin,
 		Coherence:             coherence,
 	}
 
@@ -1373,6 +1527,28 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+func handleCalibratePhysiology(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	res, err := RunAutoCalibration(81.87, true)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
 }
 
 func handleGetTrends(w http.ResponseWriter, r *http.Request) {
@@ -1470,6 +1646,18 @@ func handleGetMedications(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	demoFlag := flag.Bool("demo", false, "run against an anonymized synthetic demo database in /tmp")
+	flag.Parse()
+
+	if *demoFlag || os.Getenv("BETADAEMON_DEMO") == "1" {
+		demoPath, err := SetupDemoDatabase()
+		if err != nil {
+			log.Fatalf("Failed to initialize demo database: %v", err)
+		}
+		dbPath = demoPath
+		log.Printf("[Demo] Running BetaDaemon with anonymized synthetic database at %s", demoPath)
+	}
+
 	InitDB()
 
 	go StartAutonomousPredictor()
@@ -1477,7 +1665,10 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
+	mux.HandleFunc("/api/state/current", handleGetCurrentState)
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
+	mux.HandleFunc("/api/physiology/calibrate", handleCalibratePhysiology)
+	mux.HandleFunc("/api/log/bg", handleLogBG)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
 	mux.HandleFunc("/api/log/site_change", handleLogSiteChange)
@@ -1512,11 +1703,13 @@ func main() {
 	mux.HandleFunc("/api/predictions/latest", handleGetLatestPrediction)
 	mux.HandleFunc("/api/history", handleGetHistory)
 	mux.HandleFunc("/api/trends", handleGetTrends)
+	mux.HandleFunc("/api/report/endo", handleEndoReport)
 	mux.HandleFunc("/api/leaderboard", handleLeaderboard)
 	mux.HandleFunc("/api/casestudies", handleCaseStudies)
 	mux.HandleFunc("/api/casestudies/autodetect", handleAutoDetectCaseStudies)
 	mux.HandleFunc("/api/casestudies/star", handleCaseStudyStar)
 	mux.HandleFunc("/api/casestudies/notes", handleCaseStudyNotes)
+	mux.HandleFunc("/api/sync/status", handleSyncStatus)
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
@@ -1584,7 +1777,7 @@ func main() {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			lastCacheKey = "" // Invalidate cache
+			invalidateOptCache()
 			w.WriteHeader(http.StatusOK)
 		case http.MethodDelete:
 			var req struct {
@@ -1598,7 +1791,7 @@ func main() {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			lastCacheKey = "" // Invalidate cache
+			invalidateOptCache()
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

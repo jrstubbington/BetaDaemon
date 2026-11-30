@@ -54,18 +54,45 @@ type EndocrineSubsystem struct {
 	// prevent RK4 numerical integration state mutation violations.
 }
 
+// GetCurrentOutputs reads the current endocrine effector states directly from
+// the state vector without mutating any struct fields.
+func (e *EndocrineSubsystem) GetCurrentOutputs(state []float64) EndocrineOutput {
+	const maxPhysiologicalEGP = 5.0
+	srGlucagon := state[StateSRGlucagon]
+	if srGlucagon > maxPhysiologicalEGP {
+		srGlucagon = maxPhysiologicalEGP
+	}
+
+	sympEGPBoost := 1.0
+	if e.EnableSympathetic && e.SympGain > 0 {
+		sympPlasma := state[StateSympPlasma]
+		sympatheticTone := sympPlasma / (e.SympDoseRef * 0.5)
+		if sympatheticTone > 1.5 {
+			sympatheticTone = 1.5
+		}
+		sympEGPBoost = 1.0 + e.SympGain*sympatheticTone
+	}
+
+	return EndocrineOutput{
+		SRGlucagon:       srGlucagon,
+		EpiEffect:        state[StateEpiEffect],
+		SympEGPBoost:     sympEGPBoost,
+		CortisolEGPBoost: 1.0 + e.CortisolGain*state[StateCortisol],
+	}
+}
+
 // ComputeDerivatives calculates counter-regulatory hormone derivatives.
 //
 // Parameters:
 //   - state: full ODE state vector
 //   - currentBG: current plasma glucose (mg/dL)
-//   - prevBG: previous step's BG for rate calculation
+//   - bgRateMgDlMin: instantaneous plasma glucose rate dG/dt (mg/dL/min)
 //   - insulinConc: plasma insulin concentration (pmol/L)
 //   - ipb: basal plasma insulin (pmol/L)
 //   - qgut: gut carb contents for meal glucagon (mg)
 //   - activityLevel: normalized exercise intensity [0.0–1.0]
 func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
-	currentBG, prevBG, insulinConc, ipb, qgut, activityLevel float64) (EndocrineOutput, [NumStates]float64) {
+	currentBG, bgRateMgDlMin, insulinConc, ipb, qgut, activityLevel float64) (EndocrineOutput, [NumStates]float64) {
 
 	var derivs [NumStates]float64
 	var output EndocrineOutput
@@ -86,11 +113,8 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		staticGlucagon = e.Kg1 * (e.BGThresholdGlucagon - currentBG)
 	}
 
-	// Rate component: proportional to BG drop rate (actual BG change, not flux proxy)
-	bgRate := 0.0
-	if prevBG > 0 {
-		bgRate = currentBG - prevBG // mg/dL per minute
-	}
+	// Rate component: proportional to instantaneous plasma BG drop rate
+	bgRate := bgRateMgDlMin
 	rateGlucagon := 0.0
 	if bgRate < -0.5 { // Dead zone prevents noise
 		rateGlucagon = e.Kg2 * (-bgRate - 0.5)
@@ -127,10 +151,7 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		staticEpi = e.KEpi1 * (e.BGThresholdGlucagon - currentBG)
 	}
 	rateEpi := 0.0
-	bgRateEpi := 0.0
-	if prevBG > 0 {
-		bgRateEpi = currentBG - prevBG
-	}
+	bgRateEpi := bgRateMgDlMin
 	if bgRateEpi < -0.5 {
 		rateEpi = e.KEpi2 * (-bgRateEpi - 0.5)
 	}

@@ -15,10 +15,11 @@ type cmaIndividual struct {
 
 // CMAESOptions configures the CMA-ES optimizer.
 type CMAESOptions struct {
-	MaxGenerations int     // Maximum number of generations
-	Sigma0         float64 // Initial step size (standard deviation)
-	PopulationSize int     // λ — number of offspring per generation (0 = auto)
+	MaxGenerations int          // Maximum number of generations
+	Sigma0         float64      // Initial step size (standard deviation)
+	PopulationSize int          // λ — number of offspring per generation (0 = auto)
 	Bounds         [][2]float64 // [lower, upper] per dimension
+	Seed           int64        // Optional deterministic RNG seed (0 = global rand)
 }
 
 // DefaultCMAESOptions returns sensible defaults for 14D parameter optimization.
@@ -106,6 +107,11 @@ func OptimizeCMAES(f ObjectiveFunc, x0 []float64, opts CMAESOptions) ([]float64,
 	copy(bestX, x0)
 	bestF := f(x0)
 
+	var localRng *rand.Rand
+	if opts.Seed != 0 {
+		localRng = rand.New(rand.NewSource(opts.Seed))
+	}
+
 	// Generation loop
 	eigenUpdateInterval := int(math.Max(1, float64(lambda)/(10.0*float64(n)*float64(c1+cmu))))
 	
@@ -115,7 +121,11 @@ func OptimizeCMAES(f ObjectiveFunc, x0 []float64, opts CMAESOptions) ([]float64,
 		for i := 0; i < lambda; i++ {
 			z := make([]float64, n)
 			for j := range z {
-				z[j] = rand.NormFloat64()
+				if localRng != nil {
+					z[j] = localRng.NormFloat64()
+				} else {
+					z[j] = rand.NormFloat64()
+				}
 			}
 
 			// Transform: x = mean + sigma * B * D * z

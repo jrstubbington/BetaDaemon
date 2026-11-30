@@ -1,7 +1,47 @@
+# Secrets & environment
 .env
-betadaemon
-**/__pycache__/
-services/core/core
-betadaemon.db*
+.env.*
 credentials.json
 client_secret_*.json
+
+# Local databases & personal telemetry
+*.db
+*.db-*
+*.db.bak
+*.sqlite
+*.sqlite3
+data/
+
+# Logs & scratch outputs
+*.log
+services/core/response.json
+
+# Compiled binaries & build artifacts
+betadaemon
+services/core/betadaemon
+services/core/betadaemon_*
+services/core/core
+services/collector/collector
+*.pt
+ui/node_modules/
+ui/dist/
+services/ml/venv/
+**/__pycache__/
+
+# Local unpublished drafts & scratch scripts
+papers/flagship_drafts/
+clean_db.py
+replace_tabs.py
+services/core/scratch.py
+test_uva.go
+model.pt
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc

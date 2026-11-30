@@ -2638,8 +2638,13 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 		}
 	}
 
+	// Renal excretion: Dalla Man 2007/2014 published constants (ke1=0.0005 min⁻¹, ke2=339 mg/kg)
 	E := 0.0
-	if G > 160.0 {
+	if !m.Features.GlucagonResponse {
+		if Gp > 339.0 {
+			E = 0.0005 * (Gp - 339.0)
+		}
+	} else if G > 160.0 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	} // Renal
 
@@ -2825,8 +2830,9 @@ func (m *UvaPadovaModel) Equations(t float64, state []float64) []float64 {
 	// Literature: DeFronzo 2013 (TmG ≈ 350-400 mg/min), Nair 2011.
 	// Slope: ~0.02 mg/kg/min per mg/dL above threshold (conservative).
 	// At BG=300: 0.02 × 120 = 2.4 mg/kg/min. At BG=400: 0.02 × 220 = 4.4.
+	// Extension 43: Renal Glucose Excretion (Stubbington 2026) — disabled in Baseline Dalla Man 2014
 	renalExcretion := 0.0
-	if G > 180.0 {
+	if m.Features.GlucagonResponse && G > 180.0 {
 		renalExcretion = 0.02 * (G - 180.0)
 		if renalExcretion > 6.0 { // Cap at physiological max (~6 mg/kg/min)
 			renalExcretion = 6.0
@@ -3180,7 +3186,11 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// Renal
 	E := 0.0
-	if G > 160.0 {
+	if !m.Features.GlucagonResponse {
+		if Gp > 339.0 {
+			E = 0.0005 * (Gp - 339.0)
+		}
+	} else if G > 160.0 {
 		E = 0.003 * (G - 160.0) * m.Params.VG
 	}
 
@@ -3199,7 +3209,7 @@ func (m *UvaPadovaModel) GetDiagnostics() DiagnosticSnapshot {
 
 	// Extension 43: Renal glucose excretion (matching Equations())
 	renalExcretionDiag := 0.0
-	if G > 180.0 {
+	if m.Features.GlucagonResponse && G > 180.0 {
 		renalExcretionDiag = 0.02 * (G - 180.0)
 		if renalExcretionDiag > 6.0 {
 			renalExcretionDiag = 6.0

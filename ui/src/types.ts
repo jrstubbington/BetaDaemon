@@ -31,9 +31,55 @@ export interface TrajectoryState {
   q2: number;
 }
 
+export interface ForecastPoint {
+  timestamp: string;
+  mean: number;
+  low: number;
+  high: number;
+}
+
+export interface BioStatBar {
+  id: string;
+  name: string;
+  subtitle: string;
+  score: number;
+  status: string;
+  tone: 'emerald' | 'cyan' | 'amber' | 'rose';
+  higher_good: boolean;
+  summary: string;
+  drivers: string[];
+}
+
+export interface BioStatSuite {
+  computed_at: string;
+  stats: BioStatBar[];
+}
+
+export interface CurrentStateResponse {
+  mode: 'cgm' | 'fingerstick' | 'no_data';
+  last_bg?: number | null;
+  last_bg_timestamp?: string;
+  last_bg_source?: string;
+  minutes_since_last_bg: number;
+  estimated_bg?: number | null;
+  estimated_bg_low?: number | null;
+  estimated_bg_high?: number | null;
+  uncertainty_pm: number;
+  iob: number;
+  cob: number;
+  trend: string;
+  needs_fingerstick: boolean;
+  fingerstick_reason: string;
+  site_occlusion_suspected?: boolean;
+  occlusion_reason?: string;
+  bio_stats?: BioStatSuite;
+  history_trajectory?: ForecastPoint[];
+  forecast: ForecastPoint[];
+}
+
 export interface HistoricalData {
   start_time: string;
-  bg_readings: { timestamp: string; value: number }[];
+  bg_readings: { timestamp: string; value: number; source?: string }[];
   meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number; fiber_g?: number }[];
   insulin: { timestamp: string; units: number; type: string }[];
   activity?: { timestamp: string; steps: number }[];
@@ -72,7 +118,130 @@ export interface ResultsData {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook';
+export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'report';
+
+export interface EndoReportPeriod {
+  start_date: string;
+  end_date: string;
+  days: number;
+  generated_at: string;
+  tz_offset_min: number;
+  data_mode: 'cgm' | 'fingerstick' | 'hybrid' | 'empty';
+  earliest_db_date?: string;
+  latest_db_date?: string;
+  latest_cgm_date?: string;
+}
+
+export interface EndoKPIs {
+  total_readings: number;
+  cgm_readings: number;
+  fingerstick_readings: number;
+  hi_count: number;
+  active_days: number;
+  cgm_active_pct: number;
+  checks_per_active_day: number;
+  mean_bg: number;
+  sd_bg: number;
+  cv_pct: number;
+  cv_reliable: boolean;
+  gmi: number;
+  gmi_reliable: boolean;
+  tbr_very_low_pct: number;
+  tbr_low_pct: number;
+  tbr_total_pct: number;
+  tir_pct: number;
+  tar_high_pct: number;
+  tar_very_high_pct: number;
+  tar_total_pct: number;
+  avg_daily_bolus_u: number;
+  avg_daily_basal_u: number;
+  avg_daily_tdd_u: number;
+  basal_pct: number;
+  bolus_pct: number;
+  avg_daily_carbs_g: number;
+  total_meals_logged: number;
+  total_boluses_logged: number;
+}
+
+export interface EndoHourlyAGP {
+  hour: number;
+  label: string;
+  count: number;
+  p10: number;
+  p25: number;
+  median: number;
+  p75: number;
+  p90: number;
+  mean: number;
+}
+
+export interface EndoBGEntry {
+  time: string;
+  value: number;
+  source: string;
+}
+
+export interface EndoMealEntry {
+  time: string;
+  name: string;
+  carbs_g: number;
+  protein_g: number;
+  fat_g: number;
+}
+
+export interface EndoBolusEntry {
+  time: string;
+  units: number;
+  type: string;
+}
+
+export interface EndoDailyLog {
+  date: string;
+  day_label: string;
+  cgm_count: number;
+  fingerstick_count: number;
+  hi_count: number;
+  mean_bg: number;
+  min_bg: number;
+  max_bg: number;
+  tir_pct: number;
+  total_carbs_g: number;
+  total_bolus_u: number;
+  meal_count: number;
+  bolus_count: number;
+  site_change_note?: string;
+  fingersticks: EndoBGEntry[];
+  meals: EndoMealEntry[];
+  boluses: EndoBolusEntry[];
+}
+
+export interface EndoInsight {
+  id: string;
+  category: string;
+  severity: 'positive' | 'warning' | 'info';
+  title: string;
+  summary: string;
+  metric: string;
+  print_title?: string;
+  print_summary?: string;
+}
+
+export interface EndoAGPPoint {
+  minute_of_day: number;
+  time: string;
+  date: string;
+  value: number;
+  source: string;
+}
+
+export interface EndoReportResponse {
+  period: EndoReportPeriod;
+  kpis: EndoKPIs;
+  agp_hourly: EndoHourlyAGP[];
+  fingerstick_points: EndoAGPPoint[];
+  daily_log: EndoDailyLog[];
+  insights: EndoInsight[];
+}
 
 export interface FormData {
   weight: number;
@@ -97,4 +266,37 @@ export interface LogFormData {
   fiber_g: number;
   units: number;
   type: string;
+}
+
+export interface SyncStreamStatus {
+  id: string;
+  name: string;
+  status: 'ok' | 'stale' | 'disconnected' | 'never';
+  last_sync_at?: string;
+  age_minutes: number;
+  age_label: string;
+  detail: string;
+}
+
+export interface SyncAlert {
+  code: string;
+  severity: 'error' | 'warning';
+  title: string;
+  message: string;
+}
+
+export interface SyncStatusResponse {
+  overall_status: 'healthy' | 'degraded' | 'alert';
+  fingerstick_mode: boolean;
+  streams: SyncStreamStatus[];
+  alerts: SyncAlert[];
+  carbs_24h: number;
+  bolus_24h: number;
+  checked_at: string;
+}
+
+export interface AutoDetectCaseStudiesResponse {
+  pinned: number;
+  skipped: number;
+  skipped_reasons?: string[];
 }

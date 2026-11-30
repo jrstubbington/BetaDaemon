@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -46,6 +49,49 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to enable WAL mode: %v", err)
 	}
+
+	// Ensure the bg_readings table exists and supports source ('cgm' vs 'fingerstick')
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS bg_readings (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		value_mgdl REAL NOT NULL,
+		trend TEXT NOT NULL DEFAULT '',
+		source TEXT NOT NULL DEFAULT 'cgm'
+	)`)
+	if err != nil {
+		log.Printf("Failed to initialize bg_readings table: %v", err)
+	}
+	_, _ = conn.Exec(`ALTER TABLE bg_readings ADD COLUMN source TEXT NOT NULL DEFAULT 'cgm'`)
+
+	// Ensure core input tables exist on fresh DBs (e.g. unit tests)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS meals (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		carbs_g REAL NOT NULL DEFAULT 0,
+		fat_g REAL NOT NULL DEFAULT 0,
+		protein_g REAL NOT NULL DEFAULT 0,
+		sugar_g REAL NOT NULL DEFAULT 0,
+		name TEXT NOT NULL DEFAULT '',
+		fiber_g REAL NOT NULL DEFAULT 0,
+		glycemic_index INTEGER NOT NULL DEFAULT 0
+	)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS insulin_doses (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		units REAL NOT NULL DEFAULT 0,
+		type TEXT NOT NULL DEFAULT 'rapid'
+	)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS basal_rates (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		rate_u_hr REAL NOT NULL DEFAULT 1.0
+	)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS activity_data (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		steps INTEGER NOT NULL DEFAULT 0,
+		heart_rate_bpm REAL
+	)`)
 
 	// Ensure the predictions table exists
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS predictions (
@@ -198,6 +244,10 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ktr_mult REAL NOT NULL DEFAULT 1.0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL NOT NULL DEFAULT 1.0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy'`)
 
 	// Recommendation logbook — tracks what the model suggested vs what the user did
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS recommendation_log (
@@ -641,11 +691,105 @@ func DeleteCaseStudy(id int) error {
 	return err
 }
 
-// AutoDetectCaseStudies scans the last N hours of history for interesting events
-// (meals, corrections, hypos) and pins them. Events within 30 minutes are merged.
-func AutoDetectCaseStudies(scanHours int) (int, error) {
+// AutoDetectSummary reports counts and reasons from smart Case Study auto-detection.
+type AutoDetectSummary struct {
+	Pinned         int      `json:"pinned"`
+	Skipped        int      `json:"skipped"`
+	SkippedReasons []string `json:"skipped_reasons,omitempty"`
+}
+
+// CheckDayDataCoherence verifies that the local calendar day containing eventTime has
+// plausible carb-to-bolus ratios relative to clinicalICR (preventing partial-sync days
+// like missing pump boluses from corrupting Case Studies or System ID calibration).
+func CheckDayDataCoherence(eventTime time.Time, clinicalICR float64) (ok bool, reason string, carbsG float64, bolusU float64) {
 	if db == nil {
-		return 0, fmt.Errorf("database not initialized")
+		return true, "", 0, 0
+	}
+	if clinicalICR <= 0 {
+		clinicalICR = 10.0
+	}
+	localT := eventTime.Local()
+	dayStartLocal := time.Date(localT.Year(), localT.Month(), localT.Day(), 0, 0, 0, 0, localT.Location())
+	dayEndLocal := dayStartLocal.AddDate(0, 0, 1)
+	dayStartUTC := dayStartLocal.UTC()
+	dayEndUTC := dayEndLocal.UTC()
+
+	_ = db.QueryRow(`SELECT COALESCE(SUM(carbs_g), 0) FROM meals
+		WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		dayStartUTC.Format("2006-01-02 15:04:05"), dayEndUTC.Format("2006-01-02 15:04:05")).Scan(&carbsG)
+	bolusU = queryDeduplicatedBolusSum(db, dayStartUTC, dayEndUTC)
+
+	dayLabel := dayStartLocal.Format("2006-01-02")
+	if carbsG >= 60.0 {
+		if bolusU <= 0 {
+			return false, fmt.Sprintf("no rapid boluses logged for %.0fg carbs on %s", carbsG, dayLabel), carbsG, bolusU
+		}
+		impliedRatio := carbsG / bolusU
+		if impliedRatio > 2.0*clinicalICR {
+			return false, fmt.Sprintf("implied day ratio 1:%.1fg on %s exceeds 2x clinical ICR (1:%.0fg) — likely missing pump boluses",
+				impliedRatio, dayLabel, clinicalICR), carbsG, bolusU
+		}
+		if impliedRatio < 0.35*clinicalICR {
+			return false, fmt.Sprintf("implied day ratio 1:%.1fg on %s below 0.35x clinical ICR (1:%.0fg) — likely missing meal logs",
+				impliedRatio, dayLabel, clinicalICR), carbsG, bolusU
+		}
+	}
+	return true, "", carbsG, bolusU
+}
+
+// CheckEventWindowCoherence validates that a candidate Case Study window has sufficient
+// CGM coverage, day-level carb/bolus coherence, and no unlogged-bolus large-meal mismatch.
+func CheckEventWindowCoherence(eventTime time.Time, eventType string, carbsG, nearbyBolusU, startingBG, clinicalICR float64) (bool, string) {
+	if db == nil {
+		return true, ""
+	}
+	evUTC := eventTime.UTC()
+	ctxStart := evUTC.Add(-6 * time.Hour).Format("2006-01-02 15:04:05")
+	evStr := evUTC.Format("2006-01-02 15:04:05")
+	evalEnd := evUTC.Add(6 * time.Hour).Format("2006-01-02 15:04:05")
+
+	var ctxCGM, evalCGM int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		ctxStart, evStr).Scan(&ctxCGM)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
+		evStr, evalEnd).Scan(&evalCGM)
+	if ctxCGM < 50 || evalCGM < 50 {
+		return false, fmt.Sprintf("insufficient CGM coverage around %s (context=%d, eval=%d; need >=50)",
+			eventTime.Local().Format("Jan 02 15:04"), ctxCGM, evalCGM)
+	}
+
+	if ok, reason, _, _ := CheckDayDataCoherence(eventTime, clinicalICR); !ok {
+		return false, reason
+	}
+
+	if eventType == "meal" && carbsG >= 50.0 && nearbyBolusU <= 0 && startingBG > 0 {
+		var maxBG sql.NullFloat64
+		winEnd := evUTC.Add(3 * time.Hour).Format("2006-01-02 15:04:05")
+		_ = db.QueryRow(`SELECT MAX(value_mgdl) FROM bg_readings WHERE value_mgdl > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
+			evStr, winEnd).Scan(&maxBG)
+		if maxBG.Valid && (maxBG.Float64-startingBG) < 120.0 {
+			return false, fmt.Sprintf("large meal (%.0fg) with 0U bolus logged and only +%.0f mg/dL BG rise — likely unlogged bolus",
+				carbsG, maxBG.Float64-startingBG)
+		}
+	}
+
+	return true, ""
+}
+
+// AutoDetectCaseStudies scans the last N hours of history for coherent events
+// (meals, corrections, hypos) and pins them.
+func AutoDetectCaseStudies(scanHours int) (int, error) {
+	summary, err := AutoDetectCaseStudiesWithSummary(scanHours)
+	return summary.Pinned, err
+}
+
+// AutoDetectCaseStudiesWithSummary scans the last N hours of history for coherent events
+// (meals, corrections, hypos), enforcing CGM coverage, implied carb/bolus ratio sanity,
+// unbolused-meal checks, and >=90 min spacing so partial-sync days are skipped.
+func AutoDetectCaseStudiesWithSummary(scanHours int) (AutoDetectSummary, error) {
+	var summary AutoDetectSummary
+	if db == nil {
+		return summary, fmt.Errorf("database not initialized")
 	}
 
 	cutoff := time.Now().UTC().Add(-time.Duration(scanHours) * time.Hour)
@@ -653,16 +797,22 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 	if cutoff.Before(may24th) {
 		cutoff = may24th
 	}
+	cutoffSQL := cutoff.UTC().Format("2006-01-02 15:04:05")
 
-	// Fetch existing pinned event timestamps to avoid duplicates
+	// Fetch existing pinned event timestamps to avoid duplicates & overlapping windows
 	existing := make(map[string]bool)
+	var existingTimes []time.Time
 	rows, err := db.Query(`SELECT event_timestamp FROM case_studies`)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var ts string
-			rows.Scan(&ts)
-			existing[ts] = true
+			var tsStr string
+			if scanErr := rows.Scan(&tsStr); scanErr == nil {
+				existing[tsStr] = true
+				if parsed, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
+					existingTimes = append(existingTimes, parsed.UTC())
+				}
+			}
 		}
 	}
 
@@ -679,20 +829,20 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 
 	// Detect meals ≥10g carbs
 	mealRows, err := db.Query(
-		`SELECT timestamp, SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals
-		 WHERE timestamp > ? AND carbs_g >= 10 GROUP BY strftime('%Y-%m-%d %H:%M', timestamp, '-2 minutes')
-		 ORDER BY timestamp ASC`, cutoff.Format(time.RFC3339))
+		`SELECT MIN(timestamp), SUM(carbs_g), SUM(fat_g), SUM(protein_g) FROM meals
+		 WHERE datetime(timestamp) > datetime(?) AND carbs_g >= 10
+		 GROUP BY strftime('%Y-%m-%d %H:%M', timestamp, '-2 minutes')
+		 ORDER BY datetime(MIN(timestamp)) ASC`, cutoffSQL)
 	if err == nil {
 		defer mealRows.Close()
 		for mealRows.Next() {
 			var tsStr string
 			var carbs, fat, protein float64
-			mealRows.Scan(&tsStr, &carbs, &fat, &protein)
-			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
-			if ts.IsZero() {
-				ts, _ = time.Parse(time.RFC3339, tsStr)
+			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein); scanErr != nil {
+				continue
 			}
-			if ts.IsZero() {
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
 				continue
 			}
 			label := fmt.Sprintf("%.0fg carbs", carbs)
@@ -700,36 +850,36 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 				label += fmt.Sprintf(" + %.0fg fat", fat)
 			}
 			candidates = append(candidates, candidateEvent{
-				timestamp: ts, eventType: "meal", label: label,
+				timestamp: ts.UTC(), eventType: "meal", label: label,
 				carbsG: carbs, startingBG: 0,
 			})
 		}
 	}
 
-	// Detect correction boluses ≥1.0U (insulin without a meal within ±15 min)
+	// Detect correction boluses ≥1.0U (non-basal insulin without a meal within ±15 min)
 	bolusRows, err := db.Query(
 		`SELECT i.timestamp, i.units FROM insulin_doses i
-		 WHERE i.timestamp > ? AND i.units >= 1.0
+		 WHERE datetime(i.timestamp) > datetime(?) AND i.units >= 1.0
+		 AND LOWER(COALESCE(i.type, '')) != 'basal'
 		 AND NOT EXISTS (
 			SELECT 1 FROM meals m WHERE m.carbs_g >= 5
-			AND m.timestamp BETWEEN datetime(i.timestamp, '-15 minutes') AND datetime(i.timestamp, '+15 minutes')
+			AND datetime(m.timestamp) BETWEEN datetime(i.timestamp, '-15 minutes') AND datetime(i.timestamp, '+15 minutes')
 		 )
-		 ORDER BY i.timestamp ASC`, cutoff.Format(time.RFC3339))
+		 ORDER BY datetime(i.timestamp) ASC`, cutoffSQL)
 	if err == nil {
 		defer bolusRows.Close()
 		for bolusRows.Next() {
 			var tsStr string
 			var units float64
-			bolusRows.Scan(&tsStr, &units)
-			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
-			if ts.IsZero() {
-				ts, _ = time.Parse(time.RFC3339, tsStr)
+			if scanErr := bolusRows.Scan(&tsStr, &units); scanErr != nil {
+				continue
 			}
-			if ts.IsZero() {
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
 				continue
 			}
 			candidates = append(candidates, candidateEvent{
-				timestamp: ts, eventType: "correction",
+				timestamp: ts.UTC(), eventType: "correction",
 				label:    fmt.Sprintf("%.1fU correction", units),
 				insulinU: units,
 			})
@@ -739,74 +889,101 @@ func AutoDetectCaseStudies(scanHours int) (int, error) {
 	// Detect hypo episodes (BG ≤ 65)
 	hypoRows, err := db.Query(
 		`SELECT MIN(timestamp), MIN(value_mgdl) FROM bg_readings
-		 WHERE timestamp > ? AND value_mgdl <= 65
+		 WHERE datetime(timestamp) > datetime(?) AND value_mgdl > 0 AND value_mgdl <= 65
 		 GROUP BY strftime('%Y-%m-%d %H', timestamp)
-		 ORDER BY timestamp ASC`, cutoff.Format(time.RFC3339))
+		 ORDER BY datetime(MIN(timestamp)) ASC`, cutoffSQL)
 	if err == nil {
 		defer hypoRows.Close()
 		for hypoRows.Next() {
 			var tsStr string
 			var minBG float64
-			hypoRows.Scan(&tsStr, &minBG)
-			ts, _ := time.Parse("2006-01-02 15:04:05.999999999Z07:00", tsStr)
-			if ts.IsZero() {
-				ts, _ = time.Parse(time.RFC3339, tsStr)
+			if scanErr := hypoRows.Scan(&tsStr, &minBG); scanErr != nil {
+				continue
 			}
-			if ts.IsZero() {
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
 				continue
 			}
 			candidates = append(candidates, candidateEvent{
-				timestamp: ts, eventType: "hypo",
+				timestamp: ts.UTC(), eventType: "hypo",
 				label:      fmt.Sprintf("Hypo (%.0f mg/dL)", minBG),
 				startingBG: minBG,
 			})
 		}
 	}
 
-	// Merge events within 30 minutes and save
-	pinned := 0
-	var lastPinned time.Time
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].timestamp.Before(candidates[j].timestamp)
+	})
+
+	clinicalICR := GetUserSettings().ICR
+	seenReason := make(map[string]bool)
+	const minCaseSpacing = 90 * time.Minute
+
 	for _, c := range candidates {
-		// Skip if too close to last pinned event
-		if !lastPinned.IsZero() && c.timestamp.Sub(lastPinned) < 30*time.Minute {
-			continue
-		}
-		// Skip if already pinned (by timestamp)
 		eventTS := c.timestamp.UTC().Format(time.RFC3339)
 		if existing[eventTS] {
 			continue
 		}
-		// Look up the BG at event time
+
+		// Enforce >=90 min separation from both existing pinned events and earlier candidates pinned in this pass
+		tooClose := false
+		for _, prev := range existingTimes {
+			diff := c.timestamp.Sub(prev)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < minCaseSpacing {
+				tooClose = true
+				break
+			}
+		}
+		if tooClose {
+			continue
+		}
+
 		if c.startingBG == 0 {
 			var bg sql.NullFloat64
-			db.QueryRow(`SELECT value_mgdl FROM bg_readings WHERE timestamp <= ? ORDER BY timestamp DESC LIMIT 1`,
-				c.timestamp.Format(time.RFC3339)).Scan(&bg)
+			_ = db.QueryRow(`SELECT value_mgdl FROM bg_readings WHERE value_mgdl > 0 AND datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`,
+				c.timestamp.UTC().Format("2006-01-02 15:04:05")).Scan(&bg)
 			if bg.Valid {
 				c.startingBG = bg.Float64
 			}
 		}
-		// Look up any insulin near meals
-		if c.eventType == "meal" && c.insulinU == 0 {
-			var ins sql.NullFloat64
-			db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE timestamp BETWEEN datetime(?, '-15 minutes') AND datetime(?, '+15 minutes')`,
-				c.timestamp.Format(time.RFC3339), c.timestamp.Format(time.RFC3339)).Scan(&ins)
-			if ins.Valid {
-				c.insulinU = ins.Float64
-				if c.insulinU > 0 {
+
+		nearbyBolusU := c.insulinU
+		if c.eventType == "meal" {
+			nearbyBolusU = queryDeduplicatedBolusSum(db, c.timestamp.Add(-30*time.Minute), c.timestamp.Add(45*time.Minute))
+			if c.insulinU == 0 {
+				labelBolus := queryDeduplicatedBolusSum(db, c.timestamp.Add(-15*time.Minute), c.timestamp.Add(15*time.Minute))
+				if labelBolus > 0 {
+					c.insulinU = labelBolus
 					c.label += fmt.Sprintf(" + %.1fU", c.insulinU)
 				}
 			}
 		}
 
-		_, err := SaveCaseStudy(eventTS, c.eventType, c.label, c.carbsG, c.insulinU, c.startingBG)
-		if err == nil {
-			pinned++
-			lastPinned = c.timestamp
+		if ok, reason := CheckEventWindowCoherence(c.timestamp, c.eventType, c.carbsG, nearbyBolusU, c.startingBG, clinicalICR); !ok {
+			summary.Skipped++
+			if !seenReason[reason] && len(summary.SkippedReasons) < 5 {
+				seenReason[reason] = true
+				summary.SkippedReasons = append(summary.SkippedReasons, reason)
+			}
+			log.Printf("[CaseStudy] Skipped incoherent %s (%s at %s): %s",
+				c.eventType, c.label, c.timestamp.Local().Format("2006-01-02 15:04"), reason)
+			continue
+		}
+
+		if _, saveErr := SaveCaseStudy(eventTS, c.eventType, c.label, c.carbsG, c.insulinU, c.startingBG); saveErr == nil {
+			summary.Pinned++
+			existing[eventTS] = true
+			existingTimes = append(existingTimes, c.timestamp)
 		}
 	}
 
-	log.Printf("[CaseStudy] Auto-detected %d events from last %d hours", pinned, scanHours)
-	return pinned, nil
+	log.Printf("[CaseStudy] Auto-detected %d coherent events (%d skipped) from last %d hours",
+		summary.Pinned, summary.Skipped, scanHours)
+	return summary, nil
 }
 
 // reconnectDB closes the existing handle and opens a fresh one.
@@ -906,246 +1083,233 @@ func getLastMealTimeBefore(t time.Time) time.Time {
 	return t.Add(-12 * time.Hour)
 }
 
-// FetchHistoryIntervals retrieves history data starting from startBucket for numSteps intervals.
-func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
-	history := make([]mpc.TimeStep, numSteps)
-	if db == nil {
-		return history // Return dummy history if DB is unavailable
+// parseFlexibleTimestamp parses mixed SQLite timestamp formats into UTC time.Time.
+func parseFlexibleTimestamp(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
 	}
-
-	var lastValidBG float64 = 100.0 // Default fallback
-	lastMealTime := getLastMealTimeBefore(startBucket)
-
-	for i := 0; i < numSteps; i++ {
-		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
-		bucketEnd := bucketTime.Add(5 * time.Minute)
-
-		// CRITICAL: Use datetime() to normalize stored timestamps before comparison.
-		// The DB has mixed formats: BG readings use space-separated timestamps from
-		// the go-sqlite3 driver ("2006-01-02 15:04:05+00:00"), while manually-edited
-		// meals use RFC3339 ("2006-01-02T15:04:05Z"). datetime() normalizes both to
-		// canonical "YYYY-MM-DD HH:MM:SS" for correct string comparison.
-		bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
-		bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
-
-		var avgBg sql.NullFloat64
-		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&avgBg)
-
-		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
-
-		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-			bucketTimeStr, bucketEndStr).Scan(&sumInsulin)
-
-		var activeBasalRate sql.NullFloat64
-		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`, bucketEndStr).Scan(&activeBasalRate)
-
-		// Fetch activity data (steps in this 5-min bucket)
-		var sumSteps sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumSteps)
-
-		bg := lastValidBG
-		if avgBg.Valid && avgBg.Float64 > 0 {
-			bg = avgBg.Float64
-			lastValidBG = bg
-		}
-
-		// Time encoding for LSTM
-		hour := float64(bucketTime.Hour()) + float64(bucketTime.Minute())/60.0
-		timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
-		timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
-
-		if sumCarbs.Valid && sumCarbs.Float64 > 0 {
-			lastMealTime = bucketTime
-		}
-		timeSinceMeal := bucketTime.Sub(lastMealTime).Minutes()
-		if timeSinceMeal < 0 {
-			timeSinceMeal = 0
-		}
-
-		history[i] = mpc.TimeStep{
-			Timestamp:     bucketTime.Format(time.RFC3339),
-			BGError:       bg, // Will be diffed against model prediction in ML layer
-			CarbsG:        0.0,
-			FatG:          0.0,
-			ProteinG:      0.0,
-			SugarsG:       0.0,
-			FiberG:        0.0,
-			ActiveInsulin: 0.0,
-			BasalRateUHr:  0.0, // Glooko micro-boluses ARE the basal — don't double-count
-			TimeSin:       timeSin,
-			TimeCos:       timeCos,
-			TimeSinceMeal: timeSinceMeal,
-		}
-
-		if sumCarbs.Valid {
-			history[i].CarbsG = sumCarbs.Float64
-		}
-		if sumFat.Valid {
-			history[i].FatG = sumFat.Float64
-		}
-		if sumProtein.Valid {
-			history[i].ProteinG = sumProtein.Float64
-		}
-		if sumSugars.Valid {
-			history[i].SugarsG = sumSugars.Float64
-		}
-		if sumFiber.Valid {
-			history[i].FiberG = sumFiber.Float64
-		}
-		if weightedGI.Valid {
-			history[i].GlycemicIndex = weightedGI.Float64
-		}
-		if sumInsulin.Valid {
-			history[i].ActiveInsulin = sumInsulin.Float64
-		}
-		if activeBasalRate.Valid {
-			history[i].BasalRateUHr = activeBasalRate.Float64
-		}
-		if sumSteps.Valid && sumSteps.Float64 > 0 {
-			history[i].StepRate = sumSteps.Float64 / 5.0 // steps/min
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
 		}
 	}
-
-	return history
+	return time.Time{}, fmt.Errorf("unrecognized timestamp %q", s)
 }
 
-// FetchExtendedHistoryFromDB retrieves history for a specific number of hours.
-func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
-	if db == nil {
-		return make([]mpc.TimeStep, 0) // Return empty if DB is unavailable
+// LatestBGReading describes the most recent stored CGM or fingerstick reading.
+type LatestBGReading struct {
+	Timestamp time.Time `json:"timestamp"`
+	ValueMgDl float64   `json:"value_mgdl"`
+	Source    string    `json:"source"`
+	Trend     string    `json:"trend"`
+}
+
+// LogBGReading inserts a blood glucose reading (fingerstick or CGM) into bg_readings.
+func LogBGReading(ts time.Time, valueMgDl float64, source string, trend string) error {
+	conn := getDB()
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	if source == "" {
+		source = "fingerstick"
+	}
+	if trend == "" {
+		trend = "Manual"
+	}
+	_, err := conn.Exec(`INSERT INTO bg_readings (timestamp, value_mgdl, trend, source) VALUES (?, ?, ?, ?)`,
+		ts.UTC().Format("2006-01-02 15:04:05"), valueMgDl, trend, source)
+	return err
+}
+
+// GetLatestBGReading returns the newest blood glucose reading ordered by normalized timestamp.
+func GetLatestBGReading() (*LatestBGReading, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	var tsStr, source, trend string
+	var val float64
+	err := conn.QueryRow(`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm'), COALESCE(trend, '')
+		FROM bg_readings WHERE value_mgdl > 0 ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&tsStr, &val, &source, &trend)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ts, err := parseFlexibleTimestamp(tsStr)
+	if err != nil {
+		return nil, err
+	}
+	return &LatestBGReading{
+		Timestamp: ts,
+		ValueMgDl: val,
+		Source:    source,
+		Trend:     trend,
+	}, nil
+}
+
+func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64 {
+	if conn == nil {
+		return 0
+	}
+	insRows, insErr := conn.Query(
+		`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+		startUTC.UTC().Format("2006-01-02 15:04:05"), endUTC.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if insErr != nil {
+		return 0
+	}
+	defer insRows.Close()
+
+	var total float64
+	var prevTS time.Time
+	var prevUnits float64
+	hasPrev := false
+	for insRows.Next() {
+		var tsStr string
+		var u float64
+		if scanErr := insRows.Scan(&tsStr, &u); scanErr != nil {
+			continue
+		}
+		ts, parseErr := parseFlexibleTimestamp(tsStr)
+		if hasPrev && parseErr == nil && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(u-prevUnits) <= 0.15 {
+			// Skip near-identical rapid bolus sync duplicate (e.g. 21:04 1.80U + 21:08 1.82U)
+			continue
+		}
+		total += u
+		if parseErr == nil {
+			prevTS = ts
+			prevUnits = u
+			hasPrev = true
+		}
+	}
+	return total
+}
+
+func queryHistoryBucket(conn *sql.DB, bucketTime time.Time, lastMealTime *time.Time) mpc.TimeStep {
+	bucketEnd := bucketTime.Add(5 * time.Minute)
+	bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
+	bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
+
+	var avgBg sql.NullFloat64
+	var bgSrc sql.NullString
+	_ = conn.QueryRow(`SELECT AVG(value_mgdl), MAX(CASE WHEN COALESCE(source,'cgm') = 'fingerstick_hi' THEN 'fingerstick_hi' WHEN COALESCE(source,'cgm') = 'fingerstick' THEN 'fingerstick' ELSE 'cgm' END)
+		FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		bucketTimeStr, bucketEndStr).Scan(&avgBg, &bgSrc)
+
+	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI sql.NullFloat64
+	_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END
+		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+
+	sumInsulinVal := queryDeduplicatedBolusSum(conn, bucketTime, bucketEnd)
+	var sumInsulin sql.NullFloat64
+	if sumInsulinVal > 0 {
+		sumInsulin = sql.NullFloat64{Float64: sumInsulinVal, Valid: true}
 	}
 
-	now := time.Now().UTC()
-	startBucket := now.Add(-time.Duration(hours) * time.Hour)
+	var activeBasalRate sql.NullFloat64
+	_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`,
+		bucketEndStr).Scan(&activeBasalRate)
 
-	var firstBGStr sql.NullString
-	err := db.QueryRow(`SELECT MIN(timestamp) FROM bg_readings`).Scan(&firstBGStr)
+	var sumSteps sql.NullFloat64
+	_ = conn.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		bucketTimeStr, bucketEndStr).Scan(&sumSteps)
 
-	if err == nil && firstBGStr.Valid {
-		if firstBG, err := time.Parse("2006-01-02 15:04:05.999999999Z07:00", firstBGStr.String); err == nil {
-			if firstBG.After(startBucket) {
-				startBucket = firstBG
+	hour := float64(bucketTime.Hour()) + float64(bucketTime.Minute())/60.0
+	timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
+	timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
+
+	if sumCarbs.Valid && sumCarbs.Float64 > 0 {
+		*lastMealTime = bucketTime
+	}
+	timeSinceMeal := bucketTime.Sub(*lastMealTime).Minutes()
+	if timeSinceMeal < 0 {
+		timeSinceMeal = 0
+	}
+
+	step := mpc.TimeStep{
+		Timestamp:     bucketTime.Format(time.RFC3339),
+		TimeSin:       timeSin,
+		TimeCos:       timeCos,
+		TimeSinceMeal: timeSinceMeal,
+	}
+
+	if avgBg.Valid && avgBg.Float64 > 0 {
+		step.HasBG = true
+		step.BGError = avgBg.Float64
+		if bgSrc.Valid && bgSrc.String != "" {
+			step.BGSource = bgSrc.String
+		} else {
+			step.BGSource = "cgm"
+		}
+	}
+	if sumCarbs.Valid {
+		step.CarbsG = sumCarbs.Float64
+	}
+	if sumFat.Valid {
+		step.FatG = sumFat.Float64
+	}
+	if sumProtein.Valid {
+		step.ProteinG = sumProtein.Float64
+	}
+	if sumSugars.Valid {
+		step.SugarsG = sumSugars.Float64
+	}
+	if sumFiber.Valid {
+		step.FiberG = sumFiber.Float64
+	}
+	if weightedGI.Valid {
+		step.GlycemicIndex = weightedGI.Float64
+	}
+	if sumInsulin.Valid {
+		step.ActiveInsulin = sumInsulin.Float64
+	}
+	if activeBasalRate.Valid {
+		step.BasalRateUHr = activeBasalRate.Float64
+	}
+	if sumSteps.Valid && sumSteps.Float64 > 0 {
+		step.StepRate = sumSteps.Float64 / 5.0 // steps/min
+	}
+	return step
+}
+
+// DeduplicateBolusesInHistory removes near-identical sync-duplicate boluses across
+// adjacent 5-minute buckets (e.g. two logs <=5 min apart differing by <=0.15U).
+func DeduplicateBolusesInHistory(history []mpc.TimeStep) []mpc.TimeStep {
+	if len(history) < 2 {
+		return history
+	}
+	out := make([]mpc.TimeStep, len(history))
+	copy(out, history)
+	for i := 1; i < len(out); i++ {
+		if out[i].ActiveInsulin > 0 && out[i-1].ActiveInsulin > 0 {
+			if math.Abs(out[i].ActiveInsulin-out[i-1].ActiveInsulin) <= 0.15 {
+				out[i].ActiveInsulin = 0
 			}
-		} else if firstBG, err := time.Parse(time.RFC3339, firstBGStr.String); err == nil {
-			if firstBG.After(startBucket) {
-				startBucket = firstBG
-			}
 		}
 	}
+	return out
+}
 
-	startBucket = startBucket.Truncate(5 * time.Minute)
-
-	totalDuration := now.Sub(startBucket)
-	// Ceil ensures the final partial bucket (covering the current moment) is always included.
-	// Without this, insulin/meals logged in the last few minutes are invisible until
-	// the next 5-minute boundary rolls over.
-	numSteps := int(math.Ceil(totalDuration.Minutes() / 5))
-
-	if numSteps <= 0 {
-		return make([]mpc.TimeStep, 0)
+func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
+	numSteps := len(history)
+	if numSteps == 0 {
+		return history
 	}
-
-	history := make([]mpc.TimeStep, numSteps)
-
-	var lastValidBG float64 = 100.0 // Default fallback
-	lastMealTime := getLastMealTimeBefore(startBucket)
-
-	for i := 0; i < numSteps; i++ {
-		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
-		bucketEnd := bucketTime.Add(5 * time.Minute)
-
-		// CRITICAL: Use datetime() to normalize stored timestamps before comparison.
-		// See FetchHistoryIntervals comment for full explanation.
-		bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
-		bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
-
-		var avgBg sql.NullFloat64
-		_ = db.QueryRow(`SELECT AVG(value_mgdl) FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&avgBg)
-
-		var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGIExt sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g), CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGIExt)
-
-		var sumInsulin sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(units) FROM insulin_doses WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-			bucketTimeStr, bucketEndStr).Scan(&sumInsulin)
-
-		var activeBasalRate sql.NullFloat64
-		_ = db.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`, bucketEndStr).Scan(&activeBasalRate)
-
-		// Fetch activity data (steps in this 5-min bucket)
-		var sumStepsExt sql.NullFloat64
-		_ = db.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, bucketTimeStr, bucketEndStr).Scan(&sumStepsExt)
-
-		bg := lastValidBG
-		if avgBg.Valid && avgBg.Float64 > 0 {
-			bg = avgBg.Float64
-			lastValidBG = bg
-		}
-
-		hour := float64(bucketTime.Hour()) + float64(bucketTime.Minute())/60.0
-		timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
-		timeCos := math.Cos(2.0 * math.Pi * hour / 24.0)
-
-		if sumCarbs.Valid && sumCarbs.Float64 > 0 {
-			lastMealTime = bucketTime
-		}
-		timeSinceMeal := bucketTime.Sub(lastMealTime).Minutes()
-		if timeSinceMeal < 0 {
-			timeSinceMeal = 0
-		}
-
-		history[i] = mpc.TimeStep{
-			Timestamp:     bucketTime.Format(time.RFC3339),
-			BGError:       bg,
-			CarbsG:        0.0,
-			FatG:          0.0,
-			ProteinG:      0.0,
-			SugarsG:       0.0,
-			FiberG:        0.0,
-			ActiveInsulin: 0.0,
-			BasalRateUHr:  0.0, // Glooko micro-boluses ARE the basal — don't double-count
-			TimeSin:       timeSin,
-			TimeCos:       timeCos,
-			TimeSinceMeal: timeSinceMeal,
-		}
-
-		if sumCarbs.Valid {
-			history[i].CarbsG = sumCarbs.Float64
-		}
-		if sumFat.Valid {
-			history[i].FatG = sumFat.Float64
-		}
-		if sumProtein.Valid {
-			history[i].ProteinG = sumProtein.Float64
-		}
-		if sumSugars.Valid {
-			history[i].SugarsG = sumSugars.Float64
-		}
-		if sumFiber.Valid {
-			history[i].FiberG = sumFiber.Float64
-		}
-		if weightedGIExt.Valid {
-			history[i].GlycemicIndex = weightedGIExt.Float64
-		}
-		if sumInsulin.Valid {
-			history[i].ActiveInsulin = sumInsulin.Float64
-		}
-		if activeBasalRate.Valid {
-			history[i].BasalRateUHr = activeBasalRate.Float64
-		}
-		if sumStepsExt.Valid && sumStepsExt.Float64 > 0 {
-			history[i].StepRate = sumStepsExt.Float64 / 5.0 // steps/min
-		}
-	}
-
-	// Second pass: Spread out macros to mirror real-world eating duration
-	// This ensures historical evaluation and SystemID do not teleport massive meals instantly.
 	historyWithSpread := make([]mpc.TimeStep, numSteps)
 	copy(historyWithSpread, history)
 
-	// Clear macros in the target array so we can re-distribute them
 	for i := 0; i < numSteps; i++ {
 		historyWithSpread[i].CarbsG = 0.0
 		historyWithSpread[i].FatG = 0.0
@@ -1178,8 +1342,64 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 			}
 		}
 	}
-
 	return historyWithSpread
+}
+
+// FetchHistoryIntervals retrieves history data starting from startBucket for numSteps intervals.
+func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
+	history := make([]mpc.TimeStep, numSteps)
+	if db == nil {
+		return history
+	}
+
+	lastMealTime := getLastMealTimeBefore(startBucket)
+	for i := 0; i < numSteps; i++ {
+		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
+		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
+	}
+	return DeduplicateBolusesInHistory(history)
+}
+
+// FetchExtendedHistoryFromDB retrieves history for a specific number of hours.
+func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
+	if db == nil {
+		return make([]mpc.TimeStep, 0)
+	}
+
+	now := time.Now().UTC()
+	startBucket := now.Add(-time.Duration(hours) * time.Hour)
+
+	var firstEventStr sql.NullString
+	err := db.QueryRow(`SELECT ts FROM (
+		SELECT timestamp AS ts FROM bg_readings
+		UNION ALL
+		SELECT timestamp AS ts FROM insulin_doses
+		UNION ALL
+		SELECT timestamp AS ts FROM meals
+	) ORDER BY datetime(ts) ASC LIMIT 1`).Scan(&firstEventStr)
+	if err == nil && firstEventStr.Valid {
+		if firstEvent, err := parseFlexibleTimestamp(firstEventStr.String); err == nil && firstEvent.After(startBucket) {
+			startBucket = firstEvent
+		}
+	}
+
+	startBucket = startBucket.Truncate(5 * time.Minute)
+
+	totalDuration := now.Sub(startBucket)
+	numSteps := int(math.Ceil(totalDuration.Minutes() / 5))
+	if numSteps <= 0 {
+		return make([]mpc.TimeStep, 0)
+	}
+
+	history := make([]mpc.TimeStep, numSteps)
+	lastMealTime := getLastMealTimeBefore(startBucket)
+	for i := 0; i < numSteps; i++ {
+		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
+		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
+	}
+
+	// Second pass: Spread out macros and deduplicate adjacent sync-duplicate boluses.
+	return spreadMealMacros(DeduplicateBolusesInHistory(history))
 }
 
 func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
@@ -1551,6 +1771,7 @@ func GetLatestPrediction() (*LatestPredictionResponse, error) {
 type BGReading struct {
 	Timestamp string  `json:"timestamp"`
 	Value     float64 `json:"value"`
+	Source    string  `json:"source"`
 }
 
 type MealEvent struct {
@@ -1596,16 +1817,20 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	}
 
 	// Fetch BG Readings
-	bgRows, err := db.Query(`SELECT timestamp, value_mgdl FROM bg_readings WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	startStr := startTime.UTC().Format("2006-01-02 15:04:05")
+	bgRows, err := db.Query(`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm') FROM bg_readings WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
 	defer bgRows.Close()
 	for bgRows.Next() {
-		var ts time.Time
+		var tsStr string
 		var val float64
-		if err := bgRows.Scan(&ts, &val); err == nil {
-			data.BGReadings = append(data.BGReadings, BGReading{Timestamp: ts.Format(time.RFC3339), Value: val})
+		var src string
+		if err := bgRows.Scan(&tsStr, &val, &src); err == nil {
+			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+				data.BGReadings = append(data.BGReadings, BGReading{Timestamp: ts.Format(time.RFC3339), Value: val, Source: src})
+			}
 		}
 	}
 
@@ -1750,126 +1975,254 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	return data, nil
 }
 
-// FetchChampionParameters fetches the current champion tuning parameters from the database.
-func FetchChampionParameters() []float64 {
-	// HARDCODED for diagnostic pure-physics testing:
-	return []float64{0.58, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.00, 1.0, 1.5}
+const validChampionWhere = `is_champion = 1 AND model_version = 'stubbington_map_v4' AND eval_rmse > 0 AND eval_rmse <= 65.0 AND p_is > 0.38 AND p_is < 2.95 AND p_egp > 0.52 AND p_egp < 1.78`
 
-	defaultParams := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
+// HasCalibratedChampion reports whether a valid, non-boundary-pinned stubbington_map_v4
+// champion exists in patient_parameters.
+func HasCalibratedChampion() bool {
+	if db == nil {
+		return false
+	}
+	var count int
+	err := db.QueryRow(`SELECT COUNT(*) FROM patient_parameters WHERE ` + validChampionWhere).Scan(&count)
+	return err == nil && count > 0
+}
+
+func windowQuality(hist []mpc.TimeStep) (bgCount, mealCount, bolusCount int) {
+	for _, s := range hist {
+		if s.HasBG && s.BGError > 0 {
+			bgCount++
+		}
+		if s.CarbsG > 0 {
+			mealCount++
+		}
+		if s.ActiveInsulin > 0 {
+			bolusCount++
+		}
+	}
+	return bgCount, mealCount, bolusCount
+}
+
+func isWindowWellLogged(bgCount, mealCount, bolusCount int) bool {
+	if bgCount < 100 {
+		return false
+	}
+	if bolusCount < 4 {
+		return true
+	}
+	reqMeals := int(math.Ceil(0.4 * float64(bolusCount)))
+	if reqMeals < 3 {
+		reqMeals = 3
+	}
+	return mealCount >= reqMeals
+}
+
+// FetchCalibrationHistory selects the most recent dense CGM window with well-logged meals
+// (falling back to historical CGM+meal windows during sensor gaps or sparse/unlogged-meal weeks).
+func FetchCalibrationHistory(windowDays int) ([]mpc.TimeStep, string, bool, error) {
+	if db == nil {
+		return nil, "", false, fmt.Errorf("database unavailable")
+	}
+	if windowDays < 3 {
+		windowDays = 5
+	} else if windowDays > 14 {
+		windowDays = 14
+	}
+
+	recent := FetchExtendedHistoryFromDB(windowDays * 24)
+	rBG, rMeals, rBolus := windowQuality(recent)
+	if isWindowWellLogged(rBG, rMeals, rBolus) {
+		return recent, fmt.Sprintf("Recent %dd", windowDays), true, nil
+	}
+
+	rows, err := db.Query(`SELECT substr(timestamp, 1, 10) AS d
+		FROM meals
+		GROUP BY d
+		HAVING COUNT(*) >= 2
+		ORDER BY d DESC
+		LIMIT 60`)
+	if err == nil {
+		var candDates []string
+		for rows.Next() {
+			var d string
+			if scanErr := rows.Scan(&d); scanErr == nil && len(d) == 10 {
+				candDates = append(candDates, d)
+			}
+		}
+		rows.Close()
+
+		now := time.Now().UTC()
+		var fallbackStart time.Time
+		hasFallback := false
+
+		for _, d := range candDates {
+			dayStart, parseErr := time.Parse("2006-01-02", d)
+			if parseErr != nil {
+				continue
+			}
+			endBucket := dayStart.Add(24 * time.Hour).Truncate(5 * time.Minute)
+			if endBucket.After(now) {
+				endBucket = now.Truncate(5 * time.Minute)
+			}
+			startBucket := endBucket.Add(-time.Duration(windowDays*24) * time.Hour)
+			startStr := startBucket.Format("2006-01-02 15:04:05")
+			endStr := endBucket.Format("2006-01-02 15:04:05")
+
+			var cgmCount, mealCount, bolusCount, goodMealDays int
+			_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''), 'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&cgmCount)
+			_ = db.QueryRow(`SELECT COUNT(*) FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&mealCount)
+			_ = db.QueryRow(`SELECT COUNT(*) FROM insulin_doses WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&bolusCount)
+			_ = db.QueryRow(`SELECT COUNT(*) FROM (SELECT substr(timestamp, 1, 10) AS md FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) GROUP BY md HAVING COUNT(*) >= 3)`, startStr, endStr).Scan(&goodMealDays)
+
+			if cgmCount >= 200 && mealCount >= 6 && isWindowWellLogged(cgmCount, mealCount, bolusCount) {
+				if goodMealDays >= windowDays-1 {
+					hist := FetchHistoryIntervals(startBucket, windowDays*288)
+					label := fmt.Sprintf("Historical CGM (%s to %s)", startBucket.Format("2006-01-02"), endBucket.Format("2006-01-02"))
+					return hist, label, false, nil
+				}
+				if !hasFallback {
+					fallbackStart = startBucket
+					hasFallback = true
+				}
+			}
+		}
+
+		if hasFallback {
+			fallbackEnd := fallbackStart.Add(time.Duration(windowDays*24) * time.Hour)
+			hist := FetchHistoryIntervals(fallbackStart, windowDays*288)
+			label := fmt.Sprintf("Historical CGM (%s to %s)", fallbackStart.Format("2006-01-02"), fallbackEnd.Format("2006-01-02"))
+			return hist, label, false, nil
+		}
+	}
+
+	var anchorStr sql.NullString
+	_ = db.QueryRow(`SELECT timestamp FROM bg_readings
+		WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''), 'cgm') = 'cgm'
+		ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&anchorStr)
+
+	if anchorStr.Valid {
+		if anchorTS, err := parseFlexibleTimestamp(anchorStr.String); err == nil {
+			now := time.Now().UTC()
+			endBucket := anchorTS.Add(6 * time.Hour).Truncate(5 * time.Minute)
+			if endBucket.After(now) {
+				endBucket = now.Truncate(5 * time.Minute)
+			}
+			startBucket := endBucket.Add(-time.Duration(windowDays*24) * time.Hour)
+			hist := FetchHistoryIntervals(startBucket, windowDays*288)
+			label := fmt.Sprintf("Historical CGM (%s to %s)", startBucket.Format("2006-01-02"), endBucket.Format("2006-01-02"))
+			return hist, label, false, nil
+		}
+	}
+
+	return recent, "Recent Sparse", false, nil
+}
+
+// FetchCaseStudyCalibrationWindows builds curated 12h (6h context + 6h eval) calibration
+// windows centered on pinned case_studies events, ordered chronologically (oldest first).
+func FetchCaseStudyCalibrationWindows() ([]optimizer.CalibrationWindow, string, error) {
+	if db == nil {
+		return nil, "", fmt.Errorf("database unavailable")
+	}
+	pinned := FetchCaseStudies()
+	if len(pinned) == 0 {
+		return nil, "", nil
+	}
+
+	const contextSteps = 72
+	const evalSteps = 72
+
+	clinicalICR := GetUserSettings().ICR
+	var eventTimes []time.Time
+	for i := len(pinned) - 1; i >= 0; i-- {
+		ts, parseErr := parseFlexibleTimestamp(pinned[i].EventTimestamp)
+		if parseErr != nil {
+			continue
+		}
+		evUTC := ts.UTC()
+		if ok, reason, _, _ := CheckDayDataCoherence(evUTC, clinicalICR); !ok {
+			log.Printf("[SystemID] Skipping incoherent pinned case study (%s at %s): %s",
+				pinned[i].Label, evUTC.Local().Format("2006-01-02 15:04"), reason)
+			continue
+		}
+		eventTimes = append(eventTimes, evUTC)
+	}
+	if len(eventTimes) == 0 {
+		return nil, "", nil
+	}
+
+	minTime := eventTimes[0]
+	maxTime := eventTimes[0]
+	for _, ts := range eventTimes {
+		if ts.Before(minTime) {
+			minTime = ts
+		}
+		if ts.After(maxTime) {
+			maxTime = ts
+		}
+	}
+
+	spanStart := minTime.Add(-time.Duration(contextSteps)*5*time.Minute - 10*time.Minute).Truncate(5 * time.Minute)
+	spanEnd := maxTime.Add(time.Duration(evalSteps)*5*time.Minute + 10*time.Minute).Truncate(5 * time.Minute)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	if spanEnd.After(now) {
+		spanEnd = now
+	}
+	numSteps := int(math.Ceil(spanEnd.Sub(spanStart).Minutes() / 5.0))
+	if numSteps <= contextSteps+6 {
+		return nil, "", nil
+	}
+
+	spanHistory := spreadMealMacros(FetchHistoryIntervals(spanStart, numSteps))
+	var windows []optimizer.CalibrationWindow
+	for _, evTime := range eventTimes {
+		contextStartTime := evTime.Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute)
+		contextStartIdx := int(contextStartTime.Sub(spanStart).Minutes() / 5.0)
+		if contextStartIdx < 0 {
+			contextStartIdx = 0
+		}
+		evalStartIdx := contextStartIdx + contextSteps
+		evalEndIdx := evalStartIdx + evalSteps
+		if evalEndIdx > len(spanHistory) {
+			evalEndIdx = len(spanHistory)
+		}
+		if evalStartIdx >= len(spanHistory) || evalEndIdx-evalStartIdx < 6 {
+			continue
+		}
+		windows = append(windows, optimizer.CalibrationWindow{
+			Context: spanHistory[contextStartIdx:evalStartIdx],
+			Eval:    spanHistory[evalStartIdx:evalEndIdx],
+		})
+	}
+	label := fmt.Sprintf("Pinned Case Studies (%d events)", len(windows))
+	return windows, label, nil
+}
+
+// FetchChampionParameters fetches the current valid champion tuning parameters from the database.
+// Filters out legacy or rail-pinned / high-RMSE fits so corrupted calibrations fall back cleanly.
+func FetchChampionParameters() []float64 {
+	defaultParams := optimizer.DefaultStubbingtonParams()
 	if db == nil {
 		return defaultParams
 	}
 
-	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0 float64
+	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG float64
+	var pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult float64
 	err := db.QueryRow(`
-		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0
-		FROM patient_parameters 
-		WHERE is_champion = 1 
+		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg,
+		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult
+		FROM patient_parameters
+		WHERE ` + validChampionWhere + `
 		ORDER BY created_at DESC LIMIT 1
-	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0)
-
+	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
+		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult)
 	if err != nil {
-		// Fallback for previous schema (15 columns, no p_km0)
-		errFallback0d := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain)
-		if errFallback0d == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, 0.60}
-		}
-
-		// Fallback for previous schema (14 columns, no p_symp_gain)
-		errFallback0c := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM)
-		if errFallback0c == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, 0.15, 0.60}
-		}
-
-		// Fallback for previous schema (13 columns, no p_tau_cgm)
-		errFallback0b := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate, &pKg4)
-		if errFallback0b == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, 1.0, 0.15, 0.60}
-		}
-
-		// Fallback for previous schema (12 columns, no p_kg4)
-		errFallback0a := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG, &pGlucagonSens, &pGlucagonRate)
-		if errFallback0a == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, 0.02, 1.0, 0.15, 0.60}
-		}
-
-		// Fallback for previous schema (10 columns, no glucagon)
-		errFallback0 := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG)
-		if errFallback0 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		}
-
-		// Fallback for even older schema (8 columns, no p_autobasal)
-		errFallbackA := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein)
-		if errFallbackA == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		}
-
-		// Fallback for even older schema (6 columns)
-		errFallback1 := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay)
-		if errFallback1 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		}
-
-		// Fallback for 4-column schema
-		errFallback2 := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp, p_ia
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP, &pIA)
-		if errFallback2 == nil {
-			return []float64{pIS, pGER, pEGP, pIA, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		}
-		// Fallback for 3-column schema
-		errOlder := db.QueryRow(`
-			SELECT p_is, p_ger, p_egp 
-			FROM patient_parameters 
-			WHERE is_champion = 1 
-			ORDER BY created_at DESC LIMIT 1
-		`).Scan(&pIS, &pGER, &pEGP)
-		if errOlder == nil {
-			return []float64{pIS, pGER, pEGP, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.90, 0.01, 0.02, 0.02, 1.0, 0.15, 0.60}
-		}
 		return defaultParams
 	}
 
-	return []float64{pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0}
+	return []float64{
+		pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG,
+		pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult,
+	}
 }
 
 // SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
@@ -1942,21 +2295,32 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 14 {
 		pSympGain = params[14]
 	}
-	var pKm0 float64 = 0.60
+	var pKm0 float64 = 1.0
 	if len(params) > 15 {
 		pKm0 = params[15]
 	}
+	var pKtrMult float64 = 1.0
+	if len(params) > 16 {
+		pKtrMult = params[16]
+	}
+	var pRenalMult float64 = 1.0
+	if len(params) > 17 {
+		pRenalMult = params[17]
+	}
 
-	// Auto-migrate: add new columns if they don't exist
+	// Auto-migrate columns if needed
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL DEFAULT 0.02`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_tau_cgm REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL DEFAULT 0.15`)
-	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL DEFAULT 0.60`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL DEFAULT 1.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ktr_mult REAL DEFAULT 1.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL DEFAULT 1.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT DEFAULT 'legacy'`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, model_version, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, "stubbington_map_v4", rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

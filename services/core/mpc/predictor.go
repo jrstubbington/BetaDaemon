@@ -20,20 +20,22 @@ type BolusPlan struct {
 
 // TimeStep represents a 5-minute interval for ML residual prediction
 type TimeStep struct {
-	Timestamp      string  `json:"timestamp"`
-	BGError        float64 `json:"bg_error"`
-	CarbsG         float64 `json:"carbs_g"`
-	SugarsG        float64 `json:"sugars_g"`
-	FatG           float64 `json:"fat_g"`
-	ProteinG       float64 `json:"protein_g"`
-	FiberG         float64 `json:"fiber_g"`
-	GlycemicIndex  float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
-	ActiveInsulin  float64 `json:"active_insulin"`
-	BasalRateUHr   float64 `json:"basal_rate_u_hr"`
-	TimeSin        float64 `json:"time_sin"`
-	TimeCos        float64 `json:"time_cos"`
-	TimeSinceMeal  float64 `json:"time_since_meal"`
-	StepRate       float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
+	Timestamp     string  `json:"timestamp"`
+	BGError       float64 `json:"bg_error"`
+	HasBG         bool    `json:"has_bg"`
+	BGSource      string  `json:"bg_source"` // "cgm", "fingerstick", or ""
+	CarbsG        float64 `json:"carbs_g"`
+	SugarsG       float64 `json:"sugars_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	FiberG        float64 `json:"fiber_g"`
+	GlycemicIndex float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
+	ActiveInsulin float64 `json:"active_insulin"`
+	BasalRateUHr  float64 `json:"basal_rate_u_hr"`
+	TimeSin       float64 `json:"time_sin"`
+	TimeCos       float64 `json:"time_cos"`
+	TimeSinceMeal float64 `json:"time_since_meal"`
+	StepRate      float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
 }
 
 type PredictRequest struct {

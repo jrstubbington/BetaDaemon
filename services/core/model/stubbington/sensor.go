@@ -45,9 +45,12 @@ func (s *SensorSubsystem) ComputeDerivatives(state []float64, plasmaBG float64, 
 	// This physically elongates the diffusion phase delay (Tau).
 	if sensorAge > 168.0 { // 7 days (168 hours)
 		foulFactor := (sensorAge - 168.0) / 72.0 // 0.0 to 1.0+ over the last 3 days
-		
+		if foulFactor > 1.5 {
+			foulFactor = 1.5
+		}
+
 		// The fibrous wall increases the diffusion phase delay
-		effectiveTau += 10.0 * foulFactor // Tau increases from 15m up to 25m+
+		effectiveTau += 10.0 * foulFactor // Tau increases from 15m up to 30m max
 	}
 
 	if effectiveTau < 1.0 {
