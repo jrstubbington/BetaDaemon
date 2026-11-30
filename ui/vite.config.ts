@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'pwa-icon.svg'],
+      includeAssets: ['favicon.svg', 'pwa-icon.svg', 'logo.svg'],
       manifest: {
         name: 'BetaDaemon Dashboard',
         short_name: 'BetaDaemon',
