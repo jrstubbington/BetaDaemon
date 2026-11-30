@@ -1,10 +1,22 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Minus, Zap, Coffee, Syringe, Droplet, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, logSiteChange } from '../../api';
 import type { HistoricalData, CurrentStateResponse } from '../../types';
 
-const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'log') => void }> = ({ theme, onNavigate }) => {
+// localStorage key persisting the Live Metabolic Telemetry collapse preference.
+const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
+
+const DashboardTab: React.FC<{
+  theme: string;
+  onNavigate: (tab: 'optimize' | 'log') => void;
+  // Pure-ODE (pre-LSTM-residual) glucose baseline from the latest optimize run.
+  odeBaseline?: number[];
+  // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
+  lstmMaxAbsDelta?: number;
+  // Wall-clock ms anchor for the start of the ODE baseline curve.
+  odeBaselineStartMs?: number;
+}> = ({ theme, onNavigate, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs }) => {
   const [currentBG, setCurrentBG] = useState<number | null>(null);
   const [bgTimestamp, setBgTimestamp] = useState<string | null>(null);
   const [bgTrend, setBgTrend] = useState<string>('flat');
@@ -14,7 +26,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
   const [loggingBG, setLoggingBG] = useState<boolean>(false);
   const [logBGError, setLogBGError] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
-  const [chartData, setChartData] = useState<any[]>([]);
+  const [baseChartData, setBaseChartData] = useState<any[]>([]);
   const [tir, setTir] = useState<number>(0);
   const [avgBG, setAvgBG] = useState<number>(0);
   const [siteAgeHours, setSiteAgeHours] = useState<number | null>(null);
@@ -24,6 +36,28 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
     const n = Date.now();
     return [n - 6 * 3600000, n + 6 * 3600000];
   });
+  const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
+
+  // Collapsed-by-default on mobile widths (< 768px) unless a persisted preference exists.
+  const [telemetryCollapsed, setTelemetryCollapsed] = useState<boolean>(() => {
+    try {
+      const stored = window.localStorage.getItem(TELEMETRY_COLLAPSED_KEY);
+      if (stored === 'true') return true;
+      if (stored === 'false') return false;
+    } catch { /* localStorage unavailable — fall through to width default */ }
+    try {
+      return window.innerWidth < 768;
+    } catch { return false; }
+  });
+  const toggleTelemetryCollapsed = useCallback(() => {
+    setTelemetryCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(TELEMETRY_COLLAPSED_KEY, String(next));
+      } catch { /* ignore persistence failures */ }
+      return next;
+    });
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -148,7 +182,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
           }
         }
 
-        setChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
+        setBaseChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
       }
 
       try {
@@ -184,14 +218,122 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
       console.error('[Dashboard] Failed to load:', e);
     }
   }, []);
+useEffect(() => {
+  loadDashboard();
+  const interval = setInterval(loadDashboard, 60000); // Refresh every 60s
+  return () => clearInterval(interval);
+}, [loadDashboard]);
 
-  useEffect(() => {
-    loadDashboard();
-    const interval = setInterval(loadDashboard, 60000); // Refresh every 60s
-    return () => clearInterval(interval);
-  }, [loadDashboard]);
+// Merge the pure-ODE baseline (from the latest optimize run, passed down via
+// props) onto the unified 12h time axis so it overlays behind the hybrid forecast.
+const chartData = useMemo(() => {
+  if (!odeBaseline || odeBaseline.length === 0 || odeBaselineStartMs == null || !showOdeBaseline) {
+    return baseChartData;
+  }
+  const merged = new Map<number, any>();
+  baseChartData.forEach((d) => merged.set(d.timestampMs, { ...d }));
+  odeBaseline.forEach((val: number, idx: number) => {
+    if (val <= 0) return;
+    const ts = odeBaselineStartMs + idx * 5 * 60000;
+    if (!merged.has(ts)) {
+      merged.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+    }
+    merged.get(ts).ode_baseline = val;
+  });
+  return Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs);
+}, [baseChartData, odeBaseline, odeBaselineStartMs, showOdeBaseline]);
 
-  const getBGColor = (bg: number | null) => {
+// Unified trajectory tooltip: ONE shared-timestamp popover covering the model
+// curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
+// fingerstick near that timestamp (with live Δ = Actual − Model).
+const renderTrajectoryTooltip = (props: any) => {
+  const { active, payload, label } = props ?? {};
+  if (!active || !payload || payload.length === 0) return null;
+  const hoveredRow = payload[0]?.payload;
+  const ts = Number(hoveredRow?.timestampMs ?? label);
+  if (!Number.isFinite(ts)) return null;
+
+  // Model/EnKF/forecast rows live on a 5-min grid; only match within half a step.
+  const HALF_STEP_MS = 2.5 * 60000;
+  const nearestRow = (rows: any[]): any => {
+    let best: any = null;
+    let bestGap = Infinity;
+    rows.forEach((d) => {
+      const gap = Math.abs(d.timestampMs - ts);
+      if (gap < bestGap) { bestGap = gap; best = d; }
+    });
+    return bestGap <= HALF_STEP_MS ? best : null;
+  };
+
+  const modelRow = nearestRow(chartData.filter((d) => d.hist_est_mean != null));
+  const cgmRow = nearestRow(chartData.filter((d) => d.cgm_bg != null));
+  const predRow = nearestRow(chartData.filter((d) => d.pred_mean != null));
+  const odeRow = nearestRow(chartData.filter((d) => d.ode_baseline != null));
+  const actualRow = nearestRow(chartData.filter((d) => d.fingerstick_bg != null));
+
+  const fmt = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
+
+  const rows: { label: string; value: string; color?: string }[] = [
+    {
+      label: 'Model',
+      value: modelRow ? `${fmt(modelRow.hist_est_mean)} mg/dL` : '—',
+      color: 'var(--accent-cyan)',
+    },
+    {
+      label: 'EnKF Range',
+      value: modelRow && Array.isArray(modelRow.hist_est_band)
+        ? `${fmt(modelRow.hist_est_band[0])}–${fmt(modelRow.hist_est_band[1])} mg/dL`
+        : '—',
+      color: 'var(--accent-cyan)',
+    },
+  ];
+  if (cgmRow) rows.push({ label: 'CGM', value: `${fmt(cgmRow.cgm_bg)} mg/dL`, color: 'var(--accent-cyan)' });
+  if (predRow) {
+    rows.push({
+      label: 'Forecast',
+      value: Array.isArray(predRow.pred_band)
+        ? `${fmt(predRow.pred_mean)} mg/dL (${fmt(predRow.pred_band[0])}–${fmt(predRow.pred_band[1])})`
+        : `${fmt(predRow.pred_mean)} mg/dL`,
+      color: 'var(--accent-secondary)',
+    });
+  }
+  if (odeRow) rows.push({ label: 'Pure ODE', value: `${fmt(odeRow.ode_baseline)} mg/dL`, color: 'var(--accent-primary)' });
+  if (actualRow) {
+    rows.push({ label: 'Actual', value: `${fmt(actualRow.fingerstick_bg)} mg/dL`, color: '#f472b6' });
+    const delta = modelRow ? actualRow.fingerstick_bg - modelRow.hist_est_mean : null;
+    if (delta != null && Number.isFinite(delta)) {
+      rows.push({
+        label: 'Δ (Actual − Model)',
+        value: `${delta >= 0 ? '+' : ''}${Math.round(delta)} mg/dL`,
+        color: delta > 0 ? '#f59e0b' : delta < 0 ? '#34d399' : 'var(--text-muted)',
+      });
+    }
+  }
+
+  return (
+    <div style={{
+      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+      borderRadius: '12px',
+      border: '1px solid var(--border-color)',
+      backdropFilter: 'blur(8px)',
+      padding: '0.55rem 0.75rem',
+      fontSize: '0.75rem',
+      color: 'var(--text-main)',
+    }}>
+      <div style={{ fontWeight: 700, marginBottom: '0.3rem' }}>
+        {new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      </div>
+      {rows.map((r) => (
+        <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.9rem', padding: '0.12rem 0' }}>
+          <span style={{ color: 'var(--text-muted)' }}>{r.label}</span>
+          <span style={{ color: r.color, fontWeight: 600 }}>{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const getBGColor = (bg: number | null) => {
     if (!bg) return 'var(--text-muted)';
     if (bg < 70) return '#ef4444';
     if (bg > 250) return '#ef4444';
@@ -333,7 +475,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
               <span><strong>Possible Infusion Site Occlusion:</strong> {currentState.occlusion_reason}</span>
             </div>
           )}
-          {currentState?.needs_fingerstick && (
+          {currentState?.needs_fingerstick && currentState?.next_check?.urgency !== 'high' && (
             <div style={{
               marginTop: '0.6rem',
               padding: '0.45rem 0.65rem',
@@ -351,6 +493,46 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
               <span>{currentState.fingerstick_reason}</span>
             </div>
           )}
+          {currentState?.next_check && (() => {
+            const nc = currentState.next_check;
+            const urgencyColor =
+              nc.urgency === 'high' ? '#ef4444' : nc.urgency === 'medium' ? '#f59e0b' : '#34d399';
+            const urgencyBg =
+              nc.urgency === 'high' ? 'rgba(239, 68, 68, 0.14)' : nc.urgency === 'medium' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(52, 211, 153, 0.14)';
+            const urgencyBorder =
+              nc.urgency === 'high' ? 'rgba(239, 68, 68, 0.45)' : nc.urgency === 'medium' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(52, 211, 153, 0.4)';
+            const countdown =
+              nc.minutes_from_now === 0
+                ? 'Check now'
+                : nc.minutes_from_now < 60
+                  ? `in ${nc.minutes_from_now} min`
+                  : `in ${Math.floor(nc.minutes_from_now / 60)}h ${nc.minutes_from_now % 60}m`;
+            const clockTime = new Date(nc.suggested_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            return (
+              <div style={{
+                marginTop: '0.6rem',
+                padding: '0.45rem 0.65rem',
+                borderRadius: '8px',
+                background: urgencyBg,
+                border: `1px solid ${urgencyBorder}`,
+                fontSize: '0.75rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                textAlign: 'left',
+              }}>
+                <Clock size={15} color={urgencyColor} style={{ flexShrink: 0 }} />
+                <span>
+                  <strong style={{ color: urgencyColor }}>Next Check {countdown}</strong>
+                  <span style={{ color: 'var(--text-muted)' }}> · {clockTime}</span>
+                  <span style={{ color: 'var(--text-muted)' }}> — {nc.reason}</span>
+                  {nc.urgency === 'high' && currentState?.needs_fingerstick && currentState.iob > 0 && (
+                    <span style={{ color: 'var(--text-muted)' }}> · IOB {currentState.iob.toFixed(1)}U on board</span>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Inline Fingerstick BG Logger */}
@@ -544,8 +726,81 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
         {/* Prediction Chart */}
         <div className="dashboard-chart glass-panel">
           <div className="dashboard-chart-header">
-            <h2>Glucose Trajectory</h2>
-            <span className="text-muted">Last 6 hours with projected trajectory</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div>
+                <h2>Glucose Trajectory</h2>
+                <span className="text-muted">Last 6 hours with projected trajectory</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {odeBaseline && odeBaseline.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOdeBaseline((v) => !v)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.3rem 0.6rem',
+                      borderRadius: '999px',
+                      border: `1px solid ${showOdeBaseline ? 'var(--accent-primary)' : 'var(--border-color)'}`,
+                      background: showOdeBaseline ? 'rgba(99, 102, 241, 0.16)' : 'rgba(15, 23, 42, 0.35)',
+                      color: showOdeBaseline ? 'var(--accent-primary)' : 'var(--text-muted)',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      letterSpacing: '0.03em',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{
+                      width: '10px',
+                      height: 0,
+                      borderTop: '2px dashed currentColor',
+                      display: 'inline-block',
+                    }} />
+                    Pure ODE
+                  </button>
+                )}
+                {lstmMaxAbsDelta != null && lstmMaxAbsDelta > 0 ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.3rem 0.6rem',
+                      borderRadius: '999px',
+                      border: '1px solid var(--border-color)',
+                      background: 'rgba(15, 23, 42, 0.35)',
+                      color: 'var(--text-main)',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      letterSpacing: '0.03em',
+                    }}
+                    title="Maximum |hybrid − pure ODE| deviation across the horizon"
+                  >
+                    {`LSTM Δ: ±${lstmMaxAbsDelta.toFixed(1)} mg/dL`}
+                  </span>
+                ) : (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.3rem 0.6rem',
+                      borderRadius: '999px',
+                      border: '1px solid var(--border-color)',
+                      background: 'rgba(15, 23, 42, 0.35)',
+                      color: 'var(--text-muted)',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      letterSpacing: '0.03em',
+                    }}
+                    title="LSTM residual merge not active in the latest optimize run"
+                  >
+                    LSTM: Idle
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
           <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.5rem' }}>
             {chartData.length > 0 ? (
@@ -563,21 +818,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
                     minTickGap={45}
                   />
                   <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
-                  <Tooltip
-                    contentStyle={{
-                      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-color)',
-                      backdropFilter: 'blur(8px)',
-                    }}
-                    labelFormatter={(ms) => new Date(Number(ms)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    formatter={(value: any, name: any) => {
-                      if (Array.isArray(value)) {
-                        return [`${Math.round(value[0])}–${Math.round(value[1])} mg/dL`, name];
-                      }
-                      return [`${Math.round(Number(value))} mg/dL`, name];
-                    }}
-                  />
+                  <Tooltip content={(props: any) => renderTrajectoryTooltip(props)} />
                   <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
                   <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="6 4" />
                   <ReferenceLine y={120} stroke="rgba(239,68,68,0.2)" strokeDasharray="3 6" />
@@ -588,6 +829,21 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
                     label={{ value: 'NOW', position: 'insideTopRight', fill: '#94a3b8', fontSize: 10 }}
                   />
 
+                  {/* Pure-ODE baseline: subtle dashed line behind the hybrid forecast */}
+                  {showOdeBaseline && (
+                    <Line
+                      type="monotone"
+                      dataKey="ode_baseline"
+                      stroke="var(--accent-primary)"
+                      strokeWidth={1.5}
+                      strokeOpacity={0.55}
+                      strokeDasharray="5 5"
+                      dot={false}
+                      isAnimationActive={false}
+                      connectNulls={true}
+                      name="Pure ODE"
+                    />
+                  )}
                   <Area
                     type="monotone"
                     dataKey="hist_est_band"
@@ -664,10 +920,24 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
         {/* Live Metabolic Telemetry Stat Bars */}
         {currentState?.bio_stats?.stats && currentState.bio_stats.stats.length > 0 && (
           <div className="bio-stats-panel glass-panel">
-            <div className="bio-stats-header">
-              <h3>Live Metabolic Telemetry</h3>
-              <span className="bio-stats-badge">47-State ODE · 15-Member EnKF</span>
+            <div
+              className="bio-stats-header"
+              onClick={toggleTelemetryCollapsed}
+              role="button"
+              tabIndex={0}
+              aria-expanded={!telemetryCollapsed}
+              title={telemetryCollapsed ? 'Expand Live Metabolic Telemetry' : 'Collapse Live Metabolic Telemetry'}
+              style={{ cursor: 'pointer', userSelect: 'none' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <h3>Live Metabolic Telemetry</h3>
+                <span className="bio-stats-badge">47-State ODE · 15-Member EnKF</span>
+              </div>
+              {telemetryCollapsed
+                ? <ChevronRight size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                : <ChevronDown size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
             </div>
+            {!telemetryCollapsed && (
             <div className="bio-stats-grid">
               {currentState.bio_stats.stats.map((stat) => {
                 const toneColor =
@@ -745,6 +1015,7 @@ const DashboardTab: React.FC<{ theme: string; onNavigate: (tab: 'optimize' | 'lo
                 );
               })}
             </div>
+            )}
           </div>
         )}
       </div>

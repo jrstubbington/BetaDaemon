@@ -55,6 +55,13 @@ export interface BioStatSuite {
   stats: BioStatBar[];
 }
 
+export interface NextCheck {
+  minutes_from_now: number;
+  suggested_time: string;
+  reason: string;
+  urgency: 'high' | 'medium' | 'low';
+}
+
 export interface CurrentStateResponse {
   mode: 'cgm' | 'fingerstick' | 'no_data';
   last_bg?: number | null;
@@ -75,6 +82,7 @@ export interface CurrentStateResponse {
   bio_stats?: BioStatSuite;
   history_trajectory?: ForecastPoint[];
   forecast: ForecastPoint[];
+  next_check?: NextCheck;
 }
 
 export interface HistoricalData {
@@ -107,6 +115,10 @@ export interface ResultsData {
   }[];
   states: TrajectoryState[];
   is_coherent?: boolean;
+  // Pure ODE (pre-LSTM-residual merge) glucose baseline across the horizon.
+  ode_baseline_mgdl?: number[];
+  // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
+  lstm_max_abs_delta: number;
   coherence_reason?: string;
   confidence_metrics?: {
     min_total_dose: number;
@@ -253,9 +265,19 @@ export interface EndoEstimatedTIR {
   tar_total_pct: number;
 }
 
+export interface EndoProfile {
+  icr: number;
+  cf: number;
+  target_bg: number;
+  is_calibrated: boolean;
+  discovered_cf: number;
+  discovered_icr: number;
+}
+
 export interface EndoReportResponse {
   period: EndoReportPeriod;
   kpis: EndoKPIs;
+  profile?: EndoProfile;
   estimated_tir?: EndoEstimatedTIR;
   estimated_agp_hourly?: EndoHourlyAGP[];
   agp_hourly: EndoHourlyAGP[];
