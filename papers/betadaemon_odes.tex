@@ -1,0 +1,2210 @@
+% !TeX program = pdflatex
+% ---------------------------------------------------------------------------
+% betadaemon_odes.tex
+% Complete, auditable enumeration of the 47 ODEs of the BetaDaemon model
+% ("Stubbington" model), for independent review of novelty relative to
+% UVA/Padova (Dalla Man et al.).
+%
+% Primary source: papers/ode_inventory.md (authoritative executable audit).
+% Go sources: services/core/model/stubbington/*.go, services/core/model/uva_padova.go
+% Time base: minutes. Solver: classical RK4.
+% ---------------------------------------------------------------------------
+\documentclass[11pt]{article}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{siunitx}
+
+\geometry{margin=1in}
+
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black,
+  pdftitle={Complete ODE Inventory of the BetaDaemon (Stubbington) Model},
+  pdfauthor={BetaDaemon project},
+  pdfsubject={Enumerated right-hand sides of the 47-state BetaDaemon model for peer review against UVA/Padova},
+  pdfkeywords={ODE inventory; BetaDaemon; Stubbington; UVA/Padova; Dalla Man; glucose-insulin model; peer review}
+}
+
+% ---------------------------------------------------------------------------
+% Repeated symbols and macros
+% ---------------------------------------------------------------------------
+\newcommand{\TimeUnit}{\mathrm{min}}                 % integration time unit: minutes
+\newcommand{\Unit}[1]{\,\mathrm{#1}}                 % upright unit macro
+\newcommand{\dtn}{\mathrm{d}t}                       % differential dt
+\newcommand{\pospart}[1]{\left[#1\right]_{+}}        % [z]_+ = max(0,z)
+\newcommand{\clip}[1]{\operatorname{clip}\!\left(#1\right)} % clip(z;...)
+\newcommand{\ind}[1]{\mathbf{1}_{#1}}                % indicator
+\newcommand{\go}[1]{\texttt{#1}}                      % Go identifier
+\newcommand{\ode}[1]{\text{(\ref{eq:ode-#1})}}        % cross-reference to an ODE
+\newcommand{\AuthPlaceholder}{Author placeholder --- BetaDaemon project} % author/affiliation placeholder
+
+% Configuration of siunitx for the units used in this document.
+\sisetup{per-mode=symbol}
+
+\title{The 47 Differential Equations of the BetaDaemon Model:\\
+A Complete, Reviewable Enumeration for Novelty Assessment Against UVA/Padova}
+\author{\AuthPlaceholder}
+\date{November 30, 2026}
+
+% ===========================================================================
+\begin{document}
+\maketitle
+
+% ---------------------------------------------------------------------------
+\begin{abstract}
+\noindent
+This document enumerates, in executable source order, the full set of
+\textbf{47 ordinary differential equations} that constitute the BetaDaemon
+model (internally named the ``Stubbington'' model), a 47-state nonlinear
+compartment model of glucose--insulin dynamics for established type~1
+diabetes. Its purpose is to give an external reviewer a complete, auditable,
+peer-reviewable statement of every right-hand-side term of the model ---
+including the auxiliary timers, effect filters, and drug-pharmacokinetic
+states --- so that the reviewer can independently judge which parts of
+BetaDaemon are inherited from, analogous to, or absent from the
+UVA/Padova simulator of Dalla Man et al.\ (2007) and its later
+insulin-delivery adaptations. For each ODE we give the state symbol, the Go
+source field name, the compartment and units, the governing equation
+transcribed exactly from the executable source, the physiological role of
+each term, and a classification as \emph{direct counterpart}, \emph{loose
+analogue}, or \emph{no counterpart} relative to UVA/Padova. We also
+reproduce all parameter defaults, the shared algebraic closures,
+the switch/flag configuration that gates each branch, and a list of
+limitations and caveats (including identically-zero states, unit
+inconsistencies, and unresolved identifiability questions) that a reviewer
+must see before trusting any novelty claim. The document deliberately
+distinguishes structure genuinely inherited from UVA/Padova from structure
+that is a genuine extension, and from claims found in prose but
+\emph{not} supported by the executable code.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+% ---------------------------------------------------------------------------
+\section{Model overview}
+\label{sec:overview}
+
+\subsection{Time base and solver}
+All dynamics are integrated in \textbf{minutes}: every derivative in this
+document has the units ``state unit per minute.'' Basal insulin input given
+in U/h is converted to pmol/min by multiplying by $6000/60$ in
+\go{core.go}. The extended-release timer $\theta$ (ODE~\ode{41})
+decreases by one minute per integration minute in \go{endocrine.go}. The
+solver is the classical fourth-order Runge--Kutta method (\go{RK4}); both
+implementations in \go{rk4.go} and \go{rk4\_fast.go} preserve the state
+vector order and use the supplied time unit. In replay, five 1-minute
+steps are executed per 5-minute data interval. Hour-valued wall clock and
+site/sensor ages are external covariates, not ODE time.
+
+\subsection{State-vector ordering convention}
+States are elements of a single flat Go slice, ordered by index $0,\dots,46$
+using the index constants in \go{states.go}. The derivative of each state
+is computed exactly once per RHS evaluation by the ``owner'' subsystem
+shown in Table~\ref{tab:owner}; the per-subsystem arrays are merged into the
+flat RHS vector, which is zero-initialized first, so that branch-gated
+entries remain zero when a switch disables them. \textbf{No state is
+padded, omitted, or substituted}: the 47 allocated slots and the 47
+assembled RHS components (indices 0--46) agree in \go{core.go},
+\go{NumODEStates()}, and \go{EquationsInto()}.
+
+\subsection{Subsystem ownership of the 47 slots}
+\label{sec:owner}
+
+\begin{table}[htbp]
+\centering
+\caption{Ownership of the 47 state indices by RHS-producing subsystem.
+``Core'' includes the sensor call. Indices are 0-based Go slice indices;
+ODE numbers in this document are $1$--$47$ (index $+1$).}
+\label{tab:owner}
+\begin{tabular}{@{}llcc@{}}
+\toprule
+\textbf{RHS owner} & \textbf{Go source} & \textbf{Indices owned} & \textbf{Count} \\
+\midrule
+Core & \go{core.go} & 0, 1, 30 & 3 \\
+Insulin & \go{insulin.go} & 2--12 & 11 \\
+Gut & \go{gut.go} & 13--22, 35, 36, 39, 43, 44 & 15 \\
+Disposal & \go{disposal.go} & 23--26, 31, 32, 34, 38 & 8 \\
+Liver & \go{liver.go} & 27, 37 & 2 \\
+Endocrine & \go{endocrine.go} & 28, 29, 33, 40--42, 45, 46 & 8 \\
+\midrule
+\textbf{Union (no missing or multiply owned indices)} & & \textbf{0--46} & \textbf{47} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Reconciliation to 47.}
+The consecutive index declaration in \go{states.go} ends in
+\go{NumStates}; allocation, the reported count, the RHS allocation, and the
+assembly in \go{EquationsInto()} all agree on 47. Static inspection of every
+indexed derivative assignment gives exactly the partition of
+Table~\ref{tab:owner}, whose union is $0$--$46$ with no gaps and no
+duplicated ownership. \textbf{This is a count of allocated state slots and
+RHS components, not a count of 47 independent active physiological
+dynamics}: index~26 has an identically-zero derivative (ODE~\ode{27}),
+leaving \textbf{46} potentially nonconstant coordinates under constructor
+defaults (including an auxiliary timer and an AMPK coordinate whose
+metabolic feedback is off by default). If sympathetic dynamics were
+disabled, five further coordinates would freeze, leaving 41. This document
+nevertheless numbers the equations $1$--$47$ in state-vector order, with
+ODE number $=$ Go index $+1$.
+
+\subsection{Discrete inputs enter as jumps, not RHS terms}
+Meals (\go{AddMeal()}), insulin boluses (\go{AddInsulin()}), and stimulant
+doses (\go{AddStimulantDose()}) are applied as discrete jumps to the state
+vector between integration steps; there is no continuous dietary or
+insulin-secretion input term in any RHS entry below. Initialization
+(\go{InitializeFastingState()}) sets glucose from the fasting anchor,
+insulin/depot from an approximate basal equilibrium, both delay states to
+the basal insulin concentration, action states to zero, the receptor
+multiplier to 1, glycogen to \SI{900}{mg/kg}, the sensor to the fasting
+anchor, the adaptive reference to the effective basal, ghrelin to 1, and
+FFA to 450 (relative units). \textbf{This is not a stationary solution of
+the full coupled system} (see Section~\ref{sec:flags}).
+
+% ---------------------------------------------------------------------------
+\section{Notation and shared fluxes}
+\label{sec:notation}
+
+\paragraph{Conventions.}
+Define $\pospart{z}=\max(0,z)$ and
+$\clip{z;a,b}=\min(b,\max(a,z))$; $\ind{C}$ denotes the indicator of
+condition $C$. Products with indicators below evaluate the corresponding
+branch only when the condition is true (matching guarded code); they never
+evaluate a singular inactive expression. $W$ is patient body mass in kg;
+\go{VG} is $V_G$, the glucose distribution volume per kg, with
+\textbf{units dL/kg, not L/kg}; \go{VI} is $V_I$, the insulin volume in
+L/kg. $G = G_p/V_G$ is plasma glucose concentration; $I = I_p/V_I$ is
+plasma insulin concentration. Time is always in minutes unless stated. The
+symbols used below are \emph{suggested notation} for this document, not an
+existing canonical manuscript notation.
+
+\paragraph{Shared closures.}
+The following algebraic quantities appear in multiple ODEs. They are
+\emph{part of the equations}, not optional explanatory approximations; each
+per-ODE expression in Section~\ref{sec:odes} refers back to them by name.
+
+\subsubsection*{Closure A: Insulin delivery and kinetic modifiers
+(\go{insulin.go})}
+\label{sec:closureA}
+Let $u$ be the continuous basal input in pmol/min. With external basal rate
+$b$ in U/h, $u=100\,b$ pmol/min ($1\,\text{U}=6000$ pmol), unless
+auto-basal is enabled with positive gain $g_b$, in which case
+$u=100\,b\,m_b(G)$ with the piecewise controller $m_b$ of
+\go{effectiveBasalRate()}. Let $N$ denote the niacinamide proxy state
+(ODE~\ode{11}); $D_I=T_1+\dots+T_5+\ind{T_L>0}T_L$ is the total SC depot
+mass. Define $r_N=0$ if $D_I\le0$, otherwise
+$r_N=\min(1,\,N/D_I)$ (no lower clamp). With switch-dependent fractions
+$f_m$ (monomer), $f_f$ (fast), $f_s$ (slow) as in
+Table~\ref{tab:params-insulin}, the continuous inputs and SC rate
+coefficients are:
+\begin{align}
+u_m &= f_m u, \qquad u_h=(1-f_m)u, \\
+f_D &= \begin{cases}
+\clip{(D_I-18000)/42000;\,0,\,0.25} & D_I > 18000,\\
+0 & \text{otherwise},
+\end{cases}
+\qquad
+v_D = \begin{cases}
+\max\!\big(0.55,\,[1+0.11\,(D_I-18000)/6000]^{-1}\big) &
+\text{depot penalty} \land D_I>18000,\\
+1 & \text{otherwise},
+\end{cases}\\
+k_0 &= \begin{cases} k_{tr}+r_N\,(k_F-k_{tr}) & \text{niacinamide},\\
+k_{tr} & \text{otherwise},\end{cases}
+\qquad
+b_s = \begin{cases}
+\min\!\big(0.60,\;0.40\,(a_s-48)/24\big) & a_s > 48\,\text{h},\\
+0 & \text{otherwise},\end{cases}\\
+k_f &= k_0\,(1-b_s)\times\begin{cases}
+1+A & \text{exercise SC flow} \land A>0,\\
+1 & \text{otherwise},\end{cases}
+\qquad
+k_d = k_{diff} = k_f\,v_D,\\
+m_s &= \begin{cases}
+\min\!\big(3,\;1+(a_s-24)/48\big) & a_s>24,\\
+1 & \text{otherwise},\end{cases}
+\qquad
+k_{deg}^{*}=k_{deg}\,(1-0.50\,H)\,m_s,\\
+R_I &= \big(k_{diff}\,T_5 + f_f\,k_d\,T_3 + k_L\,T_L\big)/W .
+\end{align}
+The fasting vascular clamp evaluates to \emph{exactly} 1 and hence applies
+no effect. The continuous deep split $f_D$ is \emph{not} gated by the
+depot-penalty switch, and $k_d$ and $k_{diff}$ are identical functions.
+$k_L$ is \go{KLymph} if positive, else $0.012$ (min$^{-1}$). For plasma
+clearance, $I_{p,b}=\min(I_p,\,I_b^{*} V_I)$,
+$I_{p,e}=I_p-I_{p,b}$, $K_{I_p}=2500\,V_I$ (pmol/kg),
+$C_b=m_4\,I_{p,b}$, $C_e=m_4\,I_{p,e}/(1+I_{p,e}/K_{I_p})$; the local
+hepatic-extraction proxy $\min(0.9,m_5 I_l)$ is computed but
+\textbf{unused}. $I_b^{*}$ is the \emph{fixed} basal reference synchronized
+at initialization, not the adaptive state $I_{b,a}$ of ODE~\ode{35}.
+
+\subsubsection*{Closure B: Multi-stream gut fluxes and motility
+(\go{gut.go})}
+\label{sec:closureB}
+With the gut pools of ODEs~\ode{14}--\ode{23}, \ode{36}, \ode{39},
+\go{43}, \go{44}, define total stomach mass
+$Q_s=Q_f+Q_a+Q_b+Q_l$, meal stomach mass $M_s=Q_s+F_s+P_s$, and
+digesting mass $M_d=M_s+Q_c+F_g+P_g$ (all mg). Let $H$ be ghrelin
+(ODE~\ode{37}) and $B_p$ the pyloric brake state (ODE~\ode{36}). Then
+\begin{align}
+b_F &= \begin{cases} c_{max}\,F_g/(F_g+c_{50}) & F_g>100,\\
+0 & \text{otherwise},\end{cases}
+\qquad
+b_C = \begin{cases} 0.35\,Q_c/(Q_c+30000) & Q_c>100,\\
+0 & \text{otherwise},\end{cases}
+\qquad c_i = 1-\min(0.65,\,b_F+b_C),\\
+g_G &= \clip{1-0.40\,(G-100)/125;\,0.60,\,1.35},\\
+c_F &= \begin{cases} 1-0.50\,(F_s/1000)\big/\big((F_s/1000)+30\big) & F_s>0,\\
+1 & \text{otherwise},\end{cases}
+\qquad
+c_P = \begin{cases} 1-0.50\,P_s\big/\max(M_s,10) & P_s>0,\\
+1 & \text{otherwise},\end{cases}\\
+c_0 &= \min(c_i,\,c_F,\,c_P),\qquad
+c_* = \big[c_0+(1-c_0)\,0.20\,H\big]\,j,\qquad
+B_* = 1-c_* ,
+\end{align}
+where $j$ is the positive glycemic-index gastric multiplier if present,
+otherwise 1. \textbf{There is no clamp of $B_*$}: a large $j$ can make it
+negative. The environmental circadian factor $c_g$ is 1 unless the gut
+circadian switch is on and the wall clock $h\ge 0$, in which case
+\begin{equation}
+c_g = 1-0.20\,\frac{1+\cos\!\big(2\pi (h-20)/24\big)}{2}.
+\end{equation}
+The fundus and grinding fluxes are
+\begin{equation}
+J_{fa}=0.04\,(1+5H)\,Q_f,\qquad
+k_{gr}^{*}=k_{gr}\,(1+0.30H)\,g_G\,c_g\,j,\qquad
+J_{gr}=k_{gr}^{*}\,\min(Q_a,60000).
+\end{equation}
+Only an upper grinding-mass cap exists. Lipid-bound release is
+$J_b=k_{eF}Q_b$ \emph{only if} $F_s>0$, otherwise 0; it enters the
+\textbf{fundus} $Q_f$, not the intestine. The Dalla Man double-tanh
+gastric emptying law is \textbf{commented out}; executable emptying is
+\begin{equation}
+k_e=\big[k_{min}+(k_{max}-k_{min})(1-B_p)\big]\,g_G\,c_g,\qquad
+J_e = k_e\,Q_l ,
+\label{eq:gastric-emptying}
+\end{equation}
+so the stated minimum $k_{min}$ is \emph{not} a universal hard floor:
+environmental factors scale it and brake values are unbounded. Intestinal
+absorption is saturable:
+\begin{equation}
+k_a^{*}=k_a\begin{cases}1-f_{fib} & f_{fib}>0,\\ 1 & \text{otherwise},\end{cases}
+\qquad
+J_{raw}=k_a^{*}Q_c,\qquad
+J_{max}=18\,W,\qquad
+J_a=\frac{J_{max} J_{raw}}{J_{raw}+J_{max}},
+\end{equation}
+with fiber slowing $f_{fib}=0.35\,r_f/(r_f+0.3)$, $r_f$ = fiber/carb grams,
+updated only when positive. With $F_{bio}=F$ if positive else $0.90$, the
+absorption rate per kg is $R_a=F_{bio}J_a/W$ (mg/kg/min). The
+\textbf{portal extraction fraction is fixed to zero}, so portal arrival is
+$R_v=k_v P_v/W$ and protein arrival is $R_P=k_{p2}P_r/W$; the effective
+systemic meal appearance is $R_{meal}=R_v+R_P$. The stored
+baseline/insulin extraction parameters \go{FBaseExtract}/\go{FInsulinExtract}
+have no effect. GI anchors (\go{GIToKabsMultiplier()},
+\go{GIToGastricBoost()}) update runtime coefficients at meals, not per RHS
+call.
+
+\subsubsection*{Closure C: Disposal fluxes (\go{disposal.go})}
+\label{sec:closureC}
+$X$ is the active one-step insulin-action state (ODE~\ode{24}), $X_s$ the
+slow parallel state (ODE~\ode{25}), $R$ the receptor multiplier
+(ODE~\ode{26}), $Z$ the AMPK proxy (ODE~\ode{39}), and $I_{b,a}$ the
+adaptive reference (ODE~\ode{35}). Define
+\begin{align}
+C_I &= \pospart{I-I_{b,a}},\\
+p_2 &= \min\!\Big(0.50,\;k_R\begin{cases}1+0.4\,Z &
+\text{exercise insulin sens.} \land Z>0,\\
+1 & \text{otherwise,}\end{cases}\Big),\\
+X_{eff} &= \begin{cases}(1-f_s^{X})\,X+f_s^{X}\,X_s & f_s^{X}>0,\\
+X & \text{otherwise},\end{cases}
+\qquad
+X_{sat} = \begin{cases}
+K_x X_{eff}/(X_{eff}+K_x) & K_x>0 \land X_{eff}>0,\\
+X_{eff} & \text{otherwise},\end{cases}\\
+s_M &= (28.1/W)\big/0.40,\qquad s_A = 0.26\big/0.20=1.3,\\
+r_F &= \begin{cases}1-0.35\,\dfrac{\Phi-450}{(\Phi-450)+600} &
+\text{MIIR} \land \Phi>450,\\[2pt]
+1 & \text{otherwise},\end{cases}\\
+v_M &= v_{xM}\,s_M\,R\,c_I^{disp}\,r_F .
+\end{align}
+The exercise-insulin-sensitivity switch is \textbf{false under constructor
+wiring}, so the AMPK branch of $p_2$ is inactive by default. $X_R$
+(ODE~\ode{27}) is \emph{not} used by this cascade. The disposal circadian
+factor $c_I^{disp}$ is 1 unless enabled and $h\ge0$, then
+$c_I^{disp}=1+0.10\cos(2\pi(h-20)/24)$.
+The mass scales $s_M$ and $s_A$ are hard-coded body-composition
+assumptions, not separate compartments. The utilization fluxes are
+\begin{align}
+U_{M0} &= v_{M0}\,G_t\big/(150+G_t),\\
+U_{MI} &= v_M\,X_{sat}\,G_t\big/(K_M+G_t),\\
+U_{M} &= U_{M0}+U_{MI},\\
+U_{A} &= \max\!\big\{0,\;v_{A0}+v_{xA}\,s_A\,X_{sat}\,
+c_I^{disp}\,[1+0.5\,(R-1)]\big\}\,G_t\big/(K_A+G_t),\\
+U_{ii} &= f_{CNS},\\
+U_E &= \begin{cases} v_E\,A\,G_p\big/(K_E+G_p) &
+\text{contraction uptake} \land A>0,\\
+0 & \text{otherwise},\end{cases}\\
+U_T &= \begin{cases} g_T\,(E_a/E_{ref})\,G_t\big/(K_M+G_t) &
+\chi_T \ \text{true},\\
+0 & \text{otherwise},\end{cases}\\
+q_{tox} &= \begin{cases}0.15\,\min\!\big(1,(G-180)/120\big) &
+\text{toxicity} \land G>180,\\ 0 & \text{otherwise},\end{cases}
+\qquad
+q_{epi} = \begin{cases}0.25\,E_{epi} & E_{epi}>0.01,\\
+0 & \text{otherwise},\end{cases}\\
+U_{id} &= \max\!\big\{0,\;
+U_M+U_A+U_E+U_T-(q_{tox}+q_{epi})\,(U_M+U_A)\big\},\\
+U_N &= \begin{cases}
+S_G\,150\,(G_p-G_bV_G)\big/\big((G_p-G_bV_G)+150\big) &
+S_G>0 \land G_p>G_bV_G,\\
+0 & \text{otherwise.}\end{cases}
+\end{align}
+The TEF gate $\chi_T$ holds iff $g_T>0$, $E_{ref}>0$, and
+($E_g>0.01$ or $E_a>0.01$ kcal). If $X_{sat}<0$ \emph{and}
+$v_M X_{sat}<0$, the latter is replaced by
+$-D_M[1-\exp(v_M X_{sat}/D_M)]$ with $D_M=0.5\,v_{M0}$ --- a branch
+normally unreachable from nonnegative default action states. \textbf{The
+entire $U_{id}$, including exercise uptake $U_E$, is subtracted from the
+tissue ODE} even though exercise uses plasma substrate; see
+Section~\ref{sec:flags}. NIMGU $U_N$ is off by default ($S_G=0$).
+
+\subsubsection*{Closure D: Liver and endocrine output closures
+(\go{liver.go}, \go{endocrine.go})}
+\label{sec:closureD}
+Let $Y=\max(0,Y_{state})$ when computing liver rates from the glycogen
+store (ODE~\ode{28}); $r=I/I_b^{*}$ if the fixed reference is positive,
+otherwise 1. Current glucagon output is
+$S_o=\min(S,\,5)$ (mg/kg/min). Define
+\begin{align}
+f_Y &= Y\big/(Y+K_Y),\\
+a_g &= \begin{cases}1+g_g\,S_o/(S_o+K_S) & S_o>0.01,\\1 &
+\text{otherwise},\end{cases}
+\qquad
+a_n = \begin{cases}1+g_n\,S_o/(S_o+K_S) & S_o>0.01,\\1 &
+\text{otherwise},\end{cases}\\
+f_{Yb} &= \begin{cases}Y_b\big/(Y_b+K_Y) & Y_b>0 \land K_Y>0,\\
+0.6923 & \text{otherwise},\end{cases}
+\qquad
+r_n = \begin{cases}\min\!\big(1.8,\;1+(f_{Yb}-f_Y)/f_{Yb}\big) &
+f_Y<f_{Yb},\\ 1 & \text{otherwise},\end{cases}\\
+M_C &= 1+g_C\,C \qquad (\text{cortisol multiplier, ODE~\ode{46}),}
+\end{align}
+where $Y_b=\go{GlycogenFasting}=900$ mg/kg. Executable incretin and vagal
+EGP brakes are \textbf{both exactly 1}, hence
+\begin{align}
+L_Y &= V_Y\,f_Y\,a_g\,\frac{M_s^{drug}}{1+k_{YI}\,\pospart{I_d-I_b^{*}}},\\
+L_N &= V_N\,r_n\,a_n\,\frac{1}{1+k_{NI}\,\pospart{X_s}},\\
+L_E &= \begin{cases}1.5\,E_{epi} & E_{epi}>0.01,\\ 0 & \text{otherwise},\end{cases}\\
+L_0 &= L_Y+L_N+L_E,\qquad
+L_1 = \begin{cases}M_C\,L_0 & M_C>1,\\ L_0 & \text{otherwise},\end{cases}
+\qquad
+L_2 = \min\!\big(5,\;L_1+\Delta_{EGP}\,e^{-t/60}\big).
+\end{align}
+Epinephrine addition uses the hard-coded 1.5, not the stored
+\go{KEpiEGP}. The sympathetic PK gate $\chi_S$ holds iff sympathetic
+modeling is enabled and (positive boost gain or positive withdrawal gain);
+the tone/boost helper additionally requires positive reference dose
+$D_{ref}$:
+\begin{equation}
+s=\begin{cases}
+\clip{P_s^{drug}\big/(0.5\,D_{ref});\,0,\,1.5} &
+\chi_S \land D_{ref}>0,\\
+0 & \text{otherwise},\end{cases}
+\qquad
+M_s^{drug}=\begin{cases}
+\clip{1+g_s\,s-g_w\max(0,T_s);\,0.35,\,2} &
+\chi_S \land D_{ref}>0,\\
+1 & \text{otherwise.}\end{cases}
+\end{equation}
+Order matters in the EGP chain: the ceiling $\min(5,\cdot)$ is applied
+\emph{before} the below-anchor relief; a negative correction can produce
+negative EGP at/below the anchor. The final plasma EGP flux is
+\begin{equation}
+L=\begin{cases}
+\max\!\big(0,\;L_2-0.0007\,(G_p-G_bV_G)\,\min(1,r)\big) & G_p>G_bV_G,\\
+L_2+\min\!\big(0.3,\;0.0007\,(G_bV_G-G_p)\big) & G_p<G_bV_G,\\
+L_2 & G_p=G_bV_G .
+\end{cases}
+\label{eq:egp}
+\end{equation}
+For hepatic glucose production NHGU, with the repletion state $\Sigma$
+(ODE~\ode{38}) and portal concentration proxy $C_v=P_v/W$ if $W>0$ else
+0,
+\begin{align}
+C_v^{*} &= C_v+2\Sigma,\qquad d_v=C_v^{*}\big/(C_v^{*}+K_v),\qquad
+a_I = \begin{cases}1+g_v\,(r-1)/r & r>1,\\ 1 & \text{otherwise},\end{cases}\\
+d_G &= \begin{cases}
+0.2\,(r-1)\,G_{ex}\big/\big(r\,(G_{ex}+100)\big) & G>160 \land r>1,\quad
+G_{ex}=G-160,\\
+0 & \text{otherwise},\end{cases}
+\qquad
+c_Y = \max\!\big(0,\;1-Y/Y_{max}\big),\\
+N_0 &= V_v\,(d_v+d_G)\,a_I\,c_Y,\\
+N_v &= \min\!\Big(5,\;\begin{cases}
+N_0\big/(1+g_{vS}\,s) & g_{vS}>0 \land s>0,\\
+N_0 & \text{otherwise}\end{cases}\Big).
+\end{align}
+The bare coefficient 2 multiplying $\Sigma$ must carry units of minutes for
+dimensional consistency (see Section~\ref{sec:flags}).
+FPIA is an \emph{extra plasma source}, independent of the stored glycogen
+decrement:
+\begin{equation}
+b_G=\begin{cases}
+\min\!\big(1.5,\;1+0.5\,(100-G)/30\big) & G<100,\\
+\max\!\big(0,\;1-(G-130)/70\big) & G>130,\\
+1 & \text{otherwise},
+\end{cases}
+\qquad
+L_F=\begin{cases}
+0.25\,\dfrac{R_a}{R_a+3}\,\dfrac{50}{\pospart{X_{eff}}+50}\,b_G &
+\text{FPIA} \land R_a>0.5 \land b_G>0,\\[4pt]
+0 & \text{otherwise}.
+\end{cases}
+\end{equation}
+Renal excretion: $G_R=\go{RenalThreshold}$ (replaced by \SI{200}{mg/dL} only
+if exactly zero),
+$k_R^{renal}=\go{RenalSlope}$ (replaced by $0.0005\,V_G$ only if exactly
+zero); $E_R=k_R^{renal}\,(G-G_R)$ for $G>G_R$, else 0. No second renal
+sink exists. The endocrine ratio $r$ uses the synchronized model
+reference, falling back to the original parameter reference if nonpositive
+(\go{core.go}).
+
+% ===========================================================================
+\section{The 47 ODEs}
+\label{sec:odes}
+
+This section lists every ODE exactly once, numbered $1$--$47$ in
+state-vector order (Go index $=$ ODE number $-1$). Each entry gives the
+Go state constant, the local RHS variable where one exists, the
+compartment and units, the governing equation, the physiological role, the
+parameters and upstream closures, the switch status under constructor
+defaults (``unconditional'' refers to the RHS assignment, not to the
+absence of flux switches), and the UVA/Padova classification:
+\begin{itemize}
+\item \textbf{Direct counterpart} (D): a state with a one-to-one published
+counterpart in Dalla Man et al.\ 2007 (or a direct later SC-adaptation
+state), even when the rate law is modified;
+\item \textbf{Loose analogue} (L): a state with a physiological analogue
+in UVA/Padova or its later versions, but no one-to-one original state;
+\item \textbf{No counterpart} (N): no original 2007 state. ``N'' does
+\emph{not} assert that the mathematical pattern (first-order transit,
+relaxation, saturation) is novel.
+\end{itemize}
+The classification target is the \emph{original 2007 meal model} unless
+stated; later UVA/Padova versions (e.g.\ Dalla Man et al.\ 2014, JDST
+\textbf{8}(1):26--34) are flagged explicitly where relevant.
+
+\subsection{Glucose kinetics (core)}
+\label{sec:odes-glucose}
+
+% ---- ODE 1 (index 0) -------------------------------------------------------
+\paragraph{ODE 1 \ (index 0) \ \go{StateGp} \ --- \ $G_p$, plasma glucose mass.}
+\textbf{Compartment/units:} plasma glucose mass, mg/kg. \textbf{Local
+variable:} \go{Gp}. \textbf{Source:} \go{core.go}.
+\begin{equation}
+\frac{\mathrm{d}G_p}{\dtn}
+= L+R_v+R_P+L_F-f_{CNS}-k_1^{*}G_p+k_2\,G_t-U_N-N_v-E_R .
+\label{eq:ode-1}
+\end{equation}
+\textbf{Role.} Central plasma glucose pool. Inputs: hepatic output $L$
+(Closure~D), meal-derived portal appearance $R_v$ and protein-derived
+release $R_P$ (Closure~B), and the FPIA extra source $L_F$
+(Closure~D). Losses: constant CNS demand $f_{CNS}$, bidirectional
+plasma--tissue exchange $k_1^{*}G_p-k_2G_t$, NIMGU $U_N$, first-pass-like
+NHGU $N_v$, and renal excretion $E_R$. Here
+$k_1^{*}=k_1\,[1-0.50\,(R_a-0.5)/(R_a-0.5+0.75)]$ for $R_a>0.5$, otherwise
+$k_1$: the MITL transport limit reduces exchange at high absorption
+rates, \textbf{with no switch} gating it in Stubbington.
+\textbf{UVA/Padova: direct counterpart} --- the Dalla Man plasma glucose
+pool with the same exchange backbone, but with extensively replaced
+source/sink closures (delayed portal input, EGP chain, NHGU, FPIA, MITL,
+renal); not a novel compartment.
+
+% ---- ODE 2 (index 1) -------------------------------------------------------
+\paragraph{ODE 2 \ (index 1) \ \go{StateGt} \ --- \ $G_t$, peripheral tissue glucose mass.}
+\textbf{Compartment/units:} one lumped peripheral tissue glucose pool,
+mg/kg. \textbf{Local variable:} \go{Gt}. \textbf{Source:} \go{core.go}.
+\begin{equation}
+\frac{\mathrm{d}G_t}{\dtn}=k_1^{*}G_p-k_2\,G_t-U_{id} .
+\label{eq:ode-2}
+\end{equation}
+\textbf{Role.} The single tissue glucose pool receives plasma glucose by
+exchange and loses it to insulin-dependent utilization $U_{id}$
+(Closure~C) and exchange. Muscle and adipose utilization are separate
+\emph{algebraic} fluxes within $U_{id}$, \textbf{not separate glucose ODE
+pools}.
+\textbf{UVA/Padova: direct counterpart} --- the Dalla Man tissue pool with
+the same topology and tissue-specific algebraic disposal.
+
+\subsection{Insulin kinetics and action (insulin, disposal)}
+\label{sec:odes-insulin}
+
+% ---- ODE 3 (index 2) -------------------------------------------------------
+\paragraph{ODE 3 \ (index 2) \ \go{StateIp} \ --- \ $I_p$, systemic insulin mass.}
+\textbf{Compartment/units:} systemic insulin mass, pmol/kg.
+\textbf{Local variable:} \go{Ip}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}I_p}{\dtn}=-m_2\,I_p-C_b-C_e+m_1\,I_l+R_I .
+\label{eq:ode-3}
+\end{equation}
+\textbf{Role.} Plasma insulin mass. SC appearance $R_I$ (Closure~A) and
+return from the liver $m_1I_l$ are inputs; losses are hepatic extraction
+$m_2I_p$ and peripheral clearance, the latter split into a basal component
+$C_b=m_4\min(I_p,I_b^{*}V_I)$ and a Michaelis--Menten excess component
+$C_e=m_4\,I_{p,e}/(1+I_{p,e}/K_{I_p})$ with $K_{I_p}=2500V_I$ pmol/kg.
+There is \textbf{no endogenous secretion term}: all insulin input is
+exogenous basal/bolus.
+\textbf{UVA/Padova: direct counterpart} --- the Dalla Man plasma insulin
+state with a changed clearance law (basal-plus-saturable-excess instead of
+wholly linear) and a new SC source.
+
+% ---- ODE 4 (index 3) -------------------------------------------------------
+\paragraph{ODE 4 \ (index 3) \ \go{StateIl} \ --- \ $I_l$, hepatic insulin mass.}
+\textbf{Compartment/units:} hepatic insulin mass, pmol/kg.
+\textbf{Local variable:} \go{Il}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}I_l}{\dtn}=m_2\,I_p-(m_1+m_6)\,I_l .
+\label{eq:ode-4}
+\end{equation}
+\textbf{Role.} Hepatic insulin pool: plasma insulin enters at $m_2I_p$
+and leaves by return to plasma $m_1I_l$ and hepatic clearance $m_6I_l$.
+The state is unconditional; $m_6$ functions as a rate
+(min$^{-1}$) notwithstanding its ``extraction fraction'' comment.
+\textbf{UVA/Padova: direct counterpart} --- the same repository-baseline
+linear form, principally re-parameterized; there is no endogenous hepatic
+secretion input.
+
+% ---- ODE 5 (index 4) -------------------------------------------------------
+\paragraph{ODE 5 \ (index 4) \ \go{StateT1} \ --- \ $T_1$, SC hexamer injection pool.}
+\textbf{Compartment/units:} superficial SC hexamer injection pool, pmol.
+\textbf{Local variable:} \go{T1}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_1}{\dtn}=u_H-k_d\,T_1-k_{deg}^{*}\,T_1 .
+\label{eq:ode-5}
+\end{equation}
+\textbf{Role.} First of three serial superficial SC dissociation stages.
+Inputs are the hexamer share $u_H=(1-f_m)u$ of continuous basal delivery
+(plus bolus jumps, which are discrete). Outputs are dissociation $k_dT_1$
+and degradation $k_{deg}^{*}T_1$, both modified by the Closure~A factors
+(niacinamide, site age, exercise flow, depot speed).
+\textbf{UVA/Padova: loose analogue} --- the later UVA/Padova SC depot
+state of the insulin-delivery adaptation; no direct original 2007
+meal-model state.
+
+% ---- ODE 6 (index 5) -------------------------------------------------------
+\paragraph{ODE 6 \ (index 5) \ \go{StateT2} \ --- \ $T_2$, SC dissociation stage 2.}
+\textbf{Compartment/units:} second superficial SC dissociation stage, pmol.
+\textbf{Local variable:} \go{T2}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_2}{\dtn}=k_d\,T_1-k_d\,T_2-k_{deg}^{*}\,T_2 .
+\label{eq:ode-6}
+\end{equation}
+\textbf{Role.} Second dissociation stage: input $k_dT_1$ from $T_1$,
+outputs dissociation onward and degradation. Ordinary first-order transit
+with the same modified rate constants.
+\textbf{UVA/Padova: loose analogue} --- later SC transit stage, not an
+original 2007 state.
+
+% ---- ODE 7 (index 6) -------------------------------------------------------
+\paragraph{ODE 7 \ (index 6) \ \go{StateT3} \ --- \ $T_3$, terminal superficial hexamer stage.}
+\textbf{Compartment/units:} final superficial hexamer stage, pmol.
+\textbf{Local variable:} \go{T3}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_3}{\dtn}=k_d\,T_2-k_d\,T_3-k_{deg}^{*}\,T_3 .
+\label{eq:ode-7}
+\end{equation}
+\textbf{Role.} Terminal hexamer stage. Its entire outflow $k_dT_3$
+splits (via $f_f$, $f_s$) between the direct systemic route
+($f_fk_dT_3$ enters $R_I$) and the lymphatic route ($f_sk_dT_3$ enters
+$T_L$); it does \textbf{not} flow into $T_4$.
+\textbf{UVA/Padova: loose analogue} --- an extra stage relative to the
+later two-pool UVA/Padova SC absorption model.
+
+% ---- ODE 8 (index 7) -------------------------------------------------------
+\paragraph{ODE 8 \ (index 7) \ \go{StateT4} \ --- \ $T_4$, monomer diffusion input pool.}
+\textbf{Compartment/units:} monomer diffusion input pool, pmol.
+\textbf{Local variable:} \go{T4}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_4}{\dtn}=u_m-k_{diff}\,T_4 .
+\label{eq:ode-8}
+\end{equation}
+\textbf{Role.} Monomer (rapid-acting analogue) input pool, fed by the
+monomer share $u_m=f_mu$ of basal delivery (or the niacinamide bolus
+fraction, as a jump). Output $k_{diff}T_4$ drains to $T_5$; there is
+\textbf{no degradation term}. When niacinamide is disabled, $f_m=0$ and a
+zero-initialized pool stays zero.
+\textbf{UVA/Padova: loose analogue} --- later SC absorption pool; the
+parallel monomer topology differs from a serial five-stage chain.
+
+% ---- ODE 9 (index 8) -------------------------------------------------------
+\paragraph{ODE 9 \ (index 8) \ \go{StateT5} \ --- \ $T_5$, terminal monomer diffusion pool.}
+\textbf{Compartment/units:} terminal monomer diffusion pool, pmol.
+\textbf{Local variable:} \go{T5}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_5}{\dtn}=k_{diff}\,T_4-k_{diff}\,T_5 .
+\label{eq:ode-9}
+\end{equation}
+\textbf{Role.} Terminal monomer stage; its output $k_{diff}T_5$
+contributes to $R_I$ and thus to plasma insulin. No degradation term. The
+RHS is unconditional but inactive from zero without monomer input.
+\textbf{UVA/Padova: loose analogue} --- later SC absorption stage.
+
+% ---- ODE 10 (index 9) -------------------------------------------------------
+\paragraph{ODE 10 \ (index 9) \ \go{StateTLymph} \ --- \ $T_L$, SC lymphatic/deep depot.}
+\textbf{Compartment/units:} slow SC lymphatic/deep-tissue lumped depot, pmol.
+\textbf{Local variable:} \go{TLymph}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}T_L}{\dtn}=u_D+f_s\,k_d\,T_3-k_L\,T_L .
+\label{eq:ode-10}
+\end{equation}
+\textbf{Role.} Deep/lymphatic depot: inputs are the continuous deep split
+$u_D=f_Du_h$ of basal delivery (Closure~A) and the slow fraction
+$f_sk_dT_3$ of the terminal hexamer stage; output drains at $k_L$
+(0.012 min$^{-1}$ fallback). Unconditional: disabling the dual pathway
+removes $f_s$, \emph{not} the continuous deep input or the drainage.
+\textbf{UVA/Padova: no counterpart} --- no explicit published Dalla Man
+lymphatic pool; a pool of this shape already exists in the repository
+legacy extension.
+
+% ---- ODE 11 (index 10) -----------------------------------------------------
+\paragraph{ODE 11 \ (index 10) \ \go{StateNia} \ --- \ $N$, niacinamide/formulation proxy.}
+\textbf{Compartment/units:} SC formulation/vasodilator proxy in
+\textbf{insulin-equivalent pmol}, \emph{not} a measured niacinamide
+concentration. \textbf{Local variable:} \go{NiaSc}.
+\textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}N}{\dtn}=u-k_n\,N .
+\label{eq:ode-11}
+\end{equation}
+\textbf{Role.} Tracks the SC insulin-equivalent amount $N$ used by the
+absorption modifier $r_N=\min(1,N/D_I)$ of Closure~A: when niacinamide is
+present the SC transit rate interpolates from $k_{tr}$ toward the faster
+$k_F$. The RHS is unconditional even with the niacinamide switch off (the
+switch only removes the absorption effect); insulin boluses add
+insulin-equivalent pmol to this state as jumps.
+\textbf{UVA/Padova: no counterpart} --- no published niacinamide proxy
+state; the same proxy pattern exists in the repository legacy extension.
+
+% ---- ODE 12 (index 11) -----------------------------------------------------
+\paragraph{ODE 12 \ (index 11) \ \go{StateI1} \ --- \ $I_1$, first hepatic insulin delay signal.}
+\textbf{Compartment/units:} first hepatic insulin-delay signal, pmol/L.
+\textbf{Local variable:} \go{I1}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}I_1}{\dtn}=-k_i\,\big(I_1-I_p/V_I\big).
+\label{eq:ode-12}
+\end{equation}
+\textbf{Role.} First of two linear delay filters on plasma insulin
+concentration, feeding hepatic effect signals. $k_i=0.0079$ min$^{-1}$
+(time constant \SI{126.58}{min}).
+\textbf{UVA/Padova: direct counterpart} --- same form and default rate as
+the published first insulin-on-liver delay; essentially inherited.
+
+% ---- ODE 13 (index 12) -----------------------------------------------------
+\paragraph{ODE 13 \ (index 12) \ \go{StateId} \ --- \ $I_d$, second hepatic insulin delay signal.}
+\textbf{Compartment/units:} second hepatic insulin-delay signal, pmol/L.
+\textbf{Local variable:} \go{Id}. \textbf{Source:} \go{insulin.go}.
+\begin{equation}
+\frac{\mathrm{d}I_d}{\dtn}=-k_i\,\big(I_d-I_1\big).
+\label{eq:ode-13}
+\end{equation}
+\textbf{Role.} Second linear delay filter of the inherited two-stage
+chain. Its downstream use differs from the original affine EGP term: here
+$I_d$ drives glycogenolysis suppression ($k_{YI}$, Closure~D) and the FFA
+clearance/insulin-deficiency terms (ODEs~\ode{40}, \ode{46}), not only
+EGP.
+\textbf{UVA/Padova: direct counterpart} --- an effectively unchanged ODE
+with a changed downstream consumer.
+
+\subsection{Gut and meal absorption (gut)}
+\label{sec:odes-gut}
+
+% ---- ODE 14 (index 13) -----------------------------------------------------
+\paragraph{ODE 14 \ (index 13) \ \go{StateQsto1Carb} \ --- \ $Q_f$, fundus (upper-stomach solid carbohydrate).}
+\textbf{Compartment/units:} upper-stomach solid carbohydrate, mg.
+\textbf{Local variable:} \go{Qsto1\_Fundus}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}Q_f}{\dtn}=J_b-J_{fa}.
+\label{eq:ode-14}
+\end{equation}
+\textbf{Role.} Solid carbohydrate first enters the fundus (as a discrete
+meal jump, not an RHS term), receives lipid-bound carbohydrate release
+$J_b=k_{eF}Q_b$ when stomach fat $F_s>0$ (ODEs~\ode{18}, \ode{45}), and
+drains to the antrum at the ghrelin-modulated fundus transit rate
+$J_{fa}=0.04\,(1+5H)\,Q_f$ (Closure~B).
+\textbf{UVA/Padova: direct counterpart} --- the solid-stomach state of
+Dalla Man 2007, but with a new upstream fundus/antrum split and a lipid
+inflow; the transit law family itself is ordinary.
+
+% ---- ODE 15 (index 14) -----------------------------------------------------
+\paragraph{ODE 15 \ (index 14) \ \go{StateQsto2Carb} \ --- \ $Q_l$, liquid carbohydrate (pyloric pool).}
+\textbf{Compartment/units:} liquid carbohydrate/pyloric pool, mg.
+\textbf{Local variable:} \go{Qsto2}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}Q_l}{\dtn}=J_{gr}-k_e\,Q_l .
+\label{eq:ode-15}
+\end{equation}
+\textbf{Role.} Liquid carbohydrate/sugars enter here (as a meal jump),
+receive the antrum grinding flux $J_{gr}=k_{gr}^{*}\min(Q_a,60000)$
+(ODE~\ode{44}), and empty into the intestine at the brake-only rate
+$k_e$ of Eq.~\eqref{eq:gastric-emptying}, scaled by glycemia $g_G$, the
+circadian factor $c_g$, and the GI multiplier $j$.
+\textbf{UVA/Padova: direct counterpart} --- the Dalla Man liquid stomach
+pool; the \textbf{executable emptying law is brake-only linear, not the
+published double-tanh law}, which is commented out in the source.
+
+% ---- ODE 16 (index 15) -----------------------------------------------------
+\paragraph{ODE 16 \ (index 15) \ \go{StateQgutCarb} \ --- \ $Q_c$, intestinal carbohydrate mass.}
+\textbf{Compartment/units:} intestinal carbohydrate mass, mg.
+\textbf{Local variable:} \go{Qgut}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}Q_c}{\dtn}=k_e\,Q_l-\frac{18\,W\;k_a^{*}\,Q_c}
+{k_a^{*}\,Q_c+18\,W}.
+\label{eq:ode-16}
+\end{equation}
+\textbf{Role.} Intestinal carbohydrate receives the gastric emptying flux
+and is absorbed via a Michaelis--Menten-type saturating outflow with
+capacity $J_{max}=18W$ mg/min (18 mg/kg/min), with the GI- and
+fiber-modified absorption rate $k_a^{*}$.
+\textbf{UVA/Padova: direct counterpart} --- the Dalla Man gut glucose mass,
+changed from linear absorption to a saturating, mass-conserving capped
+flux (a capacity hypothesis, not a published law).
+
+% ---- ODE 17 (index 16) -----------------------------------------------------
+\paragraph{ODE 17 \ (index 16) \ \go{StateGPortal} \ --- \ $P_v$, meal-derived portal glucose transit mass.}
+\textbf{Compartment/units:} meal-derived portal glucose transit mass, mg
+--- \textbf{not full portal blood glucose}; the ``portal concentration''
+proxy $P_v/W$ has units mg/kg.
+\textbf{Local variable:} \go{GPortal}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}P_v}{\dtn}=R_a\,W-k_v\,P_v
+=F_{bio}\,J_a-k_v\,P_v .
+\label{eq:ode-17}
+\end{equation}
+\textbf{Role.} Transports absorbed carbohydrate from the intestine to the
+systemic circulation with a $\tau=\SI{3.33}{min}$ delay at rate
+$k_v=0.30$ min$^{-1}$. There is \textbf{no dynamic extraction term}: the
+extraction fraction is fixed to zero and the stored extraction parameters
+are inactive; NHGU removes glucose systemically (ODE~\ode{1}) instead.
+\textbf{UVA/Padova: no counterpart} --- no explicit portal glucose transit
+ODE in Dalla Man 2007; a state of this kind already exists in the
+repository legacy extension.
+
+% ---- ODE 18 (index 17) -----------------------------------------------------
+\paragraph{ODE 18 \ (index 17) \ \go{StateQstoFat} \ --- \ $F_s$, stomach fat.}
+\textbf{Compartment/units:} stomach fat, mg. \textbf{Local variable:}
+\go{QstoFat}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}F_s}{\dtn}=-k_{eF}\,F_s .
+\label{eq:ode-18}
+\end{equation}
+\textbf{Role.} Dietary fat entering the stomach (as a meal jump) empties
+linearly to the duodenum at $k_{eF}=0.008$ min$^{-1}$.
+\textbf{Unconditional} linear emptying with no glucose, circadian, or
+pyloric-brake multiplier; its positivity gates the lipid-bound release of
+ODEs~\ode{14} and \ode{45}, and its mass modulates the CCK-like brake
+$c_F$ of Closure~B.
+\textbf{UVA/Padova: no counterpart} --- no original dietary fat state.
+
+% ---- ODE 19 (index 18) -----------------------------------------------------
+\paragraph{ODE 19 \ (index 18) \ \go{StateQgutFat} \ --- \ $F_g$, duodenal fat pool.}
+\textbf{Compartment/units:} duodenal fat signal/absorption pool, mg.
+\textbf{Local variable:} \go{QgutFat}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}F_g}{\dtn}=k_{eF}\,F_s-k_{aF}\,F_g .
+\label{eq:ode-19}
+\end{equation}
+\textbf{Role.} Receives stomach fat at $k_{eF}$ and absorbs into the
+circulation at $k_{aF}=0.010$ min$^{-1}$ (multiplied by the fat-delay
+tuning element). The pool drives the CCK-like pyloric brake $b_F$
+(Closure~B) and the FFA input of ODE~\ode{40}.
+\textbf{UVA/Padova: no counterpart} --- no original fat ODE; the FFA and
+brake couplings are specific to this model.
+
+% ---- ODE 20 (index 19) -----------------------------------------------------
+\paragraph{ODE 20 \ (index 19) \ \go{StateQstoProt} \ --- \ $P_s$, stomach protein.}
+\textbf{Compartment/units:} stomach protein mass, mg.
+\textbf{Local variable:} \go{QstoProt}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}P_s}{\dtn}=-k_{eP}\,P_s .
+\label{eq:ode-20}
+\end{equation}
+\textbf{Role.} Dietary protein entering the stomach (as a meal jump) and
+emptying linearly to the intestine at $k_{eP}=0.015$ min$^{-1}$. Its mass
+modulates the gastric composition brake $c_P$ of Closure~B downstream.
+\textbf{UVA/Padova: no counterpart} --- no original stomach protein state.
+
+% ---- ODE 21 (index 20) -----------------------------------------------------
+\paragraph{ODE 21 \ (index 20) \ \go{StateQgutProt} \ --- \ $P_g$, intestinal dietary protein.}
+\textbf{Compartment/units:} intestinal dietary protein/amino-acid mass
+proxy, mg. \textbf{Local variable:} \go{QgutProt}.
+\textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}P_g}{\dtn}=k_{eP}\,P_s-k_{aP}\,P_g .
+\label{eq:ode-21}
+\end{equation}
+\textbf{Role.} Receives stomach protein and converts/absorbs at
+$k_{aP}=0.010$ min$^{-1}$ into the gluconeogenic processing chain of
+ODEs~\ode{22}--\ode{23}. Unconditional.
+\textbf{UVA/Padova: no counterpart} --- a loose analogue of the legacy
+repository protein input transit pool; the conversion chain is specific
+to this model.
+
+% ---- ODE 22 (index 21) -----------------------------------------------------
+\paragraph{ODE 22 \ (index 21) \ \go{StatePHepatic} \ --- \ $P_h$, hepatic protein-GNG processing mass.}
+\textbf{Compartment/units:} hepatic protein-GNG processing
+\textbf{glucose-equivalent} mass, mg. \textbf{Local variable:}
+\go{PHepatic}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}P_h}{\dtn}=f_{PG}\,k_{aP}\,P_g-k_{p1}\,P_h .
+\label{eq:ode-22}
+\end{equation}
+\textbf{Role.} Converts dietary amino-acid mass to glucose equivalents at
+the fixed fraction $f_{PG}=0.25$ glucose-equivalent mg per protein mg
+(\textbf{not} 0.50, contrary to stale comments), then releases at
+$k_{p1}=0.005$ min$^{-1}$. No insulin/glucagon limitation of this dietary
+GNG conversion is applied.
+\textbf{UVA/Padova: no counterpart} --- loose analogue of the legacy
+repository GNG chain stage.
+
+% ---- ODE 23 (index 22) -----------------------------------------------------
+\paragraph{ODE 23 \ (index 22) \ \go{StatePGlucose} \ --- \ $P_r$, protein-derived glucose release pool.}
+\textbf{Compartment/units:} protein-derived glucose release pool, mg.
+\textbf{Local variable:} \go{PGlucose}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}P_r}{\dtn}=k_{p1}\,P_h-k_{p2}\,P_r .
+\label{eq:ode-23}
+\end{equation}
+\textbf{Role.} Terminal dietary-GNG pool; its exit
+$R_P=k_{p2}P_r/W$ ($k_{p2}=0.004$ min$^{-1}$) bypasses the portal
+extraction and adds directly to systemic plasma glucose in ODE~\ode{1}.
+\textbf{UVA/Padova: no counterpart} --- analogous to the legacy repository
+protein release stage; not a published Dalla Man 2007 state.
+
+\subsection{Peripheral insulin action and disposal (disposal)}
+\label{sec:odes-disposal}
+
+% ---- ODE 24 (index 23) -----------------------------------------------------
+\paragraph{ODE 24 \ (index 23) \ \go{StateX} \ --- \ $X$, effective peripheral insulin action (GLUT4 proxy).}
+\textbf{Compartment/units:} effective peripheral insulin-action/GLUT4
+proxy, pmol/L above the adaptive baseline. \textbf{Local variable:}
+\go{XGlut4}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}X}{\dtn}=-p_2\,X+p_2\,\pospart{I-I_{b,a}} .
+\label{eq:ode-24}
+\end{equation}
+\textbf{Role.} First-order insulin-action filter on the rectified
+above-adaptive-baseline plasma insulin signal, driving the muscle/adipose
+utilization capacity through $X_{sat}$ (Closure~C). The rate $p_2$ is
+capped at 0.50 min$^{-1}$ and optionally boosted by AMPK ($+0.4Z$), but
+the exercise-sensitivity switch is \textbf{false under constructor wiring};
+$k_R$ already includes IAS tuning.
+\textbf{UVA/Padova: direct counterpart} --- the original one-step
+peripheral insulin-action state; BetaDaemon uses a \emph{rectified
+adaptive-baseline input} rather than the published fixed-basal signed
+input.
+
+% ---- ODE 25 (index 24) -----------------------------------------------------
+\paragraph{ODE 25 \ (index 24) \ \go{StateXs} \ --- \ $X_s$, slow insulin-action proxy.}
+\textbf{Compartment/units:} slow insulin-action/glycogen-synthase effect
+proxy, pmol/L above adaptive baseline. \textbf{Local variable:} \go{Xs}.
+\textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}X_s}{\dtn}=
+\begin{cases}-p_s\,X_s+p_s\,\pospart{I-I_{b,a}} & p_s>0,\\
+0 & \text{otherwise},\end{cases}
+\label{eq:ode-25}
+\end{equation}
+with $p_s=0.010$ min$^{-1}$ ($\tau=\SI{100}{min}$) at defaults. Its
+\emph{use} through the slow mixing fraction $f_s^{X}$ in $X_{eff}$
+(Closure~C) affects downstream disposal, \textbf{not} this derivative;
+it also suppresses GNG via $k_{NI}\pospart{X_s}$ (Closure~D).
+\textbf{UVA/Padova: loose analogue} --- no second peripheral action state
+in the original Dalla Man model; a state of this kind exists as a legacy
+repository extension, and a first-order delay is not itself novel.
+
+% ---- ODE 26 (index 25) -----------------------------------------------------
+\paragraph{ODE 26 \ (index 25) \ \go{StateRup} \ --- \ $R$, fasting sensitivity multiplier.}
+\textbf{Compartment/units:} fasting sensitivity multiplier, dimensionless.
+\textbf{Local variable:} \go{Rup}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}R}{\dtn}=
+\begin{cases}
+(1.5-R)\big/180 & \text{upregulation enabled},\; R_a<0.1,\; G\le180,\\
+(1-R)\big/60 & \text{enabled, otherwise},\\
+0 & \text{disabled},
+\end{cases}
+\label{eq:ode-26}
+\end{equation}
+\textbf{Role.} Slow receptor/sensitivity upregulation during prolonged
+fasting: relaxes toward 1.5 on a 180-min time constant when the gut is
+quiet and glycemia is at/below \SI{180}{mg/dL}, relaxes back toward 1 on
+60 min otherwise. When disabled, the current multiplier is frozen ---
+it is \emph{not} forced to 1 downstream.
+\textbf{UVA/Padova: no counterpart} --- a legacy repository state with the
+same relaxation law (different target 2.0, no glycemic gate) exists, but
+no original state.
+
+% ---- ODE 27 (index 26) -----------------------------------------------------
+\paragraph{ODE 27 \ (index 26) \ \go{StateXReceptor} \ --- \ $X_R$, reserved, unused receptor/Akt proxy.}
+\textbf{Compartment/units:} reserved, \textbf{unused}
+receptor/Akt proxy, nominal pmol/L above basal. \textbf{No active local
+receptor variable exists.} \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}X_R}{\dtn}=0 .
+\label{eq:ode-27}
+\end{equation}
+\textbf{Role.} \textbf{None: the derivative is always identically zero,
+with no enabling switch.} The state is allocated (and initialized to zero)
+so the vector length is 47, but it feeds no metabolic RHS; restoration of
+a nonzero value would simply persist, and only ancillary IOB/guard/
+diagnostic methods read it. \textbf{This is the coordinate that makes
+``47 ODEs'' mean 47 allocated slots, not 47 active dynamics.}
+\textbf{UVA/Padova: no counterpart} --- no active published counterpart
+and no implemented extra cascade stage; a stale comment describing a
+two-step cascade must \emph{not} be transcribed in its place (see
+Section~\ref{sec:flags}).
+
+% ---- ODE 28 (index 27) -----------------------------------------------------
+\paragraph{ODE 28 \ (index 27) \ \go{StateGlycogen} \ --- \ $Y_{state}$, hepatic glycogen store.}
+\textbf{Compartment/units:} hepatic glycogen glucose-equivalent store,
+mg/kg. \textbf{Local variable:} \go{Glycogen}.
+\textbf{Source:} \go{liver.go}.
+\begin{equation}
+D_Y=N_v-L_Y,\qquad
+\frac{\mathrm{d}Y_{state}}{\dtn}=
+\begin{cases}
+0 & Y<1 \;\land\; D_Y<0,\\
+0 & Y\ge Y_{max} \;\land\; D_Y>0,\\
+D_Y & \text{otherwise},
+\end{cases}
+\qquad Y=\max(0,Y_{state}).
+\label{eq:ode-28}
+\end{equation}
+\textbf{Role.} Depletable hepatic glycogen store: charging by NHGU $N_v$
+and depletion by glycogenolysis $L_Y$ (Closure~D), with hard boundary
+gates at the near-empty ($Y<1$ mg/kg) and capacity ($Y_{max}=1500$ mg/kg)
+limits. The gate suppresses the \emph{derivative}, not the separately
+reported production/uptake fluxes.
+\textbf{UVA/Padova: no counterpart} --- no explicit depletable store in
+Dalla Man 2007; this is a materially different hepatic closure (the
+legacy baseline instead has a glycogen-\emph{deficit} coordinate with
+zero RHS, which is not equivalent).
+
+% ---- ODE 29 (index 28) -----------------------------------------------------
+\paragraph{ODE 29 \ (index 28) \ \go{StateSRGlucagon} \ --- \ $S$, glucagon-driven hepatic stimulation proxy.}
+\textbf{Compartment/units:} glucagon-driven hepatic stimulation proxy,
+\textbf{mg/kg/min} --- \emph{not} a glucagon hormone concentration.
+\textbf{Local variable:} \go{SRGlucagon}. \textbf{Source:}
+\go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}S}{\dtn}
+=s_g(r)\,\big\{k_{g1}\pospart{G_{thr}-G}
++k_{g2}\pospart{-\dot G-0.5}\big\}+M_g-k_{g3}\,S ,
+\label{eq:ode-29}
+\end{equation}
+with $s_g=1-0.95\,(r-1)/(r-1+5)$ for $r>1$, otherwise 1;
+$M_g=k_{g4}\,Q_c/(Q_c+5000)$ only if $Q_c>100$ mg and $k_{g4}>0$,
+otherwise 0; $k_{g3}=0.10$ min$^{-1}$; $G_{thr}=\SI{80}{mg/dL}$.
+Here $\dot G=\dot G_p/V_G$ is the \textbf{instantaneous full plasma
+RHS}, computed before the endocrine derivatives.
+\textbf{Role.} Proxy for glucagon-driven hepatic glycogenolytic
+stimulation, driven by hypoglycemic depth ($k_{g1}$), the rate of fall of
+plasma glucose with a dead zone ($k_{g2}$, $-0.5$ mg/dL/min), meal
+intestine content ($k_{g4}$), suppressed by hyperinsulinemia ($s_g(r)$),
+and cleared at $k_{g3}$. Its output $S_o=\min(S,5)$ feeds the liver
+gains $a_g$, $a_n$ of Closure~D.
+\textbf{UVA/Padova: no counterpart in 2007} --- loose analogue to the
+glucagon counterregulation of later UVA/Padova versions
+(Dalla Man et al.\ 2014), which a reviewer must consider before accepting
+a novelty claim.
+
+% ---- ODE 30 (index 29) -----------------------------------------------------
+\paragraph{ODE 30 \ (index 29) \ \go{StateEpiEffect} \ --- \ $E_{epi}$, adrenal counterregulatory effect.}
+\textbf{Compartment/units:} adrenal counterregulatory effect, dimensionless
+(claimed 0--1, \textbf{not enforced}). \textbf{Local variable:}
+\go{EpiEffect}. \textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}E_{epi}}{\dtn}
+=s_e(r)\,\big\{k_{e1}\pospart{G_{thr}-G}
++k_{e2}\pospart{-\dot G-0.5}\big\}
++5\,k_{e1}\,\ind{A>0.8}\,\frac{A-0.8}{0.2}-k_{ed}\,E_{epi} ,
+\label{eq:ode-30}
+\end{equation}
+with $s_e=1-0.50\,(r-1)/r$ for $r>1$, otherwise 1. \textbf{Role.}
+Adrenal effect proxy driven by the same hypoglycemic-depth and falling-
+rate stimuli as ODE~\ode{29}, plus an anaerobic-exercise input when
+activity $A>0.8$, cleared at $k_{ed}=0.015$ min$^{-1}$
+($\tau=\SI{66.67}{min}$). Its value feeds the EGP addition $L_E$
+(hard-coded 1.5 multiplier) and the disposal reduction $q_{epi}=0.25
+E_{epi}$ of Closure~C.
+\textbf{UVA/Padova: no counterpart} --- a state of this basic shape
+exists as a legacy extension; the anaerobic input and the faithful
+instantaneous-slope stimulus are specific here.
+
+% ---- ODE 31 (index 30) -----------------------------------------------------
+\paragraph{ODE 31 \ (index 30) \ \go{StateGcgm} \ --- \ $G_{CGM}$, interstitial/sensor glucose.}
+\textbf{Compartment/units:} interstitial/sensor glucose, mg/dL.
+\textbf{Local variable:} \go{currentSensorBG}.
+\textbf{Source:} \go{sensor.go} (called from \go{core.go}).
+\begin{equation}
+\frac{\mathrm{d}G_{CGM}}{\dtn}
+=\frac{G_p/V_G-G_{CGM}}{\tau_{eff}},\qquad
+\tau_{eff}=\max\!\big\{1,\;\tau_{CGM}
++\ind{a_c>168}\,10\,\min(1.5,\,(a_c-168)/72)\big\},
+\label{eq:ode-31}
+\end{equation}
+with $\tau_{CGM}=\SI{15}{min}$ and sensor age $a_c$ in hours.
+\textbf{Role.} Standard first-order observation filter of plasma glucose
+into the interstitial/sensor compartment, with an age-dependent added lag
+(biofouling proxy, thresholds 168/72 h, amplitude 10 min$\times$ up to
+1.5) and a 1-minute lower bound. Unconditional; no biofouling flag.
+\textbf{UVA/Padova: no counterpart} in the original 2007 metabolic model
+(the repository baseline includes a CGM filter as an ancillary state); a
+first-order lag filter is not intrinsically novel.
+
+\subsection{Energy expenditure and adaptive reference (disposal)}
+\label{sec:odes-energy}
+
+% ---- ODE 32 (index 31) -----------------------------------------------------
+\paragraph{ODE 32 \ (index 31) \ \go{StateTEFGut} \ --- \ $E_g$, queued thermic meal energy.}
+\textbf{Compartment/units:} queued thermic meal energy, kcal.
+\textbf{Local variable:} \go{tefGut}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}E_g}{\dtn}=
+\begin{cases}-0.012\,E_g & \chi_T,\\
+0 & \neg\chi_T,\end{cases}
+\label{eq:ode-32}
+\end{equation}
+\textbf{Role.} Holds the thermic energy of queued meals (meals add a
+discrete jump $E_g\leftarrow E_g+4(0.25)\,\text{protein}+4(0.075)
+\,\text{carbs}+9(0.015)\,\text{fat}$ kcal) and decays into the active
+stage $E_a$ at 0.012 min$^{-1}$ only while the TEF gate $\chi_T$
+(Closure~C) is true; otherwise it is frozen.
+\textbf{UVA/Padova: no counterpart} --- promotion of a legacy runtime
+Euler-updated energy pool into the RK4 state vector.
+
+% ---- ODE 33 (index 32) -----------------------------------------------------
+\paragraph{ODE 33 \ (index 32) \ \go{StateTEFActive} \ --- \ $E_a$, active thermic energy proxy.}
+\textbf{Compartment/units:} active thermic energy proxy, kcal.
+\textbf{Local variable:} \go{tefActive}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}E_a}{\dtn}=
+\begin{cases}0.012\,E_g-0.004\,E_a & \chi_T,\\
+0 & \neg\chi_T,\end{cases}
+\label{eq:ode-33}
+\end{equation}
+\textbf{Role.} Receives the thermic transit flux from $E_g$ and decays at
+0.004 min$^{-1}$; while the gate is true, the active state drives the
+thermic utilization $U_T=g_T(E_a/E_{ref})G_t/(K_M+G_t)$ of Closure~C.
+\textbf{UVA/Padova: no counterpart} --- a standard two-stage transit pair,
+already present as a legacy extension outside the baseline vector.
+
+% ---- ODE 34 (index 33) -----------------------------------------------------
+\paragraph{ODE 34 \ (index 33) \ \go{StateSympPlasma} \ --- \ $P_s^{drug}$, systemic stimulant amount.}
+\textbf{Compartment/units:} systemic stimulant \textbf{amount}, mg ---
+\emph{not} a concentration. \textbf{Local variable:} \go{sympPlasma}.
+\textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}P_s^{drug}}{\dtn}=
+\begin{cases}
+J_{IR}+J_{XR}-k_{s,e}\,P_s^{drug} & \chi_S,\\
+0 & \neg\chi_S,
+\end{cases}
+\label{eq:ode-34}
+\end{equation}
+where $J_{IR}=k_{s,a}D_{IR}$ only if $D_{IR}>0.001$ mg,
+$J_{XR}=k_{s,a}D_{XR}$ only if $\theta\le0$ and $D_{XR}>0.001$ mg, and
+otherwise each is zero; $k_{s,a}=0.01167$ min$^{-1}$,
+$k_{s,e}=0.00105$ min$^{-1}$ (elimination half-life
+\SI{660.14}{min}). \textbf{Role.} Systemic compartment of the stimulant
+oral PK, coupling to EGP through the tone multiplier $M_s^{drug}$
+(Closure~D) and to NHGU through $N_v$. Disabling sympathetic dynamics
+freezes the drug rather than eliminating it.
+\textbf{UVA/Padova: no counterpart} --- proper-RK4 replacement of a legacy
+runtime PK update; oral one-/two-compartment PK is standard pharmacy, not
+a novelty of BetaDaemon.
+
+% ---- ODE 35 (index 34) -----------------------------------------------------
+\paragraph{ODE 35 \ (index 34) \ \go{StateIpbAdapt} \ --- \ $I_{b,a}$, chronic adaptive action zero-point.}
+\textbf{Compartment/units:} chronic adaptive action zero-point, pmol/L.
+\textbf{Local variable:} \go{IpbAdapt}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}I_{b,a}}{\dtn}=\frac{I_p/V_I-I_{b,a}}{1440}.
+\label{eq:ode-35}
+\end{equation}
+\textbf{Role.} 24-hour low-pass filter tracking the mean plasma insulin
+concentration; it re-zeroes the insulin-action inputs of ODEs~\ode{24}
+and \ode{25}, preventing persistent basal action from chronically
+inflating GLUT4-mediated disposal. Unconditional; there is \textbf{no
+200-min adaptation} in the executable source, contrary to a stale comment.
+\textbf{UVA/Padova: no counterpart} --- an adaptive-reference filter
+rather than explicit receptor-number kinetics.
+
+\subsection{Gut motility hormones (gut)}
+\label{sec:odes-motility}
+
+% ---- ODE 36 (index 35) -----------------------------------------------------
+\paragraph{ODE 36 \ (index 35) \ \go{StatePyloricBrake} \ --- \ $B_p$, pyloric brake strength.}
+\textbf{Compartment/units:} inertial gastric/pyloric brake strength,
+dimensionless. \textbf{Local variable:} \go{actualBrakeStrength}.
+\textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}B_p}{\dtn}
+=\frac{1-\big[c_0+(1-c_0)\,0.20\,H\big]j-B_p}{12}.
+\label{eq:ode-36}
+\end{equation}
+\textbf{Role.} Gives the pyloric brake of Closure~B inertia: the target
+brake value $1-c_*$ is approached on a fixed 12-minute time constant, so
+meal composition changes modulate emptying with delay rather than
+instantaneously. Unconditional; \textbf{no range clamp} (a large GI
+multiplier can drive the target negative).
+\textbf{UVA/Padova: no counterpart} --- replaces an instantaneous algebraic
+gastric feedback of the legacy code with a delayed state.
+
+% ---- ODE 37 (index 36) -----------------------------------------------------
+\paragraph{ODE 37 \ (index 36) \ \go{StateGhrelin} \ --- \ $H$, fasting/satiety motility proxy.}
+\textbf{Compartment/units:} fasting/satiety motility proxy, dimensionless.
+\textbf{Local variable:} \go{Ghrelin}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+f_{sat}=\frac{M_d}{M_d+10000},\qquad
+\frac{\mathrm{d}H}{\dtn}=\frac{1-f_{sat}-H}{120-90\,f_{sat}} .
+\label{eq:ode-37}
+\end{equation}
+\textbf{Role.} Generic satiety/fasting motility proxy: rises toward
+$1-f_{sat}$ (zero in the fully fed state) with a fed-state time constant
+of 120 min that shortens to 30 min when fasted ($f_{sat}=1$ is replaced by
+$f_{sat}=0$ at $M_d=0$, giving $\tau=120$; the $90 f_{sat}$ term
+interpolates). $H$ accelerates fundus transit ($1+5H$), grinding
+($1+0.30H$), the pyloric brake target ($0.20H$), and FFA release (ODE~\ode{40}).
+\textbf{UVA/Padova: no counterpart} --- no ghrelin state; the legacy code
+used only a time-since-meal modifier. Not a measured ghrelin
+concentration.
+
+% ---- ODE 38 (index 37) -----------------------------------------------------
+\paragraph{ODE 38 \ (index 37) \ \go{StateSigma} \ --- \ $\Sigma$, hepatic repletion persistence proxy.}
+\textbf{Compartment/units:} hepatic repletion persistence proxy,
+\textbf{mg/kg/min (inferred)} --- \emph{not} dimensionless if the ODE is
+interpreted literally. \textbf{Local variable:} \go{sigma}.
+\textbf{Source:} \go{liver.go}.
+\begin{equation}
+R_{ex}=\pospart{R_a-0.5},\qquad
+\frac{\mathrm{d}\Sigma}{\dtn}=
+\begin{cases}
+0.5\,(R_{ex}-\Sigma) & R_{ex}>\Sigma,\\
+-\Sigma\big/120 & \text{otherwise}.
+\end{cases}
+\label{eq:ode-38}
+\end{equation}
+\textbf{Role.} Peak-following memory of the meal absorption rate: charges
+toward the excess absorption rate $R_{ex}$ (threshold
+\SI{0.5}{mg/kg/min}) at 0.5 min$^{-1}$ and decays on a 120-min time
+constant; drives the NHGU portal-concentration proxy via $C_v^{*}=C_v+2\Sigma$
+(Closure~D, where the bare 2 must carry units of minutes).
+\textbf{UVA/Padova: no counterpart} --- a different charging law from the
+legacy runtime repletion accumulator; see the nonsmooth-equality caveat in
+Section~\ref{sec:flags}.
+
+\subsection{Exercise sensitivity (disposal)}
+\label{sec:odes-ampk}
+
+% ---- ODE 39 (index 38) -----------------------------------------------------
+\paragraph{ODE 39 \ (index 38) \ \go{StateAMPK} \ --- \ $Z$, post-exercise sensitivity effect proxy.}
+\textbf{Compartment/units:} post-exercise sensitivity effect proxy,
+dimensionless --- \emph{not} a biochemical flux with measured units.
+\textbf{Local variable:} \go{ampk}. \textbf{Source:} \go{disposal.go}.
+\begin{equation}
+\frac{\mathrm{d}Z}{\dtn}=
+\begin{cases}
+0.5\,(A-Z) & A>Z,\\
+-Z\big/360 & \text{otherwise}.
+\end{cases}
+\label{eq:ode-39}
+\end{equation}
+\textbf{Role.} Persistence of the exercise-activity signal $A$: charges
+toward activity at 0.5 min$^{-1}$ and decays on a 360-min time constant.
+\textbf{The derivative is unconditional, but its feedback is optional and
+off by default}: the only consumer is the AMPK branch of $p_2$ in
+Closure~C, gated by the exercise-insulin-sensitivity switch that
+constructor wiring leaves \textbf{false}. Contraction uptake $U_E$ uses
+the current activity $A$, \emph{not} this state.
+\textbf{UVA/Padova: no counterpart} --- and because the default
+configuration disconnects it from the metabolic RHS, it is not even a
+default metabolic extension.
+
+\subsection{Free fatty acids (gut)}
+\label{sec:odes-ffa}
+
+% ---- ODE 40 (index 39) -----------------------------------------------------
+\paragraph{ODE 40 \ (index 39) \ \go{StatePlasmaFFA} \ --- \ $\Phi$, circulating FFA/substrate-competition pool.}
+\textbf{Compartment/units:} circulating FFA pool in \textbf{relative pool
+units}; physical mg/dL is \textbf{unconfirmed}.
+\textbf{Local variable:} \go{FFA}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}\Phi}{\dtn}
+=0.015\,k_{aF}F_g
++10\,\ind{I_b^{*}>0\,\land\,I_d<I_b^{*}}\,
+\frac{I_b^{*}-I_d}{I_b^{*}}
++1.5\,H-\frac{\Phi}{300/r_d} ,
+\label{eq:ode-40}
+\end{equation}
+with $r_d=\clip{I_d/I_b^{*};1,15}$ if the fixed reference is positive,
+otherwise 1; initial value 450 relative units. \textbf{Role.} Empirical
+FFA pool: dietary fat absorption input ($0.015$ relative units per mg at
+$k_{aF}F_g$), insulin-deficiency-driven lipolysis (gain 10 when the delayed
+insulin signal is below basal), fasting/ghrelin-driven lipolysis
+($1.5H$), and delayed clearance whose time constant $300/r_d$ shortens
+with relative insulinization up to a 15-fold cap. Its only consumer is
+the Randle substrate-competition brake $r_F$ on muscle disposal
+(Closure~C, MIIR-gated).
+\textbf{UVA/Padova: no counterpart} --- an empirical Randle-cycle proxy,
+not a full lipid or ketone metabolism model.
+
+\subsection{Stimulant pharmacokinetics (endocrine)}
+\label{sec:odes-stim}
+
+% ---- ODE 41 (index 40) -----------------------------------------------------
+\paragraph{ODE 41 \ (index 40) \ \go{StateSympXRTimer} \ --- \ $\theta$, remaining delayed-release time.}
+\textbf{Compartment/units:} remaining delayed-release time, min.
+\textbf{Local variable:} \go{sympXRTimer}. \textbf{Source:}
+\go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}\theta}{\dtn}=
+\begin{cases}
+-1 & \chi_S \land \theta>0,\\
+0 & \text{otherwise}.
+\end{cases}
+\label{eq:ode-41}
+\end{equation}
+\textbf{Role.} \textbf{Auxiliary event clock, not a physiological
+compartment:} counts down one minute per integration minute until the
+next delayed-release window opens ($\theta\le0$ gates $J_{XR}$ in
+ODE~\ode{34}). A new XR stimulant dose resets it to 240 min --- even if
+older XR doses remain (single common timer; see
+Section~\ref{sec:flags}).
+\textbf{UVA/Padova: no counterpart} --- promotion of a legacy runtime
+timer into the state vector; the piecewise-constant derivative is a
+nonsmooth event surface for the RK4 solver.
+
+% ---- ODE 42 (index 41) -----------------------------------------------------
+\paragraph{ODE 42 \ (index 41) \ \go{StateSympGutXR} \ --- \ $D_{XR}$, delayed-release stimulant gut depot.}
+\textbf{Compartment/units:} delayed-release stimulant gut depot, mg.
+\textbf{Local variable:} \go{sympGutXR}. \textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}D_{XR}}{\dtn}=
+\begin{cases}
+-k_{s,a}\,D_{XR} &
+\chi_S \land \theta\le0 \land D_{XR}>0.001,\\
+0 & \text{otherwise},
+\end{cases}
+\label{eq:ode-42}
+\end{equation}
+with $k_{s,a}=0.01167$ min$^{-1}$. \textbf{Role.} Delayed-release gut
+depot: absorbs into the systemic compartment $P_s^{drug}$ only after the
+XR timer has expired, with a 0.001-mg residual threshold that freezes
+small remainders.
+\textbf{UVA/Padova: no counterpart} --- standard delayed first-order oral
+absorption, not a distributed-release model.
+
+% ---- ODE 43 (index 42) -----------------------------------------------------
+\paragraph{ODE 43 \ (index 42) \ \go{StateSympGutIR} \ --- \ $D_{IR}$, immediate-release stimulant gut depot.}
+\textbf{Compartment/units:} immediate-release stimulant gut depot, mg.
+\textbf{Local variable:} \go{sympGutIR}. \textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}D_{IR}}{\dtn}=
+\begin{cases}
+-k_{s,a}\,D_{IR} & \chi_S \land D_{IR}>0.001,\\
+0 & \text{otherwise},
+\end{cases}
+\label{eq:ode-43}
+\end{equation}
+with $k_{s,a}=0.01167$ min$^{-1}$. \textbf{Role.} Immediate-release gut
+depot: absorbs into $P_s^{drug}$ at the same first-order rate as the XR
+depot, with the same 0.001-mg residual freeze threshold.
+\textbf{UVA/Padova: no counterpart} --- standard first-order oral depot,
+with a legacy runtime analogue.
+
+\subsection{Gastric grinding reservoirs (gut)}
+\label{sec:odes-reservoirs}
+
+% ---- ODE 44 (index 43) -----------------------------------------------------
+\paragraph{ODE 44 \ (index 43) \ \go{StateQsto1\_Antrum} \ --- \ $Q_a$, lower-stomach grinding pool.}
+\textbf{Compartment/units:} lower-stomach grinding pool, mg.
+\textbf{Local variable:} \go{Qsto1\_Antrum}. \textbf{Source:} \go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}Q_a}{\dtn}
+=0.04\,(1+5H)\,Q_f-k_{gr}^{*}\,\min(Q_a,60000).
+\label{eq:ode-44}
+\end{equation}
+\textbf{Role.} Receives the fundus transit flux $J_{fa}$ and grinds solid
+carbohydrate into the liquid pyloric pool at the
+ghrelin/glycemia/circadian/GI-modified rate $k_{gr}^{*}$, with a hard
+60000-mg (60-g) active-grinding capacity cap (only an upper cap; no
+smooth saturation).
+\textbf{UVA/Padova: no counterpart} --- an extra anatomically named stage
+beyond the original solid/liquid pair; the transit+cap structure is not a
+new rate-law family.
+
+% ---- ODE 45 (index 44) -----------------------------------------------------
+\paragraph{ODE 45 \ (index 44) \ \go{StateQsto\_LipidBound} \ --- \ $Q_b$, fat-trapped carbohydrate mass.}
+\textbf{Compartment/units:} fat-trapped carbohydrate mass, mg.
+\textbf{Local variable:} \go{Qsto\_LipidBound}. \textbf{Source:}
+\go{gut.go}.
+\begin{equation}
+\frac{\mathrm{d}Q_b}{\dtn}=
+\begin{cases}
+-k_{eF}\,Q_b & F_s>0,\\
+0 & F_s\le0,
+\end{cases}
+\label{eq:ode-45}
+\end{equation}
+with the discrete trapped fraction $f_b=\min(0.4,\,
+(\text{fat g}-20)/140)$ for fat above 20 g (zero otherwise), applied at
+meal time. \textbf{Role.} Parallel reservoir of carbohydrate trapped by
+stomach fat at meal time; it is released back into the fundus $Q_f$ as
+$J_b=k_{eF}Q_b$ at the fat emptying rate, but \textbf{only while stomach
+fat is present} ($F_s>0$), otherwise frozen.
+\textbf{UVA/Padova: no counterpart} --- a fat-coupled parallel delay
+reservoir replacing an algebraic matrix-delay modifier of the legacy code.
+
+\subsection{Stress and tolerance (endocrine)}
+\label{sec:odes-stress}
+
+% ---- ODE 46 (index 45) -----------------------------------------------------
+\paragraph{ODE 46 \ (index 45) \ \go{StateCortisol} \ --- \ $C$, insulin-deficiency stress effect proxy.}
+\textbf{Compartment/units:} insulin-deficiency stress effect proxy,
+dimensionless --- \emph{not} a cortisol concentration or mass balance.
+\textbf{Local variable:} \go{cortisol}. \textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}C}{\dtn}=
+\begin{cases}
+(1-r-C)\big/\tau_{C+} & r<1,\\
+-C\big/\tau_{C-} & r\ge1,
+\end{cases}
+\label{eq:ode-46}
+\end{equation}
+with $\tau_{C+}=\SI{180}{min}$, $\tau_{C-}=\SI{60}{min}$.
+\textbf{Role.} Builds a stress effect when plasma insulin falls below the
+fixed reference ($r<1$) and decays otherwise; its downstream use is the
+cortisol multiplier $M_C=1+g_CC$ in the EGP chain (Closure~D, applied
+only when $M_C>1$). A zero gain $g_C$ would remove the feedback without
+changing this derivative.
+\textbf{UVA/Padova: no counterpart} --- and \textbf{no ketone state,
+ketogenesis equation, acid--base dynamics, dehydration, or DKA diagnostic
+model exists anywhere in the 47 states} (see Section~\ref{sec:flags}).
+
+% ---- ODE 47 (index 46) -----------------------------------------------------
+\paragraph{ODE 47 \ (index 46) \ \go{StateSympTolerance} \ --- \ $T_s$, sympathetic tone/desensitization proxy.}
+\textbf{Compartment/units:} delayed sympathetic tone/desensitization
+proxy, dimensionless. \textbf{Current state is read directly} (no local
+RHS variable). \textbf{Source:} \go{endocrine.go}.
+\begin{equation}
+\frac{\mathrm{d}T_s}{\dtn}=
+\begin{cases}
+(s-T_s)\big/\tau_s & \chi_S,\\
+0 & \neg\chi_S,
+\end{cases}
+\qquad
+\tau_s=\begin{cases}\tau_{s,par} & \tau_{s,par}>0,\\
+240 & \text{otherwise},\end{cases}
+\label{eq:ode-47}
+\end{equation}
+with $\tau_{s,par}=\go{SympTolTau}=\SI{240}{min}$ and the normalized
+stimulant tone $s$ of Closure~D. \textbf{Role.} Low-pass tracking of
+stimulant tone, representing desensitization/tolerance; its only consumer
+is the subtractive withdrawal term $g_w\max(0,T_s)$ inside
+$M_s^{drug}$ (Closure~D). It is enabled by default via $\chi_S$ even with
+zero withdrawal gain --- in which case tolerance has \emph{no} EGP
+feedback.
+\textbf{UVA/Padova: no counterpart} --- the low-pass state is standard;
+the delayed subtractive EGP coupling is the model-specific hypothesis.
+
+\subsection{Summary table of all 47 ODEs}
+\label{sec:summary}
+
+Table~\ref{tab:summary} lists every ODE with its state symbol, Go field,
+units, and UVA/Padova classification (D = direct counterpart, L = loose
+analogue, N = no counterpart). The per-ODE entries above are
+authoritative; this table is an index.
+
+\begin{longtable}{@{}rlllc@{}}
+\caption{Summary of the 47 ODEs, in state-vector order. Classification
+targets Dalla Man et al.\ 2007 (and its later SC adaptation where noted):
+D = direct counterpart, L = loose analogue, N = no counterpart.}
+\label{tab:summary}\\
+\toprule
+\textbf{\#} & \textbf{Symbol} & \textbf{Go state} & \textbf{Units} &
+\textbf{Class} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{\#} & \textbf{Symbol} & \textbf{Go state} & \textbf{Units} &
+\textbf{Class} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+1 & $G_p$ & \go{StateGp} & mg/kg & D \\
+2 & $G_t$ & \go{StateGt} & mg/kg & D \\
+3 & $I_p$ & \go{StateIp} & pmol/kg & D \\
+4 & $I_l$ & \go{StateIl} & pmol/kg & D \\
+5 & $T_1$ & \go{StateT1} & pmol & L (later SC) \\
+6 & $T_2$ & \go{StateT2} & pmol & L (later SC) \\
+7 & $T_3$ & \go{StateT3} & pmol & L (later SC) \\
+8 & $T_4$ & \go{StateT4} & pmol & L (later SC) \\
+9 & $T_5$ & \go{StateT5} & pmol & L (later SC) \\
+10 & $T_L$ & \go{StateTLymph} & pmol & N \\
+11 & $N$ & \go{StateNia} & pmol (insulin-equiv.) & N \\
+12 & $I_1$ & \go{StateI1} & pmol/L & D \\
+13 & $I_d$ & \go{StateId} & pmol/L & D \\
+14 & $Q_f$ & \go{StateQsto1Carb} & mg & D \\
+15 & $Q_l$ & \go{StateQsto2Carb} & mg & D \\
+16 & $Q_c$ & \go{StateQgutCarb} & mg & D \\
+17 & $P_v$ & \go{StateGPortal} & mg & N \\
+18 & $F_s$ & \go{StateQstoFat} & mg & N \\
+19 & $F_g$ & \go{StateQgutFat} & mg & N \\
+20 & $P_s$ & \go{StateQstoProt} & mg & N \\
+21 & $P_g$ & \go{StateQgutProt} & mg & N \\
+22 & $P_h$ & \go{StatePHepatic} & mg (gluc.-equiv.) & N \\
+23 & $P_r$ & \go{StatePGlucose} & mg & N \\
+24 & $X$ & \go{StateX} & pmol/L & D \\
+25 & $X_s$ & \go{StateXs} & pmol/L & L \\
+26 & $R$ & \go{StateRup} & dimensionless & N \\
+27 & $X_R$ & \go{StateXReceptor} & pmol/L (nominal) & N (inactive) \\
+28 & $Y_{state}$ & \go{StateGlycogen} & mg/kg & N \\
+29 & $S$ & \go{StateSRGlucagon} & mg/kg/min & N (2007) / L (later) \\
+30 & $E_{epi}$ & \go{StateEpiEffect} & dimensionless & N \\
+31 & $G_{CGM}$ & \go{StateGcgm} & mg/dL & N \\
+32 & $E_g$ & \go{StateTEFGut} & kcal & N \\
+33 & $E_a$ & \go{StateTEFActive} & kcal & N \\
+34 & $P_s^{drug}$ & \go{StateSympPlasma} & mg & N \\
+35 & $I_{b,a}$ & \go{StateIpbAdapt} & pmol/L & N \\
+36 & $B_p$ & \go{StatePyloricBrake} & dimensionless & N \\
+37 & $H$ & \go{StateGhrelin} & dimensionless & N \\
+38 & $\Sigma$ & \go{StateSigma} & mg/kg/min (inferred) & N \\
+39 & $Z$ & \go{StateAMPK} & dimensionless & N \\
+40 & $\Phi$ & \go{StatePlasmaFFA} & relative units & N \\
+41 & $\theta$ & \go{StateSympXRTimer} & min & N \\
+42 & $D_{XR}$ & \go{StateSympGutXR} & mg & N \\
+43 & $D_{IR}$ & \go{StateSympGutIR} & mg & N \\
+44 & $Q_a$ & \go{StateQsto1\_Antrum} & mg & N \\
+45 & $Q_b$ & \go{StateQsto\_LipidBound} & mg & N \\
+46 & $C$ & \go{StateCortisol} & dimensionless & N \\
+47 & $T_s$ & \go{StateSympTolerance} & dimensionless & N \\
+\end{longtable}
+
+Count check: rows $1$--$47$ are present, once each, in state-vector order;
+Go indices $0$--$46$ map to ODE numbers $1$--$47$ by adding one.
+
+% ===========================================================================
+\section{Parameter table}
+\label{sec:params}
+
+Values are the constructor defaults of \go{NewStubbingtonModel()}
+(\go{core.go}) unless stated otherwise. ``1'' means dimensionless.
+\textbf{Units marked ``inferred'' are dimensional assignments required by
+the implemented law, not independently established physiological
+measurements.} Values marked ``tuned at runtime'' are overwritten by the
+20-element tuning vector read from \go{DefaultStubbingtonParams()}
+(\go{map\_system\_id.go}) and mapped by \go{ApplyTuning()}; the neutral
+tuning values differ from the raw constructor for several entries, as
+noted. \textbf{No live patient fitted parameter vector was loaded in the
+source audit; unknown values are stated as unknown.}
+
+\subsection{Patient, glucose, insulin, and SC parameters}
+\label{tab:params-insulin}
+
+\begin{longtable}{@{}p{4.2cm}p{1.6cm}p{2.8cm}p{3.2cm}p{3.6cm}@{}}
+\caption{Patient, glucose, insulin, and SC parameters. ``Tuned'' marks
+entries replaced or multiplied by the runtime tuning vector.}
+\label{tab:params-insulin-table}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\go{BW} & $W$ & kg & caller's weight & All mass-normalized ODEs \\
+\go{VG} & $V_G$ & dL/kg (not L/kg) & 1.88 & ODEs 1--2, 26, 29--30, 31 \\
+\go{VI} & $V_I$ & L/kg & 0.05 & ODEs 3, 12, 35 \\
+\go{Gpb} & $G_b$ & mg/dL & caller fasting anchor & ODEs 1--2 (via Closure D) \\
+\go{Ipb} & $I_b$ (orig.) & pmol/L & 4.5 & Reference floor only \\
+\go{DisposalIpb}/subsystem \go{Ipb} & $I_b^{*}$ & pmol/L &
+$\max(4.5,\,I_{basal})$ & Fixed at init; ODEs 3, 24--25, 29--30, 40, 46 \\
+\go{K1}, \go{K2} & $k_1,k_2$ & min$^{-1}$ & 0.065, 0.079 & ODEs 1--2; MITL modifies $k_1$ \\
+\go{M1}, \go{M2} & $m_1,m_2$ & min$^{-1}$ & 0.190, 0.484 & ODEs 3--4 \\
+\go{M4} & $m_4$ & min$^{-1}$ & 0.099 & ODE 3 (clearance coefficients) \\
+\go{M5} & $m_5$ & comment: min$\cdot$kg/pmol & 0.0304 & \textbf{Unused} (HE proxy is computed but never applied) \\
+\go{M6} & $m_6=m_3$ & min$^{-1}$ (required by RHS) & 0.6471 & ODE 4; comment calls it a fraction \\
+\go{Ki} & $k_i$ & min$^{-1}$ & 0.0079 & ODEs 12--13 ($\tau=\SI{126.58}{min}$) \\
+\go{BaseKtr}, \go{FiaspKtr} & $k_{tr},k_F$ & min$^{-1}$ & 0.073, 0.16 & ODEs 5--10 (Closure A); tuned (Ktr multiplier) \\
+\go{Kn} & $k_n$ & min$^{-1}$ & 0.01 & ODE 11 (half-life \SI{69.31}{min}, not 14 min) \\
+\go{KLymph} & $k_L$ & min$^{-1}$ & 0.012 & ODEs 10 and $R_I$ \\
+\go{Kdeg} & $k_{deg}$ & min$^{-1}$ & 0.003 & ODEs 5--7 (via $k_{deg}^{*}$) \\
+local \go{KmIp} & $K_{I_p}$ & pmol/kg & $2500\,V_I=125$ & ODE 3 excess clearance \\
+\go{BasalRateUHr} & $b$ & U/h & caller & Closure A: $u=100\,b$ pmol/min \\
+\go{AutoBasalGain} & $g_b$ & 1 & 0 initially; tuning 1.5 & Closure A controller (auto-basal off by default) \\
+\go{SiteAgeHours}, \go{ActivityLevel} & $a_s,\;A$ & h, 1 & 0 initially & External inputs; ODEs 5--9, 30, 39; bounds not enforced \\
+local \go{monomerFraction} & $f_m$ & 1 & 0.30 (niacinamide) & ODEs 8, and $u_H$ in 5 \\
+local \go{fFast}, \go{fSlow} & $f_f,f_s$ & 1 & 0.90, 0.10 & ODEs 5--10 routing (dual pathway) \\
+local \go{deepFraction} & $f_D$ & 1 & threshold 18000 pmol, scale 42000, cap 0.25 & ODE 10 deep split; \emph{not} flag-gated \\
+local \go{depotSpeedFactor} & $v_D$ & 1 & 0.11/U, floor 0.55, threshold 3 U & ODEs 5--10 (via $k_d=k_{diff}$) \\
+local \go{barrierPenalty} & $b_s$ & 1 & 48/24 h, 0.40, cap 0.60 & ODEs 5--10 (via $k_f$) \\
+local \go{immuneResponseModifier} & $m_s$ & 1 & 24/48 h, cap 3 & ODEs 5--7 (via $k_{deg}^{*}$) \\
+local \go{enzymaticClamp} & $1-0.50H$ & 1 & coefficient 0.50 & ODEs 5--7; no range clamp \\
+local \go{transportLimit} & MITL fraction & 1 & max 0.50; thresholds 0.5/0.75 mg/kg/min & ODE 1 ($k_1^{*}$); \textbf{ungated} \\
+\end{longtable}
+
+\subsection{Gut and relative FFA parameters}
+
+\begin{longtable}{@{}p{4.2cm}p{1.6cm}p{2.8cm}p{3.2cm}p{3.6cm}@{}}
+\caption{Gut, meal, and FFA parameters.}
+\label{tab:params-gut}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\go{Kmax}, \go{Kmin}, \go{KGri} & $k_{max},k_{min},k_{gr}$ & min$^{-1}$ &
+0.0558, 0.008, 0.0558 & ODEs 15, 44 (emptying/grinding); tuned (GER) \\
+\go{B}, \go{C} & legacy $b,c$ & 1 & 0.80, 0.13 & \textbf{Unused} in executable gastric law \\
+\go{D}/\go{CurrentMealDose} & legacy dose & mg & 0 before meals & Dose tracker; \textbf{no RHS effect} \\
+\go{F} & $F_{bio}$ & 1 & 0.90 & ODE 17 (enterocyte loss per gut code; constructor comment says hepatic) \\
+\go{BaseK}/effective \go{Kabs} & $k_a$ & min$^{-1}$ & 0.057 & ODE 16; GI-updated at meals \\
+\go{KPortal} & $k_v$ & min$^{-1}$ & 0.30 & ODE 17 ($\tau=\SI{3.33}{min}$) \\
+\go{FBaseExtract}, \go{FInsulinExtract} & --- & 1 & 0.10, 0.20 & \textbf{Unused}: extraction fraction fixed to 0 \\
+\go{KemptFat}, \go{KabsFat} & $k_{eF},k_{aF}$ & min$^{-1}$ & 0.008, 0.010 & ODEs 14, 18--19, 40, 45 \\
+\go{KemptProt}, \go{KabsProt} & $k_{eP},k_{aP}$ & min$^{-1}$ & 0.015, 0.010 & ODEs 20--22 \\
+\go{ProteinGNGFraction} & $f_{PG}$ & gluc.-equiv.\ mg per protein mg & 0.25 & ODE 22 (\textbf{not} 0.50) \\
+\go{KProtGNG1}, \go{KProtGNG2} & $k_{p1},k_{p2}$ & min$^{-1}$ & 0.005, 0.004 & ODEs 22--23; $R_P$ enters ODE 1 \\
+\go{CCKHalfSat}, \go{CCKMaxBrake} & $c_{50},c_{max}$ & mg, 1 & 3500, 0.55 & ODE 36 brake target (Closure B) \\
+\go{GIGastricBoost}, fiber & $j,\;f_{fib}$ & 1 & 0 stored & ODEs 15--16, 36, 44; GI anchors at meals \\
+local \go{baseFundusTransit} & fundus rate & min$^{-1}$ & 0.04 (gain 5) & ODEs 14, 44 \\
+local \go{activeGrindingMass} & grinding cap & mg & 60000 & ODE 44; hard cap, not smooth saturation \\
+local \go{maxFluxLimit} & $J_{max}$ & mg/min & $18\,W$ & ODE 16 (capacity 18 mg/kg/min) \\
+local \go{glycemicMotility} & $g_G$ & 1 & slope 0.40/125, bounds 0.60--1.35 & ODEs 15--16, 44 \\
+local \go{gastricFatBrake}/\go{gastricProteinBrake} & $c_F,c_P$ & 1 & gains 0.50; fat half-mass 30 g; floor 10 mg & ODE 36 target \\
+local \go{carbBrake} & $b_C$ & 1 & max 0.35, half-mass 30000 mg & ODE 36 target (Closure B) \\
+local \go{tauBrake} & brake time & min & 12 & ODE 36 \\
+local \go{satietyFactor}/\go{tauGhrelin} & $f_{sat}$ & 1, min & half-mass 10000 mg; 120--90$f_{sat}$ & ODE 37 \\
+local \go{lipolysis} & lipolysis gains & relative units/min & deficiency 10, fasting 1.5 & ODE 40 \\
+local \go{clearanceTau} & $\tau_{\Phi}$ & min & $300/r_d$, $r_d$ clipped 1--15 & ODE 40 \\
+coefficient in \go{dFFAdt} & fat-to-FFA & relative units/mg & 0.015 & ODE 40; empirical scaling \\
+\go{CircadianGastricFactor} & $c_g$ & 1 & amplitude 0.20, nadir 20 h & ODEs 15--16, 44 \\
+\end{longtable}
+
+\subsection{Disposal, liver, endocrine, sensor, and thermic parameters}
+
+\begin{longtable}{@{}p{4.2cm}p{1.6cm}p{2.8cm}p{3.2cm}p{3.6cm}@{}}
+\caption{Disposal, liver, endocrine, sensor, and thermic parameters.}
+\label{tab:params-disposal}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{Go name} & \textbf{Symbol} & \textbf{Units} &
+\textbf{Default} & \textbf{ODEs / qualification} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\go{VmMuscle}, \go{VmAdipose} & $v_{M0},v_{A0}$ & mg/kg/min & 0.40, 0.08 & Closure C ($U_{M0},U_A$) \\
+\go{VmxMuscle}, \go{VmxAdipose} & $v_{xM},v_{xA}$ & mg/kg/min per pmol/L & 0.062, 0.014 & Closure C; tuned (ISM) \\
+\go{KmMuscle}, \go{KmAdipose} & $K_M,K_A$ & mg/kg & 225.59, 250 & Closure C \\
+local \go{KmGlut1} & basal half-mass & mg/kg & 150 & Closure C ($U_{M0}$) \\
+\go{Fcns} & $f_{CNS}$ & mg/kg/min & 1 & ODE 1; constant, no hypoglycemic attenuation \\
+\go{KReceptor}, \go{KGlut4} & $k_R$; unused $k_G$ & min$^{-1}$ & 0.0331, 0.05 & ODEs 24--25 ($p_2$, $p_s$); \textbf{only $k_R$ used}; tuned (IAS) \\
+\go{P2U\_slow}, \go{FracSlow} & $p_s,\;f_s^{X}$ & min$^{-1}$, 1 & 0.010, 0.35 & ODE 25; mixing in $X_{eff}$ \\
+\go{Kx} & $K_x$ & pmol/L & 1000 & Closure C action saturation (not 150) \\
+\go{SG} & $S_G$ & min$^{-1}$ & 0 & Closure C NIMGU ($U_N$); \textbf{inactive by default} \\
+\go{VmExercise}, \go{KmExercise} & $v_E,K_E$ & mg/kg/min, mg/kg & 2.5, 200 & Closure C ($U_E$) \\
+\go{TEFGain}, \go{TEFRef} & $g_T,E_{ref}$ & mg/kg/min, kcal & 0.10, 17 & Closure C ($U_T$, gate $\chi_T$) \\
+local \go{tefKa}/\go{tefKe} & thermic rates & min$^{-1}$ & 0.012, 0.004 & ODEs 32--33 \\
+local \go{KAdaptDisposal} & adaptation rate & min$^{-1}$ & $1/1440$ & ODE 35 (\textbf{24-h} constant, not 200 min) \\
+local \go{targetRup}/\go{tauRup} & receptor target/time & 1, min & 1.5/180 fasted; 1/60 otherwise & ODE 26 \\
+local AMPK coefficients & charge/decay & min$^{-1}$, min & 0.5, 360 & ODE 39 (equality selects decay) \\
+\go{ExerciseP2UBoostFactor}/\go{ExerciseSCBloodFlowFactor} & exercise multipliers & 1 & $1+0.4Z$; $1+A$ & ODEs 5--9, 24; \textbf{P2U boost off by default} \\
+\go{CircadianInsulinSensFactor} & $c_I^{disp}$ & 1 & peak 20 h, amplitude 0.10 & Closure C \\
+local \go{randleBrake} & $r_F$ & 1 & threshold 450, half-excess 600, max 0.35 & Closure C; muscle capacity only \\
+local \go{userMuscleKg}/\go{userAdiposeKg} & tissue scales & kg & 28.1; $0.26\,W$ & Closure C hard-coded mass scales \\
+\go{VmaxGlycogenolysis}, \go{VmaxGNG} & $V_Y,V_N$ & mg/kg/min & 1.17, 0.433 & Closure D ($L_Y,L_N$); tuned (EGP) \\
+\go{KmGlycogen} & $K_Y$ & mg/kg & 400 & Closure D ($f_Y,f_{Yb}$) \\
+\go{KGlycInsulin}, \go{KGNGInsulin} & $k_{YI},k_{NI}$ & L/pmol & 0.02, 0.001 & Closure D (linear denominators, not squared Hill) \\
+\go{KGlycGlucagon}, \go{KGNGGlucagon} & $g_g,g_n$ & 1 & 2.0, 0.8 & Closure D ($a_g,a_n$) \\
+\go{KmGlucagonGlyc} & $K_S$ & mg/kg/min (inferred) & 1 & Closure D ($S_o$ saturation, threshold 0.01) \\
+\go{GlycogenMax}, \go{GlycogenFasting} & $Y_{max},Y_b$ & mg/kg & 1500, 900 & ODE 28; $Y_b$ used in $r_n$ \\
+\go{VmaxNHGU}, \go{KmNHGUPortal} & $V_v,K_v$ & mg/kg/min, mg/kg & 3, 15 & Closure D ($N_0$; cap 5 mg/kg/min) \\
+\go{KNHGUInsulin} & $g_v$ & 1 & 1.5 & Closure D ($a_I$) \\
+\go{SympNHGUInhib} & $g_{vS}$ & 1 & 0 & Closure D ($N_v$); tuning element 19 \\
+\go{SympEGPGain} & --- & 1 nominal & 0 & \textbf{Unused} in liver RHS \\
+\go{RenalThreshold}/wired \go{RenalSlope} & $G_R,k_R^{renal}$ & mg/dL; mg/kg/min per mg/dL & 200; $0.0005V_G$ & ODE 1 ($E_R$); threshold tuned (element 17) \\
+local \go{kp2T1D} & glucose effectiveness & min$^{-1}$ & 0.0007 & Closure D (EGP relief, cap 0.3 mg/kg/min) \\
+\go{EGPOffset} & $\Delta_{EGP}$ & mg/kg/min & 0 initially & Closure D (local exponential decay, $\tau=60$ min) \\
+local \go{liverResponse}/\go{insulinSuppression} & FPIA & mg/kg/min, 1 & max 0.25; $R_a$ half-scale 3; $X$ half-scale 50 & Closure D ($L_F$, gate BG 70--200 mg/dL) \\
+local \go{sigma} coefficients & repletion & min$^{-1}$, min & 0.5, 120 & ODE 38; threshold 0.5 mg/kg/min \\
+\go{Kg1} & $k_{g1}$ & dL/(kg$\,$min$^2$), inferred & 0.01 & ODE 29; tuned (element 10) \\
+\go{Kg2} & $k_{g2}$ & dL/(kg$\,$min), inferred & 0.05 constructor; 0.02 neutral tuning & ODE 29; dead zone 0.5 mg/dL/min \\
+\go{Kg3} & $k_{g3}$ & min$^{-1}$ & 0.10 & ODE 29 (clearance) \\
+\go{Kg4} & $k_{g4}$ & mg/kg/min$^2$, inferred & 0.05 constructor; 0 neutral tuning & ODE 29 ($M_g$; half-mass 5000 mg) \\
+\go{BGThresholdGlucagon} & $G_{thr}$ & mg/dL & 80 & ODEs 29--30 \\
+\go{KEpi1}, \go{KEpi2} & $k_{e1},k_{e2}$ & dL/(mg$\,$min), dL/mg (inferred) & 0.005, 0.01 & ODE 30 \\
+\go{KEpiDecay} & $k_{ed}$ & min$^{-1}$ & 0.015 & ODE 30 ($\tau=\SI{66.67}{min}$) \\
+\go{KEpiEGP}, \go{EpiIR} & nominal EGP/IR & mg/kg/min, 1 & 1.5, 0.25 & \textbf{Stored but unused}: hard-coded 1.5/0.25 are used \\
+\go{CortisolTauUp}, \go{CortisolTauDown}, \go{CortisolGain} & $\tau_{C\pm},g_C$ & min, min, 1 & 180, 60, 1 & ODE 46 and Closure D ($M_C$) \\
+\go{SympKa}, \go{SympKe} & $k_{s,a},k_{s,e}$ & min$^{-1}$ & 0.01167, 0.00105 & ODEs 34, 42--43 \\
+\go{SympGain}, \go{SympWithdrawGain} & $g_s,g_w$ & 1 & 0.15, 0 & Closure D ($s$, $M_s^{drug}$); tuned (elements 14, 18) \\
+\go{SympTolTau}, \go{SympDoseRef} & $\tau_s,D_{ref}$ & min, mg & 240, 20 & ODE 47 and Closure D \\
+XR reset / absorption thresholds & --- & min, mg & 240; 0.001 & ODEs 41--43 \\
+\go{TauCGM}, \go{SensorAgeHours} & $\tau_{CGM},a_c$ & min, h & 15; age 0 initially & ODE 31 (thresholds 168/72 h) \\
+local \go{maxImpairment}/\go{epiIR} & reductions & 1 & 0.15; 0.25 & Closure C ($q_{tox}$ toxicity, $q_{epi}$) \\
+\end{longtable}
+
+\subsection{Switches and feature configuration under constructor defaults}
+\label{sec:params-switches}
+
+\begin{longtable}{@{}p{4.6cm}p{2.2cm}p{8.2cm}@{}}
+\caption{Switches and their exact scope under constructor defaults.}
+\label{tab:params-switches}\\
+\toprule
+\textbf{Switch} & \textbf{Default} & \textbf{Exact scope} \\
+\midrule
+\endfirsthead
+\multicolumn{3}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{Switch} & \textbf{Default} & \textbf{Exact scope} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\go{EnableNiacinamide} & true & Monomer routing and niacinamide acceleration; the proxy ODE~\ode{11} remains \\
+\go{EnableDualPathway} & true & $T_3$ fast/slow split in ODEs 7, 10; \emph{not} the deep input or drainage \\
+\go{EnableDepotPenalty} & true & Depot speed penalty and bolus deep routing; \emph{not} the continuous deep split $f_D$ \\
+\go{EnableExerciseSCBloodFlow} & true & SC transit activity multiplier in ODEs 5--10 \\
+\go{EnableDynamicGI}, \go{EnableCircadianGastric} & true, true & Meal-time coefficient update; gastric circadian factor $c_g$ \\
+\go{EnableFastingReceptorUpReg} & true & ODE 26 derivative only, not the use of a frozen $R$ \\
+\go{EnableExerciseContractionUptake} & true & Algebraic activity uptake $U_E$ (Closure C) \\
+\go{EnableExerciseInsulinSens} & \textbf{false} & AMPK feedback into $p_2$ only; \textbf{ODE 39 still runs} \\
+\go{EnableCircadianInsulinSens} & true & Tissue insulin-dependent capacities ($c_I^{disp}$) \\
+\go{EnableGlucoseToxicity} & \textbf{false} & Algebraic disposal reduction $q_{tox}$ only \\
+\go{EnableMIIR} & true & Randle brake $r_F$ on muscle capacity \\
+\go{EnableFPIA} & true & Extra plasma source $L_F$ (ODE 1) \\
+\go{EnableSympathetic} & true & Five PK/timer/tolerance derivatives (ODEs 34, 41--43, 47); additionally requires positive gain for $\chi_S$ \\
+\go{EnableAutoBasal} & \textbf{false} & External delivery controller; \emph{not} endogenous physiology \\
+\go{EnableGlucagonResponse} & true, \textbf{unused} & Setting it false does \emph{not} disable glucagon/epinephrine in Stubbington \\
+\end{longtable}
+
+The independent legacy \go{FeatureFlags} of \go{feature\_flags.go} belongs
+to the \emph{repository UVA model}, not to the 47-state Stubbington struct;
+\go{AllFeaturesEnabled()} in fact disables several legacy behaviors. Those
+legacy switches must not be applied to this inventory. Rewiring
+reconstructs the subsystem structs and resets their switches to the
+defaults of Table~\ref{tab:params-switches}.
+
+% ===========================================================================
+\section{Differentiation from UVA/Padova}
+\label{sec:diff}
+
+This section is the core deliverable for the reviewer. We separate three
+categories explicitly: (a) structure inherited from UVA/Padova, (b)
+genuine extensions, and (c) claims found in repository prose that are
+\emph{not} supported by the executable code. The comparison target is
+Dalla Man, Rizza \& Cobelli, ``Meal Simulation Model of the
+Glucose--Insulin System,'' IEEE TBME \textbf{54}(10):1740--1749 (2007),
+with explicit reference to later UVA/Padova adaptations (notably Dalla
+Man et al., JDST \textbf{8}(1):26--34, 2014, doi:10.1177/1932296813514502)
+where the 2007 model is \emph{not} the right comparison target. Absence
+from 2007 does \emph{not} imply absence from all UVA/Padova versions.
+
+\subsection{(a) Structure inherited from UVA/Padova}
+\label{sec:diff-inherited}
+
+The following core structure is directly inherited and must be
+acknowledged in any novelty statement:
+\begin{itemize}
+\item \textbf{Plasma/tissue glucose exchange backbone}
+(ODEs~\ode{1}--\ode{2}): same two-pool topology and exchange form as the
+published model, including $k_1$, $k_2$.
+\item \textbf{Plasma and hepatic insulin pools} (ODEs~\ode{3}--\ode{4}):
+same linear exchange/clearance compartment form; ODE 4 is essentially a
+re-parameterization.
+\item \textbf{Two-stage hepatic insulin delay} (ODEs~\ode{12}--\ode{13}):
+same linear filter form, same default rate; essentially unchanged.
+\item \textbf{One-step peripheral insulin action} (ODE~\ode{24}): same
+first-order action-filter family as the published $X$ state.
+\item \textbf{Stomach solid/liquid/gut glucose masses}
+(ODEs~\ode{14}--\ode{16}): the three-compartment meal-transit backbone of
+the 2007 model, with modified rate laws (below).
+\item \textbf{SC absorption stages} (ODEs~\ode{5}--\ode{9}): loose
+counterparts of the later UVA/Padova insulin-delivery adaptation; ordinary
+first-order transit.
+\item \textbf{Secondary checks.} The repository Hovorka model
+(\go{hovorka.go}) already implements multi-time-scale insulin action
+(three parallel action states) and two-pool SC transport; hence
+\emph{multi-time-scale insulin action and two-pool SC transport are not
+unique to BetaDaemon} even within this repository.
+\end{itemize}
+
+\subsection{(b) Genuine extensions relative to UVA/Padova (2007)}
+\label{sec:diff-extensions}
+
+The following states and coupling laws have no 2007 counterpart. Note
+again that ``no counterpart'' asserts a missing \emph{state}, not a
+mathematically novel \emph{pattern}: most extensions use ordinary linear
+transit, relaxation, Michaelis--Menten saturation, cosine modulation, or
+empirical switches.
+\begin{itemize}
+\item \textbf{Depletable hepatic glycogen store} (ODE~\ode{28}) with
+capacity gates, saturable production ($f_Y$, $a_g$, $a_n$), and a
+capacity-dependent NHGU sink (Closure D): a materially different hepatic
+closure from the 2007 affine EGP term. This is the most substantive
+structural difference.
+\item \textbf{Counterregulatory proxies} (ODEs~\ode{29}--\ode{30}):
+glucagon-driven hepatic stimulation and adrenal effect driven by
+hypoglycemic depth \emph{and the instantaneous full plasma RHS} (a
+non-causal-looking algebraic coupling of the whole derivative vector into
+the endocrine RHS), with insulin suppression $s_g(r)$, $s_e(r)$; loose
+analogues exist only in later UVA/Padova versions.
+\item \textbf{Multi-stream gut} (ODEs~\ode{18}--\ode{23},
+\ode{36}--\ode{38}, \ode{44}--\ode{45}): explicit dietary fat, protein,
+gluconeogenic conversion chain, fundus/antrum split with a finite
+grinding cap, fat-trapped carbohydrate reservoir, inertial pyloric brake,
+ghrelin/satiety proxy, and hepatic repletion memory.
+\item \textbf{FFA/Randle proxy} (ODE~\ode{40}): explicit circulating FFA
+pool with delayed-insulin-dependent clearance and substrate competition
+against muscle disposal.
+\item \textbf{Adaptive action zero-point} (ODE~\ode{35}) and
+\textbf{fasting sensitivity multiplier} (ODE~\ode{26}): re-zeroing of
+insulin action around a 24-h adaptive reference, and a nutrient/glycemia-
+gated upregulation of disposal sensitivity.
+\item \textbf{Stimulant PK} (ODEs~\ode{34},
+\ode{41}--\ode{43}, \ode{47}) coupled to EGP and NHGU: standard oral PK
+stages, but the EGP-coupling hypothesis (boost/tolerance/withdrawal) is
+specific to this model.
+\item \textbf{TEF pair} (ODEs~\ode{32}--\ode{33}) and
+\textbf{CGM observation filter} (ODE~\ode{31}): engineering extensions
+(energy bookkeeping, sensor lag), not physiology claims.
+\item \textbf{Modified rate laws on inherited states}: saturable intestinal
+absorption with an $18W$ capacity (ODE~\ode{16}); brake-only gastric
+emptying replacing the double-tanh law (ODE~\ode{15}); basal-plus-
+saturable-excess insulin clearance (ODE~\ode{3}); rectified adaptive-baseline
+action input (ODE~\ode{24}).
+\end{itemize}
+
+\subsection{(c) Claims NOT supported by the code}
+\label{sec:diff-unsupported}
+
+The following claims appear in repository prose
+(\go{MODEL\_SPEC.md}, \go{ARCHITECTURE.md}, source comments) but are
+\textbf{not} supported by the executable source; a reviewer must not
+accept them, and the present document does not reproduce them as fact:
+\begin{itemize}
+\item \textbf{``Two-step insulin-action cascade.''} Prose advertises a
+two-step receptor cascade; the executable source collapses it to one step
+plus a parallel slow state. The reserved coordinate
+(ODE~\ode{27}) has an \emph{identically zero} derivative.
+\item \textbf{``Double-tanh gastric emptying.''} The Dalla Man double-tanh
+law is commented out; executable emptying is brake-only linear
+(Eq.~\eqref{eq:gastric-emptying}).
+\item \textbf{``Dynamic portal extraction.''} The extraction fraction is
+fixed to zero; \go{FBaseExtract}/\go{FInsulinExtract} are unused; NHGU is
+applied systemically, not as a portal extraction.
+\item \textbf{``200-minute action adaptation,''} ``receptor 5-minute time
+constant,'' ``protein conversion 0.50,'' ``full-fast fundus transit
+$5\times0.04$ / 10 min'': all contradicted by the executable constants
+(1440 min; $k_R=0.0331$ min$^{-1}$ $\Rightarrow\tau=\SI{30.21}{min}$;
+$f_{PG}=0.25$; $1+5H$ giving $6\times0.04=\SI{0.24}{min^{-1}}$,
+mean transit \SI{4.17}{min}).
+\item \textbf{``14-state legacy baseline.''} The repository UVA baseline
+allocates \textbf{16} slots (baseline) / \textbf{27} slots (enabled
+legacy variant), not 14; see Section~\ref{sec:flags}.
+\item \textbf{``Ketone / DKA modeling.''} No ketone, pH, acid--base, or
+DKA state exists (Section~\ref{sec:flags}).
+\item \textbf{``Niacinamide pharmacology.''} The niacinamide state is an
+\emph{insulin-equivalent amount proxy} that only modulates SC absorption
+rates; no niacinamide stoichiometry or concentration is modeled.
+\item \textbf{Re-parameterized states that are not new structure.}
+ODEs~\ode{4}, \ode{12}--\ode{13} are direct inherited forms with
+parameter/usage changes; a novelty claim must not count them as new
+compartments. Similarly, the fundus/antrum split
+(ODEs~\ode{14}, \ode{44}) adds an \emph{anatomically named} transit stage
+and a cap, not a new rate-law family.
+\end{itemize}
+
+\subsection{Comparison table}
+\label{sec:diff-table}
+
+Table~\ref{tab:comparison} gives the per-ODE structural comparison.
+``2007 class'': D = direct published-state counterpart; L = loose
+physiological analogue without a one-to-one original state; N = no original
+2007 state. The final column names the structural difference within this
+repository (relative to its own legacy implementation).
+
+\begin{longtable}{@{}rp{1.4cm}p{1.2cm}p{5.4cm}p{5.4cm}@{}}
+\caption{Per-ODE UVA/Padova comparison. ``Later SC'' marks states whose
+proper comparison target is the later insulin-delivery adaptation, not
+the 2007 meal model.}
+\label{tab:comparison}\\
+\toprule
+\textbf{\# / idx} & \textbf{State} & \textbf{2007} &
+\textbf{Counterpart / structural difference} &
+\textbf{Repository counterpart} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{\# / idx} & \textbf{State} & \textbf{2007} &
+\textbf{Counterpart / structural difference} &
+\textbf{Repository counterpart} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+1 / 0 & $G_p$ & D & Plasma glucose; replaced dual-source EGP, delayed portal input, NHGU, FPIA, MITL, renal closures & Legacy 0; core assembly \\
+2 / 1 & $G_t$ & D & Tissue glucose; same topology, tissue-specific algebraic disposal & Legacy 1; same assembly \\
+3 / 2 & $I_p$ & D & Plasma insulin; saturable excess clearance, new SC input, no endogenous secretion & Legacy 2, linear clearance \\
+4 / 3 & $I_l$ & D & Liver insulin; same linear form, re-parameterized, no secretion input & Legacy 3; same kinetics \\
+5 / 4 & $T_1$ & L (later SC) & First of three dissociation stages; degradation/site/depot factors & Legacy 7; modified routing \\
+6 / 5 & $T_2$ & L (later SC) & Extra dissociation stages vs.\ two-pool adaptation & Legacy 8 \\
+7 / 6 & $T_3$ & L (later SC) & Third hexamer stage exits to plasma/lymph, not monomer chain & Legacy 17 \\
+8 / 7 & $T_4$ & L (later SC) & Parallel monomer input, not serial $T_3$ output & Legacy 18 (was $T_3$-fed) \\
+9 / 8 & $T_5$ & L (later SC) & Terminal monomer route, first-order kinetics & Legacy 19 \\
+10 / 9 & $T_L$ & N & Explicit deep/lymphatic route; ordinary compartment kinetics & Legacy 23; SC chain \\
+11 / 10 & $N$ & N & Formulation proxy affects SC rate; no niacinamide stoichiometry & Legacy 16, same proxy pattern \\
+12 / 11 & $I_1$ & D & First hepatic delay; essentially unchanged ODE and rate & Legacy 10; delays \\
+13 / 12 & $I_d$ & D & Second hepatic delay; unchanged ODE, changed downstream use & Legacy 11 \\
+14 / 13 & $Q_f$ & D & Solid stomach; new fundus/antrum split and lipid inflow & Legacy 4 (direct grinding) \\
+15 / 14 & $Q_l$ & D & Liquid stomach; inertial brake-only rate replaces double-tanh emptying & Legacy 5; gastric law \\
+16 / 15 & $Q_c$ & D & Intestinal glucose; Michaelis--Menten capped flux replaces linear outflow & Legacy 6, linear absorption \\
+17 / 16 & $P_v$ & N & Extra meal-derived portal transit; separate systemic NHGU sink & Legacy 24; portal \\
+18 / 17 & $F_s$ & N & Separate dietary fat stomach dynamics & No legacy ODE; former algebraic modifier \\
+19 / 18 & $F_g$ & N & Duodenal fat drives CCK-like brake and FFA input & No legacy fat ODE \\
+20 / 19 & $P_s$ & N & Explicit protein gastric transit & No legacy stomach protein ODE \\
+21 / 20 & $P_g$ & N & Intestinal protein transit before conversion & Loose legacy P1 at 20 \\
+22 / 21 & $P_h$ & N & Dietary conversion chain, not endogenous GNG balance & Loose legacy P2 at 21 \\
+23 / 22 & $P_r$ & N & Dietary glucose release bypasses portal & Loose legacy P3 at 22; GNG chain \\
+24 / 23 & $X$ & D & Peripheral insulin action; same one-step family, rectified adaptive reference & Legacy 9; action \\
+25 / 24 & $X_s$ & L & Additional parallel first-order action; not a novel law & Legacy optional 26 \\
+26 / 25 & $R$ & N & Nutrient/BG-gated receptor multiplier, empiric targets & Legacy 15, different target/gate \\
+27 / 26 & $X_R$ & N & \textbf{Inactive placeholder}: zero RHS, no implemented extra stage & No legacy stage \\
+28 / 27 & $Y$ & N & Depletable store, saturable production, capacity-dependent NHGU & Legacy deficit coordinate (zero RHS), not equivalent \\
+29 / 28 & $S$ & N/L & Stimulation-rate proxy, not plasma glucagon kinetics; later versions must be considered & Legacy 14; instantaneous slope, different half-scale \\
+30 / 29 & $E_{epi}$ & N & Adrenal effect + anaerobic input, no concentration kinetics & Legacy 25; epi law \\
+31 / 30 & $G_{CGM}$ & N & Standard observation filter + age-dependent lag & Baseline 13; sensor \\
+32 / 31 & $E_g$ & N & Standard thermic transit, promoted into RK vector & Runtime legacy \go{TEFGut} (not in vector) \\
+33 / 32 & $E_a$ & N & Standard thermic stage, RK4-safe & Runtime legacy \go{TEFActive}; Euler TEF \\
+34 / 33 & $P_s^{drug}$ & N & Standard oral PK with EGP coupling; drug-specific hypothesis & Runtime legacy plasma; Euler PK \\
+35 / 34 & $I_{b,a}$ & N & Adaptive zero-point filter & No legacy ODE \\
+36 / 35 & $B_p$ & N & Explicit brake latency vs.\ instantaneous algebraic brake & Legacy algebraic brakes \\
+37 / 36 & $H$ & N & Satiety-based relaxation proxy, no ghrelin measurement & Legacy time-since-meal only \\
+38 / 37 & $\Sigma$ & N & Asymmetric peak-following memory & Runtime legacy repletion signal, different law \\
+39 / 38 & $Z$ & N & Exercise persistence; \textbf{no default feedback} & Legacy instantaneous activity \\
+40 / 39 & $\Phi$ & N & Empirical explicit FFA pool, delayed-insulin clearance, substrate competition & Legacy resistance proxies, no FFA ODE \\
+41 / 40 & $\theta$ & N & Auxiliary delayed-dose clock, not physiological & Runtime legacy XR timer \\
+42 / 41 & $D_{XR}$ & N & Standard delayed drug depot; explicit gate, not distributed release & Runtime legacy XR gut \\
+43 / 42 & $D_{IR}$ & N & Standard first-order oral depot & Runtime legacy IR gut \\
+44 / 43 & $Q_a$ & N & Extra gastric stage; named delay + finite grinding cap & No legacy separate antrum \\
+45 / 44 & $Q_b$ & N & Parallel fat-trapped carbohydrate reservoir & Legacy algebraic matrix-delay modifier \\
+46 / 45 & $C$ & N & Insulin-deficiency effect filter, not cortisol mass balance & No legacy cortisol ODE \\
+47 / 46 & $T_s$ & N & Slow tone-minus-tolerance coupling; standard low-pass & No legacy tolerance state \\
+\end{longtable}
+
+\paragraph{Repository baseline caveat.}
+The repository's own UVA implementation
+(\go{NewBaselineUvaPadovaModel()}) is \textbf{not} the official simulator:
+its baseline disables legacy switches but allocates \textbf{16} slots
+(enabled legacy variant: \textbf{27}), includes reserved
+glycogen-deficit/glucagon/receptor coordinates and an ancillary CGM
+filter, and its ``unmodified'' label is insufficient evidence of exact
+published behavior. \textbf{Implementation defects of the repository
+baseline (mutating state during RK stages in the extended variant,
+terminal-fraction fixes in the shared emptying law, unconditional
+large-depot penalty, exponential disposal floor for negative action) must
+not be attributed to Dalla Man or to official UVA/Padova.} A fair
+novelty comparison requires a version-identified reference implementation
+and matched inputs/tuning/observations.
+
+% ===========================================================================
+\section{Reviewer flags and limitations}
+\label{sec:flags}
+
+The following caveats are reproduced from the source audit
+(\go{ode\_inventory.md}) and are \textbf{not softened}. The credibility of
+this document depends on stating them plainly. They are numbered as in the
+audit.
+
+\begin{enumerate}
+\item \textbf{State count versus model order.} The state vector length is
+47, but one coordinate has zero dynamics: \go{StateXReceptor}
+(ODE~\ode{27}) satisfies $\mathrm{d}X_R/\mathrm{d}t\equiv0$, with no
+enabling switch. Do not describe ``47 independent active physiological
+compartments.'' The timer ($\theta$, ODE~\ode{41}), thermic energy
+(ODEs~\ode{32}--\ode{33}), the sensor filter (ODE~\ode{31}), and the
+empirical effect filters are all included in the count. Under constructor
+defaults there are \textbf{46} potentially nonconstant coordinates; with
+sympathetic dynamics disabled, 41. A 47-entry list is mandatory, and
+index 26 must remain $\dot X_R=0$.
+
+\item \textbf{Executable source overrides stale documentation.}
+\go{MODEL\_SPEC.md} and \go{ARCHITECTURE.md} advertise a two-step
+cascade; the active source collapses it. The former's lipid-bound
+description says release into intestinal carbs, but the code releases to
+the fundus. Emptying is brake-only, not double-tanh. Adaptation is
+1440 min, not the 200-min comment. The receptor rate 0.0331 min$^{-1}$
+means a \SI{30.21}{min} time constant, not 5 min. Protein conversion is
+0.25, not 0.50. A full-fast fundus rate is six times 0.04 (not five
+times, not a 10-minute transit). Equations must be taken from the
+executable source, not from header prose.
+
+\item \textbf{Not an endogenous-insulin or ketone model.} Every insulin
+input is exogenous basal/bolus; there are no beta-cell secretion,
+C-peptide, or proinsulin states. Glucagon, cortisol, ghrelin, and AMPK
+are \emph{effect proxies}, not mechanistic hormone/enzyme
+concentrations. \textbf{No ketone state, ketogenesis equation,
+acid--base dynamics, dehydration, or DKA diagnostic model exists.}
+Cortisol (ODE~\ode{46}) is only an insulin-deficiency stress filter. The
+absence of secretion is expected for an established-T1D adaptation, not a
+novelty claim.
+
+\item \textbf{Unit inconsistencies and empirical scaling.} \go{M6} is used
+as a rate although described as a fraction; \go{M5}/HE dimensions are
+inconsistent (HE is unused). The insulin output's hepatic value is a mass
+despite a concentration comment. FFA comments alternate mg, mg/dL, and
+relative units --- only \emph{relative} units are defensible without a
+volume/biochemical conversion. Niacinamide is an insulin-equivalent
+\emph{amount}. $\Sigma$'s ODE compares it to a mg/kg/min absorption rate,
+so the bare factor 2 in $C_v^{*}=C_v+2\Sigma$ must carry units of minutes
+to produce a mg/kg NHGU drive; the code supplies a bare constant. The
+``portal concentration'' $P_v/W$ is mg/kg body weight, not portal blood
+mg/dL. The epinephrine anaerobic coefficient 5 implicitly needs a
+glucose-depth-equivalent unit. Publication must label these assumptions
+rather than silently repair them.
+
+\item \textbf{Hepatic mass bookkeeping is not closed.} The glycogen
+decrement is $L_Y$ only. Epinephrine addition ($L_E$), cortisol
+amplification ($M_C$), the FPIA extra source ($L_F$), the EGP offset
+($\Delta_{EGP}$), and glucose-effectiveness adjustments have no matching
+store/substrate changes. Production can continue while the glycogen
+derivative is blocked below \SI{1}{mg/kg}; glucose auto-inhibition reduces
+reported output without reducing pre-inhibition glycogen consumption; the
+EGP cap can reduce output while store consumption remains uncapped. NHGU
+is subtracted systemically, not in the portal ODE, so ``first-pass'' is
+an interpretation. Dietary GNG conversion is separate from generic
+endogenous GNG with no shared substrate budget. These are reviewer
+questions, not proven double-counting in every trajectory.
+
+\item \textbf{Bioavailability interpretation is unsettled.} $F=0.90$ is
+constructor-commented as hepatic first-pass but the active gut code calls
+it an enterocyte loss; NHGU additionally removes glucose. The explicit
+extraction fraction is zero, so the extra extraction parameters are
+inactive. A reviewer needs evidence that the \SI{10}{\percent} loss and
+NHGU do not double-count uptake under the chosen physiological
+interpretation; anatomy labels alone do not establish this.
+
+\item \textbf{Unused parameters, flags, and structural identifiability.}
+\go{KGlut4}, the gastric legacy constants \go{B}/\go{C} and the meal-dose
+tracker, \go{FBaseExtract}/\go{FInsulinExtract}, \go{M5}/HE, the liver
+\go{SympEGPGain}, and compatibility tuning elements have no active RHS
+effect. \go{KEpiEGP}/\go{EpiIR} are stored but hard-coded constants are
+used instead. The central glucagon-response boolean does nothing in
+Stubbington. The AMPK feedback switch is omitted by wiring. Disabled
+receptor/TEF/drug switches may \emph{freeze} existing states rather than
+revert to a physiological baseline. Those parameters/states cannot be
+identified from glucose data as advertised.
+
+\item \textbf{Full identifiability not proven.} Direct sensor glucose
+observation cannot independently identify all store, nutrient, hormone,
+and effect states. Muscle/adipose capacities share the same glucose pool
+and insulin action; correlated gains, input errors, basal-reference
+choices, portal/absorption delays, EGP and sympathetic terms can trade
+off. The advertised two-stage ISM--IAS separation does not exist in the
+current executable disposal. Priors, compact MAP diagnostics, and
+same-model synthetic recovery are insufficient evidence for full
+structural/practical identifiability or biological validity. Require
+excitation, independent measurements, profile/Fisher diagnostics on
+active parameters, and out-of-model tests.
+
+\item \textbf{Non-smooth gates and numerical artifacts.} $\Sigma$
+(ODE~\ode{38}) and $Z$ (ODE~\ode{39}) switch to pure decay at equality:
+with constant positive input their target-equality point is not
+stationary, potentially causing step-dependent switching/chatter. The XR
+timer's piecewise-constant derivative (ODE~\ode{41}) can overshoot
+slightly below zero in ordinary RK4; no root localization or projection
+is present. TEF/drug-depot thresholds freeze residual energy/mass. Hard
+100-mg brake thresholds, clipping, capacity gates, and the grinding cap
+are nonsmooth. Standard RK4 order assumptions need event/step-refinement
+checks.
+
+\item \textbf{Clock/offset caller inconsistency.} The core uses
+$h=h_0+t/60$. Replay resets $t$ to 0--5 with one external clock setting
+per interval, but \go{PredictTrajectory()} and
+\go{PredictTrajectoryFast()} pass cumulative horizon time \emph{and}
+advance the external clock each minute --- for Stubbington this can
+double-count elapsed wall-clock time. The EGP offset's $e^{-t/60}$ decay
+similarly resets within replay intervals; \SI{60}{min} is an exponential
+\emph{time constant}, not a half-life. The driver convention must be
+specified, not just the RHS.
+
+\item \textbf{Initialization and reapplication.} Fasting glycogen
+(\SI{900}{mg/kg}) with zero portal input gives
+$\dot Y=-L_Y\neq0$; the fasting receptor target differs from the
+initialized value 1; the whole system is \emph{not} at steady state.
+Large basal depots/site aging can invalidate the depot-equilibrium
+initialization. \go{ApplyTuning()} multiplies already-modified base
+rates/volume and reconstructs subsystems, so repeated calls can compound
+parameters and reset flags/selected states. Population defaults are not
+a reproducible fitted patient parameter set; no live fitted values are
+asserted here.
+
+\item \textbf{Exercise location and selectivity.} The exercise flux is
+computed from plasma substrate but removed from \emph{tissue} glucose.
+AMPK persistence is disconnected by default. Toxicity and epinephrine
+reductions include basal muscle/adipose uptake despite comments about
+GLUT4-only effects. Muscle/adipose do not have different action time
+constants (both share $X$/$X_s$); no separate muscle/adipose glucose pools
+exist. Acceptable as a lumped approximation only if described honestly.
+
+\item \textbf{Unbounded or incomplete physiology.} The activity setter
+does not clamp to $[0,1]$; high GI gives an unbounded gastric boost and a
+potentially negative pyloric brake. Epinephrine has no 0--1 clamp. No
+uniform positivity projection is performed by the Stubbington RHS or
+either RK4 solver. Constant CNS demand persists at very low glucose.
+Invalid/negative inputs can make rates negative or denominators singular.
+EGP can exceed its pre-effectiveness ceiling via below-anchor relief, or
+be negative with a negative offset at/below anchor. Numerical safety is
+not equivalent to physiological validity.
+
+\item \textbf{Single XR clock and persistent meal modifiers.} Multiple XR
+doses share one timer: a new XR dose delays \emph{all} residual XR gut
+mass. GI/fiber factors can persist across meals without matching data.
+These assumptions require dose-stack and mixed-meal tests.
+
+\item \textbf{Legacy baseline is not the official simulator.} Root
+documents' 14-state legacy claim conflicts with the 16/27-slot executable
+vectors. The local baseline includes standard sensor lag, reserved
+states, and non-published/ungated behavior. In the extended legacy code,
+PK/TEF/previous-BG updates mutate state at each RK stage, and
+epinephrine is added after plasma derivative assembly, so its newly
+added EGP is not incorporated into the returned plasma derivative. Do
+not attribute baseline defects to Dalla Man or official UVA/Padova; a
+fair comparison requires a version-identified reference implementation
+and matched inputs/tuning/observations.
+
+\item \textbf{Publication novelty standard.} Anatomical modularization is
+software organization, not mathematical novelty. Many additions use
+ordinary linear transit, relaxation, Michaelis--Menten saturation,
+cosine modulation, or empirical switches. Directly inherited
+glucose/insulin/delay/action structure must be acknowledged. Claims
+should concern specified added states, changed coupling/rate laws, and
+validated consequences. \textbf{Nothing in this audit proves that the
+complete model is scientifically novel or clinically safe, and primary
+paper equation numbering and version-specific correspondence still
+require literature verification.}
+\end{enumerate}
+
+% ===========================================================================
+\appendix
+\section{State-vector index map}
+\label{app:index}
+
+Table~\ref{tab:index} maps each index to the Go field, symbol, and
+subsystem, in order, for direct diffing against \go{states.go}. ODE
+number = index + 1.
+
+\begin{longtable}{@{}rlp{3.4cm}ll@{}}
+\caption{State-vector index map (index $\to$ Go field $\to$ symbol $\to$
+subsystem), in state-vector order.}
+\label{tab:index}\\
+\toprule
+\textbf{Index} & \textbf{Symbol} & \textbf{Go field} &
+\textbf{Subsystem} & \textbf{ODE} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\tablename\ \thetable\ (continued)}\\
+\toprule
+\textbf{Index} & \textbf{Symbol} & \textbf{Go field} &
+\textbf{Subsystem} & \textbf{ODE} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+0 & $G_p$ & \go{StateGp} & Core (glucose) & \ref{eq:ode-1} \\
+1 & $G_t$ & \go{StateGt} & Core (glucose) & \ref{eq:ode-2} \\
+2 & $I_p$ & \go{StateIp} & Insulin & \ref{eq:ode-3} \\
+3 & $I_l$ & \go{StateIl} & Insulin & \ref{eq:ode-4} \\
+4 & $T_1$ & \go{StateT1} & Insulin (SC) & \ref{eq:ode-5} \\
+5 & $T_2$ & \go{StateT2} & Insulin (SC) & \ref{eq:ode-6} \\
+6 & $T_3$ & \go{StateT3} & Insulin (SC) & \ref{eq:ode-7} \\
+7 & $T_4$ & \go{StateT4} & Insulin (SC) & \ref{eq:ode-8} \\
+8 & $T_5$ & \go{StateT5} & Insulin (SC) & \ref{eq:ode-9} \\
+9 & $T_L$ & \go{StateTLymph} & Insulin (SC) & \ref{eq:ode-10} \\
+10 & $N$ & \go{StateNia} & Insulin (SC) & \ref{eq:ode-11} \\
+11 & $I_1$ & \go{StateI1} & Insulin (delay) & \ref{eq:ode-12} \\
+12 & $I_d$ & \go{StateId} & Insulin (delay) & \ref{eq:ode-13} \\
+13 & $Q_f$ & \go{StateQsto1Carb} & Gut (carbs) & \ref{eq:ode-14} \\
+14 & $Q_l$ & \go{StateQsto2Carb} & Gut (carbs) & \ref{eq:ode-15} \\
+15 & $Q_c$ & \go{StateQgutCarb} & Gut (carbs) & \ref{eq:ode-16} \\
+16 & $P_v$ & \go{StateGPortal} & Gut (portal) & \ref{eq:ode-17} \\
+17 & $F_s$ & \go{StateQstoFat} & Gut (fat) & \ref{eq:ode-18} \\
+18 & $F_g$ & \go{StateQgutFat} & Gut (fat) & \ref{eq:ode-19} \\
+19 & $P_s$ & \go{StateQstoProt} & Gut (protein) & \ref{eq:ode-20} \\
+20 & $P_g$ & \go{StateQgutProt} & Gut (protein) & \ref{eq:ode-21} \\
+21 & $P_h$ & \go{StatePHepatic} & Gut (protein GNG) & \ref{eq:ode-22} \\
+22 & $P_r$ & \go{StatePGlucose} & Gut (protein GNG) & \ref{eq:ode-23} \\
+23 & $X$ & \go{StateX} & Disposal (action) & \ref{eq:ode-24} \\
+24 & $X_s$ & \go{StateXs} & Disposal (action) & \ref{eq:ode-25} \\
+25 & $R$ & \go{StateRup} & Disposal (action) & \ref{eq:ode-26} \\
+26 & $X_R$ & \go{StateXReceptor} & Disposal (reserved, $\dot{}\!=\!0$) & \ref{eq:ode-27} \\
+27 & $Y_{state}$ & \go{StateGlycogen} & Liver & \ref{eq:ode-28} \\
+28 & $S$ & \go{StateSRGlucagon} & Endocrine (glucagon) & \ref{eq:ode-29} \\
+29 & $E_{epi}$ & \go{StateEpiEffect} & Endocrine (epinephrine) & \ref{eq:ode-30} \\
+30 & $G_{CGM}$ & \go{StateGcgm} & Sensor & \ref{eq:ode-31} \\
+31 & $E_g$ & \go{StateTEFGut} & Disposal (TEF) & \ref{eq:ode-32} \\
+32 & $E_a$ & \go{StateTEFActive} & Disposal (TEF) & \ref{eq:ode-33} \\
+33 & $P_s^{drug}$ & \go{StateSympPlasma} & Endocrine (stimulant PK) & \ref{eq:ode-34} \\
+34 & $I_{b,a}$ & \go{StateIpbAdapt} & Disposal (adaptive ref) & \ref{eq:ode-35} \\
+35 & $B_p$ & \go{StatePyloricBrake} & Gut (motility) & \ref{eq:ode-36} \\
+36 & $H$ & \go{StateGhrelin} & Gut (motility) & \ref{eq:ode-37} \\
+37 & $\Sigma$ & \go{StateSigma} & Liver (repletion) & \ref{eq:ode-38} \\
+38 & $Z$ & \go{StateAMPK} & Disposal (exercise) & \ref{eq:ode-39} \\
+39 & $\Phi$ & \go{StatePlasmaFFA} & Gut (FFA) & \ref{eq:ode-40} \\
+40 & $\theta$ & \go{StateSympXRTimer} & Endocrine (timer) & \ref{eq:ode-41} \\
+41 & $D_{XR}$ & \go{StateSympGutXR} & Endocrine (stimulant PK) & \ref{eq:ode-42} \\
+42 & $D_{IR}$ & \go{StateSympGutIR} & Endocrine (stimulant PK) & \ref{eq:ode-43} \\
+43 & $Q_a$ & \go{StateQsto1\_Antrum} & Gut (carbs) & \ref{eq:ode-44} \\
+44 & $Q_b$ & \go{StateQsto\_LipidBound} & Gut (carbs) & \ref{eq:ode-45} \\
+45 & $C$ & \go{StateCortisol} & Endocrine (stress) & \ref{eq:ode-46} \\
+46 & $T_s$ & \go{StateSympTolerance} & Endocrine (stimulant PK) & \ref{eq:ode-47} \\
+\end{longtable}
+
+% ---------------------------------------------------------------------------
+\end{document}
