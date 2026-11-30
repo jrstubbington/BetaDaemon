@@ -317,16 +317,54 @@ func evaluateSingleWindow(mConfig struct {
 
 	// 1. Charge compartments using context
 	var recentBGs []float64
+	rawMedDoses, _ := GetRecentMedicationDoses(72)
+	var doseTimes []time.Time
+	for _, md := range rawMedDoses {
+		if dt, err := time.Parse(time.RFC3339, md.Timestamp); err == nil {
+			doseTimes = append(doseTimes, dt)
+		}
+	}
+	medDoseIdx := 0
+	if len(contextHistory) > 0 {
+		if t0, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
+			for medDoseIdx < len(rawMedDoses) {
+				if dt, err := time.Parse(time.RFC3339, rawMedDoses[medDoseIdx].Timestamp); err != nil || dt.Before(t0) {
+					medDoseIdx++
+					continue
+				}
+				break
+			}
+		}
+	}
+	lstmContextFull := make([]mpc.TimeStep, len(contextHistory))
+	copy(lstmContextFull, contextHistory)
 
-	for _, step := range contextHistory {
+	for idx, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate local wall-clock hour for circadian modifiers
+		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
 			localTS := ts.Local()
 			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
+		}
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok && !stepTime.IsZero() {
+			for medDoseIdx < len(rawMedDoses) {
+				dt, err := time.Parse(time.RFC3339, rawMedDoses[medDoseIdx].Timestamp)
+				if err != nil {
+					medDoseIdx++
+					continue
+				}
+				if dt.Before(stepTime.Add(5 * time.Minute)) {
+					sm.AddStimulantDose(rawMedDoses[medDoseIdx].DoseMg, rawMedDoses[medDoseIdx].Medication == "adderall_xr")
+					medDoseIdx++
+				} else {
+					break
+				}
+			}
 		}
 
 		// Propagate exercise intensity from step count
@@ -353,6 +391,24 @@ func evaluateSingleWindow(mConfig struct {
 			if mm, ok := physModel.(solver.MetabolicModel); ok {
 				mm.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
 			}
+		}
+
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			endo := sm.Endocrine.GetCurrentOutputs(sm.State)
+			lstmContextFull[idx].SympSigma = endo.SympTone
+			lstmContextFull[idx].SympTolerance = sm.State[stubbington.StateSympTolerance]
+		}
+		lstmContextFull[idx].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+		if step.BGError > 0 {
+			resid := step.BGError - physModel.GetBG()
+			if resid > 250.0 {
+				resid = 250.0
+			} else if resid < -250.0 {
+				resid = -250.0
+			}
+			lstmContextFull[idx].BGError = resid
+		} else {
+			lstmContextFull[idx].BGError = 0.0
 		}
 
 		dt := 1.0
@@ -433,9 +489,9 @@ func evaluateSingleWindow(mConfig struct {
 
 	// 4. Apply LSTM residuals if enabled
 	if mConfig.EnableLSTM {
-		lstmContext := contextHistory
-		if len(contextHistory) > 24 {
-			lstmContext = contextHistory[len(contextHistory)-24:]
+		lstmContext := lstmContextFull
+		if len(lstmContextFull) > 24 {
+			lstmContext = lstmContextFull[len(lstmContextFull)-24:]
 		}
 
 		residuals := mpc.FetchResiduals(lstmContext, len(evalHistory))

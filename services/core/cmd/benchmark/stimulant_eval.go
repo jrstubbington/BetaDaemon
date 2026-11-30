@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,6 +122,7 @@ type StratumSummary struct {
 	Models           []AggregateModelMetrics `json:"models"`
 	PairedStimVsOff  *PairedDeltaStats       `json:"paired_asid_on_vs_off,omitempty"`
 	PairedStimVsDM   *PairedDeltaStats       `json:"paired_asid_on_vs_dm,omitempty"`
+	PairedHybridVsOn *PairedDeltaStats       `json:"paired_hybrid_vs_asid_on,omitempty"`
 }
 
 type PairedDeltaStats struct {
@@ -177,6 +179,13 @@ type DayEvalResult struct {
 	EnKF_P10MinBG  float64 `json:"enkf_on_p10_min_bg"`
 	EnKF_P10HypoPt int     `json:"enkf_on_p10_below70_pts"`
 
+	Hybrid_RMSE     float64 `json:"hybrid_lstm_rmse,omitempty"`
+	Hybrid_MAE      float64 `json:"hybrid_lstm_mae,omitempty"`
+	Hybrid_Bias     float64 `json:"hybrid_lstm_bias,omitempty"`
+	Hybrid_ClarkeA  float64 `json:"hybrid_lstm_clarke_a_pct,omitempty"`
+	Hybrid_MinBG    float64 `json:"hybrid_lstm_min_bg,omitempty"`
+	Hybrid_TBR70Pts int     `json:"hybrid_lstm_tbr70_pts,omitempty"`
+
 	Trace *EveningTrace `json:"trace,omitempty"`
 }
 
@@ -187,6 +196,8 @@ type EveningTrace struct {
 	DM_Pred      []float64  `json:"dm_pred"`
 	Off_Pred     []float64  `json:"asid_off_pred"`
 	On_Pred      []float64  `json:"asid_on_pred"`
+	Hybrid_Pred  []float64  `json:"hybrid_lstm_pred,omitempty"`
+	LSTM_Resid   []float64  `json:"lstm_resid,omitempty"`
 	EnKF_Mean    []float64  `json:"enkf_on_mean"`
 	EnKF_P10     []float64  `json:"enkf_on_p10"`
 	EnKF_P90     []float64  `json:"enkf_on_p90"`
@@ -1065,7 +1076,187 @@ func parseCalibDates(calibDatesCSV string, loc *time.Location) ([]string, map[st
 	return calibDates, calibDateSet, strings.Join(calibDates, ",")
 }
 
-func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath, calibDatesCSV string, jointGSymp, biphasicWithdrawal bool) {
+type causalLSTMSample struct {
+	Date            string         `json:"date"`
+	AnchorIndex     int            `json:"anchor_index"`
+	History         []mpc.TimeStep `json:"history"`
+	TargetResiduals []float64      `json:"target_residuals"`
+	TargetMask      []bool         `json:"target_mask"`
+}
+
+type causalLSTMDataset struct {
+	CalibDates   []string                  `json:"calib_dates"`
+	Samples      []causalLSTMSample        `json:"samples"`
+	EvalContexts map[string][]mpc.TimeStep `json:"eval_contexts"`
+}
+
+type offlineLSTMPreds struct {
+	Mode        string               `json:"mode"`
+	Backend     string               `json:"backend"`
+	InputDim    int                  `json:"input_dim"`
+	OutputDim   int                  `json:"output_dim"`
+	Predictions map[string][]float64 `json:"predictions"`
+}
+
+func clampStimEvalResidual(v float64) float64 {
+	if v > 250.0 {
+		return 250.0
+	}
+	if v < -250.0 {
+		return -250.0
+	}
+	return v
+}
+
+func buildCausalLSTMDataset(
+	weightKg float64,
+	paramsOn []float64,
+	cleanDates []string,
+	dayBucketsCache map[string][]CleanBucket,
+	allMeds []MedDose,
+	calibDates []string,
+	loc *time.Location,
+) causalLSTMDataset {
+	doseTimes := make([]time.Time, len(allMeds))
+	for i, md := range allMeds {
+		doseTimes[i] = md.Timestamp
+	}
+
+	ds := causalLSTMDataset{
+		CalibDates:   calibDates,
+		EvalContexts: make(map[string][]mpc.TimeStep, len(cleanDates)),
+	}
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+
+	for _, dateStr := range cleanDates {
+		buckets := dayBucketsCache[dateStr]
+		burnStartIdx := -1
+		for i := 0; i <= 78; i++ {
+			if buckets[i].HasBG {
+				burnStartIdx = i
+				break
+			}
+		}
+		evAnchorIdx := -1
+		for i := 215; i >= 213; i-- {
+			if buckets[i].HasBG {
+				evAnchorIdx = i
+				break
+			}
+		}
+		if burnStartIdx < 0 || evAnchorIdx < 0 {
+			continue
+		}
+
+		b0 := buckets[burnStartIdx]
+		basal0 := b0.Step.BasalRateUHr
+		if basal0 <= 0 {
+			basal0 = 0.75
+		}
+		m := stubbington.NewStubbingtonModel(weightKg, 110.0, basal0, b0.Step.TimeSinceMeal)
+		m.ApplyTuning(paramsOn)
+		m.EnableAutoBasal = false
+		m.SiteAgeHours = b0.SiteAgeHours
+		m.SensorAgeHours = b0.SensorAgeHours
+		medIdx := preseedResidualStimulantState(m, b0.Time, allMeds, loc)
+		m.InjectBG(b0.Step.BGError)
+
+		type anchorSnapshot struct {
+			idx    int
+			state  []float64
+			medIdx int
+			rate   float64
+			bg     float64
+		}
+
+		causalSteps := make([]mpc.TimeStep, len(buckets))
+		var anchors []anchorSnapshot
+
+		for i := burnStartIdx; i <= evAnchorIdx; i++ {
+			b := buckets[i]
+			odePred := m.GetBG()
+			odeResid := 0.0
+			if b.HasBG {
+				odeResid = clampStimEvalResidual(b.Step.BGError - odePred)
+			}
+			endo := m.Endocrine.GetCurrentOutputs(m.State)
+
+			cs := b.Step
+			cs.BGError = odeResid
+			cs.SympSigma = endo.SympTone
+			cs.SympTolerance = m.State[stubbington.StateSympTolerance]
+			cs.HoursSinceDose = mpc.HoursSinceLastDose(b.Time, doseTimes)
+			causalSteps[i] = cs
+
+			stepCleanBucket(m, b, allMeds, &medIdx, true, loc, scratch)
+
+			if i >= burnStartIdx+23 && i+72 < len(buckets) && b.HasBG && ((i-burnStartIdx)%6 == 0 || i == evAnchorIdx) {
+				rate := 0.0
+				for j := i - 1; j >= i-3 && j >= burnStartIdx; j-- {
+					if buckets[j].HasBG {
+						dt := float64(i-j) * 5.0
+						rate = (b.Step.BGError - buckets[j].Step.BGError) / dt
+						break
+					}
+				}
+				snap := make([]float64, len(m.State))
+				copy(snap, m.State)
+				anchors = append(anchors, anchorSnapshot{
+					idx:    i,
+					state:  snap,
+					medIdx: medIdx,
+					rate:   rate,
+					bg:     b.Step.BGError,
+				})
+			}
+		}
+
+		if evAnchorIdx >= burnStartIdx+23 {
+			ctx := make([]mpc.TimeStep, 24)
+			copy(ctx, causalSteps[evAnchorIdx-23:evAnchorIdx+1])
+			ds.EvalContexts[dateStr] = ctx
+		}
+
+		for _, anc := range anchors {
+			if anc.idx+72 >= len(buckets) || anc.idx-23 < burnStartIdx {
+				continue
+			}
+			mRoll := m.Clone().(*stubbington.StubbingtonModel)
+			mRoll.SetStateVector(anc.state)
+			mRoll.InjectBGWithRate(anc.bg, anc.rate)
+			mRoll.SetEGPOffset(0.0)
+			medRoll := anc.medIdx
+
+			targRes := make([]float64, 72)
+			targMask := make([]bool, 72)
+			obsCount := 0
+			for k := 1; k <= 72; k++ {
+				bk := buckets[anc.idx+k]
+				stepCleanBucket(mRoll, bk, allMeds, &medRoll, true, loc, scratch)
+				if bk.HasBG {
+					targRes[k-1] = clampStimEvalResidual(bk.Step.BGError - mRoll.GetBG())
+					targMask[k-1] = true
+					obsCount++
+				}
+			}
+			if obsCount >= 36 {
+				hist := make([]mpc.TimeStep, 24)
+				copy(hist, causalSteps[anc.idx-23:anc.idx+1])
+				ds.Samples = append(ds.Samples, causalLSTMSample{
+					Date:            dateStr,
+					AnchorIndex:     anc.idx,
+					History:         hist,
+					TargetResiduals: targRes,
+					TargetMask:      targMask,
+				})
+			}
+		}
+	}
+
+	return ds
+}
+
+func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath, calibDatesCSV string, jointGSymp, biphasicWithdrawal bool, nhguInhib float64, lstmMode, pythonBin, lstmDatasetOut, lstmPredsIn string) {
 	loc, err := time.LoadLocation(tzName)
 	if err != nil {
 		log.Printf("Warning: could not load timezone %q (%v), falling back to fixed UTC-5 CDT", tzName, err)
@@ -1341,7 +1532,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			Seed:           42,
 		}
 		baseBiphasic := optimizer.DefaultStubbingtonParams()
-		baseBiphasic[19] = 0.50
+		baseBiphasic[19] = nhguInhib
 		params6D, obj6D := optimizer.OptimizeMAP6DSpans(weightKg, trainSpans, baseBiphasic, allOptMeds, false, opts6D)
 		rmse6D, obs6D := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, params6D, trainSpans, allOptMeds, false)
 		ratios6D := optimizer.DiscoverEmergentClinicalRatios(weightKg, params6D)
@@ -1462,9 +1653,78 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		fmt.Printf(" | CondNum = %.2f | MinHessianEig = %.2f\n", identReport.ConditionNum, identReport.HessianMinEig)
 	}
 
+	// Optional causal 13-feature LSTM residual pipeline (export-only, precomputed JSON, or live offline_eval.py)
+	var hybridResidsByDate map[string][]float64
+	if lstmDatasetOut != "" || lstmPredsIn != "" || lstmMode != "" {
+		ds := buildCausalLSTMDataset(weightKg, bestParamsOn, cleanDates, dayBucketsCache, allMeds, calibDates, loc)
+		if lstmDatasetOut != "" {
+			raw, err := json.Marshal(ds)
+			if err != nil {
+				log.Fatalf("marshal lstm dataset: %v", err)
+			}
+			if err := os.WriteFile(lstmDatasetOut, raw, 0644); err != nil {
+				log.Fatalf("write lstm dataset %s: %v", lstmDatasetOut, err)
+			}
+			fmt.Printf("\nExported causal 13-feature LSTM dataset (%d samples, %d eval days) to %s\n",
+				len(ds.Samples), len(ds.EvalContexts), lstmDatasetOut)
+			return
+		}
+		predsPath := lstmPredsIn
+		if predsPath == "" && lstmMode != "" {
+			tmpIn, err := os.CreateTemp("", "betadaemon_lstm_ds_*.json")
+			if err != nil {
+				log.Fatalf("create temp lstm dataset: %v", err)
+			}
+			tmpInPath := tmpIn.Name()
+			tmpIn.Close()
+			defer os.Remove(tmpInPath)
+
+			tmpOut, err := os.CreateTemp("", "betadaemon_lstm_preds_*.json")
+			if err != nil {
+				log.Fatalf("create temp lstm preds: %v", err)
+			}
+			tmpOutPath := tmpOut.Name()
+			tmpOut.Close()
+			defer os.Remove(tmpOutPath)
+
+			raw, err := json.Marshal(ds)
+			if err != nil {
+				log.Fatalf("marshal temp lstm dataset: %v", err)
+			}
+			if err := os.WriteFile(tmpInPath, raw, 0644); err != nil {
+				log.Fatalf("write temp lstm dataset: %v", err)
+			}
+			if pythonBin != "python3" {
+				if _, err := os.Stat(pythonBin); err != nil {
+					fmt.Printf("Notice: pythonBin %s unavailable (%v); falling back to python3\n", pythonBin, err)
+					pythonBin = "python3"
+				}
+			}
+			cmd := exec.Command(pythonBin, "../../services/ml/offline_eval.py", "--input", tmpInPath, "--output", tmpOutPath, "--mode", lstmMode)
+			outBytes, err := cmd.CombinedOutput()
+			if err != nil {
+				log.Fatalf("offline_eval.py failed (%v): %s", err, string(outBytes))
+			}
+			predsPath = tmpOutPath
+		}
+		if predsPath != "" {
+			rawPreds, err := os.ReadFile(predsPath)
+			if err != nil {
+				log.Fatalf("read lstm preds %s: %v", predsPath, err)
+			}
+			var parsed offlineLSTMPreds
+			if err := json.Unmarshal(rawPreds, &parsed); err != nil {
+				log.Fatalf("parse lstm preds %s: %v", predsPath, err)
+			}
+			hybridResidsByDate = parsed.Predictions
+			fmt.Printf("\nLoaded leak-free Residual LSTM predictions (mode=%s, backend=%s, input_dim=%d, days=%d)\n",
+				parsed.Mode, parsed.Backend, parsed.InputDim, len(hybridResidsByDate))
+		}
+	}
+
 	// Step 3: Evaluate all clean days in evening withdrawal window (18:00-24:00 local)
 	var dayResults []DayEvalResult
-	var dmPts, offPts, onPts, enkfPts, enkfP10Pts []rawPointSample
+	var dmPts, offPts, onPts, enkfPts, enkfP10Pts, hybridPts []rawPointSample
 
 	for dayIdx, dateStr := range cleanDates {
 		buckets := dayBucketsCache[dateStr]
@@ -1583,9 +1843,13 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		var sumSigmaEv float64
 
 		var dmSumSE, dmSumAE, dmSumB, offSumSE, offSumAE, offSumB, onSumSE, onSumAE, onSumB, eSumSE, eSumB float64
-		var dmZA, offZA, onZA, eZA int
-		dmMin, offMin, onMin, eP10Min := 9999.0, 9999.0, 9999.0, 9999.0
-		dmTBR, offTBR, onTBR, eP10TBR := 0, 0, 0, 0
+		var hySumSE, hySumAE, hySumB float64
+		var dmZA, offZA, onZA, eZA, hyZA int
+		dmMin, offMin, onMin, eP10Min, hyMin := 9999.0, 9999.0, 9999.0, 9999.0, 9999.0
+		dmTBR, offTBR, onTBR, eP10TBR, hyTBR := 0, 0, 0, 0, 0
+
+		dayResids := hybridResidsByDate[dateStr]
+		hasHybridDay := len(dayResids) == 72
 
 		for stepIdx := 1; stepIdx <= 72; stepIdx++ {
 			bIdx := 216 + stepIdx - 1
@@ -1612,6 +1876,13 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			pDM := dm.GetBG()
 			pOff := mOff.GetBG()
 			pOn := mOn.GetBG()
+			pHybrid := pOn
+			if hasHybridDay {
+				rVal := dayResids[stepIdx-1]
+				pHybrid = math.Max(30.0, pOn+rVal)
+				trace.Hybrid_Pred = append(trace.Hybrid_Pred, pHybrid)
+				trace.LSTM_Resid = append(trace.LSTM_Resid, rVal)
+			}
 			eMean, eP10, eP90, _, _ := enkf.Summary("cgm")
 			sigma, boost := computeSympOutputs(mOn)
 			sumSigmaEv += sigma
@@ -1704,6 +1975,23 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 				onPts = append(onPts, rawPointSample{Pred: pOn, Actual: obs, StepIdx: stepIdx, DayIdx: dayIdx})
 				enkfPts = append(enkfPts, rawPointSample{Pred: eMean, Actual: obs, P10: eP10, StepIdx: stepIdx, DayIdx: dayIdx})
 				enkfP10Pts = append(enkfP10Pts, rawPointSample{Pred: eP10, Actual: obs, P10: eP10, StepIdx: stepIdx, DayIdx: dayIdx})
+
+				if hasHybridDay {
+					if pHybrid < hyMin {
+						hyMin = pHybrid
+					}
+					if pHybrid < 70.0 {
+						hyTBR++
+					}
+					eHy := pHybrid - obs
+					hySumSE += eHy * eHy
+					hySumAE += math.Abs(eHy)
+					hySumB += eHy
+					if exactClarkeZone(pHybrid, obs) == 'A' {
+						hyZA++
+					}
+					hybridPts = append(hybridPts, rawPointSample{Pred: pHybrid, Actual: obs, StepIdx: stepIdx, DayIdx: dayIdx})
+				}
 			} else {
 				trace.ActualBG = append(trace.ActualBG, nil)
 			}
@@ -1759,6 +2047,38 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			EnKF_P10MinBG:  eP10Min,
 			EnKF_P10HypoPt: eP10TBR,
 
+			Hybrid_RMSE: func() float64 {
+				if hasHybridDay {
+					return math.Sqrt(hySumSE / nf)
+				}
+				return 0
+			}(),
+			Hybrid_MAE: func() float64 {
+				if hasHybridDay {
+					return hySumAE / nf
+				}
+				return 0
+			}(),
+			Hybrid_Bias: func() float64 {
+				if hasHybridDay {
+					return hySumB / nf
+				}
+				return 0
+			}(),
+			Hybrid_ClarkeA: func() float64 {
+				if hasHybridDay {
+					return 100.0 * float64(hyZA) / nf
+				}
+				return 0
+			}(),
+			Hybrid_MinBG: func() float64 {
+				if hasHybridDay {
+					return hyMin
+				}
+				return 0
+			}(),
+			Hybrid_TBR70Pts: hyTBR,
+
 			Trace: trace,
 		})
 	}
@@ -1787,12 +2107,13 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		return out
 	}
 
+	hasHybrid := len(hybridPts) > 0
 	var strataSummaries []StratumSummary
 	for _, sd := range strataDefs {
 		keep := map[int]bool{}
-		var dmDR, offDR, onDR, eDR []float64
-		var offDB, onDB, dmDB []float64
-		var actHypDays, dmHypDays, offHypDays, onHypDays, eP10HypDays []bool
+		var dmDR, offDR, onDR, eDR, hyDR []float64
+		var offDB, onDB, dmDB, hyDB []float64
+		var actHypDays, dmHypDays, offHypDays, onHypDays, eP10HypDays, hyHypDays []bool
 		actHypCnt := 0
 
 		for idx, d := range dayResults {
@@ -1804,9 +2125,11 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			offDR = append(offDR, d.Off_RMSE)
 			onDR = append(onDR, d.On_RMSE)
 			eDR = append(eDR, d.EnKF_RMSE)
+			hyDR = append(hyDR, d.Hybrid_RMSE)
 			dmDB = append(dmDB, d.DM_Bias)
 			offDB = append(offDB, d.Off_Bias)
 			onDB = append(onDB, d.On_Bias)
+			hyDB = append(hyDB, d.Hybrid_Bias)
 
 			ah := d.ActualTBR70Pts > 0
 			actHypDays = append(actHypDays, ah)
@@ -1817,6 +2140,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			offHypDays = append(offHypDays, d.Off_TBR70Pts > 0)
 			onHypDays = append(onHypDays, d.On_TBR70Pts > 0)
 			eP10HypDays = append(eP10HypDays, d.EnKF_P10HypoPt > 0)
+			hyHypDays = append(hyHypDays, d.Hybrid_TBR70Pts > 0)
 		}
 
 		dmM := computeAggregateMetrics("MAP Dalla Man 2014", dmDR, filterPtsByDaySet(dmPts, keep), actHypDays, dmHypDays)
@@ -1826,13 +2150,22 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		// EnKF p10<70 alert evaluation separately stored cleanly in EnKF p10 row
 		eP10M := computeAggregateMetrics("ASID + Stimulant PK (EnKF p10<70)", eDR, filterPtsByDaySet(enkfP10Pts, keep), actHypDays, eP10HypDays)
 
+		modelsList := []AggregateModelMetrics{dmM, offM, onM, eM, eP10M}
+		var pairedHybrid *PairedDeltaStats
+		if hasHybrid {
+			hyM := computeAggregateMetrics("ASID + Stimulant PK + Residual LSTM", hyDR, filterPtsByDaySet(hybridPts, keep), actHypDays, hyHypDays)
+			modelsList = append(modelsList, hyM)
+			pairedHybrid = computePairedStats("Hybrid(LSTM) minus ASID+PK", hyDR, hyDB, onDR, onDB)
+		}
+
 		strataSummaries = append(strataSummaries, StratumSummary{
-			Stratum:         sd.name,
-			NumDays:         len(keep),
-			ActualHypoDays:  actHypCnt,
-			Models:          []AggregateModelMetrics{dmM, offM, onM, eM, eP10M},
-			PairedStimVsOff: computePairedStats("ASID+PK minus ASID(G_symp=0)", onDR, onDB, offDR, offDB),
-			PairedStimVsDM:  computePairedStats("ASID+PK minus MAP DallaMan", onDR, onDB, dmDR, dmDB),
+			Stratum:          sd.name,
+			NumDays:          len(keep),
+			ActualHypoDays:   actHypCnt,
+			Models:           modelsList,
+			PairedStimVsOff:  computePairedStats("ASID+PK minus ASID(G_symp=0)", onDR, onDB, offDR, offDB),
+			PairedStimVsDM:   computePairedStats("ASID+PK minus MAP DallaMan", onDR, onDB, dmDR, dmDB),
+			PairedHybridVsOn: pairedHybrid,
 		})
 	}
 
@@ -1840,18 +2173,23 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 	for _, st := range strataSummaries {
 		fmt.Printf("\n[%s] n=%d days (hypo evenings=%d)\n", st.Stratum, st.NumDays, st.ActualHypoDays)
 		for _, m := range st.Models {
-			fmt.Printf("  %-32s | RMSE=%5.1f (mean=%5.1f) | MAE=%5.1f | Bias=%+6.1f | ZoneA=%5.1f%% | TBR70=%.1f%%(act=%.1f%%) | EvHypo=%d/%d (FP=%d)\n",
-				m.ModelName, m.PooledRMSE, m.MeanDayRMSE, m.MAE, m.Bias, m.ClarkeZoneAPct,
+			fmt.Printf("  %-35s | RMSE=%5.1f (mean=%5.1f) | MAE=%5.1f | Bias=%+6.1f | ZoneA=%5.1f%% AB=%5.1f%% | TBR70=%.1f%%(act=%.1f%%) | EvHypo=%d/%d (FP=%d)\n",
+				m.ModelName, m.PooledRMSE, m.MeanDayRMSE, m.MAE, m.Bias, m.ClarkeZoneAPct, m.ClarkeZoneABPct,
 				m.PredTBR70Pct, m.ActualTBR70Pct, m.EventTP, m.EventActualHypo, m.EventFP)
 		}
 		if st.PairedStimVsOff != nil {
 			p := st.PairedStimVsOff
-			fmt.Printf("  Paired (On - Off): dRMSE=%+.2f (improved %d/%d, t=%.2f, p=%.4f, Wilcoxon p=%.4f) | dBias=%+.2f\n",
+			fmt.Printf("  Paired (On - Off):     dRMSE=%+.2f (improved %d/%d, t=%.2f, p=%.4f, Wilcoxon p=%.4f) | dBias=%+.2f\n",
 				p.MeanDeltaRMSE, p.NumImproved, p.NumDays, p.PairedTStat, p.PairedPVal, p.WilcoxonPVal, p.MeanDeltaBias)
 		}
 		if st.PairedStimVsDM != nil {
 			p := st.PairedStimVsDM
-			fmt.Printf("  Paired (On - DM ): dRMSE=%+.2f (improved %d/%d, t=%.2f, p=%.4f, Wilcoxon p=%.4f) | dBias=%+.2f\n",
+			fmt.Printf("  Paired (On - DM ):     dRMSE=%+.2f (improved %d/%d, t=%.2f, p=%.4f, Wilcoxon p=%.4f) | dBias=%+.2f\n",
+				p.MeanDeltaRMSE, p.NumImproved, p.NumDays, p.PairedTStat, p.PairedPVal, p.WilcoxonPVal, p.MeanDeltaBias)
+		}
+		if st.PairedHybridVsOn != nil {
+			p := st.PairedHybridVsOn
+			fmt.Printf("  Paired (Hybrid - On):  dRMSE=%+.2f (improved %d/%d, t=%.2f, p=%.4f, Wilcoxon p=%.4f) | dBias=%+.2f\n",
 				p.MeanDeltaRMSE, p.NumImproved, p.NumDays, p.PairedTStat, p.PairedPVal, p.WilcoxonPVal, p.MeanDeltaBias)
 		}
 	}
