@@ -79,11 +79,13 @@ const bgBadgeStyle = (val: number, source: string): React.CSSProperties => {
 
 interface AgpChartProps {
   hourly: EndoHourlyAGP[];
+  estimatedHourly?: EndoHourlyAGP[];
   fingersticks: EndoAGPPoint[];
+  dataMode: string;
   theme: string;
 }
 
-const AgpVectorChart: React.FC<AgpChartProps> = ({ hourly, fingersticks, theme }) => {
+const AgpVectorChart: React.FC<AgpChartProps> = ({ hourly, estimatedHourly, fingersticks, dataMode, theme }) => {
   const [hoverHour, setHoverHour] = useState<number | null>(null);
 
   const width = 880;
@@ -136,6 +138,20 @@ const AgpVectorChart: React.FC<AgpChartProps> = ({ hourly, fingersticks, theme }
     }
   });
   if (current.length > 0) runs.push(current);
+
+  const estRuns: EndoHourlyAGP[][] = [];
+  if (estimatedHourly && estimatedHourly.length > 0 && dataMode === 'fingerstick') {
+    let curEst: EndoHourlyAGP[] = [];
+    estimatedHourly.forEach((h) => {
+      if (h.count > 0) {
+        curEst.push(h);
+      } else if (curEst.length > 0) {
+        estRuns.push(curEst);
+        curEst = [];
+      }
+    });
+    if (curEst.length > 0) estRuns.push(curEst);
+  }
 
   const buildBandPath = (pts: EndoHourlyAGP[], lowKey: 'p10' | 'p25', highKey: 'p90' | 'p75') => {
     if (pts.length < 2) return '';
@@ -305,6 +321,24 @@ const AgpVectorChart: React.FC<AgpChartProps> = ({ hourly, fingersticks, theme }
           );
         })}
 
+        {/* EnKF Continuous Trajectory runs (fingerstick CGM-gap reconstruction) */}
+        {estRuns.map((run, idx) =>
+          run.length >= 2 ? (
+            <g key={`est-${idx}`}>
+              <path d={buildBandPath(run, 'p25', 'p75')} fill="#38bdf8" fillOpacity={0.14} />
+              <polyline
+                points={buildMedianLine(run)}
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth={2.2}
+                strokeDasharray="6 4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
+          ) : null
+        )}
+
         {/* Exact-minute Fingerstick Scatter Points */}
         {fingersticks.map((pt, i) => {
           const cx = xForMin(pt.minute_of_day);
@@ -433,6 +467,12 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
   };
 
   const k = report?.kpis;
+  const estTir = report?.estimated_tir;
+  const useEstimatedTir = Boolean(
+    estTir?.available &&
+      (report?.period.data_mode === 'fingerstick' ||
+        (report?.period.data_mode === 'hybrid' && (k?.cgm_active_pct || 0) < 50))
+  );
   const modeMeta = formatModeLabel(report?.period.data_mode || 'empty');
   const isCGMOrHybrid =
     report?.period.data_mode === 'cgm' || report?.period.data_mode === 'hybrid';
@@ -448,35 +488,35 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
           key: 'very_high',
           label: 'Very High (>250)',
           target: '<5%',
-          pct: k.tar_very_high_pct,
+          pct: useEstimatedTir && estTir ? estTir.tar_very_high_pct : k.tar_very_high_pct,
           color: '#ea580c',
         },
         {
           key: 'high',
           label: 'High (181–250)',
           target: '<25% total',
-          pct: k.tar_high_pct,
+          pct: useEstimatedTir && estTir ? estTir.tar_high_pct : k.tar_high_pct,
           color: '#f59e0b',
         },
         {
           key: 'in_range',
           label: 'Target Range (70–180)',
           target: '>=70%',
-          pct: k.tir_pct,
+          pct: useEstimatedTir && estTir ? estTir.tir_pct : k.tir_pct,
           color: '#10b981',
         },
         {
           key: 'low',
           label: 'Low (54–69)',
           target: '<4% total',
-          pct: k.tbr_low_pct,
+          pct: useEstimatedTir && estTir ? estTir.tbr_low_pct : k.tbr_low_pct,
           color: '#f87171',
         },
         {
           key: 'very_low',
           label: 'Very Low (<54)',
           target: '<1%',
-          pct: k.tbr_very_low_pct,
+          pct: useEstimatedTir && estTir ? estTir.tbr_very_low_pct : k.tbr_very_low_pct,
           color: '#dc2626',
         },
       ]
@@ -672,46 +712,108 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                 {/* Left Column: ATTD Vertical TIR Stack + Breakdown */}
                 <div className="endo-tir-panel">
                   <div className="endo-panel-heading">
-                    <span>Time in Ranges (ADA / ATTD)</span>
+                    <span>
+                      {useEstimatedTir
+                        ? 'Model-Estimated Continuous TIR (EnKF)'
+                        : 'Time in Ranges (ADA / ATTD)'}
+                    </span>
                     <span className="endo-muted-small">Goal &ge;70% in 70–180</span>
                   </div>
+                  {useEstimatedTir && estTir && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '0.4rem',
+                        marginBottom: '0.55rem',
+                        fontSize: '0.72rem',
+                      }}
+                    >
+                      <span
+                        style={{
+                          padding: '0.16rem 0.5rem',
+                          borderRadius: '999px',
+                          background: 'rgba(56, 189, 248, 0.14)',
+                          color: '#38bdf8',
+                          fontWeight: 700,
+                        }}
+                      >
+                        Model-Estimated (Not CGM)
+                      </span>
+                      <span className="endo-muted-small">
+                        {estTir.covered_hours.toFixed(1)}h covered across {estTir.span_count}{' '}
+                        span(s) (&le;{estTir.max_gap_hours}h gap cap)
+                      </span>
+                    </div>
+                  )}
 
                   {k.total_readings > 0 ? (
-                    <div className="endo-tir-layout">
-                      <div className="endo-tir-vbar" aria-label="Time in Range stacked bar">
-                        {tirRows.map((row) =>
-                          row.pct > 0 ? (
-                            <div
-                              key={row.key}
-                              title={`${row.label}: ${row.pct.toFixed(1)}%`}
-                              style={{
-                                height: `${row.pct}%`,
-                                background: row.color,
-                                width: '100%',
-                              }}
-                            />
-                          ) : null
-                        )}
+                    <>
+                      <div className="endo-tir-layout">
+                        <div className="endo-tir-vbar" aria-label="Time in Range stacked bar">
+                          {tirRows.map((row) =>
+                            row.pct > 0 ? (
+                              <div
+                                key={row.key}
+                                title={`${row.label}: ${row.pct.toFixed(1)}%`}
+                                style={{
+                                  height: `${row.pct}%`,
+                                  background: row.color,
+                                  width: '100%',
+                                }}
+                              />
+                            ) : null
+                          )}
+                        </div>
+
+                        <div className="endo-tir-rows">
+                          {tirRows.map((row) => (
+                            <div key={row.key} className="endo-tir-row">
+                              <span className="endo-tir-dot" style={{ background: row.color }} />
+                              <div className="endo-tir-row-label">
+                                <span className="endo-tir-name">{row.label}</span>
+                                <span className="endo-tir-target">Target {row.target}</span>
+                              </div>
+                              <div className="endo-tir-row-val">
+                                <strong>{row.pct.toFixed(1)}%</strong>
+                                {useEstimatedTir && estTir && row.key === 'in_range' ? (
+                                  <span className="endo-tir-hours">
+                                    p10–90: {estTir.tir_low_pct.toFixed(0)}–{estTir.tir_high_pct.toFixed(0)}%
+                                  </span>
+                                ) : isCGMOrHybrid ? (
+                                  <span className="endo-tir-hours">{formatHoursPerDay(row.pct)}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
 
-                      <div className="endo-tir-rows">
-                        {tirRows.map((row) => (
-                          <div key={row.key} className="endo-tir-row">
-                            <span className="endo-tir-dot" style={{ background: row.color }} />
-                            <div className="endo-tir-row-label">
-                              <span className="endo-tir-name">{row.label}</span>
-                              <span className="endo-tir-target">Target {row.target}</span>
-                            </div>
-                            <div className="endo-tir-row-val">
-                              <strong>{row.pct.toFixed(1)}%</strong>
-                              {isCGMOrHybrid && (
-                                <span className="endo-tir-hours">{formatHoursPerDay(row.pct)}</span>
-                              )}
-                            </div>
+                      {useEstimatedTir && estTir && (
+                        <div
+                          style={{
+                            marginTop: '0.65rem',
+                            padding: '0.5rem 0.65rem',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border-color)',
+                            background: 'rgba(148, 163, 184, 0.06)',
+                            fontSize: '0.73rem',
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.35rem', fontWeight: 600 }}>
+                            <span>Raw Fingerstick Checks (n={k.total_readings})</span>
+                            <span>
+                              TIR {k.tir_pct.toFixed(1)}% &bull; TAR {k.tar_total_pct.toFixed(1)}% &bull; TBR {k.tbr_total_pct.toFixed(1)}%
+                            </span>
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                          <div className="endo-muted-small" style={{ marginTop: '0.2rem' }}>
+                            EnKF integrates the continuous 5-min trajectory between checks (Mean {estTir.mean_bg.toFixed(0)} mg/dL) to avoid symptomatic check-time sampling bias; raw check counts shown for auditability.
+                          </div>
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <p className="endo-muted-small">No readings in this window.</p>
                   )}
@@ -823,6 +925,11 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                   <span>
                     <i style={{ background: 'rgba(56, 189, 248, 0.25)' }} /> 10–90%
                   </span>
+                  {(report.estimated_agp_hourly?.some((h) => h.count > 0) && report.period.data_mode === 'fingerstick') && (
+                    <span>
+                      <i style={{ background: '#38bdf8' }} /> EnKF Trajectory
+                    </span>
+                  )}
                   {(report.fingerstick_points?.length || 0) > 0 && (
                     <span>
                       <i style={{ background: '#ef4444', borderRadius: '50%' }} /> Fingerstick BGM
@@ -834,7 +941,9 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
               {k.total_readings > 0 ? (
                 <AgpVectorChart
                   hourly={report.agp_hourly}
+                  estimatedHourly={report.estimated_agp_hourly}
                   fingersticks={report.fingerstick_points || []}
+                  dataMode={report.period.data_mode}
                   theme={theme}
                 />
               ) : (

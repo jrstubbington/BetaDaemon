@@ -268,3 +268,69 @@ func TestEndoReportEmptyWindowHTTP(t *testing.T) {
 		t.Errorf("len(AGPHourly) = %d, want 24", len(resp.AGPHourly))
 	}
 }
+
+func TestEndoReportEstimatedContinuousTIR(t *testing.T) {
+	setupTestDB(t)
+
+	// Two fingerstick checks 4h apart (within the 8h gap cap) with basal insulin holding steady
+	base := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	if err := LogBGReading(base, 125.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 1: %v", err)
+	}
+	if err := LogBGReading(base.Add(4*time.Hour), 118.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 2: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		base.Add(-24*time.Hour).Format("2006-01-02 15:04:05"), 1.0); err != nil {
+		t.Fatalf("insert basal: %v", err)
+	}
+
+	report, err := BuildEndoReport(14, "2026-11-28", "2026-11-29", 0, base.Add(5*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport: %v", err)
+	}
+	if report.Period.DataMode != "fingerstick" {
+		t.Fatalf("DataMode = %q, want fingerstick", report.Period.DataMode)
+	}
+	if report.KPIs.TIRPct != 100.0 {
+		t.Errorf("raw KPIs.TIRPct = %.1f, want 100.0", report.KPIs.TIRPct)
+	}
+	if report.EstimatedTIR == nil || !report.EstimatedTIR.Available {
+		t.Fatalf("expected EstimatedTIR to be available, got %+v", report.EstimatedTIR)
+	}
+	est := report.EstimatedTIR
+	if est.MaxGapHours != 8.0 || est.SpanCount != 1 {
+		t.Errorf("unexpected MaxGapHours/SpanCount: %+v", est)
+	}
+	if est.CoveredHours < 3.8 || est.CoveredHours > 4.2 {
+		t.Errorf("CoveredHours = %.1f, want ~4.1", est.CoveredHours)
+	}
+	bandSum := est.TBRVeryLowPct + est.TBRLowPct + est.TIRPct + est.TARHighPct + est.TARVeryHighPct
+	if math.Abs(bandSum-100.0) > 0.5 {
+		t.Errorf("EstimatedTIR bands sum = %.1f, want ~100.0", bandSum)
+	}
+	if len(report.EstimatedAGPHourly) != 24 {
+		t.Errorf("len(EstimatedAGPHourly) = %d, want 24", len(report.EstimatedAGPHourly))
+	}
+}
+
+func TestEndoReportEstimatedTIRGapCap(t *testing.T) {
+	setupTestDB(t)
+
+	// Two fingerstick checks 12h apart (> 8h cap) must NOT be bridged
+	base := time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)
+	if err := LogBGReading(base, 130.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 1: %v", err)
+	}
+	if err := LogBGReading(base.Add(12*time.Hour), 140.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading 2: %v", err)
+	}
+
+	report, err := BuildEndoReport(14, "2026-11-28", "2026-11-29", 0, base.Add(13*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport: %v", err)
+	}
+	if report.EstimatedTIR != nil && report.EstimatedTIR.Available {
+		t.Errorf("expected 12h gap not to be bridged, got %+v", report.EstimatedTIR)
+	}
+}

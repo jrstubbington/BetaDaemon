@@ -10,6 +10,20 @@ import (
 	"betadaemon/core/solver"
 )
 
+func preserveBiphasicBase(currentChampion []float64) []float64 {
+	base := DefaultStubbingtonParams()
+	if len(currentChampion) > 14 {
+		base[14] = currentChampion[14]
+	}
+	if len(currentChampion) > 18 {
+		base[18] = currentChampion[18]
+	}
+	if len(currentChampion) > 19 {
+		base[19] = currentChampion[19]
+	}
+	return base
+}
+
 // RunSystemIdPipeline runs the 4-parameter MAP Champion-Challenger parameter estimation
 // using seeded CMA-ES on a chronological train/walk-forward holdout split.
 func RunSystemIdPipeline(
@@ -18,7 +32,7 @@ func RunSystemIdPipeline(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
-	clampedChampion := ExpandMAPParams(DefaultStubbingtonParams(), ExtractMAPParams(currentChampion))
+	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
 
 	if len(fullHistory) < 48 {
 		log.Printf("[SystemID] Not enough history for walk-forward fit. Expected >= 48 steps, got %d", len(fullHistory))

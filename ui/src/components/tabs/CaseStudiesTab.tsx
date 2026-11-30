@@ -47,19 +47,20 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [error, setError] = useState<string | null>(null);
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [showStarredOnly, setShowStarredOnly] = useState(false);
+  const [autoBasalSim, setAutoBasalSim] = useState(false);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const result = await fetchCaseStudies();
+      const result = await fetchCaseStudies(autoBasalSim);
       setData(result);
     } catch (e: any) {
       setError(e.message || 'Failed to load case studies');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [autoBasalSim]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -170,6 +171,19 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
             }}
           >
             <Star size={14} fill={showStarredOnly ? 'rgba(250,204,21,0.8)' : 'none'} /> {showStarredOnly ? 'Show All' : 'Starred Only'}
+          </button>
+          <button
+            className="quick-action-btn"
+            onClick={() => setAutoBasalSim(!autoBasalSim)}
+            title="Toggle simulated closed-loop virtual auto-basal modulation vs. pure open-loop physics"
+            style={{
+              width: 'auto', padding: '0.5rem 1rem', fontSize: '0.8rem',
+              borderColor: autoBasalSim ? 'rgba(56,189,248,0.65)' : undefined,
+              background: autoBasalSim ? 'rgba(56,189,248,0.12)' : undefined,
+              color: autoBasalSim ? '#38bdf8' : undefined,
+            }}
+          >
+            Auto-Basal Sim: {autoBasalSim ? 'ON' : 'OFF'}
           </button>
           <button
             className="quick-action-btn"
