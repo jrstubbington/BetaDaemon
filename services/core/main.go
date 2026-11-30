@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -1753,6 +1754,12 @@ func main() {
 		log.Printf("[Demo] Running BetaDaemon with anonymized synthetic database at %s", demoPath)
 	}
 
+	// DB_PATH overrides the default database location (used by Docker/compose
+	// to place the SQLite file on a persistent volume).
+	if p := os.Getenv("DB_PATH"); p != "" {
+		dbPath = p
+	}
+
 	InitDB()
 
 	go StartAutonomousPredictor()
@@ -2110,6 +2117,26 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("healthy"))
 	})
+
+	// Serve the built SPA bundle (default ./ui/dist, override with UI_DIST_PATH)
+	// with an index.html fallback for client-side routes. Registered last so the
+	// explicit /api/* and /health patterns take precedence. Skipped entirely
+	// when no bundle exists (local dev runs `vite` separately).
+	uiDist := os.Getenv("UI_DIST_PATH")
+	if uiDist == "" {
+		uiDist = "./ui/dist"
+	}
+	if _, err := os.Stat(uiDist); err == nil {
+		staticFiles := http.FileServer(http.Dir(uiDist))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			requested := filepath.Join(uiDist, filepath.Clean("/"+r.URL.Path))
+			if _, statErr := os.Stat(requested); statErr != nil {
+				http.ServeFile(w, r, filepath.Join(uiDist, "index.html"))
+				return
+			}
+			staticFiles.ServeHTTP(w, r)
+		})
+	}
 
 	handler := enableCORS(mux)
 

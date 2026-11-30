@@ -1,0 +1,12 @@
+# Trims the services/ml build context (this .dockerignore shadows the root one).
+
+__pycache__/
+**/__pycache__/
+*.pyc
+
+venv/
+.venv/
+
+# Checkpoints persist on the shared volume (/data/models), not in the image
+*.pt
+*.pth

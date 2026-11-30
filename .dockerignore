@@ -1,0 +1,33 @@
+# Build contexts: repo root (core) and services/ml (ml). Root patterns keep the
+# core context lean; services/ml/.dockerignore trims the ml context further.
+
+# Research artifacts — never needed in images
+papers/
+
+# VCS / CI
+.git/
+.gitignore
+
+# Node
+**/node_modules/
+ui/dist/
+
+# Python
+**/__pycache__/
+**/.venv/
+services/ml/venv/
+**/*.pyc
+
+# SQLite runtime files — DB lives on the persistent volume, never in images
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# Local model checkpoints — persisted on the volume, not baked into images
+**/*.pt
+**/*.pth
+
+# Docs / tooling not needed for builds
+*.md
+Makefile
+LICENSE
