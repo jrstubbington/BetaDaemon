@@ -203,26 +203,29 @@ type ReferencePKPoint struct {
 }
 
 type StimulantEvalReport struct {
-	GeneratedAt       string                   `json:"generated_at"`
-	Timezone          string                   `json:"timezone"`
-	WeightKg          float64                  `json:"weight_kg"`
-	ClinicalICR       float64                  `json:"clinical_icr"`
-	CalibWindow       string                   `json:"calibration_window"`
-	FirstMedDate      string                   `json:"first_med_date"`
-	LastMedDate       string                   `json:"last_med_date"`
-	TotalMedDoses     int                      `json:"total_med_doses"`
-	BolusDedupRemoved int                      `json:"bolus_dedup_removed"`
-	HygieneRules      map[string]interface{}   `json:"hygiene_rules"`
-	CandidateDays     int                      `json:"candidate_days"`
-	IncludedDays      int                      `json:"included_days"`
-	ExcludedDays      int                      `json:"excluded_days"`
-	DayHygiene        []DayHygieneRecord       `json:"day_hygiene"`
-	Calibrations      []CalibratedModelSummary `json:"calibrations"`
-	GSympSweep        []GSympSweepRow          `json:"g_symp_sweep"`
-	SelectedGSymp     float64                  `json:"selected_g_symp"`
-	Strata            []StratumSummary         `json:"strata"`
-	DailyResults      []DayEvalResult          `json:"daily_results"`
-	ReferencePKCurve  []ReferencePKPoint       `json:"reference_pk_curve"`
+	GeneratedAt        string                           `json:"generated_at"`
+	Timezone           string                           `json:"timezone"`
+	WeightKg           float64                          `json:"weight_kg"`
+	ClinicalICR        float64                          `json:"clinical_icr"`
+	CalibWindow        string                           `json:"calibration_window"`
+	CalibDates         []string                         `json:"calib_dates,omitempty"`
+	FirstMedDate       string                           `json:"first_med_date"`
+	LastMedDate        string                           `json:"last_med_date"`
+	TotalMedDoses      int                              `json:"total_med_doses"`
+	BolusDedupRemoved  int                              `json:"bolus_dedup_removed"`
+	HygieneRules       map[string]interface{}           `json:"hygiene_rules"`
+	CandidateDays      int                              `json:"candidate_days"`
+	IncludedDays       int                              `json:"included_days"`
+	ExcludedDays       int                              `json:"excluded_days"`
+	DayHygiene         []DayHygieneRecord               `json:"day_hygiene"`
+	Calibrations       []CalibratedModelSummary         `json:"calibrations"`
+	Joint5DCalibration *CalibratedModelSummary          `json:"joint_5d_calibration,omitempty"`
+	Identifiability    *optimizer.IdentifiabilityReport `json:"identifiability,omitempty"`
+	GSympSweep         []GSympSweepRow                  `json:"g_symp_sweep"`
+	SelectedGSymp      float64                          `json:"selected_g_symp"`
+	Strata             []StratumSummary                 `json:"strata"`
+	DailyResults       []DayEvalResult                  `json:"daily_results"`
+	ReferencePKCurve   []ReferencePKPoint               `json:"reference_pk_curve"`
 }
 
 type rawPointSample struct {
@@ -1034,12 +1037,44 @@ func computePairedStats(label string, rmseA, biasA, rmseB, biasB []float64) *Pai
 	}
 }
 
-func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath string) {
+func parseCalibDates(calibDatesCSV string, loc *time.Location) ([]string, map[string]bool, string) {
+	calibDateSet := map[string]bool{}
+	var calibDates []string
+	trimmed := strings.TrimSpace(calibDatesCSV)
+	if trimmed == "" {
+		calibDates = []string{"2026-05-22", "2026-05-23", "2026-05-24", "2026-05-25"}
+		for _, d := range calibDates {
+			calibDateSet[d] = true
+		}
+		return calibDates, calibDateSet, fmt.Sprintf("%s to %s (exclusive)", stimEvalCalibStartDate, stimEvalCalibEndDate)
+	}
+	for _, raw := range strings.Split(trimmed, ",") {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		if _, err := time.ParseInLocation("2006-01-02", d, loc); err != nil {
+			log.Fatalf("invalid -calib-dates entry %q (want YYYY-MM-DD): %v", d, err)
+		}
+		if !calibDateSet[d] {
+			calibDateSet[d] = true
+			calibDates = append(calibDates, d)
+		}
+	}
+	if len(calibDates) == 0 {
+		log.Fatalf("-calib-dates produced empty date set")
+	}
+	sort.Strings(calibDates)
+	return calibDates, calibDateSet, strings.Join(calibDates, ",")
+}
+
+func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath, calibDatesCSV string, jointGSymp bool) {
 	loc, err := time.LoadLocation(tzName)
 	if err != nil {
 		log.Printf("Warning: could not load timezone %q (%v), falling back to fixed UTC-5 CDT", tzName, err)
 		loc = time.FixedZone("CDT", -5*3600)
 	}
+	calibDates, calibDateSet, calibWindowLabel := parseCalibDates(calibDatesCSV, loc)
 
 	weightKg, clinicalICR := loadPatientProfile(db)
 	allMeds, err := loadAllMedDoses(db)
@@ -1150,7 +1185,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		} else if firstMedDate != "" && dateStr >= firstMedDate {
 			stratum = "non_stimulant_active_era"
 		}
-		inCalib := (dateStr >= stimEvalCalibStartDate && dateStr < stimEvalCalibEndDate)
+		inCalib := calibDateSet[dateStr]
 
 		included := true
 		reason := "passed"
@@ -1219,27 +1254,50 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		}
 	}
 
-	// Step 2: Apples-to-apples 4D MAP calibration on locked training block (2026-05-22..2026-05-25 local)
-	calStart, _ := time.ParseInLocation("2006-01-02", stimEvalCalibStartDate, loc)
-	calEnd, _ := time.ParseInLocation("2006-01-02", stimEvalCalibEndDate, loc)
-	trainBuckets, _, err := loadCleanSpan(db, calStart, calEnd, loc)
-	if err != nil {
-		log.Fatalf("load calibration block: %v", err)
+	// Step 2: Apples-to-apples 4D/5D MAP calibration on calibration dates (grouped into contiguous spans)
+	type dateBlock struct {
+		start time.Time
+		end   time.Time
 	}
-	trainSteps := make([]mpc.TimeStep, len(trainBuckets))
-	for i, b := range trainBuckets {
-		trainSteps[i] = b.Step
+	var blocks []dateBlock
+	stimCalibDays, nonStimCalibDays := 0, 0
+	for _, d := range calibDates {
+		dayStart, _ := time.ParseInLocation("2006-01-02", d, loc)
+		dayEnd := dayStart.Add(24 * time.Hour)
+		if len(medsByDate[d]) > 0 {
+			stimCalibDays++
+		} else {
+			nonStimCalibDays++
+		}
+		if len(blocks) > 0 && blocks[len(blocks)-1].end.Equal(dayStart) {
+			blocks[len(blocks)-1].end = dayEnd
+		} else {
+			blocks = append(blocks, dateBlock{start: dayStart, end: dayEnd})
+		}
+	}
+
+	trainSpans := make([][]mpc.TimeStep, 0, len(blocks))
+	for _, blk := range blocks {
+		buckets, _, err := loadCleanSpan(db, blk.start, blk.end, loc)
+		if err != nil {
+			log.Fatalf("load calibration block %s..%s: %v", blk.start.Format("2006-01-02"), blk.end.Format("2006-01-02"), err)
+		}
+		steps := make([]mpc.TimeStep, len(buckets))
+		for i, b := range buckets {
+			steps[i] = b.Step
+		}
+		trainSpans = append(trainSpans, steps)
 	}
 
 	opts := optimizer.DefaultMAPOptimizeOptions()
-	dmActive4, dmMapObj := optimizer.OptimizeMAP4DDallaMan(weightKg, trainSteps, opts)
-	dmTrainRMSE, dmTrainObs := optimizer.EvaluateDallaManReplayRMSE(weightKg, dmActive4, trainSteps)
+	dmActive4, dmMapObj := optimizer.OptimizeMAP4DDallaManSpans(weightKg, trainSpans, opts)
+	dmTrainRMSE, dmTrainObs := optimizer.EvaluateDallaManSpansRMSE(weightKg, dmActive4, trainSpans)
 
 	baseOff := optimizer.DefaultStubbingtonParams()
 	baseOff[14] = 0.0
-	paramsOff, offMapObj := optimizer.OptimizeMAP4D(weightKg, trainSteps, baseOff, nil, false, opts)
+	paramsOff, offMapObj := optimizer.OptimizeMAP4DSpans(weightKg, trainSpans, baseOff, nil, false, opts)
 	paramsOff[14] = 0.0
-	offTrainRMSE, offTrainObs := optimizer.EvaluateStubbingtonReplayRMSE(weightKg, paramsOff, trainSteps, nil, false)
+	offTrainRMSE, offTrainObs := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, paramsOff, trainSpans, nil, false)
 	ratiosOff := optimizer.DiscoverEmergentClinicalRatios(weightKg, paramsOff)
 
 	// G_symp sensitivity sweep on training block ONLY (no test leakage!)
@@ -1254,9 +1312,9 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 	for _, g := range gGrid {
 		baseG := optimizer.DefaultStubbingtonParams()
 		baseG[14] = g
-		pG, objG := optimizer.OptimizeMAP4D(weightKg, trainSteps, baseG, allOptMeds, false, opts)
+		pG, objG := optimizer.OptimizeMAP4DSpans(weightKg, trainSpans, baseG, allOptMeds, false, opts)
 		pG[14] = g
-		rmseG, obsG := optimizer.EvaluateStubbingtonReplayRMSE(weightKg, pG, trainSteps, allOptMeds, false)
+		rmseG, obsG := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, pG, trainSpans, allOptMeds, false)
 		sweepRows = append(sweepRows, GSympSweepRow{
 			GSymp:         g,
 			Active4:       optimizer.ExtractMAPParams(pG),
@@ -1273,6 +1331,41 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		}
 	}
 	ratiosOn := optimizer.DiscoverEmergentClinicalRatios(weightKg, bestParamsOn)
+
+	var joint5DSummary *CalibratedModelSummary
+	var identReport *optimizer.IdentifiabilityReport
+	if jointGSymp {
+		opts5D := optimizer.MAPOptimizeOptions{
+			MaxGenerations: 60,
+			PopulationSize: 12,
+			Sigma0:         0.25,
+			Seed:           42,
+		}
+		params5D, obj5D := optimizer.OptimizeMAP5DSpans(weightKg, trainSpans, optimizer.DefaultStubbingtonParams(), allOptMeds, false, opts5D)
+		rmse5D, obs5D := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, params5D, trainSpans, allOptMeds, false)
+		ratios5D := optimizer.DiscoverEmergentClinicalRatios(weightKg, params5D)
+		ident := optimizer.ComputeMAPIdentifiability(params5D, optimizer.MAPParamSpecs5D, func(full []float64) (float64, int) {
+			return optimizer.EvaluateStubbingtonSpansRMSE(weightKg, full, trainSpans, allOptMeds, false)
+		})
+		identReport = &ident
+		joint5DSummary = &CalibratedModelSummary{
+			ModelName:     "ASID + Stimulant PK (Joint 5D)",
+			GSymp:         params5D[14],
+			Active4:       optimizer.ExtractMAPParams(params5D),
+			TrainRMSE:     rmse5D,
+			TrainMAPObj:   obj5D,
+			TrainObsCount: obs5D,
+			EmergentCF:    ratios5D.DiscoveredCF,
+			EmergentICR:   ratios5D.DiscoveredICR,
+			PeakActionMin: ratios5D.PeakActionMin,
+		}
+		bestParamsOn = params5D
+		bestGSymp = params5D[14]
+		bestRMSEOn = rmse5D
+		bestObjOn = obj5D
+		bestObsOn = obs5D
+		ratiosOn = ratios5D
+	}
 
 	calibrations := []CalibratedModelSummary{
 		{
@@ -1307,16 +1400,24 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		},
 	}
 
-	fmt.Printf("\n--- Locked 4D MAP Calibration (%s to %s exclusive, train obs=%d) ---\n",
-		stimEvalCalibStartDate, stimEvalCalibEndDate, offTrainObs)
+	fmt.Printf("\n--- Locked Multi-Stratum MAP Calibration (%s | spans=%d days=%d [stim=%d, non_stim=%d], train obs=%d) ---\n",
+		calibWindowLabel, len(trainSpans), len(calibDates), stimCalibDays, nonStimCalibDays, offTrainObs)
 	for _, c := range calibrations {
-		fmt.Printf("  %-22s | G_symp=%.2f | ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f | TrainRMSE=%.2f (MAPObj=%.2f)\n",
+		fmt.Printf("  %-22s | G_symp=%.3f | ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f | TrainRMSE=%.2f (MAPObj=%.2f)\n",
 			c.ModelName, c.GSymp, c.Active4[0], c.Active4[1], c.Active4[2], c.Active4[3], c.TrainRMSE, c.TrainMAPObj)
 	}
 	fmt.Printf("  Training G_symp sensitivity sweep:\n")
 	for _, s := range sweepRows {
 		fmt.Printf("    G_symp=%.2f -> TrainRMSE=%.2f MAPObj=%.2f | ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f\n",
 			s.GSymp, s.TrainRMSE, s.TrainMAPObj, s.Active4[0], s.Active4[1], s.Active4[2], s.Active4[3])
+	}
+	if joint5DSummary != nil && identReport != nil {
+		fmt.Printf("  Joint 5D CMA-ES + Laplace Identifiability:\n")
+		for i, name := range identReport.ParamNames {
+			fmt.Printf("    %-14s = %6.3f ± %6.3f\n", name, identReport.Values[i], identReport.StdErrors[i])
+		}
+		fmt.Printf("    corr(EGP, G_symp) = %+.3f | CondNum = %.2f | MinHessianEig = %.2f\n",
+			identReport.EGPGSympCorr, identReport.ConditionNum, identReport.HessianMinEig)
 	}
 
 	// Step 3: Evaluate all clean days in evening withdrawal window (18:00-24:00 local)
@@ -1629,6 +1730,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		{"Stimulant Days (All)", func(d DayEvalResult) bool { return d.Stratum == "stimulant" }},
 		{"Stimulant Days (Holdout)", func(d DayEvalResult) bool { return d.Stratum == "stimulant" && !d.InCalibBlock }},
 		{"Non-Stimulant Days (Active Era)", func(d DayEvalResult) bool { return d.Stratum == "non_stimulant_active_era" }},
+		{"Non-Stimulant Days (Active Era Holdout)", func(d DayEvalResult) bool { return d.Stratum == "non_stimulant_active_era" && !d.InCalibBlock }},
 		{"Non-Stimulant Days (All)", func(d DayEvalResult) bool { return d.Stratum != "stimulant" }},
 	}
 
@@ -1724,15 +1826,16 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 	}
 
 	report := StimulantEvalReport{
-		GeneratedAt:       time.Now().UTC().Format(time.RFC3339),
-		Timezone:          loc.String(),
-		WeightKg:          weightKg,
-		ClinicalICR:       clinicalICR,
-		CalibWindow:       fmt.Sprintf("%s to %s (exclusive)", stimEvalCalibStartDate, stimEvalCalibEndDate),
-		FirstMedDate:      firstMedDate,
-		LastMedDate:       lastMedDate,
-		TotalMedDoses:     len(allMeds),
-		BolusDedupRemoved: totalDedupRemoved,
+		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
+		Timezone:           loc.String(),
+		WeightKg:           weightKg,
+		ClinicalICR:        clinicalICR,
+		CalibWindow:        calibWindowLabel,
+		CalibDates:         calibDates,
+		FirstMedDate:       firstMedDate,
+		LastMedDate:        lastMedDate,
+		TotalMedDoses:      len(allMeds),
+		BolusDedupRemoved:  totalDedupRemoved,
 		HygieneRules: map[string]interface{}{
 			"min_day_cgm_buckets":       minDayCGM,
 			"min_evening_cgm_buckets":   minEvCGM,
@@ -1743,16 +1846,18 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			"evening_window_local":      "18:00-24:00",
 			"burn_in_start_local_range": "00:00-06:30",
 		},
-		CandidateDays:    len(hygieneRecords),
-		IncludedDays:     len(cleanDates),
-		ExcludedDays:     len(hygieneRecords) - len(cleanDates),
-		DayHygiene:       hygieneRecords,
-		Calibrations:     calibrations,
-		GSympSweep:       sweepRows,
-		SelectedGSymp:    bestGSymp,
-		Strata:           strataSummaries,
-		DailyResults:     dayResults,
-		ReferencePKCurve: simulateReference24hPK(weightKg, bestGSymp),
+		CandidateDays:      len(hygieneRecords),
+		IncludedDays:       len(cleanDates),
+		ExcludedDays:       len(hygieneRecords) - len(cleanDates),
+		DayHygiene:         hygieneRecords,
+		Calibrations:       calibrations,
+		Joint5DCalibration: joint5DSummary,
+		Identifiability:    identReport,
+		GSympSweep:         sweepRows,
+		SelectedGSymp:      bestGSymp,
+		Strata:             strataSummaries,
+		DailyResults:       dayResults,
+		ReferencePKCurve:   simulateReference24hPK(weightKg, bestGSymp),
 	}
 
 	if exportJSONPath != "" {
