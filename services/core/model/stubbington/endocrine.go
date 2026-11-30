@@ -42,6 +42,8 @@ type EndocrineSubsystem struct {
 	SympKa            float64 // Oral absorption rate (1/min)
 	SympKe            float64 // Elimination rate (1/min)
 	SympGain          float64 // EGP boost at peak tone (fraction)
+	SympWithdrawGain  float64 // Evening withdrawal suppression gain on StateSympTolerance (fraction)
+	SympTolTau        float64 // Desensitization/tolerance time constant (min, default 240)
 	SympDoseRef       float64 // Reference dose for normalization (mg)
 	
 	// Cortisol (DKA Starvation Response)
@@ -54,6 +56,30 @@ type EndocrineSubsystem struct {
 	// prevent RK4 numerical integration state mutation violations.
 }
 
+func (e *EndocrineSubsystem) computeSympToneAndBoost(state []float64) (tone, boost float64) {
+	if !e.EnableSympathetic || (e.SympGain <= 0 && e.SympWithdrawGain <= 0) || e.SympDoseRef <= 0 {
+		return 0.0, 1.0
+	}
+	sympPlasma := state[StateSympPlasma]
+	tone = sympPlasma / (e.SympDoseRef * 0.5)
+	if tone < 0 {
+		tone = 0
+	} else if tone > 1.5 {
+		tone = 1.5
+	}
+	tol := state[StateSympTolerance]
+	if tol < 0 {
+		tol = 0
+	}
+	boost = 1.0 + e.SympGain*tone - e.SympWithdrawGain*tol
+	if boost < 0.35 {
+		boost = 0.35
+	} else if boost > 2.00 {
+		boost = 2.00
+	}
+	return tone, boost
+}
+
 // GetCurrentOutputs reads the current endocrine effector states directly from
 // the state vector without mutating any struct fields.
 func (e *EndocrineSubsystem) GetCurrentOutputs(state []float64) EndocrineOutput {
@@ -63,19 +89,12 @@ func (e *EndocrineSubsystem) GetCurrentOutputs(state []float64) EndocrineOutput 
 		srGlucagon = maxPhysiologicalEGP
 	}
 
-	sympEGPBoost := 1.0
-	if e.EnableSympathetic && e.SympGain > 0 {
-		sympPlasma := state[StateSympPlasma]
-		sympatheticTone := sympPlasma / (e.SympDoseRef * 0.5)
-		if sympatheticTone > 1.5 {
-			sympatheticTone = 1.5
-		}
-		sympEGPBoost = 1.0 + e.SympGain*sympatheticTone
-	}
+	sympTone, sympEGPBoost := e.computeSympToneAndBoost(state)
 
 	return EndocrineOutput{
 		SRGlucagon:       srGlucagon,
 		EpiEffect:        state[StateEpiEffect],
+		SympTone:         sympTone,
 		SympEGPBoost:     sympEGPBoost,
 		CortisolEGPBoost: 1.0 + e.CortisolGain*state[StateCortisol],
 	}
@@ -180,11 +199,12 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 	output.EpiEffect = EpiEffect
 
 	// ─── Sympathetic Drive PK ───────────────────────────────────────────
+	output.SympTone = 0.0
 	output.SympEGPBoost = 1.0
 
 	sympPlasma := state[StateSympPlasma]
 
-	if e.EnableSympathetic && e.SympGain > 0 {
+	if e.EnableSympathetic && (e.SympGain > 0 || e.SympWithdrawGain > 0) {
 		// Pull states directly from ODE array (RK4 compatible)
 		sympXRTimer := state[StateSympXRTimer]
 		sympGutXR := state[StateSympGutXR]
@@ -212,18 +232,21 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		// Plasma kinetics: proper ODE
 		elimination := e.SympKe * sympPlasma
 		derivs[StateSympPlasma] = irAbsorption + xrAbsorption - elimination
-		
+
 		// Write the new state derivatives (preserves RK4 immutability)
 		derivs[StateSympXRTimer] = dSympXRTimer
 		derivs[StateSympGutXR] = dSympGutXR
 		derivs[StateSympGutIR] = dSympGutIR
 
-		// Convert to EGP boost
-		sympatheticTone := sympPlasma / (e.SympDoseRef * 0.5)
-		if sympatheticTone > 1.5 {
-			sympatheticTone = 1.5
+		// Slow receptor desensitization / withdrawal tolerance ODE
+		sympTone, sympBoost := e.computeSympToneAndBoost(state)
+		tauTol := e.SympTolTau
+		if tauTol <= 0 {
+			tauTol = 240.0
 		}
-		output.SympEGPBoost = 1.0 + e.SympGain*sympatheticTone
+		derivs[StateSympTolerance] = (sympTone - state[StateSympTolerance]) / tauTol
+		output.SympTone = sympTone
+		output.SympEGPBoost = sympBoost
 	}
 
 	// ─── Cortisol Dynamics (DKA Starvation Response) ────────────────────

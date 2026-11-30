@@ -153,7 +153,8 @@ type LiverSubsystem struct {
 	KPortal float64 // Portal transit rate (for portal glucose sensing)
 
 	// ─── Sympathetic Drive ──────────────────────────────────────────────
-	SympEGPGain float64 // Additional EGP from sympathetic activation
+	SympEGPGain   float64 // Additional EGP from sympathetic activation
+	SympNHGUInhib float64 // Beta2-adrenergic inhibition of hepatic glycogen synthase / NHGU
 }
 
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
@@ -216,9 +217,9 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// to prevent binary "Bang-Bang" switching of liver glucose production.
 	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*idDeviation)
 
-	// Sympathetic drive boost (medications, stress)
+	// Sympathetic drive modulation (medications, stress, biphasic withdrawal)
 	sympBoost := 1.0
-	if endocrine.SympEGPBoost > 1.0 {
+	if endocrine.SympEGPBoost > 0 {
 		sympBoost = endocrine.SympEGPBoost
 	}
 
@@ -405,6 +406,9 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
+	if l.SympNHGUInhib > 0 && endocrine.SympTone > 0 {
+		nhguRate /= (1.0 + l.SympNHGUInhib*endocrine.SympTone)
+	}
 	if nhguRate > 5.0 {
 		nhguRate = 5.0 // Physiological max NHGU allowed during massive meals
 	}

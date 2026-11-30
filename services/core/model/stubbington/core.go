@@ -388,6 +388,8 @@ func (m *StubbingtonModel) wireSubsystems() {
 		SympKa:              0.01167, // 0.7/hr -> per-minute oral absorption rate (IR Tmax ~3h)
 		SympKe:              0.00105, // 0.063/hr -> per-minute blended d/l-amphetamine elimination (t1/2 ~11h)
 		SympGain:            0.15,
+		SympWithdrawGain:    0.0,
+		SympTolTau:          240.0,
 		SympDoseRef:         20.0,
 	}
 
@@ -1198,7 +1200,20 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	if len(params) >= 15 {
 		m.SympGain = params[14]
 		m.Endocrine.SympGain = params[14]
-		m.Endocrine.EnableSympathetic = params[14] > 0
+	}
+
+	// p[18] = SympWithdrawGain (optional biphasic evening withdrawal gain)
+	if len(params) >= 19 {
+		m.Endocrine.SympWithdrawGain = params[18]
+	}
+
+	// p[19] = SympNHGUInhib (optional sympathetic inhibition of NHGU glycogen storage)
+	if len(params) >= 20 {
+		m.Liver.SympNHGUInhib = params[19]
+	}
+
+	if len(params) >= 15 {
+		m.Endocrine.EnableSympathetic = m.Endocrine.SympGain > 0 || m.Endocrine.SympWithdrawGain > 0
 	}
 
 	// p[15] = Km0 — FIXED at 1.0 (molecular constant)

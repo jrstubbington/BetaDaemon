@@ -61,6 +61,8 @@ type DayHygieneRecord struct {
 type CalibratedModelSummary struct {
 	ModelName        string    `json:"model_name"`
 	GSymp            float64   `json:"g_symp"`
+	GWithdraw        float64   `json:"g_withdraw,omitempty"`
+	SympNHGUInhib    float64   `json:"symp_nhgu_inhib,omitempty"`
 	Active4          []float64 `json:"active4"` // ISM, GER, EGP, Ktr
 	TrainRMSE        float64   `json:"train_rmse"`
 	TrainMAPObj      float64   `json:"train_map_objective"`
@@ -190,6 +192,7 @@ type EveningTrace struct {
 	EnKF_P90     []float64  `json:"enkf_on_p90"`
 	Sigma        []float64  `json:"sigma"`
 	SympEGPBoost []float64  `json:"symp_egp_boost"`
+	Glycogen     []float64  `json:"glycogen,omitempty"`
 }
 
 type ReferencePKPoint struct {
@@ -263,18 +266,8 @@ func exactClarkeZone(pred, ref float64) byte {
 }
 
 func computeSympOutputs(m *stubbington.StubbingtonModel) (sigma, boost float64) {
-	boost = 1.0
-	if m.Endocrine.EnableSympathetic && m.Endocrine.SympGain > 0 && m.Endocrine.SympDoseRef > 0 {
-		sigma = m.State[stubbington.StateSympPlasma] / (m.Endocrine.SympDoseRef * 0.5)
-		if sigma > 1.5 {
-			sigma = 1.5
-		}
-		if sigma < 0 {
-			sigma = 0
-		}
-		boost = 1.0 + m.Endocrine.SympGain*sigma
-	}
-	return sigma, boost
+	endo := m.Endocrine.GetCurrentOutputs(m.State)
+	return endo.SympTone, endo.SympEGPBoost
 }
 
 func loadPatientProfile(db *sql.DB) (weightKg, icr float64) {
@@ -670,6 +663,7 @@ func preseedResidualStimulantState(sm *stubbington.StubbingtonModel, windowStart
 		sm.Params.ISM, sm.Params.GER, sm.Params.EGP, 1.0, 1.0, 0.0, 1.0, 1.0,
 		1.5, 1.0, sm.Endocrine.Kg1, sm.Endocrine.Kg2, sm.Endocrine.Kg4, 1.0,
 		sm.Endocrine.SympGain, 1.0, sm.Params.KtrMultiplier, 1.0,
+		sm.Endocrine.SympWithdrawGain, sm.Liver.SympNHGUInhib,
 	})
 	for cur := lookbackStart; cur.Before(windowStart); cur = cur.Add(5 * time.Minute) {
 		curEnd := cur.Add(5 * time.Minute)
@@ -692,6 +686,7 @@ func preseedResidualStimulantState(sm *stubbington.StubbingtonModel, windowStart
 	sm.State[stubbington.StateSympXRTimer] = st[stubbington.StateSympXRTimer]
 	sm.State[stubbington.StateSympGutXR] = st[stubbington.StateSympGutXR]
 	sm.State[stubbington.StateSympGutIR] = st[stubbington.StateSympGutIR]
+	sm.State[stubbington.StateSympTolerance] = st[stubbington.StateSympTolerance]
 	return medIdx
 }
 
@@ -714,10 +709,12 @@ func makeDallaManModel(weight float64, active4 []float64, b0 CleanBucket, loc *t
 	return dm
 }
 
-func simulateReference24hPK(weight, gSymp float64) []ReferencePKPoint {
+func simulateReference24hPK(weight, gSymp, gWithdraw, nhguInhib float64) []ReferencePKPoint {
 	sm := stubbington.NewStubbingtonModel(weight, 110.0, 1.0, 360.0)
 	full := optimizer.DefaultStubbingtonParams()
 	full[14] = gSymp
+	full[18] = gWithdraw
+	full[19] = nhguInhib
 	sm.ApplyTuning(full)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	pts := make([]ReferencePKPoint, 0, 289)
@@ -1068,7 +1065,7 @@ func parseCalibDates(calibDatesCSV string, loc *time.Location) ([]string, map[st
 	return calibDates, calibDateSet, strings.Join(calibDates, ",")
 }
 
-func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath, calibDatesCSV string, jointGSymp bool) {
+func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportCSVPath, calibDatesCSV string, jointGSymp, biphasicWithdrawal bool) {
 	loc, err := time.LoadLocation(tzName)
 	if err != nil {
 		log.Printf("Warning: could not load timezone %q (%v), falling back to fixed UTC-5 CDT", tzName, err)
@@ -1334,7 +1331,46 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 
 	var joint5DSummary *CalibratedModelSummary
 	var identReport *optimizer.IdentifiabilityReport
-	if jointGSymp {
+	bestGWithdraw := 0.0
+	bestNHGUInhib := 0.0
+	if biphasicWithdrawal {
+		opts6D := optimizer.MAPOptimizeOptions{
+			MaxGenerations: 75,
+			PopulationSize: 14,
+			Sigma0:         0.25,
+			Seed:           42,
+		}
+		baseBiphasic := optimizer.DefaultStubbingtonParams()
+		baseBiphasic[19] = 0.50
+		params6D, obj6D := optimizer.OptimizeMAP6DSpans(weightKg, trainSpans, baseBiphasic, allOptMeds, false, opts6D)
+		rmse6D, obs6D := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, params6D, trainSpans, allOptMeds, false)
+		ratios6D := optimizer.DiscoverEmergentClinicalRatios(weightKg, params6D)
+		ident := optimizer.ComputeMAPIdentifiability(params6D, optimizer.MAPParamSpecs6D, func(full []float64) []float64 {
+			return optimizer.EvaluateStubbingtonSpansResiduals(weightKg, full, trainSpans, allOptMeds, false)
+		})
+		identReport = &ident
+		joint5DSummary = &CalibratedModelSummary{
+			ModelName:     "ASID + Biphasic Stim PK (6D)",
+			GSymp:         params6D[14],
+			GWithdraw:     params6D[18],
+			SympNHGUInhib: params6D[19],
+			Active4:       optimizer.ExtractMAPParams(params6D),
+			TrainRMSE:     rmse6D,
+			TrainMAPObj:   obj6D,
+			TrainObsCount: obs6D,
+			EmergentCF:    ratios6D.DiscoveredCF,
+			EmergentICR:   ratios6D.DiscoveredICR,
+			PeakActionMin: ratios6D.PeakActionMin,
+		}
+		bestParamsOn = params6D
+		bestGSymp = params6D[14]
+		bestGWithdraw = params6D[18]
+		bestNHGUInhib = params6D[19]
+		bestRMSEOn = rmse6D
+		bestObjOn = obj6D
+		bestObsOn = obs6D
+		ratiosOn = ratios6D
+	} else if jointGSymp {
 		opts5D := optimizer.MAPOptimizeOptions{
 			MaxGenerations: 60,
 			PopulationSize: 12,
@@ -1344,8 +1380,8 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		params5D, obj5D := optimizer.OptimizeMAP5DSpans(weightKg, trainSpans, optimizer.DefaultStubbingtonParams(), allOptMeds, false, opts5D)
 		rmse5D, obs5D := optimizer.EvaluateStubbingtonSpansRMSE(weightKg, params5D, trainSpans, allOptMeds, false)
 		ratios5D := optimizer.DiscoverEmergentClinicalRatios(weightKg, params5D)
-		ident := optimizer.ComputeMAPIdentifiability(params5D, optimizer.MAPParamSpecs5D, func(full []float64) (float64, int) {
-			return optimizer.EvaluateStubbingtonSpansRMSE(weightKg, full, trainSpans, allOptMeds, false)
+		ident := optimizer.ComputeMAPIdentifiability(params5D, optimizer.MAPParamSpecs5D, func(full []float64) []float64 {
+			return optimizer.EvaluateStubbingtonSpansResiduals(weightKg, full, trainSpans, allOptMeds, false)
 		})
 		identReport = &ident
 		joint5DSummary = &CalibratedModelSummary{
@@ -1390,6 +1426,8 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		{
 			ModelName:     "ASID + Stimulant PK",
 			GSymp:         bestGSymp,
+			GWithdraw:     bestGWithdraw,
+			SympNHGUInhib: bestNHGUInhib,
 			Active4:       optimizer.ExtractMAPParams(bestParamsOn),
 			TrainRMSE:     bestRMSEOn,
 			TrainMAPObj:   bestObjOn,
@@ -1403,8 +1441,8 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 	fmt.Printf("\n--- Locked Multi-Stratum MAP Calibration (%s | spans=%d days=%d [stim=%d, non_stim=%d], train obs=%d) ---\n",
 		calibWindowLabel, len(trainSpans), len(calibDates), stimCalibDays, nonStimCalibDays, offTrainObs)
 	for _, c := range calibrations {
-		fmt.Printf("  %-22s | G_symp=%.3f | ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f | TrainRMSE=%.2f (MAPObj=%.2f)\n",
-			c.ModelName, c.GSymp, c.Active4[0], c.Active4[1], c.Active4[2], c.Active4[3], c.TrainRMSE, c.TrainMAPObj)
+		fmt.Printf("  %-22s | G_symp=%.3f G_w=%.3f NHGU_inh=%.2f | ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f | TrainRMSE=%.2f (MAPObj=%.2f)\n",
+			c.ModelName, c.GSymp, c.GWithdraw, c.SympNHGUInhib, c.Active4[0], c.Active4[1], c.Active4[2], c.Active4[3], c.TrainRMSE, c.TrainMAPObj)
 	}
 	fmt.Printf("  Training G_symp sensitivity sweep:\n")
 	for _, s := range sweepRows {
@@ -1412,12 +1450,16 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			s.GSymp, s.TrainRMSE, s.TrainMAPObj, s.Active4[0], s.Active4[1], s.Active4[2], s.Active4[3])
 	}
 	if joint5DSummary != nil && identReport != nil {
-		fmt.Printf("  Joint 5D CMA-ES + Laplace Identifiability:\n")
+		fmt.Printf("  Joint %dD CMA-ES + Laplace Identifiability:\n", len(identReport.ParamNames))
 		for i, name := range identReport.ParamNames {
 			fmt.Printf("    %-14s = %6.3f ± %6.3f\n", name, identReport.Values[i], identReport.StdErrors[i])
 		}
-		fmt.Printf("    corr(EGP, G_symp) = %+.3f | CondNum = %.2f | MinHessianEig = %.2f\n",
-			identReport.EGPGSympCorr, identReport.ConditionNum, identReport.HessianMinEig)
+		fmt.Printf("    corr(EGP, G_symp) = %+.3f", identReport.EGPGSympCorr)
+		if biphasicWithdrawal {
+			fmt.Printf(" | corr(EGP, G_withdraw) = %+.3f | corr(G_symp, G_withdraw) = %+.3f",
+				identReport.EGPWithdrawCorr, identReport.GSympWithdrawCorr)
+		}
+		fmt.Printf(" | CondNum = %.2f | MinHessianEig = %.2f\n", identReport.ConditionNum, identReport.HessianMinEig)
 	}
 
 	// Step 3: Evaluate all clean days in evening withdrawal window (18:00-24:00 local)
@@ -1585,6 +1627,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			trace.EnKF_P90 = append(trace.EnKF_P90, eP90)
 			trace.Sigma = append(trace.Sigma, sigma)
 			trace.SympEGPBoost = append(trace.SympEGPBoost, boost)
+			trace.Glycogen = append(trace.Glycogen, mOn.State[stubbington.StateGlycogen])
 
 			if b.HasBG {
 				obs := b.Step.BGError
@@ -1824,6 +1867,44 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 			d.DM_RMSE, d.Off_RMSE, d.On_RMSE, d.EnKF_RMSE,
 			d.DM_Bias, d.Off_Bias, d.On_Bias, d.EnKF_P10MinBG)
 	}
+	if biphasicWithdrawal && len(dayResults) > 0 {
+		var stimG18, stimG24, stimBMin, stimBMax, nonG18, nonG24 float64
+		stimN, nonN := 0, 0
+		stimBMin = 99.0
+		for _, d := range dayResults {
+			if d.Trace == nil || len(d.Trace.Glycogen) == 0 || len(d.Trace.SympEGPBoost) == 0 {
+				continue
+			}
+			g18 := d.Trace.Glycogen[0]
+			g24 := d.Trace.Glycogen[len(d.Trace.Glycogen)-1]
+			if d.Stratum == "stimulant" {
+				stimG18 += g18
+				stimG24 += g24
+				stimN++
+				for _, b := range d.Trace.SympEGPBoost {
+					if b < stimBMin {
+						stimBMin = b
+					}
+					if b > stimBMax {
+						stimBMax = b
+					}
+				}
+			} else if d.Stratum == "non_stimulant_active_era" {
+				nonG18 += g18
+				nonG24 += g24
+				nonN++
+			}
+		}
+		fmt.Printf("\n--- Biphasic Evening M_symp & Hepatic Glycogen Diagnostics ---\n")
+		if stimN > 0 {
+			fmt.Printf("  Stimulant days (n=%d): mean Glycogen 18:00=%.0f -> 24:00=%.0f mg/kg | Evening M_symp range=[%.3f, %.3f]\n",
+				stimN, stimG18/float64(stimN), stimG24/float64(stimN), stimBMin, stimBMax)
+		}
+		if nonN > 0 {
+			fmt.Printf("  Non-stim active-era days (n=%d): mean Glycogen 18:00=%.0f -> 24:00=%.0f mg/kg\n",
+				nonN, nonG18/float64(nonN), nonG24/float64(nonN))
+		}
+	}
 
 	report := StimulantEvalReport{
 		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
@@ -1857,7 +1938,7 @@ func runStimulantWithdrawalBenchmark(db *sql.DB, tzName, exportJSONPath, exportC
 		SelectedGSymp:      bestGSymp,
 		Strata:             strataSummaries,
 		DailyResults:       dayResults,
-		ReferencePKCurve:   simulateReference24hPK(weightKg, bestGSymp),
+		ReferencePKCurve:   simulateReference24hPK(weightKg, bestGSymp, bestGWithdraw, bestNHGUInhib),
 	}
 
 	if exportJSONPath != "" {

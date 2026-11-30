@@ -135,7 +135,9 @@ func optimizeMAP4DDallaManWithEval(opts MAPOptimizeOptions, evalFn func([]float6
 	if opts.MaxGenerations <= 0 {
 		opts = DefaultMAPOptimizeOptions()
 	}
-	obj := func(active4 []float64) float64 {
+	specs := MAPParamSpecs[:]
+	objU := func(u []float64) float64 {
+		active4 := fromNormalizedCoords(u, specs)
 		rmse, obs := evalFn(active4)
 		if obs == 0 || math.IsInf(rmse, 0) || math.IsNaN(rmse) {
 			return math.MaxFloat64
@@ -145,11 +147,12 @@ func optimizeMAP4DDallaManWithEval(opts MAPOptimizeOptions, evalFn func([]float6
 	cmaOpts := CMAESOptions{
 		MaxGenerations: opts.MaxGenerations,
 		PopulationSize: opts.PopulationSize,
-		Sigma0:         opts.Sigma0,
-		Bounds:         mapBounds(),
+		Sigma0:         normalizedSigma0(opts.Sigma0),
+		Bounds:         normalizedBounds(specs),
 		Seed:           opts.Seed,
 	}
-	return OptimizeCMAES(obj, []float64{1.0, 1.0, 1.0, 1.0}, cmaOpts)
+	bestU, bestLoss := OptimizeCMAES(objU, make([]float64, len(specs)), cmaOpts)
+	return fromNormalizedCoords(bestU, specs), bestLoss
 }
 
 // OptimizeMAP4DDallaMan fits the same 4 personal parameters (ISM, GER, EGP, Ktr)
