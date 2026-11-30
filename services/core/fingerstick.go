@@ -48,6 +48,136 @@ type CurrentStateResponse struct {
 	BioStats               *BioStatSuite   `json:"bio_stats,omitempty"`
 	HistoryTrajectory      []ForecastPoint `json:"history_trajectory"`
 	Forecast               []ForecastPoint `json:"forecast"`
+	NextCheck              NextCheck       `json:"next_check"`
+}
+
+// NextCheck recommends when the user should take their next high-value
+// fingerstick check (active sensing), derived from the EnKF forecast cone.
+type NextCheck struct {
+	MinutesFromNow int    `json:"minutes_from_now"`
+	SuggestedTime  string `json:"suggested_time"`
+	Reason         string `json:"reason"`
+	Urgency        string `json:"urgency"` // "high" | "medium" | "low"
+}
+
+// ComputeNextCheck scans the forward 5-minute forecast horizon (up to +180 min)
+// using per-step EnKF ensemble percentiles (p10 = Low, p50 = Mean, p90 = High)
+// and returns the earliest step matching, in priority order:
+//  1. Hypo floor: p10 <= 80 → urgency "high"
+//  2. Rapid drop: (p50[t]-p50[t-3])/15 <= -1.5 while p50 < 180 → urgency "high"
+//  3. Uncertainty widening: p90-p10 >= 75 → urgency "medium"
+//  4. Hyperglycemia / rising: p50 >= 220, or p50 >= 200 with a positive 15-min
+//     slope (p50[t] > p50[t-3]), gated on the last check being >= 60 min old
+//     → urgency "medium"
+// falling back to a coasting check anchored to the last fingerstick check:
+// remaining = max(0, 180 - minutes_since_last_check), or a plain +180 min
+// when no last check is known (urgency "low").
+// minutes_from_now is clamped to at least 15 — except when p10[0] <= 80,
+// which demands an immediate check (reason "Check now"), a Rule 4 trigger
+// at t == 0 (p50 already >= 220 now), which also demands an immediate
+// check, and the coasting fallback, which may be 0 (the frontend renders
+// 0 as "Check now").
+func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.Time) NextCheck {
+	if len(forecast) > 0 && forecast[0].Low <= 80.0 {
+		return NextCheck{
+			MinutesFromNow: 0,
+			SuggestedTime:  now.Format(time.RFC3339),
+			Reason:         "Check now",
+			Urgency:        "high",
+		}
+	}
+
+	// Whole minutes since the last fingerstick check; -1 means unknown.
+	minutesSinceLastCheck := -1
+	if lastCheck != nil {
+		minutesSinceLastCheck = int(now.Sub(*lastCheck) / time.Minute)
+		if minutesSinceLastCheck < 0 {
+			minutesSinceLastCheck = 0
+		}
+	}
+
+	// Rule 4 (hyperglycemia) can trigger at t == 0 when p50 is already
+	// >= 220 now: demand an immediate check instead of clamping t*5 to a
+	// 15-minute minimum, which would otherwise slide the suggested check
+	// forward forever on an unchanged elevated forecast (the frontend
+	// renders minutes_from_now == 0 as "Check now"). The rising-slope
+	// branch needs t >= 3, so only the flat >= 220 arm applies here.
+	if len(forecast) > 0 && forecast[0].Mean >= 220.0 &&
+		(minutesSinceLastCheck < 0 || minutesSinceLastCheck >= 60) {
+		return NextCheck{
+			MinutesFromNow: 0,
+			SuggestedTime:  now.Format(time.RFC3339),
+			Reason:         "Elevated / rising — verify before correcting",
+			Urgency:        "medium",
+		}
+	}
+
+	const maxSteps = 36 // +180 min at 5-minute resolution
+	scan := forecast
+	if len(scan) > maxSteps+1 {
+		scan = scan[:maxSteps+1]
+	}
+
+	for t := 1; t < len(scan); t++ {
+		// 15-min slope term for the rising branch of the hyperglycemia rule.
+		rising := t >= 3 && scan[t].Mean > scan[t-3].Mean
+		switch {
+		case scan[t].Low <= 80.0:
+			return nextCheckAt(now, t*5, "Approaching low risk (p10 ≤ 80)", "high")
+		case t >= 3 && (scan[t].Mean-scan[t-3].Mean)/15.0 <= -1.5 && scan[t].Mean < 180.0:
+			return nextCheckAt(now, t*5, "Rapid drop (≥ 1.5 mg/dL/min)", "high")
+		case scan[t].High-scan[t].Low >= 75.0:
+			return nextCheckAt(now, t*5, "Uncertainty cone widening", "medium")
+		case (scan[t].Mean >= 220.0 || (scan[t].Mean >= 200.0 && rising)) &&
+			// 60-min staleness gate so a freshly verified high is not nagged.
+			// When the last check is unknown, we skip the gate and let the
+			// elevated / rising trajectory speak for itself.
+			(minutesSinceLastCheck < 0 || minutesSinceLastCheck >= 60):
+			return nextCheckAt(now, t*5, "Elevated / rising — verify before correcting", "medium")
+		}
+	}
+
+	// Coasting fallback anchored to the last fingerstick check: whatever
+	// remains of the 180-min re-check window, floored at 0 (never clamped
+	// to 15 — the frontend renders 0 as "Check now").
+	coastRemaining := 180
+	if minutesSinceLastCheck >= 0 {
+		coastRemaining = 180 - minutesSinceLastCheck
+		if coastRemaining < 0 {
+			coastRemaining = 0
+		}
+	}
+	// A gently descending current trajectory (15-min slope < -0.3 mg/dL/min)
+	// while safely above the hypo floor (p10 > 80, the same threshold the
+	// scan rules use) is "Descending safely" rather than "Stable", so the
+	// copy does not clash with the Falling / Falling Fast trend messaging.
+	reason := "Stable trajectory — coasting"
+	if len(forecast) >= 4 && forecast[0].Low > 80.0 {
+		if slope := (forecast[3].Mean - forecast[0].Mean) / 15.0; slope < -0.3 {
+			reason = "Descending safely — coasting"
+		}
+	}
+	return NextCheck{
+		MinutesFromNow: coastRemaining,
+		SuggestedTime:  now.Add(time.Duration(coastRemaining) * time.Minute).Format(time.RFC3339),
+		Reason:         reason,
+		Urgency:        "low",
+	}
+}
+
+// nextCheckAt builds a NextCheck at +minutes from now, clamped to a minimum
+// horizon of 15 minutes so a triggered check is never suggested "immediately"
+// (the immediate case is handled explicitly by ComputeNextCheck).
+func nextCheckAt(now time.Time, minutes int, reason, urgency string) NextCheck {
+	if minutes < 15 {
+		minutes = 15
+	}
+	return NextCheck{
+		MinutesFromNow: minutes,
+		SuggestedTime:  now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339),
+		Reason:          reason,
+		Urgency:         urgency,
+	}
 }
 
 // ComputeCurrentState propagates a 15-member deterministic Square-Root Ensemble Kalman Filter
@@ -69,6 +199,12 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 			FingerstickReason: reason,
 			HistoryTrajectory: []ForecastPoint{},
 			Forecast:          []ForecastPoint{},
+			NextCheck: NextCheck{
+				MinutesFromNow: 0,
+				SuggestedTime:  now.Format(time.RFC3339),
+				Reason:          "No BG data in the last 24 hours — log a fingerstick now",
+				Urgency:         "high",
+			},
 		}, nil
 	}
 
@@ -270,6 +406,13 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		})
 	}
 
+	// Next high-value fingerstick check (active sensing): scan the forward
+	// 5-minute EnKF percentile horizon for hypo risk, rapid drops, a widening
+	// uncertainty cone, or an elevated / rising hyperglycemia trajectory and
+	// recommend the earliest useful check time, anchoring the coasting
+	// fallback to the last logged BG check.
+	nextCheck := ComputeNextCheck(now, forecast, &last.Timestamp)
+
 	trend := "flat"
 	if len(forecast) > 6 {
 		delta30 := forecast[6].Mean - forecast[0].Mean
@@ -401,6 +544,7 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		BioStats:               bioStats,
 		HistoryTrajectory:      historyTrajectory,
 		Forecast:               forecast,
+		NextCheck:              nextCheck,
 	}, nil
 }
 
