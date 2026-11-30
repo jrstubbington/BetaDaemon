@@ -95,6 +95,10 @@ interface ResultsData {
   states: TrajectoryState[];
   is_coherent?: boolean;
   coherence_reason?: string;
+  // Pure ODE (pre-LSTM-residual merge) glucose baseline across the horizon.
+  ode_baseline_mgdl?: number[];
+  // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
+  lstm_max_abs_delta: number;
   confidence_metrics?: {
     min_total_dose: number;
     max_total_dose: number;
@@ -597,6 +601,9 @@ function App() {
   });
 
   const [results, setResults] = useState<ResultsData | null>(null);
+  // Wall-clock ms anchor for the start of the latest optimize run's bg_curve /
+  // ode_baseline_mgdl horizon (5-minute steps from this anchor).
+  const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report'>('dashboard');
@@ -1092,6 +1099,7 @@ function App() {
 
       const data: ResultsData = await response.json();
       setResults(data);
+      setResultsStartMs(Date.now()); // Anchor the ODE baseline horizon to this run
       setCurrentTimeIndex(data.history.length); // Set to t=0
       setIsPlaying(false);
 
@@ -1750,7 +1758,13 @@ function App() {
 
         <main className="glass-panel main-panel-scroll">
           {activeTab === 'dashboard' ? (
-            <DashboardTab theme={theme} onNavigate={(tab) => setActiveTab(tab)} />
+            <DashboardTab
+              theme={theme}
+              onNavigate={(tab) => setActiveTab(tab)}
+              odeBaseline={results?.ode_baseline_mgdl}
+              lstmMaxAbsDelta={results?.lstm_max_abs_delta}
+              odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
+            />
           ) : activeTab === 'history' ? (
             <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
