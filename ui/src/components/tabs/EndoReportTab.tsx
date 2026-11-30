@@ -706,6 +706,80 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
               </div>
             </div>
 
+            {/* Profile: Clinical Ratios */}
+            {report.profile && (
+              <div className="glass-panel endo-section endo-print-card">
+                <div className="endo-panel-heading" style={{ marginBottom: '0.5rem' }}>
+                  <span>Profile — Clinical Ratios</span>
+                  <span className="endo-muted-small">
+                    {report.profile.is_calibrated
+                      ? 'Calibrated to this patient (stubbington_map_v4)'
+                      : 'Population baseline — model not yet calibrated'}
+                  </span>
+                </div>
+                <div className="endo-kpi-grid">
+                  <div className="endo-kpi-box">
+                    <span className="endo-kpi-label">Insulin-to-Carb Ratio (ICR)</span>
+                    <span className="endo-kpi-value">1:{report.profile.icr.toFixed(0)}g</span>
+                    <span className="endo-kpi-sub">User clinical setting</span>
+                  </div>
+
+                  <div className="endo-kpi-box">
+                    <span className="endo-kpi-label">Correction Factor (CF)</span>
+                    <span className="endo-kpi-value">{report.profile.cf.toFixed(0)} mg/dL/U</span>
+                    <span className="endo-kpi-sub">User clinical setting</span>
+                  </div>
+
+                  <div className="endo-kpi-box">
+                    <span className="endo-kpi-label">Target BG</span>
+                    <span className="endo-kpi-value">{report.profile.target_bg.toFixed(0)} mg/dL</span>
+                    <span className="endo-kpi-sub">User clinical setting</span>
+                  </div>
+
+                  <div className="endo-kpi-box">
+                    <span className="endo-kpi-label">Model-Discovered ICR</span>
+                    <span
+                      className="endo-kpi-value"
+                      style={{
+                        color:
+                          report.profile.is_calibrated && report.profile.discovered_icr > 0
+                            ? 'var(--accent-primary)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {report.profile.is_calibrated && report.profile.discovered_icr > 0
+                        ? `1:${report.profile.discovered_icr.toFixed(0)}g`
+                        : 'Population baseline'}
+                    </span>
+                    <span className="endo-kpi-sub">
+                      {report.profile.is_calibrated ? 'From calibrated ODE rollout' : 'Awaiting calibration'}
+                    </span>
+                  </div>
+
+                  <div className="endo-kpi-box">
+                    <span className="endo-kpi-label">Model-Discovered CF</span>
+                    <span
+                      className="endo-kpi-value"
+                      style={{
+                        color:
+                          report.profile.is_calibrated && report.profile.discovered_cf > 0
+                            ? 'var(--accent-primary)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {report.profile.is_calibrated && report.profile.discovered_cf > 0
+                        ? `${report.profile.discovered_cf.toFixed(0)} mg/dL/U`
+                        : 'Population baseline'}
+                    </span>
+                    <span className="endo-kpi-sub">
+                      {report.profile.is_calibrated ? 'From calibrated ODE rollout' : 'Awaiting calibration'}
+                    </span>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
             {/* Section 1: Executive 2-Column Hero Grid (TIR Stack Left + 2x3 KPIs Right) */}
             <div className="glass-panel endo-section endo-print-card">
               <div className="endo-hero-grid">
