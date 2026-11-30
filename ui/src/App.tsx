@@ -1211,7 +1211,7 @@ function App() {
     <div className="app-container">
       <header className="header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <img src="/logo.png" alt="BetaDaemon" style={{ height: '52px', width: '52px', filter: 'drop-shadow(0 0 8px rgba(20, 184, 166, 0.3))' }} />
+          <img src="/logo.svg" alt="BetaDaemon" style={{ height: '52px', width: '52px', filter: 'drop-shadow(0 0 8px rgba(20, 184, 166, 0.3))' }} />
           <div>
             <h1 style={{ marginBottom: '-4px' }}>BetaDaemon</h1>
             <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.15em', textTransform: 'uppercase' }}>Command Center</span>

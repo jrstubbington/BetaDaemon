@@ -11,7 +11,7 @@ const Header: React.FC<HeaderProps> = ({ theme, toggleTheme }) => {
     <header className="header">
       <div className="header-brand">
         <img
-          src="/logo.png"
+          src="/logo.svg"
           alt="BetaDaemon"
           className="header-logo"
         />
