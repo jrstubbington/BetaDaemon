@@ -30,6 +30,12 @@ type EndocrineSubsystem struct {
 	Kg4                 float64 // T1D paradoxical alpha cell meal response
 	BGThresholdGlucagon float64 // BG threshold for glucagon secretion (mg/dL)
 
+	// EnableGlucagonResponse gates the alpha-cell glucagon response (default
+	// true — T1D profile with blunted-but-present response). Mirrors
+	// StubbingtonModel.EnableGlucagonResponse; wired in wireSubsystems so the
+	// flag is honored consistently across the endocrine and liver subsystems.
+	EnableGlucagonResponse bool
+
 	// Epinephrine
 	KEpi1     float64 // Static epinephrine sensitivity
 	KEpi2     float64 // Rate epinephrine sensitivity
@@ -126,16 +132,23 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 
 	// ─── Glucagon Dynamics ──────────────────────────────────────────────
 
+	// EnableGlucagonResponse gate (default true): when disabled, all glucagon
+	// SECRETION stimuli are silenced (the SR_glucagon state simply decays at
+	// Kg3). The epinephrine defense below is intentionally NOT gated — in T1D
+	// it is the primary counter-regulatory defense (Cryer 2002) and this flag
+	// governs the alpha-cell response, not the adrenal one.
+	glucagonEnabled := e.EnableGlucagonResponse
+
 	// Static component: proportional to depth below threshold
 	staticGlucagon := 0.0
-	if currentBG < e.BGThresholdGlucagon {
+	if glucagonEnabled && currentBG < e.BGThresholdGlucagon {
 		staticGlucagon = e.Kg1 * (e.BGThresholdGlucagon - currentBG)
 	}
 
 	// Rate component: proportional to instantaneous plasma BG drop rate
 	bgRate := bgRateMgDlMin
 	rateGlucagon := 0.0
-	if bgRate < -0.5 { // Dead zone prevents noise
+	if glucagonEnabled && bgRate < -0.5 { // Dead zone prevents noise
 		rateGlucagon = e.Kg2 * (-bgRate - 0.5)
 	}
 
@@ -155,7 +168,7 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 	// Beta cells dead → alpha cells lack paracrine inhibition → glucagon stays
 	// elevated during meals. NOT suppressed by insulin (nutrient-driven).
 	mealGlucagon := 0.0
-	if qgut > 100.0 && e.Kg4 > 0 {
+	if glucagonEnabled && qgut > 100.0 && e.Kg4 > 0 {
 		mealGlucagon = e.Kg4 * qgut / (qgut + 5000.0)
 	}
 

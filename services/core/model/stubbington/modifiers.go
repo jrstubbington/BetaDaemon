@@ -196,3 +196,32 @@ func GIToGastricBoost(gi float64) float64 {
 	}
 	return 1.0 - 0.50*(75.0-gi)/75.0 // 1.0× at GI=75, 0.50× at GI=0
 }
+
+// smoothChargeDecayRate returns the derivative of a fast-charge /
+// slow-relaxation tracker state driven toward a non-negative input, with a
+// CONTINUOUS threshold transition (ODE audit, Bucket 2, Item 5):
+//
+//	d(state)/dt = kCharge * (input - state)       if state <= input (fast charge; == → 0)
+//	            = -(state - input) / tauDecay     if state >  input (slow relaxation toward input)
+//
+// The legacy formulation (`if input > state {kCharge*(input-state)} else
+// {-state/tauDecay}`) switched to pure decay exactly at equality, so the
+// derivative was DISCONTINUOUS at the equilibrium state == input (left limit
+// 0, right limit -input/tauDecay) and RK4 chattered around the threshold.
+// Here both branches evaluate to exactly 0 at state == input: the fixed
+// point is stationary under constant input and the left/right derivative
+// limits agree. The relaxation branch preserves the legacy -state/tauDecay
+// decay whenever input == 0 (e.g. fasting Ra excess, resting ActivityLevel)
+// and shares the legacy attractor (state == input) otherwise. The slope is
+// bounded by max(kCharge, 1/tauDecay), so the form is RK4-stable for the
+// solver's step sizes (dt <= 5 min: |lambda*dt| <= 2.5 < 2.78 stability
+// limit).
+//
+// Used by StateSigma (liver.go: kCharge=0.5/min, tauDecay=120 min) and
+// StateAMPK (disposal.go: kCharge=0.5/min, tauDecay=360 min).
+func smoothChargeDecayRate(state, input, kCharge, tauDecay float64) float64 {
+	if state <= input {
+		return kCharge * (input - state) // charge toward the input (== is stationary)
+	}
+	return -(state - input) / tauDecay // relax back toward the input
+}

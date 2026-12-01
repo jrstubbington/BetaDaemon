@@ -199,11 +199,20 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).
-	// Vasoconstriction slows local enzymatic activity slightly (temperature drop), 
+	// Vasoconstriction slows local enzymatic activity slightly (temperature drop),
 	// but proteases still aggressively destroy trapped insulin. We use a much softer
 	// clamp (max 50% reduction) so that insulin trapped by fasting IS actually destroyed,
 	// matching real-world bioavailability loss during extreme vasoconstriction.
+	//
+	// CLAMP: floor the enzymatic factor at 0.10. During deep fasting
+	// (Ghrelin > 1.8 from RK4 step overshoot) the raw expression
+	// 1 - 0.50*ghrelin could drop below 0 and flip kdeg NEGATIVE —
+	// turning proteolytic destruction into creation of insulin mass.
+	// Real SC proteases retain activity during vasoconstriction (never <10%).
 	enzymaticClamp := 1.0 - 0.50*ghrelin
+	if enzymaticClamp < 0.10 {
+		enzymaticClamp = 0.10
+	}
 
 	// 2. The Macrophage Degradation Modifier (Destroys Insulin)
 	// Increases kdeg as the immune system swarms the site

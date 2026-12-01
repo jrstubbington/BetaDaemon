@@ -70,5 +70,12 @@ func IntegrateFast(t float64, currentState []float64, dt float64, eq SystemEqInt
 		scratch.Result[i] = currentState[i] + dt6*(scratch.K1[i]+2*scratch.K2[i]+2*scratch.K3[i]+scratch.K4[i])
 	}
 
+	// Post-step clamp hook (ODE audit, Bucket 2, Item 6): same hook as
+	// Integrate — both integration routes must enforce the registered
+	// state bounds (e.g. StateSympXRTimer >= 0 in the stubbington model).
+	if PostStepClamp != nil {
+		PostStepClamp(scratch.Result)
+	}
+
 	return scratch.Result
 }

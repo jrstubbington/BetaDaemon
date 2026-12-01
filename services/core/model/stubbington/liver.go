@@ -138,6 +138,19 @@ type LiverSubsystem struct {
 	// KmGlucagonGlyc is the half-saturation for glucagon activation.
 	KmGlucagonGlyc float64
 
+	// ─── Epinephrine EGP Boost ──────────────────────────────────────────
+	// KEpiEGP is the max EGP boost from β₂-adrenergic activation (mg/kg/min).
+	// Wired from Params.KEpiEGP in wireSubsystems (was a dead hard-coded 1.5);
+	// falls back to the literature 1.5 only when the stored value is unset (zero).
+	KEpiEGP float64
+
+	// ─── Glucagon Response Gate ──────────────────────────────────────────
+	// EnableGlucagonResponse mirrors StubbingtonModel.EnableGlucagonResponse
+	// (default true). When false, the liver ignores the glucagon-driven
+	// glycogenolysis/GNG activation signals — matching the UvaPadova flag
+	// semantics. Wired in wireSubsystems so the flag is honored consistently.
+	EnableGlucagonResponse bool
+
 	// ─── FPIA (First-Phase Insulin Absence) ─────────────────────────────
 	EnableFPIA bool
 
@@ -199,9 +212,17 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	glycogenFactor := Glycogen / (Glycogen + l.KmGlycogen)
 
 	// Glucagon activation: 1.0 at baseline, up to ~3.0 at max glucagon
-	// SR_glucagon from endocrine subsystem drives this
+	// SR_glucagon from endocrine subsystem drives this.
+	// Gate: honor EnableGlucagonResponse (default true) so the liver ignores
+	// the glucagon signal when the response is DISABLED — matching the
+	// UvaPadova flag semantics without changing the default-true behavior.
+	// (The endocrine subsystem still integrates the SR_glucagon ODE; only the
+	// hepatic response to it is gated.)
 	glucagonGlycFactor := 1.0
 	srGlucagon := endocrine.SRGlucagon
+	if !l.EnableGlucagonResponse {
+		srGlucagon = 0
+	}
 	if srGlucagon > 0.01 {
 		glucagonGlycFactor = 1.0 + l.KGlycGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
@@ -248,7 +269,8 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*math.Max(0, Xs))
 
 	// Glucagon activation of GNG (cAMP→CREB→PEPCK transcription)
-	// Weaker than glycogenolysis activation (different pathway kinetics)
+	// Weaker than glycogenolysis activation (different pathway kinetics).
+	// Gated by EnableGlucagonResponse via srGlucagon above.
 	glucagonGNGFactor := 1.0
 	if srGlucagon > 0.01 {
 		glucagonGNGFactor = 1.0 + l.KGNGGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
@@ -276,10 +298,22 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	EGP := EGP_glycogenolysis + EGP_gng
 
 	// Epinephrine EGP boost (β₂-adrenergic → cAMP → phosphorylase, separate
-	// from glucagon receptor pathway but converges on same effector)
+	// from glucagon receptor pathway but converges on same effector).
+	// Clamp epiEffect to [0, 1] (dimensionless 0–1 effect compartment) and use
+	// the STORED KEpiEGP parameter (wired in wireSubsystems) — falling back to
+	// the literature 1.5 only when the stored value is unset (zero).
 	epiEffect := endocrine.EpiEffect
+	if epiEffect < 0 {
+		epiEffect = 0
+	} else if epiEffect > 1.0 {
+		epiEffect = 1.0
+	}
 	if epiEffect > 0.01 {
-		epiEGPBoost := 1.5 * epiEffect // Up to 1.5 mg/kg/min at full activation
+		kepiEGP := l.KEpiEGP
+		if kepiEGP <= 0 {
+			kepiEGP = 1.5
+		}
+		epiEGPBoost := kepiEGP * epiEffect // Up to KEpiEGP mg/kg/min at full activation
 		EGP += epiEGPBoost
 	}
 
@@ -337,6 +371,15 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		EGP += relief
 	}
 
+	// FINAL PHYSIOLOGICAL FLOOR: net hepatic output L (=output.EGP below) can
+	// never be negative — the liver does not act as a glucose sink via this
+	// pathway (that is NHGU's separate term). A negative EGPOffset at/below
+	// the fasting anchor (combined with the symmetric relief/suppression terms
+	// above) could previously drive L < 0, silently deleting plasma glucose mass.
+	if EGP < 0 {
+		EGP = 0
+	}
+
 	// HEPATIC AUTOREGULATION: Removed.
 	// The hardcoded brake at G>160 (and the G>=200 kill-switch) was a
 	// biological hallucination. In T1D, without insulin the liver continues
@@ -359,18 +402,26 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// The (1 - Glycogen/GlycogenMax) term naturally makes NHGU drop to zero
 	// as glycogen approaches capacity. This replaces GlycogenRepletionSignal.
 	// ─── Extension 40b: NHGU Persistence via Glycogen Repletion Signal ───
-	// Charges during meal absorption, decays afterwards
+	// Charges during meal absorption, decays afterwards.
+	//
+	// SMOOTH CHARGE/RELAX THRESHOLD (ODE audit, Bucket 2, Item 5): the old
+	// strict `raExcess > sigma` flip-flop dropped to pure decay exactly at
+	// `==`, giving a discontinuous derivative at the equilibrium
+	// sigma == raExcess and RK4 chatter around it. The continuous form below
+	// charges when raExcess >= sigma (equality is stationary) and relaxes
+	// sigma toward raExcess (not toward 0) when above it — identical to the
+	// legacy -sigma/120 decay whenever raExcess == 0 (fasting), same
+	// attractor otherwise:
+	//
+	//	d(sigma)/dt = 0.5 * (raExcess - sigma)     if sigma <= raExcess
+	//	            = -(sigma - raExcess) / 120    if sigma > raExcess
 	Ra := gutOutput.Ra
 	sigma := state[StateSigma]
 	raExcess := Ra - 0.5
 	if raExcess < 0 {
 		raExcess = 0
 	}
-	if raExcess > sigma {
-		derivs[StateSigma] = 0.5 * (raExcess - sigma)
-	} else {
-		derivs[StateSigma] = -sigma / 120.0
-	}
+	derivs[StateSigma] = smoothChargeDecayRate(sigma, raExcess, 0.5, 120.0)
 
 	GPortal := state[StateGPortal]
 	portalGlucoseConc := 0.0
