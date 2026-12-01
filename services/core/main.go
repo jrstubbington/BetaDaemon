@@ -432,6 +432,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		rawODEIOB          float64
 		paramSrc           = "default"
 		rawCGMBG           float64
+		histCoveredUntil   time.Time
 	)
 
 	if isStubbingtonEnKF {
@@ -458,6 +459,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		rawCGMBG = snap.LastReading.ValueMgDl
 		minutesSinceLastBG = snap.MinutesSinceLastBG
 		snapNow = snap.Now
+		histCoveredUntil = snap.HistoryCoveredUntil
 		recentBoluses = snap.RecentBoluses
 		startMode = snap.Mode
 		startIOB = snap.IOB
@@ -874,11 +876,17 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var odeBaselineMgdl []float64
 	lstmMaxAbsDelta := 0.0
 
+	var bgSched *mpc.FutureSchedule
+	if isStubbingtonEnKF {
+		bgSched, _ = QueryFutureSchedule(getDB(), histCoveredUntil, snapNow, horizonMin)
+	}
+
 	if req.SimulateOnly {
 		bestPlan = mpc.BolusPlan{
 			ImmediateUnits: req.ManualBolus,
 		}
 		bestSchedule = mpc.ScheduleFromBolusPlan(bestPlan)
+		bestSchedule.Background = bgSched
 		scheduleBreakdown = fmt.Sprintf("Manual %.1fU", req.ManualBolus)
 		physModelForSim := physModel.Clone()
 		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForSim, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
@@ -886,7 +894,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		isCoherent = false
 		coherenceReason = "Meter read HI (>600 mg/dL) — follow your clinical high-BG/ketone protocol and check infusion site; log a numeric BG before using MPC dosing."
 		bestPlan = mpc.BolusPlan{}
-		bestSchedule = mpc.DoseSchedule{}
+		bestSchedule = mpc.DoseSchedule{Background: bgSched}
 		scheduleBreakdown = "0.0U (HI Safety Lockout)"
 		physModelForZero := physModel.Clone()
 		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForZero, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
@@ -894,7 +902,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		isCoherent = false
 		coherenceReason = fmt.Sprintf("Last BG check was %.0f min ago — log a fresh fingerstick before calculating a bolus.", minutesSinceLastBG)
 		bestPlan = mpc.BolusPlan{}
-		bestSchedule = mpc.DoseSchedule{}
+		bestSchedule = mpc.DoseSchedule{Background: bgSched}
 		scheduleBreakdown = "0.0U (Stale BG Lockout)"
 		physModelForZero := physModel.Clone()
 		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForZero, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
@@ -904,9 +912,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		var cmaesRes mpc.CMAESBolusResult
 		if effectiveDeliveryMode == "extended_wave" {
-			cmaesRes = mpc.OptimizeBolusMultiWaveCMAES(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
+			cmaesRes = mpc.OptimizeBolusMultiWaveCMAESWithBackground(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched)
 		} else {
-			cmaesRes = mpc.OptimizeBolusSplitCMAES(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM)
+			cmaesRes = mpc.OptimizeBolusSplitCMAESWithBackground(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched)
 		}
 		bestSchedule = cmaesRes.Schedule
 		bestPlan = cmaesRes.Plan
@@ -1017,9 +1025,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	}
 
 	// Save a RAW prediction (no MPC corrections) for the dashboard.
-	rawPlan := mpc.BolusPlan{} // Zero bolus = pure physics forward projection
+	rawSchedule := mpc.DoseSchedule{Background: bgSched}
 	rawModelCopy := physModel.Clone()
-	rawTrajectory, _ := mpc.PredictTrajectory(rawModelCopy, rawPlan, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+	rawTrajectory, _ := mpc.PredictScheduleTrajectory(rawModelCopy, rawSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 	SavePrediction(rawTrajectory)
 
 	// Compute clinical recommendation from user's known ICR/CF ratios
@@ -1190,7 +1198,11 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 				isStable = false
 				confidence = "low"
 				stdDev := math.Sqrt(variance)
-				confidenceNote = fmt.Sprintf("Dose recommendation is volatile (σ=%.1fU over %d readings). Consider waiting for stabilization.", stdDev, len(doseHistory))
+				if resp.StartingState.Mode == "cgm" {
+					confidenceNote = fmt.Sprintf("Dose recommendation is volatile (σ=%.1fU over %d readings). Wait for 1–2 CGM ticks to confirm stabilization.", stdDev, len(doseHistory))
+				} else {
+					confidenceNote = fmt.Sprintf("Dose recommendation is volatile (σ=%.1fU over %d calculations). Take a fresh fingerstick check and inspect your infusion site before dosing.", stdDev, len(doseHistory))
+				}
 			}
 
 			if req.EnableLSTM && confidence != "low" {
@@ -1225,7 +1237,11 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 				if !recentBGStable {
 					confidence = "medium"
 					if confidenceNote == "" {
-						confidenceNote = "First reading with unstable BG — wait for 1 additional CGM tick to confirm."
+						if resp.StartingState.Mode == "cgm" {
+							confidenceNote = "First reading with unstable BG — wait for 1 additional CGM tick to confirm."
+						} else {
+							confidenceNote = "First calculation with shifting BG — confirm with a fresh fingerstick check before dosing."
+						}
 					}
 				}
 			}
@@ -1456,9 +1472,13 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Legacy / Auto-Safe Split Delayed Bolus
+	// 5. Legacy / Auto-Safe Split Delayed Bolus (DelayMin is measured from simulation t=0 / now)
 	if req.DelayedUnits > 0 && req.ExtendedUnits == 0 && req.FollowUpUnits == 0 {
-		delayedTime := mealTime.Add(time.Duration(req.DelayMin) * time.Minute)
+		delayOffset := req.DelayMin
+		if delayOffset < 0 {
+			delayOffset = 0
+		}
+		delayedTime := now.Add(time.Duration(delayOffset) * time.Minute)
 		if err := LogInsulinWithDuration(delayedTime, req.DelayedUnits, "rapid", 0); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1715,6 +1735,13 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		invalidateOptCache()
 	} else {
 		_ = SaveChallengerParameters(newParams, chalRMSE, false)
+	}
+
+	if math.IsNaN(champRMSE) || math.IsInf(champRMSE, 0) {
+		champRMSE = 0
+	}
+	if math.IsNaN(chalRMSE) || math.IsInf(chalRMSE, 0) {
+		chalRMSE = 0
 	}
 
 	ratios := optimizer.DiscoverEmergentClinicalRatios(weight, activeParams)

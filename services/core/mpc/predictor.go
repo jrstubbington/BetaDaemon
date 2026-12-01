@@ -39,6 +39,9 @@ type DoseSchedule struct {
 	MealStartMin  int             `json:"meal_start_min"`
 	Boluses       []DiscreteBolus `json:"boluses"`
 	ExtendedWaves []ExtendedWave  `json:"extended_waves"`
+	// Background holds already-logged future/in-progress meals and boluses from SQLite
+	// so candidate bolus plans are simulated on top of scheduled pre-bolus events.
+	Background *FutureSchedule `json:"-"`
 }
 
 // Scale multiplies all bolus and extended-wave doses in the schedule by factor,
@@ -407,11 +410,13 @@ func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 		}
 	}
 
-	hasExtended := false
-	for _, w := range schedule.ExtendedWaves {
-		if w.TotalUnits > 0 && w.DurationMin > 0 {
-			hasExtended = true
-			break
+	hasExtended := schedule.Background != nil && schedule.Background.HasExtendedWaves()
+	if !hasExtended {
+		for _, w := range schedule.ExtendedWaves {
+			if w.TotalUnits > 0 && w.DurationMin > 0 {
+				hasExtended = true
+				break
+			}
 		}
 	}
 
@@ -450,9 +455,14 @@ func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 			}
 		}
 
-		// Apply continuous extended/square waves active during [t, t+1)
-		if hasExtended {
-			extraWaveUHr := 0.0
+		// Apply continuous extended/square waves active during [t, t+1), plus any
+		// already-logged background scheduled meals and boluses for this minute.
+		bgWaveUHr := 0.0
+		if tInt < horizonMin && schedule.Background != nil && !schedule.Background.IsEmpty() {
+			bgWaveUHr = schedule.Background.ApplyAtMinute(physModel, tInt, 1.0)
+		}
+		if hasExtended || bgWaveUHr > 0 {
+			extraWaveUHr := bgWaveUHr
 			for _, w := range schedule.ExtendedWaves {
 				if w.TotalUnits <= 0 || w.DurationMin <= 0 {
 					continue
@@ -509,11 +519,13 @@ func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 		}
 	}
 
-	hasExtended := false
-	for _, w := range schedule.ExtendedWaves {
-		if w.TotalUnits > 0 && w.DurationMin > 0 {
-			hasExtended = true
-			break
+	hasExtended := schedule.Background != nil && schedule.Background.HasExtendedWaves()
+	if !hasExtended {
+		for _, w := range schedule.ExtendedWaves {
+			if w.TotalUnits > 0 && w.DurationMin > 0 {
+				hasExtended = true
+				break
+			}
 		}
 	}
 
@@ -555,8 +567,12 @@ func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 			}
 		}
 
-		if hasExtended {
-			extraWaveUHr := 0.0
+		bgWaveUHr := 0.0
+		if tInt < horizonMin && schedule.Background != nil && !schedule.Background.IsEmpty() {
+			bgWaveUHr = schedule.Background.ApplyAtMinute(physModel, tInt, 1.0)
+		}
+		if hasExtended || bgWaveUHr > 0 {
+			extraWaveUHr := bgWaveUHr
 			for _, w := range schedule.ExtendedWaves {
 				if w.TotalUnits <= 0 || w.DurationMin <= 0 {
 					continue
