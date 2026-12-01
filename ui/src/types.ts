@@ -83,6 +83,11 @@ export interface CurrentStateResponse {
   history_trajectory?: ForecastPoint[];
   forecast: ForecastPoint[];
   next_check?: NextCheck;
+  upcoming_carbs_g?: number;
+  next_meal_in_min?: number;
+  upcoming_bolus_u?: number;
+  next_bolus_in_min?: number;
+  pure_ode_forecast?: number[];
 }
 
 export interface HistoricalBGReading {
@@ -202,6 +207,8 @@ export interface ResultsData {
   history: {
     timestamp: string;
     bg_error: number;
+    has_bg?: boolean;
+    bg_source?: string;
     carbs_g: number;
     fat_g: number;
     protein_g: number;
@@ -227,7 +234,7 @@ export interface ResultsData {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'report';
+export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report';
 
 export interface EndoReportPeriod {
   start_date: string;

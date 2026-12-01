@@ -224,34 +224,34 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       {/* Aggregate Stats */}
       {windows.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.75rem', flexShrink: 0 }}>
-          <div className="glass-panel" style={{ padding: '1rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>Avg RMSE</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgRMSE < 20 ? '#34d399' : avgRMSE < 35 ? '#f59e0b' : '#ef4444' }}>
+          <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
+            <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Avg RMSE</div>
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgRMSE < 20 ? 'var(--status-ok)' : avgRMSE < 35 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
               {avgRMSE.toFixed(1)}
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>mg/dL</div>
           </div>
-          <div className="glass-panel" style={{ padding: '1rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>Clarke Zone A</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgClarke > 85 ? '#34d399' : avgClarke > 70 ? '#f59e0b' : '#ef4444' }}>
+          <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
+            <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Clarke Zone A</div>
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgClarke > 85 ? 'var(--status-ok)' : avgClarke > 70 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
               {avgClarke.toFixed(0)}%
             </div>
           </div>
-          <div className="glass-panel" style={{ padding: '1rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>CG-EGA Accurate</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgCGEGA > 80 ? '#34d399' : avgCGEGA > 60 ? '#f59e0b' : '#ef4444' }}>
+          <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
+            <div className="stat-label" style={{ marginBottom: '0.25rem' }}>CG-EGA Accurate</div>
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgCGEGA > 80 ? 'var(--status-ok)' : avgCGEGA > 60 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
               {avgCGEGA.toFixed(0)}%
             </div>
           </div>
-          <div className="glass-panel" style={{ padding: '1rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>Pinned Cases</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 800, fontFamily: 'var(--font-title)' }}>
+          <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
+            <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Pinned Cases</div>
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)' }}>
               {windows.length}
             </div>
           </div>
-          <div className="glass-panel" style={{ padding: '1rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>⭐ For Paper</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: 'rgba(250,204,21,0.9)' }}>
+          <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
+            <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Starred</div>
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: 'var(--status-warn)' }}>
               {starredCount}
             </div>
           </div>
@@ -327,10 +327,10 @@ const CaseStudyCard: React.FC<{
 
   const getTypeColor = () => {
     switch (win.eventType) {
-      case 'meal': return 'rgba(45, 212, 191, 0.8)';
-      case 'correction': return 'rgba(245, 158, 11, 0.8)';
-      case 'hypo': return 'rgba(239, 68, 68, 0.8)';
-      default: return 'rgba(139, 92, 246, 0.8)';
+      case 'meal': return 'var(--accent-primary)';
+      case 'correction': return 'var(--status-warn)';
+      case 'hypo': return 'var(--status-crit)';
+      default: return 'var(--status-info)';
     }
   };
 
@@ -446,9 +446,8 @@ const CaseStudyCard: React.FC<{
               stroke={theme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.85)'}
               strokeWidth={2} dot={{ r: 1, fill: theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)' }}
               connectNulls isAnimationActive={false} name="actualBG" />
-            <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-cyan)" strokeWidth={2.5}
-              dot={false} connectNulls isAnimationActive={false} name="predictedBG"
-              filter="drop-shadow(0 0 4px var(--glow-cyan))" />
+            <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
+              dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
 
             {Array.from(new Set([...mealMarkers.map(m => m.time), ...bolusMarkers.map(b => b.time)])).map((time, i) => {
               const meals = mealMarkers.filter(m => m.time === time);
