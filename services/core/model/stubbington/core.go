@@ -771,6 +771,15 @@ func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi f
 	m.EGPOffset = 0.0 // Reset offset when eating — let the carb physics drive everything
 }
 
+// AddMealChunk adds a 1-minute or multi-minute meal chunk while passing full-meal fat and solid
+// context so lipid trapping and matrix partitioning remain invariant to chunking duration.
+func (m *StubbingtonModel) AddMealChunk(totalCarbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG float64) {
+	tefCharge := m.Gut.AddMealWithMealContext(m.State, totalCarbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG)
+	m.State[StateTEFGut] += tefCharge
+	m.CurrentTimeSinceMeal = 0
+	m.EGPOffset = 0.0
+}
+
 func (m *StubbingtonModel) AddInsulin(units float64) {
 	// Directly convert units to pmol and inject into SC compartments.
 	// This avoids discrete ODE integration errors caused by finite step sizes.

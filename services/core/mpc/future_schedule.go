@@ -78,6 +78,18 @@ func (s *FutureSchedule) CloneWithCarbScale(carbScale float64) *FutureSchedule {
 	}
 }
 
+type mealChunker interface {
+	AddMealChunk(totalCarbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG float64)
+}
+
+func addMealChunk(physModel solver.Model, carbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG float64) {
+	if mc, ok := physModel.(mealChunker); ok {
+		mc.AddMealChunk(carbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG)
+		return
+	}
+	physModel.AddMeal(carbs, sugars, fat, protein, fiber, gi)
+}
+
 // ApplyAtMinute injects any scheduled meals and discrete boluses active at simulation
 // minute `minute`, and returns the total active extended-wave infusion rate (U/hr)
 // for [minute, minute+1).
@@ -93,13 +105,17 @@ func (s *FutureSchedule) ApplyAtMinute(physModel solver.Model, minute int, carbS
 		mealDur := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
 		if minute >= m.OffsetMin && minute < m.OffsetMin+mealDur {
 			frac := carbScale / float64(mealDur)
-			physModel.AddMeal(
+			mealSolidG := math.Max(0.0, (m.CarbsG-m.SugarsG)+m.ProteinG+m.FiberG)
+			addMealChunk(
+				physModel,
 				m.CarbsG*frac,
 				m.SugarsG*frac,
 				m.FatG*frac,
 				m.ProteinG*frac,
 				m.FiberG*frac,
 				m.GlycemicIndex,
+				m.FatG,
+				mealSolidG,
 			)
 		}
 	}

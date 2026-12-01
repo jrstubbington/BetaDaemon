@@ -136,16 +136,30 @@ type GutSubsystem struct {
 // Returns the TEF (thermic effect of food) energy to charge into the TEF
 // state for the disposal subsystem.
 func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex float64) float64 {
+	return g.AddMealWithMealContext(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, 0, 0)
+}
+
+// AddMealWithMealContext partitions a meal chunk using meal-level fat and solid mass context
+// so multi-minute meal chunking routes the exact same fraction into StateQsto_LipidBound as
+// a single unchunked meal call. When totalMealFatG == 0 (legacy 6-arg callers), it falls back
+// to cumulative stomach fat (StateQstoFat/1000 + fat) and re-equilibrates existing fundus carbs.
+func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG float64) float64 {
 	// Partition carbs and apply bioavailability F (fraction that passes gut barrier)
 	complexCarbs := totalCarbs - sugars
 	if complexCarbs < 0 {
 		complexCarbs = 0
 	}
 
+	cumulativeStomachFatG := state[StateQstoFat]/1000.0 + fat
+	effectiveFatG := cumulativeStomachFatG
+	if totalMealFatG > effectiveFatG {
+		effectiveFatG = totalMealFatG
+	}
+
 	// Calculate how much of the carbohydrate mass is physically trapped by high dietary fat
 	lipidBoundFraction := 0.0
-	if fat > 20.0 {
-		lipidBoundFraction = (fat - 20.0) / 140.0
+	if effectiveFatG > 20.0 {
+		lipidBoundFraction = (effectiveFatG - 20.0) / 140.0
 		if lipidBoundFraction > 0.40 {
 			lipidBoundFraction = 0.40 // Max 40% of complex carbs trapped in lipid phase
 		}
@@ -153,6 +167,21 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 
 	freeCarbs := complexCarbs * (1.0 - lipidBoundFraction)
 	boundCarbs := complexCarbs * lipidBoundFraction
+
+	// For 6-arg chunked callers (where earlier chunks saw <20g stomach fat before later chunks pushed
+	// cumulative stomach fat >20g), shift fundus carbs into LipidBound so chunking stays mass-consistent.
+	if totalMealFatG <= 0 && lipidBoundFraction > 0 && state[StateQsto1Carb] > 0 {
+		totalFundusPool := state[StateQsto1Carb] + state[StateQsto_LipidBound]
+		desiredBound := totalFundusPool * lipidBoundFraction
+		if desiredBound > state[StateQsto_LipidBound] {
+			shift := desiredBound - state[StateQsto_LipidBound]
+			if shift > state[StateQsto1Carb] {
+				shift = state[StateQsto1Carb]
+			}
+			state[StateQsto1Carb] -= shift
+			state[StateQsto_LipidBound] += shift
+		}
+	}
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).

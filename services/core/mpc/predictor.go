@@ -263,7 +263,8 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		
 		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
-			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
+			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
 		}
 
 		// Apply the immediate wave of the bolus if it's delayed (post-bolus)
@@ -345,7 +346,8 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 
 		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
-			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
+			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
 		}
 
 		// Apply the immediate wave of the bolus if it's delayed (post-bolus)
@@ -443,7 +445,8 @@ func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 
 		if tInt >= mealStartMin && tInt < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
-			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
+			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
 		}
 
 		// Apply discrete boluses occurring at t > 0
@@ -556,7 +559,8 @@ func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 
 		if tInt >= mealStartMin && tInt < mealEndMin && mealCarbsG > 0 {
 			fraction := 1.0 / float64(mealDurationMin)
-			physModel.AddMeal(mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex)
+			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
+			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
 		}
 
 		if tInt > 0 {
