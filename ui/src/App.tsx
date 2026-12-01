@@ -614,7 +614,7 @@ function App() {
   const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
-    units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: ''
+    units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: ''
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
 
@@ -1133,7 +1133,7 @@ function App() {
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    if (name === 'type' || name === 'name') {
+    if (name === 'type' || name === 'name' || name === 'location' || name === 'notes' || name === 'timestamp') {
       setLogFormData({ ...logFormData, [name]: value });
     } else {
       setLogFormData({ ...logFormData, [name]: parseFloat(value) || 0 });
@@ -1183,10 +1183,18 @@ function App() {
         body = { name: formData.name || 'Unnamed Meal', carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGI };
       } else if (logType === 'site_change') {
         endpoint = '/api/log/site_change';
-        body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
+        body = {
+          location: logFormData.location || 'Abdomen',
+          notes: logFormData.notes || '',
+          ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
+        };
       } else if (logType === 'sensor_change') {
         endpoint = '/api/log/sensor_change';
-        body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
+        body = {
+          location: logFormData.location || 'Abdomen',
+          notes: logFormData.notes || '',
+          ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
+        };
       } else {
         endpoint = '/api/log/insulin';
         body = { units: logFormData.units, type: logFormData.type, duration_min: logFormData.duration_min || 0 };
@@ -1201,16 +1209,14 @@ function App() {
       if (res.ok) {
         showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
         if (logType !== 'meal') {
-          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '' });
+          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '' });
         } else {
           setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
           setOptimizeMealComponents([]);
         }
+        await handleEventsMutated();
         if (results) {
           handleSimulate(new Event('submit') as any);
-        }
-        if (logType === 'meal') {
-          fetchMeals();
         }
       } else {
         showNotification(`Failed to log ${logType}`, 'error');
@@ -2017,6 +2023,10 @@ function App() {
                         </div>
                       </div>
                       <div className="input-group">
+                        <label>Date &amp; Time (Optional — defaults to now)</label>
+                        <input type="datetime-local" name="timestamp" value={logFormData.timestamp} onChange={handleLogInputChange} />
+                      </div>
+                      <div className="input-group">
                         <label>Site Location</label>
                         <select name="location" value={logFormData.location} onChange={handleLogInputChange}>
                           <option value="Abdomen">Abdomen</option>
@@ -2045,6 +2055,10 @@ function App() {
                         <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                           Resets <strong style={{ color: 'var(--text-main)' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and biofouling noise in the physics engine.
                         </div>
+                      </div>
+                      <div className="input-group">
+                        <label>Date &amp; Time (Optional — defaults to now)</label>
+                        <input type="datetime-local" name="timestamp" value={logFormData.timestamp} onChange={handleLogInputChange} />
                       </div>
                       <div className="input-group">
                         <label>Sensor Location</label>

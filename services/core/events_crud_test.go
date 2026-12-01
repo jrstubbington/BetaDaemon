@@ -384,6 +384,8 @@ func TestCRUDValidationAndInvalidIDGuards(t *testing.T) {
 		{http.MethodDelete, "/api/meals/abc", nil},
 		{http.MethodDelete, "/api/boluses/0", nil},
 		{http.MethodDelete, "/api/fingersticks/-5", nil},
+		{http.MethodDelete, "/api/site_changes/abc", nil},
+		{http.MethodDelete, "/api/sensor_changes/0", nil},
 		{http.MethodPatch, fmt.Sprintf("/api/meals/%d", mealID), map[string]interface{}{"carbs_g": -5.0}},
 		{http.MethodPatch, fmt.Sprintf("/api/meals/%d", mealID), map[string]interface{}{"timestamp": "not-a-timestamp"}},
 		{http.MethodPatch, fmt.Sprintf("/api/boluses/%d", bolusID), map[string]interface{}{"units": 0}},
@@ -397,5 +399,145 @@ func TestCRUDValidationAndInvalidIDGuards(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s %s status = %d, want 400 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestSiteAndSensorChangeHistoryAndCRUD(t *testing.T) {
+	setupTestDB(t)
+	handler := enableCORS(buildAPIMux())
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	if err := LogBGReading(now.Add(-2*time.Hour), 120.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+
+	// (a) Invalid timestamp on POST /api/log/site_change and /api/log/sensor_change returns 400
+	badSiteRec := doJSONRequest(t, handler, http.MethodPost, "/api/log/site_change", map[string]interface{}{
+		"timestamp": "not-a-date",
+		"location":  "Abdomen",
+	})
+	if badSiteRec.Code != http.StatusBadRequest {
+		t.Errorf("POST invalid site timestamp = %d, want 400", badSiteRec.Code)
+	}
+	badSensorRec := doJSONRequest(t, handler, http.MethodPost, "/api/log/sensor_change", map[string]interface{}{
+		"timestamp": "not-a-date",
+		"location":  "Arm",
+	})
+	if badSensorRec.Code != http.StatusBadRequest {
+		t.Errorf("POST invalid sensor timestamp = %d, want 400", badSensorRec.Code)
+	}
+
+	// (b) Commit site_change and sensor_change via POST (one with default now, one with explicit backdated timestamp)
+	siteTS := now.Add(-10 * time.Minute)
+	postSite := doJSONRequest(t, handler, http.MethodPost, "/api/log/site_change", map[string]interface{}{
+		"timestamp": siteTS.Format(time.RFC3339),
+		"location":  "Abdomen",
+		"notes":     "Initial log",
+	})
+	if postSite.Code != http.StatusOK {
+		t.Fatalf("POST /api/log/site_change = %d, body=%s", postSite.Code, postSite.Body.String())
+	}
+
+	sensorTS := now.Add(-36 * time.Hour)
+	postSensor := doJSONRequest(t, handler, http.MethodPost, "/api/log/sensor_change", map[string]interface{}{
+		"timestamp": sensorTS.Format(time.RFC3339),
+		"location":  "Arm",
+		"notes":     "Left arm back",
+	})
+	if postSensor.Code != http.StatusOK {
+		t.Fatalf("POST /api/log/sensor_change = %d, body=%s", postSensor.Code, postSensor.Body.String())
+	}
+
+	// (c) Verify GetHistoricalData exposes both site_changes and sensor_changes with RFC3339 timestamps
+	hist, err := GetHistoricalData(72)
+	if err != nil {
+		t.Fatalf("GetHistoricalData(72): %v", err)
+	}
+	if len(hist.SiteChanges) != 1 {
+		t.Fatalf("expected 1 site change in history, got %d", len(hist.SiteChanges))
+	}
+	if len(hist.SensorChanges) != 1 {
+		t.Fatalf("expected 1 sensor change in history, got %d", len(hist.SensorChanges))
+	}
+	siteID := hist.SiteChanges[0].ID
+	sensorID := hist.SensorChanges[0].ID
+	if hist.SiteChanges[0].Location != "Abdomen" || hist.SiteChanges[0].Notes != "Initial log" {
+		t.Errorf("unexpected history site change: %+v", hist.SiteChanges[0])
+	}
+	if _, err := time.Parse(time.RFC3339, hist.SiteChanges[0].Timestamp); err != nil {
+		t.Errorf("site change history timestamp not RFC3339: %q", hist.SiteChanges[0].Timestamp)
+	}
+
+	// (d) Backdate site change by 54 hours via PUT /api/site_changes/{id}
+	backdatedSiteTS := now.Add(-54 * time.Hour)
+	putSite := doJSONRequest(t, handler, http.MethodPut, fmt.Sprintf("/api/site_changes/%d", siteID), map[string]interface{}{
+		"timestamp": backdatedSiteTS.Format(time.RFC3339),
+		"location":  "Thigh",
+		"notes":     "Corrected Saturday site change",
+	})
+	if putSite.Code != http.StatusOK {
+		t.Fatalf("PUT /api/site_changes/%d = %d, body=%s", siteID, putSite.Code, putSite.Body.String())
+	}
+	var putSiteResp struct {
+		Status     string                `json:"status"`
+		ID         int                   `json:"id"`
+		SiteChange SiteChangeRecord      `json:"site_change"`
+		State      *CurrentStateResponse `json:"state"`
+	}
+	if err := json.Unmarshal(putSite.Body.Bytes(), &putSiteResp); err != nil {
+		t.Fatalf("unmarshal putSiteResp: %v", err)
+	}
+	if putSiteResp.Status != "updated" || putSiteResp.SiteChange.Location != "Thigh" || putSiteResp.SiteChange.Notes != "Corrected Saturday site change" {
+		t.Errorf("unexpected putSiteResp: %+v", putSiteResp)
+	}
+	if math.Abs(putSiteResp.SiteChange.Timestamp.Sub(backdatedSiteTS).Seconds()) > 2.0 {
+		t.Errorf("updated site timestamp = %s, want %s", putSiteResp.SiteChange.Timestamp, backdatedSiteTS)
+	}
+	if putSiteResp.State == nil {
+		t.Errorf("expected non-nil replayed state after site change edit")
+	}
+	latestSite, err := GetLatestSiteChange()
+	if err != nil || latestSite == nil {
+		t.Fatalf("GetLatestSiteChange: %v", err)
+	}
+	if latestSite.Location != "Thigh" || math.Abs(latestSite.Timestamp.Sub(backdatedSiteTS).Seconds()) > 2.0 {
+		t.Errorf("GetLatestSiteChange mismatch: %+v", latestSite)
+	}
+
+	// (e) Edit sensor change via PUT /api/sensor_changes/{id}
+	newSensorTS := now.Add(-12 * time.Hour)
+	putSensor := doJSONRequest(t, handler, http.MethodPut, fmt.Sprintf("/api/sensor_changes/%d", sensorID), map[string]interface{}{
+		"timestamp": newSensorTS.Format(time.RFC3339),
+		"location":  "Abdomen",
+		"notes":     "Replaced sensor",
+	})
+	if putSensor.Code != http.StatusOK {
+		t.Fatalf("PUT /api/sensor_changes/%d = %d, body=%s", sensorID, putSensor.Code, putSensor.Body.String())
+	}
+	latestSensor, err := GetLatestSensorChange()
+	if err != nil || latestSensor == nil {
+		t.Fatalf("GetLatestSensorChange: %v", err)
+	}
+	if latestSensor.Location != "Abdomen" || latestSensor.Notes != "Replaced sensor" {
+		t.Errorf("GetLatestSensorChange mismatch: %+v", latestSensor)
+	}
+
+	// (f) Delete site change and sensor change, verify 404 on repeat
+	delSite := doJSONRequest(t, handler, http.MethodDelete, fmt.Sprintf("/api/site_changes/%d", siteID), nil)
+	if delSite.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/site_changes/%d = %d, body=%s", siteID, delSite.Code, delSite.Body.String())
+	}
+	delSiteAgain := doJSONRequest(t, handler, http.MethodDelete, fmt.Sprintf("/api/site_changes/%d", siteID), nil)
+	if delSiteAgain.Code != http.StatusNotFound {
+		t.Errorf("repeat DELETE /api/site_changes/%d = %d, want 404", siteID, delSiteAgain.Code)
+	}
+
+	delSensor := doJSONRequest(t, handler, http.MethodDelete, fmt.Sprintf("/api/sensor_changes/%d", sensorID), nil)
+	if delSensor.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/sensor_changes/%d = %d, body=%s", sensorID, delSensor.Code, delSensor.Body.String())
+	}
+	delSensorAgain := doJSONRequest(t, handler, http.MethodDelete, fmt.Sprintf("/api/sensor_changes/%d", sensorID), nil)
+	if delSensorAgain.Code != http.StatusNotFound {
+		t.Errorf("repeat DELETE /api/sensor_changes/%d = %d, want 404", sensorID, delSensorAgain.Code)
 	}
 }

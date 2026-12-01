@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Coffee, Syringe, Droplet, AlertTriangle } from 'lucide-react';
+import { Coffee, Syringe, Droplet, Activity, Radio, AlertTriangle } from 'lucide-react';
 import type { CurrentStateResponse, EditableEvent } from '../../types';
 import {
   updateMeal,
@@ -8,6 +8,10 @@ import {
   deleteBolus,
   updateFingerstick,
   deleteFingerstick,
+  updateSiteChange,
+  deleteSiteChange,
+  updateSensorChange,
+  deleteSensorChange,
 } from '../../api';
 
 export function toLocalDateTimeInput(iso: string): string {
@@ -73,6 +77,14 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
     event.kind === 'fingerstick' && event.source === 'fingerstick_hi'
   );
 
+  // Site / Sensor Change fields
+  const [location, setLocation] = useState(
+    event.kind === 'site_change' || event.kind === 'sensor_change' ? event.location || 'Abdomen' : 'Abdomen'
+  );
+  const [notes, setNotes] = useState(
+    event.kind === 'site_change' || event.kind === 'sensor_change' ? event.notes || '' : ''
+  );
+
   useEffect(() => {
     setLocalTime(toLocalDateTimeInput(event.timestamp));
     setError(null);
@@ -88,6 +100,9 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
       setUnits(String(event.units));
       setBolusType(event.type || 'rapid');
       setDurationMin(String(event.duration_min ?? 0));
+    } else if (event.kind === 'site_change' || event.kind === 'sensor_change') {
+      setLocation(event.location || 'Abdomen');
+      setNotes(event.notes || '');
     } else {
       setBgValue(String(event.value_mgdl));
       setCensoredHigh(event.source === 'fingerstick_hi');
@@ -157,6 +172,24 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
         showNotification('Bolus updated and IOB replayed', 'success');
         await onSaved(resp.state);
         onClose();
+      } else if (event.kind === 'site_change') {
+        const resp = await updateSiteChange(event.id, {
+          timestamp: tsISO,
+          location: location.trim() || 'Abdomen',
+          notes: notes.trim(),
+        });
+        showNotification('Site change updated and metabolic state replayed', 'success');
+        await onSaved(resp.state);
+        onClose();
+      } else if (event.kind === 'sensor_change') {
+        const resp = await updateSensorChange(event.id, {
+          timestamp: tsISO,
+          location: location.trim() || 'Abdomen',
+          notes: notes.trim(),
+        });
+        showNotification('Sensor change updated and metabolic state replayed', 'success');
+        await onSaved(resp.state);
+        onClose();
       } else {
         const val = censoredHigh ? 600 : parseFloat(bgValue);
         if (!censoredHigh && (Number.isNaN(val) || val < 20 || val > 600)) {
@@ -189,11 +222,20 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
       ? { label: 'Edit Meal', icon: <Coffee size={20} color="var(--accent-cyan)" /> }
       : event.kind === 'bolus'
         ? { label: 'Edit Insulin Bolus', icon: <Syringe size={20} color="var(--accent-secondary)" /> }
-        : { label: 'Edit Fingerstick BG', icon: <Droplet size={20} color="#ec4899" /> };
+        : event.kind === 'site_change'
+          ? { label: 'Edit Site Change', icon: <Activity size={20} color="#c084fc" /> }
+          : event.kind === 'sensor_change'
+            ? { label: 'Edit Sensor Change', icon: <Radio size={20} color="#22d3ee" /> }
+            : { label: 'Edit Fingerstick BG', icon: <Droplet size={20} color="#ec4899" /> };
 
   const bolusTypeOptions = ['rapid', 'long', 'deliveredBolus', 'correction', 'extended', 'basal'];
   if (event.kind === 'bolus' && event.type && !bolusTypeOptions.includes(event.type)) {
     bolusTypeOptions.unshift(event.type);
+  }
+
+  const locationOptions = ['Abdomen', 'Arm', 'Thigh', 'Buttocks'];
+  if ((event.kind === 'site_change' || event.kind === 'sensor_change') && event.location && !locationOptions.includes(event.location)) {
+    locationOptions.unshift(event.location);
   }
 
   return (
@@ -349,6 +391,35 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
             </div>
           )}
 
+          {(event.kind === 'site_change' || event.kind === 'sensor_change') && (
+            <>
+              <div className="input-group">
+                <label>{event.kind === 'site_change' ? 'Site Location' : 'Sensor Location'}</label>
+                <select
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                >
+                  {locationOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="input-group">
+                <label>Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={event.kind === 'site_change' ? 'e.g. Left side, slightly bruised' : 'e.g. Back of arm'}
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                />
+              </div>
+            </>
+          )}
+
           {event.kind === 'fingerstick' && (
             <>
               <div className="input-group">
@@ -444,9 +515,13 @@ export const EventDeleteConfirmModal: React.FC<EventDeleteConfirmModalProps> = (
       ? `${event.name || 'Meal'} (${event.carbs_g}g carbs, ${event.fat_g}g fat, ${event.protein_g}g protein)`
       : event.kind === 'bolus'
         ? `${event.units}U ${event.type}`
-        : event.source === 'fingerstick_hi'
-          ? 'Meter HI (>600 mg/dL)'
-          : `${Math.round(event.value_mgdl)} mg/dL fingerstick`;
+        : event.kind === 'site_change'
+          ? `Site Change — ${event.location}${event.notes ? ` (${event.notes})` : ''}`
+          : event.kind === 'sensor_change'
+            ? `Sensor Change — ${event.location}${event.notes ? ` (${event.notes})` : ''}`
+            : event.source === 'fingerstick_hi'
+              ? 'Meter HI (>600 mg/dL)'
+              : `${Math.round(event.value_mgdl)} mg/dL fingerstick`;
 
   const handleConfirmDelete = async () => {
     setDeleting(true);
@@ -457,6 +532,10 @@ export const EventDeleteConfirmModal: React.FC<EventDeleteConfirmModalProps> = (
         resp = await deleteMealById(event.id);
       } else if (event.kind === 'bolus') {
         resp = await deleteBolus(event.id);
+      } else if (event.kind === 'site_change') {
+        resp = await deleteSiteChange(event.id);
+      } else if (event.kind === 'sensor_change') {
+        resp = await deleteSensorChange(event.id);
       } else {
         resp = await deleteFingerstick(event.id);
       }
