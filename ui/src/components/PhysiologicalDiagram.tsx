@@ -6,11 +6,13 @@ interface PhysiologicalDiagramProps {
   theme: string;
   mode?: 'anatomical' | 'technical';
   infusionSite?: string;
+  modelType?: string;
 }
 
-const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen' }) => {
+const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen', modelType = 'stubbington' }) => {
   if (!state) return null;
   const isDark = theme === 'dark';
+  const isHovorka = modelType === 'hovorka';
 
   // Fills (clamped 0-100)
   const stomachFill = Math.min(100, (state.gut_stomach / 80) * 100);
@@ -100,21 +102,21 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
               {state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
               {state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
 
-              {/* Tissues (Q2) Top Center */}
+              {/* Tissues (Q2 / Gt) Top Center */}
               <g transform="translate(350, 20)">
                 <rect width="100" height="60" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(q2Fill, 60)} width="100" height={60 - getLiquidY(q2Fill, 60)} rx="10" fill="url(#glucoseGrad)" />
-                <text x="50" y="35" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Tissues (Q2)</text>
+                <text x="50" y="35" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Tissues (Q2)' : 'Tissue (Gt)'}</text>
               </g>
 
-              {/* Blood Plasma (Q1 & I) Center */}
+              {/* Blood Plasma (Q1/Gp & I) Center */}
               <g transform="translate(300, 150)">
                 <rect width="200" height="80" rx="15" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect x="0" y={getLiquidY(q1Fill, 80)} width="100" height={80 - getLiquidY(q1Fill, 80)} rx="15" fill="url(#glucoseGrad)" />
                 <rect x="100" y={getLiquidY(plasmaFill, 80)} width="100" height={80 - getLiquidY(plasmaFill, 80)} rx="15" fill="url(#insulinGrad)" />
                 <text x="100" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="16" fontWeight="800">Blood Plasma</text>
-                <text x="50" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">Glucose (Q1)</text>
-                <text x="150" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">Insulin (I)</text>
+                <text x="50" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">{isHovorka ? 'Glucose (Q1)' : 'Plasma (Gp)'}</text>
+                <text x="150" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">{isHovorka ? 'Insulin (I)' : 'Plasma (Ip)'}</text>
               </g>
 
               {/* Gut (D1, D2) Left */}
@@ -129,16 +131,16 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
                 <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Intestine</text>
               </g>
 
-              {/* Subq (S1, S2) Right */}
+              {/* Subq (S1, S2 / T1, Total SC) Right */}
               <g transform="translate(600, 40)">
                 <rect width="100" height="80" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(subq1Fill, 80)} width="100" height={80 - getLiquidY(subq1Fill, 80)} rx="10" fill="url(#insulinGrad)" />
-                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Depot (S1)</text>
+                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Depot (S1)' : 'SC Hexamer (T1)'}</text>
               </g>
               <g transform="translate(600, 180)">
                 <rect width="100" height="80" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(subq2Fill, 80)} width="100" height={80 - getLiquidY(subq2Fill, 80)} rx="10" fill="url(#insulinGrad)" />
-                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Depot (S2)</text>
+                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Depot (S2)' : 'SC Total Depot'}</text>
               </g>
             </>
           ) : (
@@ -235,16 +237,16 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
                 <text x="0" y="0" fill={liquidColor} fontSize="14" fontWeight="800">Metabolic Flow</text>
                 <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Stomach Fill: {stomachFill.toFixed(0)}%</text>
                 <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Intestine Fill: {intestineFill.toFixed(0)}%</text>
-                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Accessible Gluc (Q1): {state.q1.toFixed(1)}</text>
-                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Peripheral Tiss (Q2): {state.q2.toFixed(1)}</text>
+                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">{isHovorka ? 'Accessible Gluc (Q1)' : 'Plasma Gluc (Gp)'}: {state.q1.toFixed(1)}</text>
+                <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">{isHovorka ? 'Peripheral Tiss (Q2)' : 'Tissue Gluc (Gt)'}: {state.q2.toFixed(1)}</text>
               </g>
 
               {/* Minimalist Legend overlay on the right side */}
               <g transform="translate(580, 100)">
                 <text x="0" y="0" fill={insulinColor} fontSize="14" fontWeight="800">Insulin Kinetics</text>
                 <text x="0" y="20" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Site: {infusionSite}</text>
-                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S1: {state.subq_1.toFixed(2)} U</text>
-                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Depot S2: {state.subq_2.toFixed(2)} U</text>
+                <text x="0" y="35" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">{isHovorka ? 'Depot S1' : 'SC Depot (T1)'}: {state.subq_1.toFixed(2)} U</text>
+                <text x="0" y="50" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">{isHovorka ? 'Depot S2' : 'Total SC Depot'}: {state.subq_2.toFixed(2)} U</text>
                 <text x="0" y="65" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Plasma I: {state.plasma_insulin.toFixed(1)} mU/L</text>
               </g>
             </>
@@ -252,12 +254,12 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
 
           {/* Insulin Actions UI Indicator */}
           <g transform="translate(300, 310)">
-            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">Insulin Action (X1, X2, X3)</text>
+            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700">{isHovorka ? 'Insulin Action (X1, X2, X3)' : 'Insulin Action (Receptor, GLUT4, EGP Sup.)'}</text>
             <rect x="0" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="0" y="18" width={Math.min(60, state.x1 * 600)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
+            <rect x="0" y="18" width={isHovorka ? Math.min(60, state.x1 * 600) : Math.min(60, (state.x1 / 500) * 60)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
 
             <rect x="70" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="70" y="18" width={Math.min(60, state.x2 * 120)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
+            <rect x="70" y="18" width={isHovorka ? Math.min(60, state.x2 * 120) : Math.min(60, (state.x2 / 500) * 60)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
 
             <rect x="140" y="18" width="60" height="8" rx="4" fill={isDark ? "#334155" : "#cbd5e1"} />
             <rect x="140" y="18" width={Math.min(60, state.x3 * 60)} height="8" rx="4" fill={insulinColor} filter="url(#glow)" />
