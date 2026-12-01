@@ -10,7 +10,7 @@ const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
 
 const DashboardTab: React.FC<{
   theme: string;
-  onNavigate: (tab: 'optimize' | 'log') => void;
+  onNavigate: (tab: 'optimize' | 'log', subMode?: 'meal' | 'insulin') => void;
   refreshKey?: number;
   onEventsMutated?: () => void;
   showNotification?: (msg: string, type: 'success' | 'error') => void;
@@ -43,6 +43,7 @@ const DashboardTab: React.FC<{
   const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
   const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
+  const [expandedTiles, setExpandedTiles] = useState<Record<string, boolean>>({});
 
   const notify = useCallback(
     (msg: string, type: 'success' | 'error') => {
@@ -245,24 +246,35 @@ const handleEventMutated = useCallback(async (updatedState?: CurrentStateRespons
   onEventsMutated?.();
 }, [loadDashboard, onEventsMutated]);
 
-// Merge the pure-ODE baseline (from the latest optimize run, passed down via
-// props) onto the unified 12h time axis so it overlays behind the hybrid forecast.
+// Merge the live Pure-ODE forecast from /api/state/current (or fallback to latest
+// optimize run baseline) onto the unified 12h time axis so Pure ODE and EnKF forecast
+// stay synchronized across every tick.
+const liveOdeCurve = useMemo(() => {
+  if (currentState?.pure_ode_forecast && currentState.pure_ode_forecast.length > 0) {
+    return { curve: currentState.pure_ode_forecast, startMs: nowMarkerMs };
+  }
+  if (odeBaseline && odeBaseline.length > 0 && odeBaselineStartMs != null) {
+    return { curve: odeBaseline, startMs: odeBaselineStartMs };
+  }
+  return null;
+}, [currentState?.pure_ode_forecast, nowMarkerMs, odeBaseline, odeBaselineStartMs]);
+
 const chartData = useMemo(() => {
-  if (!odeBaseline || odeBaseline.length === 0 || odeBaselineStartMs == null || !showOdeBaseline) {
+  if (!liveOdeCurve || !showOdeBaseline) {
     return baseChartData;
   }
   const merged = new Map<number, any>();
   baseChartData.forEach((d) => merged.set(d.timestampMs, { ...d }));
-  odeBaseline.forEach((val: number, idx: number) => {
+  liveOdeCurve.curve.forEach((val: number, idx: number) => {
     if (val <= 0) return;
-    const ts = odeBaselineStartMs + idx * 5 * 60000;
+    const ts = liveOdeCurve.startMs + idx * 5 * 60000;
     if (!merged.has(ts)) {
       merged.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
     }
     merged.get(ts).ode_baseline = val;
   });
   return Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs);
-}, [baseChartData, odeBaseline, odeBaselineStartMs, showOdeBaseline]);
+}, [baseChartData, liveOdeCurve, showOdeBaseline]);
 
 // Unified trajectory tooltip: ONE shared-timestamp popover covering the model
 // curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
@@ -609,12 +621,12 @@ const getBGColor = (bg: number | null) => {
         </div>
 
         {/* Inline Fingerstick BG Logger */}
-        <div className="glass-panel" style={{ padding: '0.85rem 1rem' }}>
-          <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Droplet size={15} color="#ec4899" />
+        <div className="glass-panel" style={{ padding: '0.8rem 0.95rem' }}>
+          <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontFamily: 'var(--font-title)', color: 'var(--text-main)' }}>
+            <Droplet size={14} color="var(--status-info)" />
             <span>Log Fingerstick BG</span>
           </h3>
-          <form onSubmit={handleLogFingerstick} style={{ display: 'flex', gap: '0.5rem' }}>
+          <form onSubmit={handleLogFingerstick} style={{ display: 'flex', gap: '0.45rem' }}>
             <input
               type="number"
               min={20}
@@ -626,38 +638,30 @@ const getBGColor = (bg: number | null) => {
               style={{
                 flex: 1,
                 minWidth: 0,
-                padding: '0.45rem 0.6rem',
+                padding: '0.42rem 0.65rem',
                 borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                background: 'rgba(15, 23, 42, 0.35)',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-inset)',
                 color: 'var(--text-main)',
-                fontSize: '0.9rem',
+                fontSize: '0.88rem',
               }}
             />
             <button
               type="submit"
               disabled={loggingBG}
-              className="quick-action-btn"
-              style={{ width: 'auto', padding: '0.45rem 0.85rem', margin: 0 }}
+              className="btn-primary"
+              style={{ padding: '0.42rem 0.8rem', fontSize: '0.8rem', borderRadius: '8px' }}
             >
               {loggingBG ? 'Saving...' : 'Log BG'}
             </button>
           </form>
-          <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+          <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.45rem' }}>
             <button
               type="button"
               disabled={loggingBG}
               onClick={handleLogHighCensored}
-              style={{
-                flex: 1,
-                padding: '0.35rem 0.5rem',
-                borderRadius: '6px',
-                border: '1px solid rgba(239, 68, 68, 0.45)',
-                background: 'rgba(239, 68, 68, 0.12)',
-                color: '#fca5a5',
-                fontSize: '0.75rem',
-                cursor: 'pointer',
-              }}
+              className="btn-danger-subtle"
+              style={{ flex: 1, padding: '0.32rem 0.5rem', fontSize: '0.73rem' }}
             >
               Log HI (&gt;600)
             </button>
@@ -665,38 +669,29 @@ const getBGColor = (bg: number | null) => {
               type="button"
               disabled={loggingBG}
               onClick={handleQuickSiteChange}
-              style={{
-                flex: 1,
-                padding: '0.35rem 0.5rem',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color)',
-                background: 'rgba(15, 23, 42, 0.35)',
-                color: 'var(--text-main)',
-                fontSize: '0.75rem',
-                cursor: 'pointer',
-              }}
+              className="btn-secondary"
+              style={{ flex: 1, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
             >
-              Log Site Change
+              Site Change
             </button>
           </div>
           {logBGError && (
-            <div style={{ color: '#ef4444', fontSize: '0.75rem', marginTop: '0.35rem' }}>{logBGError}</div>
+            <div style={{ color: 'var(--status-crit-text)', fontSize: '0.74rem', marginTop: '0.35rem' }}>{logBGError}</div>
           )}
         </div>
 
-        {/* Quick Actions */}
-        <div className="dashboard-quick-actions glass-panel">
-          <h3>Quick Actions</h3>
-          <button className="quick-action-btn" onClick={() => onNavigate('optimize')}>
-            <Zap size={20} />
-            <span>Optimize Bolus</span>
+        {/* Compact Quick Actions Strip */}
+        <div className="dashboard-quick-actions-strip">
+          <button type="button" className="quick-strip-btn" onClick={() => onNavigate('optimize', 'meal')}>
+            <Zap size={16} />
+            <span>Optimize</span>
           </button>
-          <button className="quick-action-btn" onClick={() => onNavigate('log')}>
-            <Coffee size={20} />
+          <button type="button" className="quick-strip-btn" onClick={() => onNavigate('log', 'meal')}>
+            <Coffee size={16} />
             <span>Log Meal</span>
           </button>
-          <button className="quick-action-btn" onClick={() => onNavigate('log')}>
-            <Syringe size={20} />
+          <button type="button" className="quick-strip-btn" onClick={() => onNavigate('log', 'insulin')}>
+            <Syringe size={16} />
             <span>Log Insulin</span>
           </button>
         </div>
@@ -752,73 +747,85 @@ const getBGColor = (bg: number | null) => {
         </div>
       </div>
 
-      {/* Right Column: Analysis & Trends */}
+      {/* Right Column: Live Triad + Status Strip + Chart First + Progressive Telemetry */}
       <div className="dashboard-right-col">
-        {/* Quick Stats Row */}
-        <div className="dashboard-stats-row">
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">IOB</span>
-            <span className="dash-stat-value" style={{ color: '#f59e0b' }}>
-              {currentState ? `${currentState.iob.toFixed(2)}U` : '---'}
-            </span>
+        <div className="dashboard-top-bar">
+          {/* Live Control Triad completion: IOB + COB alongside Hero BG */}
+          <div className="dashboard-triad-stats">
+            <div className="dash-stat-compact glass-panel">
+              <span className="dash-stat-label">IOB</span>
+              <span className="dash-stat-value" style={{ color: 'var(--status-warn)' }}>
+                {currentState ? `${currentState.iob.toFixed(2)}U` : '—'}
+              </span>
+              {(currentState?.upcoming_bolus_u ?? 0) > 0 && (
+                <span
+                  className="tabular-nums"
+                  style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}
+                >
+                  +{currentState!.upcoming_bolus_u!.toFixed(1)}U
+                  {currentState!.next_bolus_in_min ? ` in ${currentState!.next_bolus_in_min}m` : ' remaining'}
+                </span>
+              )}
+            </div>
+            <div className="dash-stat-compact glass-panel">
+              <span className="dash-stat-label">COB</span>
+              <span className="dash-stat-value" style={{ color: 'var(--accent-primary)' }}>
+                {currentState ? `${currentState.cob.toFixed(0)}g` : '—'}
+              </span>
+              {(currentState?.upcoming_carbs_g ?? 0) > 0 && (
+                <span
+                  className="tabular-nums"
+                  style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}
+                >
+                  +{Math.round(currentState!.upcoming_carbs_g!)}g
+                  {currentState!.next_meal_in_min ? ` in ${currentState!.next_meal_in_min}m` : ' upcoming'}
+                </span>
+              )}
+            </div>
           </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">COB</span>
-            <span className="dash-stat-value" style={{ color: '#14b8a6' }}>
-              {currentState ? `${currentState.cob.toFixed(0)}g` : '---'}
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Time in Range</span>
-            <span className="dash-stat-value" style={{ color: tir >= 70 ? '#34d399' : '#f59e0b' }}>
-              {historyData?.bg_readings?.length ? `${tir.toFixed(0)}%` : '---'}
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Average BG</span>
-            <span className="dash-stat-value">
-              {avgBG > 0 ? avgBG.toFixed(0) : '---'}
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Site Age</span>
-            <span
-              className="dash-stat-value"
-              style={{
-                color:
-                  siteAgeHours !== null && siteAgeHours > 168
-                    ? 'var(--text-muted)'
-                    : siteAgeHours && siteAgeHours > 72
-                    ? '#ef4444'
-                    : siteAgeHours && siteAgeHours > 48
-                    ? '#f59e0b'
-                    : '#34d399',
-              }}
+
+          {/* Demoted Secondary / Slow-Changing Status Strip */}
+          <div className="dashboard-status-strip glass-panel">
+            <div className="status-chip">
+              <span className="status-chip-label">Avg BG (6h)</span>
+              <span className="status-chip-val">{avgBG > 0 ? `${avgBG.toFixed(0)} mg/dL` : '—'}</span>
+            </div>
+            <div className={`status-chip ${historyData?.bg_readings?.length ? (tir >= 70 ? 'ok' : 'warn') : ''}`}>
+              <span className="status-chip-label">TIR (6h)</span>
+              <span className="status-chip-val">{historyData?.bg_readings?.length ? `${tir.toFixed(0)}%` : '—'}</span>
+            </div>
+            <div
+              className={`status-chip ${
+                siteAgeHours === null
+                  ? ''
+                  : siteAgeHours > 168 || siteAgeHours > 48
+                    ? (siteAgeHours > 72 && siteAgeHours <= 168 ? 'crit' : 'warn')
+                    : 'ok'
+              }`}
             >
-              {siteAgeHours === null ? '---' : siteAgeHours > 168 ? 'Stale (>7d)' : `${siteAgeHours.toFixed(1)}h`}
-            </span>
-          </div>
-          <div className="dash-stat glass-panel">
-            <span className="dash-stat-label">Sensor Age</span>
-            <span
-              className="dash-stat-value"
-              style={{
-                color:
-                  sensorAgeHours !== null && sensorAgeHours > 360
-                    ? 'var(--text-muted)'
-                    : sensorAgeHours && sensorAgeHours > 240
-                    ? '#ef4444'
-                    : sensorAgeHours && sensorAgeHours > 168
-                    ? '#f59e0b'
-                    : '#ec4899',
-              }}
+              <span className="status-chip-label">Site Age</span>
+              <span className="status-chip-val">
+                {siteAgeHours === null ? '—' : siteAgeHours > 168 ? 'Stale (>7d)' : `${siteAgeHours.toFixed(1)}h`}
+              </span>
+            </div>
+            <div
+              className={`status-chip ${
+                sensorAgeHours === null
+                  ? ''
+                  : sensorAgeHours > 360 || sensorAgeHours > 168
+                    ? (sensorAgeHours > 240 && sensorAgeHours <= 360 ? 'crit' : 'warn')
+                    : ''
+              }`}
             >
-              {sensorAgeHours === null ? '---' : sensorAgeHours > 360 ? 'No CGM' : `${(sensorAgeHours / 24).toFixed(1)}d`}
-            </span>
+              <span className="status-chip-label">Sensor</span>
+              <span className="status-chip-val">
+                {sensorAgeHours === null ? '—' : sensorAgeHours > 360 ? 'No CGM' : `${(sensorAgeHours / 24).toFixed(1)}d`}
+              </span>
+            </div>
           </div>
         </div>
 
-        {/* Prediction Chart */}
+        {/* Prediction Chart (Elevated Above the Fold) */}
         <div className="dashboard-chart glass-panel">
           <div className="dashboard-chart-header">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
@@ -827,7 +834,7 @@ const getBGColor = (bg: number | null) => {
                 <span className="text-muted">Last 6 hours with projected trajectory</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                {odeBaseline && odeBaseline.length > 0 && (
+                {liveOdeCurve && liveOdeCurve.curve.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowOdeBaseline((v) => !v)}
@@ -835,10 +842,10 @@ const getBGColor = (bg: number | null) => {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.3rem',
-                      padding: '0.3rem 0.6rem',
+                      padding: '0.28rem 0.6rem',
                       borderRadius: '999px',
-                      border: `1px solid ${showOdeBaseline ? 'var(--accent-primary)' : 'var(--border-color)'}`,
-                      background: showOdeBaseline ? 'rgba(99, 102, 241, 0.16)' : 'rgba(15, 23, 42, 0.35)',
+                      border: `1px solid ${showOdeBaseline ? 'var(--accent-primary-border)' : 'var(--border-subtle)'}`,
+                      background: showOdeBaseline ? 'var(--accent-primary-soft)' : 'var(--bg-inset)',
                       color: showOdeBaseline ? 'var(--accent-primary)' : 'var(--text-muted)',
                       fontSize: '0.72rem',
                       fontWeight: 600,
@@ -857,14 +864,15 @@ const getBGColor = (bg: number | null) => {
                 )}
                 {lstmMaxAbsDelta != null && lstmMaxAbsDelta > 0 ? (
                   <span
+                    className="tabular-nums"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.3rem',
-                      padding: '0.3rem 0.6rem',
+                      padding: '0.28rem 0.6rem',
                       borderRadius: '999px',
-                      border: '1px solid var(--border-color)',
-                      background: 'rgba(15, 23, 42, 0.35)',
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-inset)',
                       color: 'var(--text-main)',
                       fontSize: '0.72rem',
                       fontWeight: 600,
@@ -880,10 +888,10 @@ const getBGColor = (bg: number | null) => {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.3rem',
-                      padding: '0.3rem 0.6rem',
+                      padding: '0.28rem 0.6rem',
                       borderRadius: '999px',
-                      border: '1px solid var(--border-color)',
-                      background: 'rgba(15, 23, 42, 0.35)',
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-inset)',
                       color: 'var(--text-muted)',
                       fontSize: '0.72rem',
                       fontWeight: 600,
@@ -897,11 +905,11 @@ const getBGColor = (bg: number | null) => {
               </div>
             </div>
           </div>
-          <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.5rem' }}>
+          <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.35rem' }}>
             {chartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={chartData} margin={{ top: 10, right: 14, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} />
                   <XAxis
                     dataKey="timestampMs"
                     type="number"
@@ -914,9 +922,9 @@ const getBGColor = (bg: number | null) => {
                   />
                   <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
                   <Tooltip content={(props: any) => renderTrajectoryTooltip(props)} />
-                  <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
-                  <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="6 4" />
-                  <ReferenceLine y={120} stroke="rgba(239,68,68,0.2)" strokeDasharray="3 6" />
+                  <ReferenceLine y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 4" />
+                  <ReferenceLine y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 4" />
+                  <ReferenceLine y={120} stroke="rgba(16, 185, 129, 0.22)" strokeDasharray="3 6" />
                   <ReferenceLine
                     x={nowMarkerMs}
                     stroke="rgba(148,163,184,0.45)"
@@ -990,13 +998,12 @@ const getBGColor = (bg: number | null) => {
                     isAnimationActive={false}
                     connectNulls={true}
                     name="CGM Glucose"
-                    filter="drop-shadow(0 0 6px var(--glow-cyan))"
                   />
                   <Line
                     type="monotone"
                     dataKey="fingerstick_bg"
                     stroke="none"
-                    dot={{ r: 5.5, fill: '#f472b6', stroke: '#ffffff', strokeWidth: 1.5 }}
+                    dot={{ r: 5.5, fill: '#38bdf8', stroke: '#ffffff', strokeWidth: 1.5 }}
                     isAnimationActive={false}
                     connectNulls={false}
                     name="Fingerstick"
@@ -1012,7 +1019,7 @@ const getBGColor = (bg: number | null) => {
           </div>
         </div>
 
-        {/* Live Metabolic Telemetry Stat Bars */}
+        {/* Live Metabolic Telemetry Stat Bars (Progressive Disclosure) */}
         {currentState?.bio_stats?.stats && currentState.bio_stats.stats.length > 0 && (
           <div className="bio-stats-panel glass-panel">
             <div
@@ -1035,49 +1042,60 @@ const getBGColor = (bg: number | null) => {
             {!telemetryCollapsed && (
             <div className="bio-stats-grid">
               {currentState.bio_stats.stats.map((stat) => {
+                const isAlert =
+                  stat.tone === 'rose' ||
+                  stat.status.toUpperCase() === 'HIGH' ||
+                  stat.status.toUpperCase() === 'IMPAIRED';
+                const isExpanded = expandedTiles[stat.id] ?? isAlert;
+
                 const toneColor =
                   stat.tone === 'rose'
-                    ? '#ef4444'
+                    ? 'var(--status-crit)'
                     : stat.tone === 'amber'
-                      ? '#f59e0b'
+                      ? 'var(--status-warn)'
                       : stat.tone === 'cyan'
-                        ? '#22d3ee'
-                        : '#34d399';
+                        ? 'var(--status-info)'
+                        : 'var(--status-ok)';
                 const toneBg =
                   stat.tone === 'rose'
-                    ? 'rgba(239, 68, 68, 0.16)'
+                    ? 'var(--status-crit-soft)'
                     : stat.tone === 'amber'
-                      ? 'rgba(245, 158, 11, 0.16)'
+                      ? 'var(--status-warn-soft)'
                       : stat.tone === 'cyan'
-                        ? 'rgba(34, 211, 238, 0.14)'
-                        : 'rgba(52, 211, 153, 0.14)';
+                        ? 'var(--status-info-soft)'
+                        : 'var(--status-ok-soft)';
 
                 const renderIcon = () => {
                   switch (stat.id) {
                     case 'food_coma':
-                      return <Utensils size={16} color={toneColor} />;
+                      return <Utensils size={15} color={toneColor} />;
                     case 'cognitive_clarity':
-                      return <Brain size={16} color={toneColor} />;
+                      return <Brain size={15} color={toneColor} />;
                     case 'bonk_risk':
-                      return <Activity size={16} color={toneColor} />;
+                      return <Activity size={15} color={toneColor} />;
                     case 'sleep_sabotage':
-                      return <Moon size={16} color={toneColor} />;
+                      return <Moon size={15} color={toneColor} />;
                     case 'pod_fatigue':
-                      return <Gauge size={16} color={toneColor} />;
+                      return <Gauge size={15} color={toneColor} />;
                     default:
-                      return <Flame size={16} color={toneColor} />;
+                      return <Flame size={15} color={toneColor} />;
                   }
                 };
 
                 return (
-                  <div key={stat.id} className="bio-stat-card">
+                  <button
+                    key={stat.id}
+                    type="button"
+                    className={`bio-stat-card ${isAlert ? 'is-alert' : ''} ${isExpanded ? 'is-expanded' : ''}`}
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedTiles((prev) => ({ ...prev, [stat.id]: !isExpanded }))
+                    }
+                  >
                     <div className="bio-stat-top">
                       <div className="bio-stat-title-group">
                         {renderIcon()}
-                        <div>
-                          <div className="bio-stat-name">{stat.name}</div>
-                          <div className="bio-stat-subtitle">{stat.subtitle}</div>
-                        </div>
+                        <div className="bio-stat-name">{stat.name}</div>
                       </div>
                       <div className="bio-stat-score-group">
                         <span className="bio-stat-score" style={{ color: toneColor }}>
@@ -1086,6 +1104,9 @@ const getBGColor = (bg: number | null) => {
                         <span className="bio-stat-status" style={{ color: toneColor, background: toneBg }}>
                           {stat.status}
                         </span>
+                        {isExpanded
+                          ? <ChevronDown size={13} color="var(--text-muted)" />
+                          : <ChevronRight size={13} color="var(--text-muted)" />}
                       </div>
                     </div>
                     <div className="bio-stat-track">
@@ -1094,19 +1115,23 @@ const getBGColor = (bg: number | null) => {
                         style={{
                           width: `${stat.score}%`,
                           background: toneColor,
-                          boxShadow: `0 0 10px ${toneBg}`,
                         }}
                       />
                     </div>
-                    <p className="bio-stat-summary">{stat.summary}</p>
-                    <div className="bio-stat-drivers">
-                      {stat.drivers.map((drv, idx) => (
-                        <span key={idx} className="bio-driver-chip">
-                          {drv}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+                    {isExpanded && (
+                      <div className="bio-stat-details">
+                        <div className="bio-stat-subtitle">{stat.subtitle}</div>
+                        <p className="bio-stat-summary">{stat.summary}</p>
+                        <div className="bio-stat-drivers">
+                          {stat.drivers.map((drv, idx) => (
+                            <span key={idx} className="bio-driver-chip">
+                              {drv}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </button>
                 );
               })}
             </div>

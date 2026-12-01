@@ -178,12 +178,19 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
     return flag ? flag.severity : null;
   };
 
+  const describeMult = (val: number, lowText: string, highText: string) =>
+    val >= 0.98 && val <= 1.02
+      ? 'At physiological baseline.'
+      : val > 1.02
+        ? highText
+        : lowText;
+
   const params = data ? [
     {
       label: 'Insulin Sensitivity Multiplier',
       flagName: 'Insulin Sensitivity',
       value: data.insulin_sensitivity_multiplier,
-      desc: data.insulin_sensitivity_multiplier > 1.0 ? "You are more sensitive to insulin than average." : "You are more resistant to insulin than average.",
+      desc: describeMult(data.insulin_sensitivity_multiplier, "You are more resistant to insulin than average.", "You are more sensitive to insulin than average."),
       gradient: 'rgba(20, 184, 166, 0.1)',
       borderColor: 'var(--accent-primary)',
     },
@@ -191,7 +198,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
       label: 'Gastric Emptying Multiplier',
       flagName: 'Gastric Emptying Rate',
       value: data.gastric_emptying_multiplier,
-      desc: data.gastric_emptying_multiplier > 1.0 ? "Your digestion and carb absorption is faster than average." : "Your digestion and carb absorption is slower than average.",
+      desc: describeMult(data.gastric_emptying_multiplier, "Your digestion and carb absorption is slower than average.", "Your digestion and carb absorption is faster than average."),
       gradient: 'rgba(245, 158, 11, 0.1)',
       borderColor: 'var(--accent-secondary)',
     },
@@ -199,7 +206,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
       label: 'Endogenous Glucose Prod. (Liver)',
       flagName: 'Endogenous Glucose Prod.',
       value: data.egp_multiplier,
-      desc: data.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average.",
+      desc: describeMult(data.egp_multiplier, "Your liver produces less baseline glucose than average.", "Your liver produces more baseline glucose than average."),
       gradient: 'rgba(139, 92, 246, 0.1)',
       borderColor: 'var(--accent-tertiary)',
     },
@@ -207,7 +214,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
       label: 'Insulin Action Speed',
       flagName: 'Insulin Action Speed',
       value: data.insulin_action_speed_multiplier || 1.0,
-      desc: (data.insulin_action_speed_multiplier || 1.0) > 1.0 ? "Your body processes insulin faster than average." : "Your body processes insulin slower than average.",
+      desc: describeMult(data.insulin_action_speed_multiplier || 1.0, "Your body processes insulin slower than average.", "Your body processes insulin faster than average."),
       gradient: 'rgba(236, 72, 153, 0.1)',
       borderColor: '#ec4899',
     },
@@ -215,7 +222,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
       label: 'Carb Bioavailability',
       flagName: 'Carb Bioavailability',
       value: data.carb_bioavailability_multiplier || 1.0,
-      desc: (data.carb_bioavailability_multiplier || 1.0) > 1.0 ? "Carbs have a stronger glycemic impact than average." : "Carbs have a weaker glycemic impact than average.",
+      desc: describeMult(data.carb_bioavailability_multiplier || 1.0, "Carbs have a weaker glycemic impact than average.", "Carbs have a stronger glycemic impact than average."),
       gradient: 'rgba(16, 185, 129, 0.1)',
       borderColor: '#10b981',
     },

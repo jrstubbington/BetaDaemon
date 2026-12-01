@@ -175,7 +175,7 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
 
                 return (
                   <tr key={`${ev.kind}-${ev.id}`}>
-                    <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                    <td className="tabular-nums" style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
                       {timeStr}
                     </td>
                     <td>
@@ -184,7 +184,7 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
                         <span>{badgeLabel}</span>
                       </span>
                     </td>
-                    <td style={{ color: 'var(--text-main)', fontSize: '0.85rem', fontWeight: 500 }}>
+                    <td className="tabular-nums" style={{ color: 'var(--text-main)', fontSize: '0.85rem', fontWeight: 500 }}>
                       {details}
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

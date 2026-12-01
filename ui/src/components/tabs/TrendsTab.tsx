@@ -80,39 +80,97 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
 
   useEffect(() => { loadTrends(); }, [days]);
 
-  // Build chart data from 288 five-minute buckets
-  const chartData = useMemo(() => {
-    if (!trendData?.bands) return [];
+  // Detect whether observations are sparse/gapped (e.g., fingersticks with multi-hour voids)
+  // and build linear chart series without cubic/monotone spline overshoot or cross-void bridges.
+  const { chartData, isSparse } = useMemo(() => {
+    if (!trendData?.bands) return { chartData: [], isSparse: false };
 
-    return trendData.bands.map((bucket, i) => {
+    const bands = trendData.bands;
+    let observedBuckets = 0;
+    let currentGap = 0;
+    let maxGap = 0;
+    for (const b of bands) {
+      if (b.count > 0) {
+        observedBuckets++;
+        if (currentGap > maxGap) maxGap = currentGap;
+        currentGap = 0;
+      } else {
+        currentGap++;
+      }
+    }
+    if (currentGap > maxGap) maxGap = currentGap;
+
+    const sparse = observedBuckets < bands.length * 0.5 || maxGap > 12;
+    const MAX_LINEAR_BRIDGE = 24; // 24 * 5m = 2 hours max bridge on sparse charts
+
+    const bridgeShortGaps = (raw: (number | undefined)[]): (number | undefined)[] => {
+      if (!sparse) return raw;
+      const out = [...raw];
+      let prevIdx = -1;
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] !== undefined) {
+          if (prevIdx >= 0) {
+            const gap = i - prevIdx;
+            if (gap > 1 && gap <= MAX_LINEAR_BRIDGE) {
+              const v0 = raw[prevIdx]!;
+              const v1 = raw[i]!;
+              for (let k = prevIdx + 1; k < i; k++) {
+                out[k] = v0 + ((k - prevIdx) / gap) * (v1 - v0);
+              }
+            }
+          }
+          prevIdx = i;
+        }
+      }
+      return out;
+    };
+
+    const p10Series = bridgeShortGaps(bands.map((b) => (b.count > 0 ? b.p10 : undefined)));
+    const p25Series = bridgeShortGaps(bands.map((b) => (b.count > 0 ? b.p25 : undefined)));
+    const p50Series = bridgeShortGaps(bands.map((b) => (b.count > 0 ? b.p50 : undefined)));
+    const p75Series = bridgeShortGaps(bands.map((b) => (b.count > 0 ? b.p75 : undefined)));
+    const p90Series = bridgeShortGaps(bands.map((b) => (b.count > 0 ? b.p90 : undefined)));
+
+    const daySeries: Record<number, (number | undefined)[]> = {};
+    if (showDayTraces && trendData.day_traces) {
+      trendData.day_traces.forEach((trace, dayIdx) => {
+        const rawDay = bands.map((_, i) => {
+          const point = trace.points.find((p) => Math.floor(p.minute / 5) === i);
+          return point ? point.bg : undefined;
+        });
+        daySeries[dayIdx] = bridgeShortGaps(rawDay);
+      });
+    }
+
+    const built = bands.map((bucket, i) => {
       const entry: any = {
         minute: bucket.minute,
         label: bucket.label,
-        // Percentile values
-        p10: bucket.count > 0 ? bucket.p10 : undefined,
-        p25: bucket.count > 0 ? bucket.p25 : undefined,
-        p50: bucket.count > 0 ? bucket.p50 : undefined,
-        p75: bucket.count > 0 ? bucket.p75 : undefined,
-        p90: bucket.count > 0 ? bucket.p90 : undefined,
+        observed_p50: bucket.count > 0,
+        p10: p10Series[i],
+        p25: p25Series[i],
+        p50: p50Series[i],
+        p75: p75Series[i],
+        p90: p90Series[i],
       };
 
-      // Model prediction median
       if (showPredictions && trendData.prediction_bands?.[i]?.count > 0) {
         entry.pred_p50 = trendData.prediction_bands[i].p50;
       }
 
-      // Individual day BG values (snap to nearest 5-min bucket)
-      if (showDayTraces) {
-        trendData.day_traces?.forEach((trace, dayIdx) => {
-          const point = trace.points.find(p => Math.floor(p.minute / 5) === i);
-          if (point) {
-            entry[`day_${dayIdx}`] = point.bg;
+      if (showDayTraces && trendData.day_traces) {
+        trendData.day_traces.forEach((_, dayIdx) => {
+          const val = daySeries[dayIdx]?.[i];
+          if (val !== undefined) {
+            entry[`day_${dayIdx}`] = val;
           }
         });
       }
 
       return entry;
     });
+
+    return { chartData: built, isSparse: sparse };
   }, [trendData, showDayTraces, showPredictions]);
 
   // Overall stats across all blocks
@@ -162,28 +220,29 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', height: '100%', overflowY: 'auto', paddingRight: '4px' }}>
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.95rem', gap: '0.75rem', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>
+          <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.3rem', margin: 0 }}>
             Ambulatory Glucose Profile
           </h2>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-            {days}-day overlay — {trendData?.day_traces?.length ?? 0} days of data • Percentile bands with model prediction comparison
+          <span className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+            {days}-day overlay — {trendData?.day_traces?.length ?? 0} days of data · Percentile bands with model prediction comparison
           </span>
         </div>
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <select
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
             style={{
-              padding: '0.4rem 0.8rem',
-              background: 'rgba(255,255,255,0.05)',
-              border: '1px solid var(--border-color)',
+              padding: '0.42rem 0.75rem',
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border-subtle)',
               borderRadius: '8px',
               color: 'var(--text-main)',
-              fontSize: '0.85rem',
+              fontSize: '0.84rem',
+              fontWeight: 600,
             }}
           >
             <option value={3}>3 Days</option>
@@ -191,15 +250,15 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
             <option value={14}>14 Days</option>
             <option value={30}>30 Days</option>
           </select>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
             <input type="checkbox" checked={showDayTraces} onChange={(e) => setShowDayTraces(e.target.checked)} />
             Day traces
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
             <input type="checkbox" checked={showPredictions} onChange={(e) => setShowPredictions(e.target.checked)} />
             Model overlay
           </label>
-          <button className="primary" onClick={loadTrends} disabled={isLoading} style={{ fontSize: '0.8rem', padding: '0.4rem 1rem' }}>
+          <button type="button" className="btn-primary" onClick={loadTrends} disabled={isLoading} style={{ fontSize: '0.8rem', padding: '0.45rem 0.95rem' }}>
             {isLoading ? 'Loading...' : 'Refresh'}
           </button>
         </div>
@@ -207,18 +266,18 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
 
       {/* Overall TIR Metrics */}
       {overallStats && (
-        <div className="result-cards" style={{ marginBottom: '1rem', gridTemplateColumns: 'repeat(3, 1fr)' }}>
-          <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.12), transparent)', borderColor: 'var(--accent-emerald)' }}>
+        <div className="result-cards" style={{ marginBottom: '0.9rem', gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          <div className="stat-card">
             <span className="stat-label">Time In Range</span>
-            <div className="stat-value" style={{ fontSize: '1.5rem' }}>{overallStats.tir.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
+            <div className="stat-value" style={{ fontSize: '1.5rem', color: overallStats.tir >= 70 ? 'var(--status-ok)' : 'var(--status-warn)' }}>{overallStats.tir.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
           </div>
-          <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(239, 68, 68, 0.12), transparent)', borderColor: 'rgba(239, 68, 68, 0.4)' }}>
+          <div className="stat-card">
             <span className="stat-label">Time Below Range</span>
-            <div className="stat-value" style={{ fontSize: '1.5rem', color: overallStats.tbr > 4 ? '#ef4444' : undefined }}>{overallStats.tbr.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
+            <div className="stat-value" style={{ fontSize: '1.5rem', color: overallStats.tbr > 4 ? 'var(--status-crit)' : undefined }}>{overallStats.tbr.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
           </div>
-          <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }}>
+          <div className="stat-card">
             <span className="stat-label">Time Above Range</span>
-            <div className="stat-value" style={{ fontSize: '1.5rem', color: overallStats.tar > 25 ? 'var(--accent-secondary)' : undefined }}>{overallStats.tar.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
+            <div className="stat-value" style={{ fontSize: '1.5rem', color: overallStats.tar > 25 ? 'var(--status-warn)' : undefined }}>{overallStats.tar.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
           </div>
         </div>
       )}
@@ -256,25 +315,25 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
                 <ReferenceLine y={120} stroke="var(--accent-emerald)" strokeOpacity={0.15} strokeDasharray="4 4" />
 
                 {/* P10–P90 band (outer, lightest) */}
-                <Area type="monotone" dataKey="p90" stroke="none" fill="none" isAnimationActive={false} connectNulls />
-                <Area type="monotone" dataKey="p10" stroke="none" fill="var(--accent-cyan)" fillOpacity={0.06} isAnimationActive={false} connectNulls />
+                <Area type={isSparse ? 'linear' : 'monotone'} dataKey="p90" stroke="none" fill="none" isAnimationActive={false} connectNulls={!isSparse} />
+                <Area type={isSparse ? 'linear' : 'monotone'} dataKey="p10" stroke="none" fill="var(--accent-cyan)" fillOpacity={0.06} isAnimationActive={false} connectNulls={!isSparse} />
 
                 {/* P25–P75 band (inner, medium) */}
-                <Area type="monotone" dataKey="p75" stroke="none" fill="none" isAnimationActive={false} connectNulls />
-                <Area type="monotone" dataKey="p25" stroke="none" fill="var(--accent-cyan)" fillOpacity={0.12} isAnimationActive={false} connectNulls />
+                <Area type={isSparse ? 'linear' : 'monotone'} dataKey="p75" stroke="none" fill="none" isAnimationActive={false} connectNulls={!isSparse} />
+                <Area type={isSparse ? 'linear' : 'monotone'} dataKey="p25" stroke="none" fill="var(--accent-cyan)" fillOpacity={0.12} isAnimationActive={false} connectNulls={!isSparse} />
 
                 {/* Individual day traces */}
                 {showDayTraces && trendData.day_traces?.map((trace, dayIdx) => (
                   <Line
                     key={`day_${dayIdx}`}
-                    type="monotone"
+                    type={isSparse ? 'linear' : 'monotone'}
                     dataKey={`day_${dayIdx}`}
                     stroke={DAY_COLORS[dayIdx % DAY_COLORS.length]}
                     strokeWidth={1}
                     strokeOpacity={0.3}
                     dot={false}
                     isAnimationActive={false}
-                    connectNulls
+                    connectNulls={!isSparse}
                     name={trace.date}
                   />
                 ))}
@@ -282,27 +341,44 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
                 {/* Model prediction median (dashed amber) */}
                 {showPredictions && (
                   <Line
-                    type="monotone"
+                    type={isSparse ? 'linear' : 'monotone'}
                     dataKey="pred_p50"
                     stroke="#f59e0b"
                     strokeWidth={2.5}
                     strokeDasharray="6 3"
                     dot={false}
                     isAnimationActive={false}
-                    connectNulls
+                    connectNulls={!isSparse}
                     name="Model Prediction"
                   />
                 )}
 
                 {/* Median line (bold green) */}
                 <Line
-                  type="monotone"
+                  type={isSparse ? 'linear' : 'monotone'}
                   dataKey="p50"
                   stroke="#10b981"
                   strokeWidth={3}
-                  dot={false}
+                  dot={
+                    isSparse
+                      ? (props: any) =>
+                          props?.payload?.observed_p50 ? (
+                            <circle
+                              key={`dot-${props.index}`}
+                              cx={props.cx}
+                              cy={props.cy}
+                              r={3.5}
+                              fill="#10b981"
+                              stroke="var(--bg-surface)"
+                              strokeWidth={1.5}
+                            />
+                          ) : (
+                            <g key={`empty-${props.index}`} />
+                          )
+                      : false
+                  }
                   isAnimationActive={false}
-                  connectNulls
+                  connectNulls={!isSparse}
                   name="Median (P50)"
                 />
               </ComposedChart>
@@ -344,11 +420,11 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
               marginTop: '0.5rem',
             }}>
               {trendData.event_summary.map((s, i) => (
-                <div key={i} style={{
-                  background: 'var(--surface-secondary)',
+                <div key={i} className="tabular-nums" style={{
+                  background: 'var(--bg-inset)',
                   borderRadius: '10px',
-                  padding: '0.75rem 1rem',
-                  border: `1px solid ${s.tbr > 4 ? 'rgba(239, 68, 68, 0.3)' : 'var(--border-color)'}`,
+                  padding: '0.7rem 0.9rem',
+                  border: `1px solid ${s.tbr > 4 ? 'var(--status-crit-border)' : 'var(--border-subtle)'}`,
                 }}>
                   <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-main)', marginBottom: '0.4rem' }}>
                     {s.block}

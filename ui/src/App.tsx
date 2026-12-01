@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
-import { triggerPhysiologyCalibration, fetchSyncStatus } from './api';
+import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
+import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState } from './api';
 import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
@@ -93,6 +94,8 @@ interface ResultsData {
   history: {
     timestamp: string;
     bg_error: number;
+    has_bg?: boolean;
+    bg_source?: string;
     carbs_g: number;
     fat_g: number;
     protein_g: number;
@@ -135,23 +138,6 @@ interface ResultsData {
     current_bg: number;
   };
 }
-
-const CustomTooltip = ({ active, payload, label }: any) => {
-  if (active && payload && payload.length) {
-    return (
-      <div className="custom-tooltip">
-        <p className="label">{`T ${label > 0 ? '+' : ''}${label} min`}</p>
-        {payload.map((entry: any, index: number) => (
-          <div key={index} className="item" style={{ color: entry.color }}>
-            <span>{entry.name}:</span>
-            <span style={{ fontWeight: 800 }}>{entry.value.toFixed(1)} mg/dL</span>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return null;
-};
 
 // Sub-component for the interactive diagram
 const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen', modelType = 'stubbington' }: { state: TrajectoryState, theme: string, mode?: 'anatomical' | 'technical', infusionSite?: string, modelType?: string }) => {
@@ -512,31 +498,31 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
   const cv = (stdDev / avgBg) * 100;
 
   return (
-    <div className="top-row" style={{ marginBottom: '1.5rem' }}>
+    <div className="top-row" style={{ marginBottom: '1rem' }}>
       <div className="result-cards" style={{ flex: 1, marginBottom: 0, gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))' }}>
-        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.12), transparent)', borderColor: 'var(--accent-emerald)' }} title="Time In Range (70-180 mg/dL). Goal: >70%">
+        <div className="stat-card" title="Time In Range (70-180 mg/dL). Goal: >70%">
           <span className="stat-label">Time In Range</span>
-          <div className="stat-value">{tir.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+          <div className="stat-value" style={{ color: tir >= 70 ? 'var(--status-ok)' : 'var(--status-warn)' }}>{tir.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
         </div>
-        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(239, 68, 68, 0.12), transparent)', borderColor: 'rgba(239, 68, 68, 0.4)' }} title="Time Below Range (<70 mg/dL). Goal: <4%">
+        <div className="stat-card" title="Time Below Range (<70 mg/dL). Goal: <4%">
           <span className="stat-label">Time Below</span>
-          <div className="stat-value" style={{ color: tbr > 4 ? '#ef4444' : undefined }}>{tbr.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+          <div className="stat-value" style={{ color: tbr > 4 ? 'var(--status-crit)' : undefined }}>{tbr.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
         </div>
-        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="Time Above Range (>180 mg/dL). Goal: <25%">
+        <div className="stat-card" title="Time Above Range (>180 mg/dL). Goal: <25%">
           <span className="stat-label">Time Above</span>
-          <div className="stat-value" style={{ color: tar > 25 ? 'var(--accent-secondary)' : undefined }}>{tar.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+          <div className="stat-value" style={{ color: tar > 25 ? 'var(--status-warn)' : undefined }}>{tar.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
         </div>
         <div className="stat-card highlight" title="Average Glucose">
           <span className="stat-label">Average BG</span>
-          <div className="stat-value">{avgBg.toFixed(0)} <span style={{ fontSize: '1rem' }}>mg/dL</span></div>
+          <div className="stat-value">{avgBg.toFixed(0)} <span style={{ fontSize: '0.9rem' }}>mg/dL</span></div>
         </div>
-        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="Glucose Management Indicator (eA1C)">
+        <div className="stat-card" title="Glucose Management Indicator (eA1C)">
           <span className="stat-label">GMI (eA1C)</span>
-          <div className="stat-value">{gmi.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+          <div className="stat-value">{gmi.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
         </div>
-        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.1), transparent)', borderColor: 'rgba(139, 92, 246, 0.4)' }} title="Coefficient of Variation (Glycemic Variability). Goal: <36%">
+        <div className="stat-card" title="Coefficient of Variation (Glycemic Variability). Goal: <36%">
           <span className="stat-label">Variability (CV)</span>
-          <div className="stat-value" style={{ color: cv > 36 ? '#8b5cf6' : undefined }}>{cv.toFixed(1)}<span style={{ fontSize: '1rem' }}>%</span></div>
+          <div className="stat-value" style={{ color: cv > 36 ? 'var(--status-warn)' : undefined }}>{cv.toFixed(1)}<span style={{ fontSize: '0.9rem' }}>%</span></div>
         </div>
       </div>
     </div>
@@ -617,7 +603,10 @@ function App() {
   const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report'>('dashboard');
+  const [historySubTab, setHistorySubTab] = useState<'events' | 'logbook'>('events');
+  const [researchMenuOpen, setResearchMenuOpen] = useState(false);
+  const researchMenuRef = useRef<HTMLDivElement>(null);
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -796,7 +785,7 @@ function App() {
 
   // Leaderboard State
   const [leaderboardData, setLeaderboardData] = useState<any[] | null>(null);
-  const [leaderboardActuals, setLeaderboardActuals] = useState<number[]>([]);
+  const [leaderboardActuals, setLeaderboardActuals] = useState<(number | null)[]>([]);
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
   const [evalHours, setEvalHours] = useState(6);
@@ -807,9 +796,16 @@ function App() {
   const [isPhysiologyLoading, setIsPhysiologyLoading] = useState(false);
 
   // Sync Health Notification State
+  const SYNC_ALERT_DISMISS_STORAGE_KEY = 'betadaemon.syncAlert.dismissedKey';
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [showSyncPopover, setShowSyncPopover] = useState(false);
-  const [dismissedAlertKey, setDismissedAlertKey] = useState<string>('');
+  const [dismissedAlertKey, setDismissedAlertKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SYNC_ALERT_DISMISS_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const loadSyncStatus = async () => {
     try {
@@ -917,13 +913,58 @@ function App() {
     }
   };
 
+  const [upcomingSchedule, setUpcomingSchedule] = useState<{
+    carbs_g: number;
+    next_meal_in_min?: number;
+    bolus_u: number;
+    next_bolus_in_min?: number;
+  } | null>(null);
+
+  const loadUpcomingSchedule = async () => {
+    try {
+      const s = await fetchCurrentState();
+      if (s && ((s.upcoming_carbs_g ?? 0) > 0 || (s.upcoming_bolus_u ?? 0) > 0)) {
+        setUpcomingSchedule({
+          carbs_g: s.upcoming_carbs_g ?? 0,
+          next_meal_in_min: s.next_meal_in_min,
+          bolus_u: s.upcoming_bolus_u ?? 0,
+          next_bolus_in_min: s.next_bolus_in_min,
+        });
+      } else {
+        setUpcomingSchedule(null);
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
   const handleEventsMutated = async (_updatedState?: CurrentStateResponse) => {
     setDataVersion((v) => v + 1);
     await Promise.all([
       loadHistoricalRecords(historyHours),
       fetchMeals(),
       loadSyncStatus(),
+      loadUpcomingSchedule(),
     ]);
+  };
+
+  // Clear Meal Builder macros & stale pre-execute results after Execute & Log so
+  // clicking Optimize immediately afterward never double-counts the newly logged meal.
+  const handlePlanExecuted = async () => {
+    setOptimizeMealComponents([]);
+    setFormData((prev) => ({
+      ...prev,
+      name: '',
+      carbs_g: 0,
+      fat_g: 0,
+      protein_g: 0,
+      sugar_g: 0,
+      fiber_g: 0,
+    }));
+    setResults(null);
+    setResultsStartMs(null);
+    setChartData([]);
+    await handleEventsMutated();
   };
 
   const loadFoods = async () => {
@@ -979,15 +1020,50 @@ function App() {
     }
   };
 
+  const loadLogbookEntries = async () => {
+    try {
+      const r = await fetch('http://localhost:8080/api/logbook');
+      if (r.ok) {
+        const data = await r.json();
+        setLogbookEntries(data || []);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (researchMenuRef.current && !researchMenuRef.current.contains(e.target as Node)) {
+        setResearchMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setResearchMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'history') {
-      loadHistoricalRecords(historyHours);
+      if (historySubTab === 'events') {
+        loadHistoricalRecords(historyHours);
+      } else {
+        loadLogbookEntries();
+      }
     } else if (activeTab === 'leaderboard') {
       loadLeaderboard();
     } else if (activeTab === 'physiology') {
       loadClinicalSettings();
+    } else if (activeTab === 'optimize') {
+      fetchMeals();
     }
-  }, [activeTab, historyHours]);
+  }, [activeTab, historyHours, historySubTab]);
 
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
@@ -1171,8 +1247,9 @@ function App() {
   });
 
   useEffect(() => {
-    if (activeTab === 'log') {
+    if (activeTab === 'optimize') {
       fetchMeals();
+      loadUpcomingSchedule();
     }
   }, [activeTab]);
 
@@ -1233,9 +1310,13 @@ function App() {
 
       const historyData = (data.history || []).map((step, index) => {
         const bucket = (forecastBand && forecastBand.length > index && forecastBand[index].mean >= 0) ? forecastBand[index] : null;
+        const validBG =
+          step.has_bg === false || !step.bg_error || step.bg_error <= 0
+            ? null
+            : step.bg_error;
         return {
           time: (index - data.history.length) * 5,
-          history_bg: step.bg_error,
+          history_bg: validBG,
           pred_min: bucket ? bucket.min : undefined,
           pred_max: bucket ? bucket.max : undefined,
           pred_mean: bucket ? bucket.mean : undefined
@@ -1245,7 +1326,7 @@ function App() {
       const tZeroBucket = (forecastBand && forecastBand.length > data.history.length && forecastBand[data.history.length].mean >= 0) ? forecastBand[data.history.length] : null;
       const tZero = {
         time: 0,
-        history_bg: data.bg_curve[0],
+        history_bg: data.starting_state?.mode === 'cgm' && data.bg_curve[0] > 0 ? data.bg_curve[0] : null,
         predicted_bg: data.bg_curve[0] < 0 ? 0 : data.bg_curve[0],
         pred_min: tZeroBucket ? tZeroBucket.min : undefined,
         pred_max: tZeroBucket ? tZeroBucket.max : undefined,
@@ -1329,9 +1410,11 @@ function App() {
     setCalibrationStatus(null);
     try {
       const res = await triggerPhysiologyCalibration();
+      const champStr = Number(res.champion_rmse || 0).toFixed(1);
+      const chalStr = Number(res.challenger_rmse || 0).toFixed(1);
       const statusMsg = res.promoted
-        ? `Calibrated on ${res.window_label} (RMSE ${Number(res.champion_rmse).toFixed(1)} -> ${Number(res.challenger_rmse).toFixed(1)}): Discovered CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`
-        : `Evaluated ${res.window_label} (RMSE ${Number(res.challenger_rmse).toFixed(1)}): kept active parameters (CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g)`;
+        ? `Calibrated on ${res.window_label} (RMSE ${champStr} -> ${chalStr}): Discovered CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`
+        : `Evaluated ${res.window_label} — Kept Champion (RMSE ${champStr} vs. Challenger ${chalStr}): CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`;
       setCalibrationStatus(statusMsg);
       await loadPhysiology();
     } catch (err: any) {
@@ -1341,61 +1424,85 @@ function App() {
     }
   };
 
+  const researchTabs = [
+    { id: 'leaderboard' as const, label: 'Ranks', icon: <TrendingUp size={15} /> },
+    { id: 'casestudies' as const, label: 'Case Studies', icon: <FlaskConical size={15} /> },
+    { id: 'ablation' as const, label: 'Ablation', icon: <BarChart3 size={15} /> },
+    { id: 'report' as const, label: 'Endo Report', icon: <FileText size={15} /> },
+  ];
+  const activeResearchItem = researchTabs.find(t => t.id === activeTab);
+  const isResearchTab = Boolean(activeResearchItem);
+  const hideSidebar =
+    activeTab === 'dashboard' ||
+    activeTab === 'physiology' ||
+    activeTab === 'casestudies' ||
+    activeTab === 'ablation' ||
+    activeTab === 'report' ||
+    activeTab === 'trends' ||
+    (activeTab === 'history' && historySubTab === 'logbook');
+
   return (
     <div className="app-container">
       <header className="header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem' }}>
-          <img src="/logo.svg" alt="BetaDaemon" style={{ height: '58px', width: '58px', filter: 'drop-shadow(0 0 8px rgba(20, 184, 166, 0.3))' }} />
+        <div className="header-brand">
+          <img src="/logo.svg" alt="BetaDaemon" className="header-logo" />
           <div>
-            <h1 style={{ marginBottom: '-4px' }}>BetaDaemon</h1>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.15em', textTransform: 'uppercase' }}>Command Center</span>
+            <h1>BetaDaemon</h1>
+            <span className="header-subtitle">Command Center</span>
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', position: 'relative' }}>
+        <div className="header-actions">
           {syncStatus && (
             <button
-              onClick={() => setShowSyncPopover(prev => !prev)}
+              type="button"
+              className="header-utility-btn"
+              onClick={() => {
+                setShowSyncPopover(prev => {
+                  const opening = !prev;
+                  if (opening && dismissedAlertKey) {
+                    setDismissedAlertKey('');
+                    try {
+                      localStorage.removeItem(SYNC_ALERT_DISMISS_STORAGE_KEY);
+                    } catch {
+                      // ignore storage failure
+                    }
+                  }
+                  return opening;
+                });
+              }}
               title="View telemetry sync status"
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                padding: '0.4rem 0.85rem',
-                borderRadius: '999px',
-                fontSize: '0.78rem',
-                fontWeight: 600,
-                cursor: 'pointer',
                 background:
                   syncStatus.overall_status === 'alert'
-                    ? 'rgba(239, 68, 68, 0.14)'
+                    ? 'var(--status-crit-soft)'
                     : syncStatus.overall_status === 'degraded'
-                      ? 'rgba(245, 158, 11, 0.14)'
-                      : 'rgba(16, 185, 129, 0.12)',
-                border:
+                      ? 'var(--status-warn-soft)'
+                      : 'var(--status-ok-soft)',
+                borderColor:
                   syncStatus.overall_status === 'alert'
-                    ? '1px solid rgba(239, 68, 68, 0.45)'
+                    ? 'var(--status-crit-border)'
                     : syncStatus.overall_status === 'degraded'
-                      ? '1px solid rgba(245, 158, 11, 0.45)'
-                      : '1px solid rgba(16, 185, 129, 0.35)',
+                      ? 'var(--status-warn-border)'
+                      : 'var(--status-ok-border)',
                 color:
                   syncStatus.overall_status === 'alert'
-                    ? '#f87171'
+                    ? 'var(--status-crit-text)'
                     : syncStatus.overall_status === 'degraded'
-                      ? '#fbbf24'
-                      : '#34d399',
+                      ? 'var(--status-warn)'
+                      : 'var(--status-ok)',
               }}
             >
               <span
                 style={{
-                  width: 8,
-                  height: 8,
+                  width: 7,
+                  height: 7,
                   borderRadius: '50%',
                   background:
                     syncStatus.overall_status === 'alert'
-                      ? '#ef4444'
+                      ? 'var(--status-crit)'
                       : syncStatus.overall_status === 'degraded'
-                        ? '#f59e0b'
-                        : '#10b981',
+                        ? 'var(--status-warn)'
+                        : 'var(--status-ok)',
                 }}
               />
               {syncStatus.overall_status === 'alert'
@@ -1405,8 +1512,26 @@ function App() {
                   : 'Synced'}
             </button>
           )}
-          <button className="theme-toggle" onClick={toggleTheme}>
-            {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
+          <button
+            type="button"
+            className={`header-utility-btn ${activeTab === 'physiology' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('physiology');
+              setResearchMenuOpen(false);
+              loadPhysiology();
+            }}
+            title="Physiological & Clinical Profile"
+          >
+            <User size={14} />
+            <span>Profile</span>
+          </button>
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          >
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
           {showSyncPopover && syncStatus && (
@@ -1419,7 +1544,7 @@ function App() {
                 width: '340px',
                 padding: '1rem',
                 zIndex: 1000,
-                boxShadow: '0 18px 40px rgba(0,0,0,0.45)',
+                boxShadow: 'var(--shadow-elevated)',
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
@@ -1440,18 +1565,19 @@ function App() {
                   </button>
                 </div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginBottom: syncStatus.alerts.length ? '0.85rem' : 0 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: syncStatus.alerts.length ? '0.85rem' : 0 }}>
                 {syncStatus.streams.map(st => (
-                  <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.4rem 0.55rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)' }}>
+                  <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.45rem 0.6rem', borderRadius: '8px', background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)' }}>
                     <div>
                       <div style={{ fontWeight: 600 }}>{st.name}</div>
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{st.detail}</div>
                     </div>
                     <span
+                      className="tabular-nums"
                       style={{
                         fontSize: '0.72rem',
                         fontWeight: 700,
-                        color: st.status === 'ok' ? '#34d399' : st.status === 'stale' ? '#fbbf24' : 'var(--text-muted)',
+                        color: st.status === 'ok' ? 'var(--status-ok)' : st.status === 'stale' ? 'var(--status-warn)' : 'var(--text-muted)',
                       }}
                     >
                       {st.age_label}
@@ -1460,7 +1586,7 @@ function App() {
                 ))}
               </div>
               {syncStatus.alerts.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.65rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.65rem' }}>
                   {syncStatus.alerts.map(al => (
                     <div
                       key={al.code}
@@ -1468,18 +1594,18 @@ function App() {
                         fontSize: '0.75rem',
                         padding: '0.5rem 0.6rem',
                         borderRadius: '8px',
-                        background: al.severity === 'error' ? 'rgba(239,68,68,0.12)' : 'rgba(245,158,11,0.12)',
-                        border: al.severity === 'error' ? '1px solid rgba(239,68,68,0.3)' : '1px solid rgba(245,158,11,0.3)',
+                        background: al.severity === 'error' ? 'var(--status-crit-soft)' : 'var(--status-warn-soft)',
+                        border: al.severity === 'error' ? '1px solid var(--status-crit-border)' : '1px solid var(--status-warn-border)',
                       }}
                     >
-                      <div style={{ fontWeight: 700, color: al.severity === 'error' ? '#f87171' : '#fbbf24' }}>{al.title}</div>
+                      <div style={{ fontWeight: 700, color: al.severity === 'error' ? 'var(--status-crit-text)' : 'var(--status-warn)' }}>{al.title}</div>
                       <div style={{ color: 'var(--text-main)', marginTop: '2px', lineHeight: 1.35 }}>{al.message}</div>
                     </div>
                   ))}
                 </div>
               )}
               {syncStatus.alerts.length === 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', color: '#34d399', marginTop: '0.6rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', color: 'var(--status-ok)', marginTop: '0.6rem' }}>
                   <CheckCircle2 size={14} /> All telemetry streams look coherent
                 </div>
               )}
@@ -1488,38 +1614,53 @@ function App() {
         </div>
       </header>
 
-      <div className="top-nav">
-        <button className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
-          <LayoutDashboard size={18} /> <span style={{ marginLeft: '8px' }}>Dashboard</span>
+      <nav className="top-nav" aria-label="Primary navigation">
+        <button type="button" className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => { setActiveTab('dashboard'); setResearchMenuOpen(false); }}>
+          <LayoutDashboard size={17} /> <span>Dashboard</span>
         </button>
-        <button className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => setActiveTab('optimize')}>
-          <Zap size={18} /> <span style={{ marginLeft: '8px' }}>Log & Optimize</span>
+        <button type="button" className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => { setActiveTab('optimize'); setResearchMenuOpen(false); }}>
+          <Zap size={17} /> <span>Log &amp; Optimize</span>
         </button>
-        <button className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
-          <Clock size={18} /> <span style={{ marginLeft: '8px' }}>History</span>
+        <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => { setActiveTab('history'); setResearchMenuOpen(false); }}>
+          <Clock size={17} /> <span>History</span>
         </button>
-        <button className={`tab-btn ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => setActiveTab('trends')}>
-          <Layers size={18} /> <span style={{ marginLeft: '8px' }}>Trends</span>
+        <button type="button" className={`tab-btn ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => { setActiveTab('trends'); setResearchMenuOpen(false); }}>
+          <Layers size={17} /> <span>Trends</span>
         </button>
-        <button className={`tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')}>
-          <TrendingUp size={18} /> <span style={{ marginLeft: '8px' }}>Ranks</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'physiology' ? 'active' : ''}`} onClick={() => { setActiveTab('physiology'); loadPhysiology(); }}>
-          <Activity size={18} /> <span style={{ marginLeft: '8px' }}>Profile</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'logbook' ? 'active' : ''}`} onClick={() => { setActiveTab('logbook'); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries).catch(() => {}); }}>
-          <BookOpen size={18} /> <span style={{ marginLeft: '8px' }}>Logbook</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'casestudies' ? 'active' : ''}`} onClick={() => setActiveTab('casestudies')}>
-          <FlaskConical size={18} /> <span style={{ marginLeft: '8px' }}>Case Studies</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'ablation' ? 'active' : ''}`} onClick={() => setActiveTab('ablation')}>
-          <Layers size={18} /> <span style={{ marginLeft: '8px' }}>Ablation</span>
-        </button>
-        <button className={`tab-btn ${activeTab === 'report' ? 'active' : ''}`} onClick={() => setActiveTab('report')}>
-          <FileText size={18} /> <span style={{ marginLeft: '8px' }}>Endo Report</span>
-        </button>
-      </div>
+
+        <div className="nav-dropdown-wrap" ref={researchMenuRef}>
+          <button
+            type="button"
+            className={`tab-btn nav-dropdown-trigger ${isResearchTab ? 'active' : ''}`}
+            aria-expanded={researchMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setResearchMenuOpen(prev => !prev)}
+          >
+            <FlaskConical size={17} />
+            <span>{activeResearchItem ? `Research · ${activeResearchItem.label}` : 'Research'}</span>
+            <ChevronDown size={14} />
+          </button>
+          {researchMenuOpen && (
+            <div className="nav-dropdown-menu" role="menu">
+              {researchTabs.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  className={`nav-dropdown-item ${activeTab === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setResearchMenuOpen(false);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </nav>
 
       {(() => {
         if (!syncStatus || syncStatus.alerts.length === 0) return null;
@@ -1535,49 +1676,57 @@ function App() {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '0.75rem',
-              padding: '0.55rem 0.9rem',
-              marginBottom: '0.75rem',
+              padding: '0.5rem 0.85rem',
               borderRadius: '10px',
-              fontSize: '0.82rem',
-              background: isErr ? 'rgba(239, 68, 68, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-              border: isErr ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
+              fontSize: '0.8rem',
+              flexShrink: 0,
+              background: isErr ? 'var(--status-crit-soft)' : 'var(--status-warn-soft)',
+              border: isErr ? '1px solid var(--status-crit-border)' : '1px solid var(--status-warn-border)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-              <AlertTriangle size={16} style={{ color: isErr ? '#f87171' : '#fbbf24', flexShrink: 0 }} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+              <AlertTriangle size={15} style={{ color: isErr ? 'var(--status-crit)' : 'var(--status-warn)', flexShrink: 0 }} />
               <span>
-                <strong style={{ color: isErr ? '#f87171' : '#fbbf24' }}>{primary.title}:</strong> {primary.message}
+                <strong style={{ color: isErr ? 'var(--status-crit-text)' : 'var(--status-warn)' }}>{primary.title}:</strong> {primary.message}
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
               <button
+                type="button"
+                className="btn-ghost"
                 onClick={() => setShowSyncPopover(true)}
-                style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.2rem 0.55rem', fontSize: '0.74rem', color: 'var(--text-main)', cursor: 'pointer' }}
+                style={{ padding: '0.2rem 0.55rem', fontSize: '0.73rem' }}
               >
                 Details
               </button>
               <button
-                onClick={() => setDismissedAlertKey(alertKey)}
+                type="button"
+                onClick={() => {
+                  setDismissedAlertKey(alertKey);
+                  try {
+                    localStorage.setItem(SYNC_ALERT_DISMISS_STORAGE_KEY, alertKey);
+                  } catch {
+                    // ignore storage failure
+                  }
+                }}
                 style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
                 title="Dismiss alert"
               >
-                <X size={15} />
+                <X size={14} />
               </button>
             </div>
           </div>
         );
       })()}
 
-      <div className={`grid ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' || activeTab === 'report' ? 'no-sidebar' : ''}`}>
-        <aside className={`glass-panel sidebar-panel ${activeTab === 'dashboard' || activeTab === 'physiology' || activeTab === 'casestudies' || activeTab === 'ablation' || activeTab === 'report' ? 'hidden' : ''}`}>
+      <div className={`grid ${hideSidebar ? 'no-sidebar' : ''}`}>
+        <aside className={`glass-panel sidebar-panel ${hideSidebar ? 'hidden' : ''}`}>
 
-          {activeTab === 'dashboard' ? (
+          {activeTab === 'history' ? (
             <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>Real-time overview of your metabolic status, glucose trajectory, and recent activity.</p>
-            </div>
-          ) : activeTab === 'history' ? (
-            <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>Viewing the last {historyHours} hours of autonomous activity, including all logged meals, boluses, and fingerstick checks.</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', lineHeight: 1.5 }}>
+                Viewing the last {historyHours} hours of metabolic activity, including logged meals, boluses, and fingerstick checks.
+              </p>
               <div className="input-group">
                 <label>Time Window</label>
                 <select value={historyHours} onChange={(e) => setHistoryHours(Number(e.target.value))}>
@@ -1590,15 +1739,13 @@ function App() {
                 {isHistoryLoading ? 'Loading...' : 'Refresh History'}
               </button>
             </div>
-          ) : activeTab === 'trends' ? (
-            <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>Ambulatory Glucose Profile — overlay multiple days on a 24-hour clock to reveal time-of-day patterns and compare against model predictions.</p>
-            </div>
           ) : activeTab === 'leaderboard' ? (
             <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>The Model Leaderboard dynamically evaluates all physiological models against your actual continuous glucose monitor data.</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', lineHeight: 1.5 }}>
+                Evaluates all physiological models against your actual continuous glucose monitor data.
+              </p>
 
-              <div className="input-group" style={{ marginTop: '1.5rem', marginBottom: '1.5rem' }}>
+              <div className="input-group">
                 <label>Evaluation Window</label>
                 <select value={evalHours} onChange={(e) => setEvalHours(Number(e.target.value))}>
                   <option value={3}>3 Hours (Short-term)</option>
@@ -1608,73 +1755,78 @@ function App() {
                 </select>
               </div>
 
-              <p style={{ color: 'var(--text-muted)' }}>It replays the past {evalHours} hours of meals and insulin to see which model's open-loop predictions were the most accurate.</p>
-              <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading} style={{ marginTop: '1rem' }}>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', lineHeight: 1.5 }}>
+                Replays the past {evalHours} hours of meals and insulin to rank open-loop predictive accuracy.
+              </p>
+              <button className="primary" onClick={loadLeaderboard} disabled={isLeaderboardLoading}>
                 {isLeaderboardLoading ? 'Evaluating...' : 'Refresh Rankings'}
               </button>
             </div>
           ) : activeTab === 'optimize' ? (
             <div className="controls-form optimize-sidebar-shell">
               <div className="optimize-subtabs">
-                <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
-                  <Coffee size={16} style={{ marginRight: '8px' }} /> Meal
+                <button type="button" className={`tab-btn ${logType === 'meal' ? 'active' : ''}`} onClick={() => setLogType('meal')}>
+                  <Coffee size={14} /> Meal
                 </button>
-                <button className="tab-btn" style={{ background: logType === 'insulin' ? 'rgba(245, 158, 11, 0.15)' : 'transparent', color: logType === 'insulin' ? 'var(--accent-secondary)' : 'var(--text-muted)' }} onClick={() => setLogType('insulin')}>
-                  <Syringe size={16} style={{ marginRight: '8px' }} /> Insulin
+                <button type="button" className={`tab-btn ${logType === 'insulin' ? 'active' : ''}`} onClick={() => setLogType('insulin')}>
+                  <Syringe size={14} /> Insulin
                 </button>
-                <button className="tab-btn" style={{ background: logType === 'medication' ? 'rgba(168, 85, 247, 0.15)' : 'transparent', color: logType === 'medication' ? '#a855f7' : 'var(--text-muted)' }} onClick={() => setLogType('medication')}>
-                  <Pill size={16} style={{ marginRight: '8px' }} /> Medication
+                <button type="button" className={`tab-btn med-tab ${logType === 'medication' ? 'active' : ''}`} onClick={() => setLogType('medication')}>
+                  <Pill size={14} style={{ color: logType === 'medication' ? 'var(--status-med)' : undefined }} /> Med
                 </button>
-                <button className="tab-btn" style={{ background: logType === 'site_change' ? 'rgba(59, 130, 246, 0.15)' : 'transparent', color: logType === 'site_change' ? '#3b82f6' : 'var(--text-muted)' }} onClick={() => setLogType('site_change')}>
-                  <Activity size={16} style={{ marginRight: '8px' }} /> Site
+                <button type="button" className={`tab-btn ${logType === 'site_change' ? 'active' : ''}`} onClick={() => setLogType('site_change')}>
+                  <Activity size={14} /> Site
                 </button>
-                <button className="tab-btn" style={{ background: logType === 'sensor_change' ? 'rgba(236, 72, 153, 0.15)' : 'transparent', color: logType === 'sensor_change' ? '#ec4899' : 'var(--text-muted)' }} onClick={() => setLogType('sensor_change')}>
-                  <Activity size={16} style={{ marginRight: '8px' }} /> Sensor
+                <button type="button" className={`tab-btn ${logType === 'sensor_change' ? 'active' : ''}`} onClick={() => setLogType('sensor_change')}>
+                  <Activity size={14} /> Sensor
                 </button>
               </div>
 
               {logType === 'meal' ? (
                 <form onSubmit={handleSimulate} className="optimize-meal-form">
                   <div className="optimize-form-scroll custom-scroll">
-                    <div style={{ padding: '0.75rem', borderRadius: '10px', background: 'rgba(15, 23, 42, 0.45)', border: '1px solid var(--border-color)' }}>
-                      <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
+                    {upcomingSchedule && upcomingSchedule.carbs_g > 0 && (
+                      <div
+                        className="inset-panel tabular-nums"
+                        style={{
+                          padding: '0.55rem 0.7rem',
+                          borderColor: 'var(--accent-primary-border)',
+                          background: 'var(--accent-primary-soft)',
+                          fontSize: '0.75rem',
+                          color: 'var(--text-secondary)',
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        <strong style={{ color: 'var(--accent-primary)' }}>
+                          Scheduled meal pending (+{Math.round(upcomingSchedule.carbs_g)}g
+                          {upcomingSchedule.next_meal_in_min ? ` in ${upcomingSchedule.next_meal_in_min}m` : ''})
+                        </strong>{' '}
+                        — already included in simulation; any macros added below stack on top.
+                      </div>
+                    )}
+                    <div className="inset-panel">
+                      <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: '0.45rem' }}>
                         Pump Delivery Mode
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                      <div className="segmented-control" style={{ width: '100%' }}>
                         <button
                           type="button"
+                          className={`segmented-btn ${formData.delivery_mode === 'extended_wave' ? 'active' : ''}`}
+                          style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
                           onClick={() => setFormData({ ...formData, delivery_mode: 'extended_wave' })}
-                          style={{
-                            padding: '0.5rem 0.55rem',
-                            borderRadius: '8px',
-                            border: formData.delivery_mode === 'extended_wave' ? '1px solid var(--accent-primary)' : '1px solid var(--border-color)',
-                            background: formData.delivery_mode === 'extended_wave' ? 'rgba(20, 184, 166, 0.16)' : 'transparent',
-                            color: formData.delivery_mode === 'extended_wave' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
                         >
-                          Manual / Extended Wave
+                          Extended Wave
                         </button>
                         <button
                           type="button"
+                          className={`segmented-btn ${formData.delivery_mode === 'split_bolus' ? 'active' : ''}`}
+                          style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
                           onClick={() => setFormData({ ...formData, delivery_mode: 'split_bolus' })}
-                          style={{
-                            padding: '0.5rem 0.55rem',
-                            borderRadius: '8px',
-                            border: formData.delivery_mode === 'split_bolus' ? '1px solid var(--accent-tertiary)' : '1px solid var(--border-color)',
-                            background: formData.delivery_mode === 'split_bolus' ? 'rgba(14, 165, 233, 0.16)' : 'transparent',
-                            color: formData.delivery_mode === 'split_bolus' ? 'var(--accent-tertiary)' : 'var(--text-muted)',
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
                         >
                           Auto-Safe Split
                         </button>
                       </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', marginTop: '0.45rem', lineHeight: 1.35 }}>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.45rem', lineHeight: 1.35 }}>
                         {formData.delivery_mode === 'split_bolus'
                           ? 'Omnipod Automated Mode compatible — 2-part discrete split bolus (no extended waves).'
                           : 'Pump Manual Mode — Immediate + Extended Square Wave + optional Follow-Up bolus.'}
@@ -1683,35 +1835,33 @@ function App() {
 
                     <div className="input-group">
                       <label>Weight (kg)</label>
-                      <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem', borderRadius: '12px' }} />
+                      <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.05rem' }}>Meal Builder</h3>
-                      </div>
-                      <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.1rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
-                          ⚙️
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.15rem' }}>
+                      <h3 style={{ margin: 0, color: 'var(--text-main)', fontSize: '0.96rem', fontFamily: 'var(--font-title)' }}>Meal Builder</h3>
+                      <div style={{ display: 'flex', gap: '0.35rem' }}>
+                        <button type="button" className="btn-ghost" onClick={() => setIsSimulationSettingsOpen(true)} title="Simulation Settings">
+                          <Settings size={14} />
                         </button>
-                        <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 10px', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
-                          + Food Library
+                        <button type="button" className="btn-ghost" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }}>
+                          <Plus size={13} /> Food Library
                         </button>
                       </div>
                     </div>
 
                     <div className="input-group">
                       <label>Meal Name / Description</label>
-                      <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem', borderRadius: '12px' }} />
+                      <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" />
                     </div>
 
-                    <div style={{ background: 'var(--bg-secondary)', padding: '0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
+                    <div className="inset-panel">
                       {optimizeMealComponents.length > 0 ? (
                         optimizeMealComponents.map((mc, idx) => {
                           const f = foods.find(x => x.id === mc.foodId);
                           return (
-                            <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem', minWidth: 0 }}>
-                              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)', fontSize: '0.88rem' }} title={f?.name}>{f?.name}</span>
+                            <div key={idx} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', marginBottom: '0.45rem', minWidth: 0 }}>
+                              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-main)', fontSize: '0.85rem' }} title={f?.name}>{f?.name}</span>
                               <input
                                 type="number"
                                 min="0.1" step="0.1"
@@ -1721,43 +1871,31 @@ function App() {
                                   newComps[idx].servings = parseFloat(e.target.value) || 0;
                                   setOptimizeMealComponents(newComps);
                                 }}
-                                style={{ width: '64px', flexShrink: 0, padding: '4px 6px', boxSizing: 'border-box', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'rgba(0, 0, 0, 0.2)', color: 'var(--text-main)' }}
+                                style={{ width: '60px', flexShrink: 0, padding: '4px 6px', boxSizing: 'border-box', borderRadius: '6px', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-main)' }}
                               />
-                              <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', flexShrink: 0 }}>srv</span>
+                              <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', flexShrink: 0 }}>srv</span>
                               <button type="button" onClick={() => {
                                 setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
-                              }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer', flexShrink: 0 }}>✕</button>
+                              }} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0, display: 'inline-flex', padding: '2px' }} aria-label="Remove item">
+                                <X size={13} />
+                              </button>
                             </div>
                           );
                         })
                       ) : (
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontStyle: 'italic', marginBottom: '0.75rem' }}>
-                          No foods added to meal yet. Select below or manually enter macros.
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: '0.6rem', lineHeight: 1.4 }}>
+                          No foods added yet. Use Fast Add or enter macros below.
                         </div>
                       )}
 
-                      <div style={{ marginTop: '0.65rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.65rem' }}>
+                      <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.55rem' }}>
                         <button
                           type="button"
+                          className="btn-secondary"
+                          style={{ width: '100%' }}
                           onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
-                          style={{
-                            width: '100%',
-                            background: 'var(--gradient-brand)',
-                            color: 'white',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '10px',
-                            fontSize: '0.95rem',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '0.5rem',
-                            boxShadow: 'var(--shadow)'
-                          }}
                         >
-                          + Open Fast Add Menu
+                          <Plus size={14} /> Open Fast Add Menu
                         </button>
                       </div>
                     </div>
@@ -1782,31 +1920,31 @@ function App() {
 
                       {manualMacrosOpen && (
                         <div className="macro-override-grid">
-                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.72rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Carbs (g)</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.7rem' }}>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
                         </div>
                       )}
                     </div>
 
-                    <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
-                      <h3 style={{ fontSize: '1rem', marginBottom: '0.75rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                        {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No meals logged yet.</span>}
-                        {mealsList.map(meal => (
-                          <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.35rem', gap: '0.5rem' }}>
-                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.88rem' }}>{meal.name || 'Unnamed Meal'}</div>
-                              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', flexShrink: 0 }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                    <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '0.75rem' }}>
+                      <h3 style={{ fontSize: '0.9rem', marginBottom: '0.55rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Recent Logged Meals</h3>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                        {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>No meals logged yet.</span>}
+                        {mealsList.slice(0, 6).map(meal => (
+                          <div key={meal.id} style={{ background: 'var(--bg-inset)', padding: '0.6rem 0.7rem', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.25rem', gap: '0.5rem' }}>
+                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.83rem' }}>{meal.name || 'Unnamed Meal'}</div>
+                              <div className="tabular-nums" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                             </div>
-                            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.45rem' }}>
-                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
+                            <div className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                              {meal.carbs_g}g C · {meal.fat_g}g F · {meal.protein_g}g P{meal.sugar_g ? ` · ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` · ${meal.fiber_g}g Fib` : ''}
                             </div>
-                            <div style={{ display: 'flex', gap: '0.75rem' }}>
-                              <button type="button" onClick={() => setEditingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
-                              <button type="button" onClick={() => setDeletingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
+                            <div style={{ display: 'flex', gap: '0.65rem' }}>
+                              <button type="button" onClick={() => setEditingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: 'var(--accent-primary)', border: 'none', cursor: 'pointer', fontSize: '0.73rem', fontWeight: 600, padding: 0 }}>Edit</button>
+                              <button type="button" onClick={() => setDeletingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: 'var(--status-crit-text)', border: 'none', cursor: 'pointer', fontSize: '0.73rem', fontWeight: 600, padding: 0 }}>Delete</button>
                             </div>
                           </div>
                         ))}
@@ -1818,7 +1956,7 @@ function App() {
                     <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading}>
                       {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
                     </button>
-                    <button type="button" className="secondary" style={{ flex: 1, border: '1px solid var(--accent-primary)', color: 'var(--accent-primary)', background: 'transparent' }} onClick={() => {
+                    <button type="button" className="btn-secondary" style={{ flex: 1 }} onClick={() => {
                         handleLogSubmit(new Event('submit') as any);
                     }}>
                       Log Meal Only
@@ -1829,24 +1967,24 @@ function App() {
                 <form onSubmit={handleLogSubmit} className="optimize-meal-form">
                   <div className="optimize-form-scroll custom-scroll">
                   {logType === 'medication' ? (
-                  <>
-                    <div style={{ background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.08), rgba(139, 92, 246, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
-                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #a855f7, #7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Pill size={20} color="white" />
+                    <div className="inset-panel" style={{ padding: '1rem', borderColor: 'var(--status-med-border)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '0.75rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <div style={{ width: '36px', height: '36px', borderRadius: '9px', background: 'var(--status-med-soft)', border: '1px solid var(--status-med-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--status-med)' }}>
+                            <Pill size={18} />
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text-main)' }}>Adderall XR</div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Mixed Amphetamine Salts — 20mg</div>
+                          </div>
                         </div>
-                        <div>
-                          <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>Adderall XR</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Mixed Amphetamine Salts — 20mg</div>
-                        </div>
+                        <span className="badge-med">Stimulant PK</span>
                       </div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                        Logs a stimulant dose to the <strong style={{ color: '#a855f7' }}>Sympathetic Drive</strong> model.
-                        The PK simulation will boost EGP during active hours and predict
-                        the evening withdrawal that causes your BG to drop.
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                        Logs a stimulant dose to the <strong style={{ color: 'var(--text-main)' }}>Sympathetic Drive</strong> model.
+                        The PK simulation boosts EGP during active hours and models the evening withdrawal drop.
                       </div>
                     </div>
-                  </>
                   ) : logType === 'insulin' ? (
                     <>
                       <div className="input-group"><label>Units</label><input type="number" name="units" value={logFormData.units} onChange={handleLogInputChange} step="0.1" /></div>
@@ -1864,19 +2002,18 @@ function App() {
                     </>
                   ) : logType === 'site_change' ? (
                     <>
-                      <div style={{ background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(59, 130, 246, 0.2)', marginBottom: '1rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
-                          <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #3b82f6, #2563eb)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <Activity size={20} color="white" />
+                      <div className="inset-panel" style={{ padding: '1rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '0.75rem' }}>
+                          <div style={{ width: '36px', height: '36px', borderRadius: '9px', background: 'var(--accent-primary-soft)', border: '1px solid var(--accent-primary-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent-primary)' }}>
+                            <Activity size={18} />
                           </div>
                           <div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>Infusion Site Change</div>
-                            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Site Age in Physics Engine</div>
+                            <div style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text-main)' }}>Infusion Site Change</div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Resets Site Age in Physics Engine</div>
                           </div>
                         </div>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                          Logs a fresh infusion site change. This resets the <strong style={{ color: '#3b82f6' }}>Site Age</strong> counter to 0 hours,
-                          restoring insulin absorption baseline and removing the fibrous barrier and macrophage penalties from the physical model.
+                        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                          Resets the <strong style={{ color: 'var(--text-main)' }}>Site Age</strong> counter to 0 hours, restoring insulin absorption baseline and clearing cannula fatigue penalties.
                         </div>
                       </div>
                       <div className="input-group">
@@ -1895,18 +2032,18 @@ function App() {
                     </>
                   ) : logType === 'sensor_change' ? (
                     <>
-                      <div style={{ background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(219, 39, 119, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.2)', marginBottom: '1rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
-                          <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'linear-gradient(135deg, #ec4899, #db2777)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <Activity size={20} color="white" />
+                      <div className="inset-panel" style={{ padding: '1rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '0.75rem' }}>
+                          <div style={{ width: '36px', height: '36px', borderRadius: '9px', background: 'var(--status-info-soft)', border: '1px solid var(--status-info-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--status-info)' }}>
+                            <Activity size={18} />
                           </div>
                           <div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>CGM Sensor Change</div>
-                            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Resets Sensor Age & Biofouling Model</div>
+                            <div style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text-main)' }}>CGM Sensor Change</div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Resets Sensor Age &amp; Biofouling Model</div>
                           </div>
                         </div>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                          Logs a fresh CGM sensor insertion. This resets the <strong style={{ color: '#ec4899' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and trauma/biofouling noise from the physics engine.
+                        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                          Resets <strong style={{ color: 'var(--text-main)' }}>Sensor Age</strong> to 0, clearing phase delay modifiers and biofouling noise in the physics engine.
                         </div>
                       </div>
                       <div className="input-group">
@@ -1931,18 +2068,22 @@ function App() {
                 </form>
               )}
             </div>
-) : activeTab === 'logbook' ? (
-            <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>Track what the model recommended vs what you actually took. Add notes to build insight over time.</p>
-            </div>
           ) : null}
         </aside>
 
-        <main className={activeTab === 'history' ? 'main-panel-scroll history-main-column custom-scroll' : 'glass-panel main-panel-scroll'}>
+        <main className={activeTab === 'history' && historySubTab === 'events' ? 'main-panel-scroll history-main-column custom-scroll' : 'glass-panel main-panel-scroll'}>
           {activeTab === 'dashboard' ? (
             <DashboardTab
               theme={theme}
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={(tab, subMode) => {
+                if (tab === 'log') {
+                  setActiveTab('optimize');
+                  setLogType(subMode || 'meal');
+                } else {
+                  setActiveTab(tab);
+                  if (subMode) setLogType(subMode);
+                }
+              }}
               refreshKey={dataVersion}
               onEventsMutated={handleEventsMutated}
               showNotification={showNotification}
@@ -1951,20 +2092,186 @@ function App() {
               odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
             />
           ) : activeTab === 'history' ? (
+            historySubTab === 'logbook' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap', flexShrink: 0 }}>
+                  <div>
+                    <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.3rem', margin: 0 }}>Decision Logbook</h2>
+                    <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>Model dosing recommendations compared against actual decisions</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                    <div className="segmented-control">
+                      <button type="button" className="segmented-btn" onClick={() => setHistorySubTab('events')}>
+                        <Clock size={14} /> Activity &amp; Events
+                      </button>
+                      <button type="button" className="segmented-btn active" onClick={() => setHistorySubTab('logbook')}>
+                        <BookOpen size={14} /> Decision Logbook
+                      </button>
+                    </div>
+                    <button type="button" className="btn-secondary" onClick={loadLogbookEntries}>
+                      <RefreshCw size={14} /> Refresh
+                    </button>
+                  </div>
+                </div>
+                <div className="custom-scroll" style={{ flex: 1, overflowY: 'auto', paddingRight: '4px' }}>
+                  {logbookEntries.length === 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: '260px', color: 'var(--text-muted)' }}>
+                      <BookOpen size={52} style={{ marginBottom: '1rem', opacity: 0.25 }} />
+                      <h3 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)' }}>No Entries Yet</h3>
+                      <p style={{ fontSize: '0.86rem' }}>Save or execute a recommendation from Log &amp; Optimize to start building your logbook.</p>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                      {logbookEntries.map((entry: any) => (
+                        <div key={entry.id} className="inset-panel" style={{ padding: '1rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.7rem', gap: '0.75rem' }}>
+                            <div>
+                              <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--accent-primary)', fontWeight: 700 }}>
+                                {new Date(entry.created_at.includes('T') ? entry.created_at : entry.created_at.replace(' ', 'T') + 'Z').toLocaleString()}
+                              </span>
+                              {entry.user_action && (
+                                <span style={{
+                                  fontSize: '0.65rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em',
+                                  padding: '0.15rem 0.45rem', borderRadius: '999px', marginLeft: '0.5rem',
+                                  background: entry.user_action === 'followed' ? 'var(--status-ok-soft)' : entry.user_action === 'deviated' ? 'var(--status-warn-soft)' : 'var(--status-crit-soft)',
+                                  color: entry.user_action === 'followed' ? 'var(--status-ok)' : entry.user_action === 'deviated' ? 'var(--status-warn)' : 'var(--status-crit-text)',
+                                  border: `1px solid ${entry.user_action === 'followed' ? 'var(--status-ok-border)' : entry.user_action === 'deviated' ? 'var(--status-warn-border)' : 'var(--status-crit-border)'}`
+                                }}>{entry.user_action}</span>
+                              )}
+                              <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                                {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} · Starting BG: {entry.starting_bg} mg/dL
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              onClick={() => { setLogbookEditId(logbookEditId === entry.id ? null : entry.id); setLogbookEditData({ actual_dose: entry.actual_dose?.toString() || '', user_notes: entry.user_notes || '', outcome_notes: entry.outcome_notes || '', user_action: entry.user_action || '' }); }}
+                            >
+                              {logbookEditId === entry.id ? 'Cancel' : 'Edit'}
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.6rem', marginBottom: '0.65rem' }}>
+                            <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Recommended</div>
+                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--accent-primary)' }}>{entry.recommended_immediate.toFixed(1)}U</div>
+                              {entry.recommended_delayed > 0 && <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>+{entry.recommended_delayed.toFixed(1)}U @ {entry.recommended_delay_min}m</div>}
+                            </div>
+                            <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Actual Dose</div>
+                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: entry.actual_dose != null ? 'var(--status-warn)' : 'var(--text-muted)' }}>{entry.actual_dose != null ? `${entry.actual_dose.toFixed(1)}U` : '—'}</div>
+                            </div>
+                            <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Meal</div>
+                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-main)' }}>{entry.meal_carbs_g > 0 ? `${entry.meal_carbs_g}g` : 'None'}</div>
+                              {entry.meal_fat_g > 0 && <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>F:{entry.meal_fat_g}g · P:{entry.meal_protein_g}g</div>}
+                            </div>
+                            <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Model Params</div>
+                              <div className="tabular-nums" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.5, marginTop: '2px' }}>
+                                ISM:{entry.p_is.toFixed(2)} · IAS:{entry.p_ia.toFixed(2)}<br />ABG:{entry.p_abg.toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {entry.user_notes && logbookEditId !== entry.id && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', color: 'var(--text-secondary)', padding: '0.45rem 0.65rem', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '7px', marginBottom: '0.4rem' }}>
+                              <StickyNote size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                              <span>{entry.user_notes}</span>
+                            </div>
+                          )}
+
+                          {entry.outcome_notes && logbookEditId !== entry.id && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', color: 'var(--text-secondary)', padding: '0.45rem 0.65rem', background: 'var(--accent-primary-soft)', border: '1px solid var(--accent-primary-border)', borderRadius: '7px' }}>
+                              <Activity size={13} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+                              <span>{entry.outcome_notes}</span>
+                            </div>
+                          )}
+
+                          {entry.predicted_trajectory && entry.predicted_trajectory.length > 0 && (
+                            <div style={{ marginTop: '0.45rem' }}>
+                              <button
+                                type="button"
+                                className="btn-ghost"
+                                style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem' }}
+                                onClick={(e) => {
+                                  const wrapper = e.currentTarget.nextElementSibling as HTMLElement;
+                                  wrapper.style.display = wrapper.style.display !== 'none' ? 'none' : 'block';
+                                }}
+                              >
+                                <TrendingUp size={13} /> {entry.predicted_trajectory.length}-pt trajectory vs actual
+                              </button>
+                              <div style={{ display: 'none', marginTop: '0.5rem', height: '140px' }}>
+                                <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
+                              </div>
+                            </div>
+                          )}
+
+                          {logbookEditId === entry.id && (
+                            <div style={{ marginTop: '0.65rem', padding: '0.8rem', background: 'var(--bg-surface)', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '0.5rem', alignItems: 'center' }}>
+                                <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Actual Dose (U)</label>
+                                <input type="number" step="0.1" value={logbookEditData.actual_dose} onChange={e => setLogbookEditData({...logbookEditData, actual_dose: e.target.value})} style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
+                                <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Notes</label>
+                                <input type="text" placeholder="Why did you follow/deviate?" value={logbookEditData.user_notes} onChange={e => setLogbookEditData({...logbookEditData, user_notes: e.target.value})} style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
+                                <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Outcome</label>
+                                <input type="text" placeholder="How did it go?" value={logbookEditData.outcome_notes} onChange={e => setLogbookEditData({...logbookEditData, outcome_notes: e.target.value})} style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginRight: '0.25rem', fontWeight: 600 }}>Action:</label>
+                                {(['followed', 'deviated', 'ignored'] as const).map(action => (
+                                  <button type="button" key={action} onClick={() => setLogbookEditData({...logbookEditData, user_action: logbookEditData.user_action === action ? '' : action})} style={{
+                                    padding: '0.25rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer', textTransform: 'uppercase',
+                                    background: logbookEditData.user_action === action
+                                      ? (action === 'followed' ? 'var(--status-ok-soft)' : action === 'deviated' ? 'var(--status-warn-soft)' : 'var(--status-crit-soft)')
+                                      : 'transparent',
+                                    color: action === 'followed' ? 'var(--status-ok)' : action === 'deviated' ? 'var(--status-warn)' : 'var(--status-crit-text)',
+                                    border: `1px solid ${action === 'followed' ? 'var(--status-ok-border)' : action === 'deviated' ? 'var(--status-warn-border)' : 'var(--status-crit-border)'}`
+                                  }}>{action}</button>
+                                ))}
+                              </div>
+                              <button type="button" className="btn-primary" style={{ marginTop: '0.65rem', fontSize: '0.78rem', padding: '0.42rem 0.9rem' }} onClick={() => {
+                                const body: any = { id: entry.id };
+                                if (logbookEditData.actual_dose) body.actual_dose = parseFloat(logbookEditData.actual_dose);
+                                if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
+                                if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
+                                if (logbookEditData.user_action) body.user_action = logbookEditData.user_action;
+                                fetch('http://localhost:8080/api/logbook', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
+                                  .then(() => { setLogbookEditId(null); loadLogbookEntries(); });
+                              }}>
+                                Save Changes
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
             <>
               <section className="glass-panel history-chart-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.1rem', gap: '0.75rem', flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                    <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.3rem', margin: 0 }}>Historical Data View</h2>
+                    <span className="tabular-nums" style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
                       {historyHours}-hour retrospective of blood glucose, meals, and insulin dosing
                     </span>
+                  </div>
+                  <div className="segmented-control">
+                    <button type="button" className="segmented-btn active" onClick={() => setHistorySubTab('events')}>
+                      <Clock size={14} /> Activity &amp; Events
+                    </button>
+                    <button type="button" className="segmented-btn" onClick={() => setHistorySubTab('logbook')}>
+                      <BookOpen size={14} /> Decision Logbook
+                    </button>
                   </div>
                 </div>
 
                 {!historyData || preparedHistoryData.length === 0 ? (
                   <div style={{ minHeight: '260px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                    <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                    <TrendingUp size={52} style={{ marginBottom: '1rem', opacity: 0.25 }} />
                     <p>No historical data available for the last {historyHours} hours.</p>
                   </div>
                 ) : (
@@ -1973,23 +2280,23 @@ function App() {
                     <div className="chart-container" style={{ height: '340px', flexShrink: 0, width: '100%' }}>
                       <ResponsiveContainer width="100%" height="100%">
                         <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} />
                           <XAxis
                             dataKey="time"
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            stroke="var(--text-muted)"
                             fontSize={11}
                             minTickGap={30}
                           />
                           <YAxis
                             yAxisId="bg"
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            stroke="var(--text-muted)"
                             domain={[0, 'dataMax + 50']}
                             fontSize={11}
                           />
                           <YAxis
                             yAxisId="events"
                             orientation="right"
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            stroke="var(--text-muted)"
                             domain={[0, 'dataMax + 10']}
                             fontSize={11}
                             hide={true}
@@ -1997,18 +2304,18 @@ function App() {
                           <YAxis
                             yAxisId="steps"
                             orientation="right"
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            stroke="var(--text-muted)"
                             domain={[0, 'dataMax + 100']}
                             fontSize={11}
                             hide={true}
                           />
                           <Tooltip
-                            contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
+                            contentStyle={{ backgroundColor: 'var(--bg-elevated)', borderRadius: '10px', border: '1px solid var(--border-strong)', color: 'var(--text-main)' }}
                           />
 
                           {/* Target ranges */}
-                          <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                          <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                          <ReferenceLine yAxisId="bg" y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 6" />
+                          <ReferenceLine yAxisId="bg" y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 6" />
 
                           {/* Activity step bars — rendered first so they sit beneath everything */}
                           <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
@@ -2020,7 +2327,7 @@ function App() {
                             dataKey={['pred_min', 'pred_max'] as any}
                             stroke="none"
                             fill="var(--accent-secondary)"
-                            fillOpacity={0.15}
+                            fillOpacity={0.14}
                             name="Historical Forecast Range"
                             isAnimationActive={false}
                             connectNulls={true}
@@ -2044,7 +2351,7 @@ function App() {
                             type="monotone"
                             dataKey="bg"
                             stroke="#94a3b8"
-                            strokeWidth={3}
+                            strokeWidth={2.5}
                             dot={{ r: 2, fill: '#94a3b8' }}
                             name="Actual Blood Glucose"
                             isAnimationActive={false}
@@ -2054,7 +2361,7 @@ function App() {
                           <Scatter
                             yAxisId="events"
                             dataKey="carbs"
-                            fill="var(--accent-cyan)"
+                            fill="var(--accent-primary)"
                             name="Carbs (g)"
                             shape="triangle"
                           />
@@ -2081,23 +2388,24 @@ function App() {
                 />
               )}
             </>
+            )
           ) : activeTab === 'trends' ? (
             <TrendsTab theme={theme} showNotification={showNotification} />
           ) : activeTab === 'leaderboard' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+            <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.15rem', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Model Leaderboard</h2>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.3rem', margin: 0 }}>Model Leaderboard</h2>
+                  <span className="tabular-nums" style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
                     Comparing prediction accuracy over the last {evalHours} hours
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center' }}>
                   <div className="input-group" style={{ marginBottom: 0 }}>
                     <select
                       value={leaderboardSortBy}
                       onChange={(e) => setLeaderboardSortBy(e.target.value as any)}
-                      style={{ padding: '0.5rem 1rem', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)' }}
+                      style={{ padding: '0.45rem 0.85rem', fontSize: '0.84rem' }}
                     >
                       <option value="blended">Sort by CG-EGA Score</option>
                       <option value="correlation">Sort by Correlation</option>
@@ -2116,269 +2424,137 @@ function App() {
                   <p>Running simulations...</p>
                 </div>
               ) : leaderboardData && leaderboardData.length > 0 ? (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                   {leaderboardData.map((model, idx) => (
                     <div
                       key={model.name}
                       onClick={() => setSelectedLeaderboardModel(selectedLeaderboardModel === model.name ? null : model.name)}
                       style={{
-                        padding: '1.5rem',
-                        borderRadius: '16px',
-                        background: idx === 0 ? 'rgba(6, 182, 212, 0.1)' : 'rgba(255,255,255,0.02)',
-                        border: idx === 0 ? '1px solid var(--accent-cyan)' : (selectedLeaderboardModel === model.name ? '1px solid rgba(255,255,255,0.2)' : '1px solid var(--border-color)'),
+                        padding: '1.1rem 1.25rem',
+                        borderRadius: 'var(--radius-md)',
+                        background: idx === 0 ? 'var(--accent-primary-soft)' : 'var(--bg-inset)',
+                        border: idx === 0 ? '1px solid var(--accent-primary-border)' : (selectedLeaderboardModel === model.name ? '1px solid var(--border-strong)' : '1px solid var(--border-subtle)'),
                         cursor: 'pointer',
-                        transition: 'all 0.2s ease-in-out'
+                        transition: 'border-color 0.18s ease'
                       }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                          <div style={{
-                            width: '40px', height: '40px', borderRadius: '50%',
-                            background: idx === 0 ? 'var(--accent-cyan)' : 'var(--bg-darker)',
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+                          <div className="tabular-nums" style={{
+                            width: '34px', height: '34px', borderRadius: '50%',
+                            background: idx === 0 ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                            border: idx === 0 ? 'none' : '1px solid var(--border-subtle)',
                             display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            color: idx === 0 ? '#000' : 'var(--text-muted)',
-                            fontWeight: 'bold', fontSize: '1.2rem'
+                            color: idx === 0 ? '#ffffff' : 'var(--text-muted)',
+                            fontWeight: 800, fontSize: '0.95rem'
                           }}>
                             {idx + 1}
                           </div>
                           <div>
-                            <h3 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>{model.name}</h3>
-                            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{idx === 0 ? 'Current Best Predictor' : 'Alternative Model'}</span>
+                            <h3 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)', fontSize: '1.05rem' }}>{model.name}</h3>
+                            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{idx === 0 ? 'Current Best Predictor' : 'Alternative Model'}</span>
                           </div>
                         </div>
                         <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>
+                          <div className="tabular-nums" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--text-main)' }}>
                             {leaderboardSortBy === 'blended' ? (
-                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(CG-EGA)</span></>
+                              <>{model.blended_score.toFixed(1)} <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>(CG-EGA)</span></>
                             ) : leaderboardSortBy === 'correlation' ? (
-                              <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>(Correlation)</span></>
+                              <>r = {model.correlation.toFixed(3)} <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>(Correlation)</span></>
                             ) : (
-                              <>±{model.rmse.toFixed(1)} <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 400 }}>mg/dL (RMSE)</span></>
+                              <>±{model.rmse.toFixed(1)} <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>mg/dL (RMSE)</span></>
                             )}
                           </div>
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            RMSE: ±{model.rmse.toFixed(1)} | Clarke A: {(model.clarke_zone_a || 0).toFixed(0)}% | Benign: {(model.cgega_benign || 0).toFixed(0)}%
+                          <span className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                            RMSE: ±{model.rmse.toFixed(1)} · Clarke A: {(model.clarke_zone_a || 0).toFixed(0)}% · Benign: {(model.cgega_benign || 0).toFixed(0)}%
                           </span>
                         </div>
                       </div>
 
-                      {selectedLeaderboardModel === model.name && model.predictions && (
-                        <div style={{ marginTop: '1.5rem', height: '200px', width: '100%' }}>
-                          <ResponsiveContainer width="100%" height="100%">
-                            <ComposedChart data={model.predictions.map((p: number, i: number) => ({ time: i * 5, actual: leaderboardActuals[i], predicted: p }))} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                              <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} />
-                              <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} />
-                              <Tooltip
-                                contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px' }}
-                                formatter={(value: any) => [`${Number(value).toFixed(1)} mg/dL`]}
-                                labelFormatter={(label) => `T+${label} min`}
-                              />
-                              <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeDasharray="5 5" strokeWidth={2} dot={false} name="Actual BG" />
-                              <Line type="monotone" dataKey="predicted" stroke={idx === 0 ? "var(--accent-cyan)" : "var(--text-main)"} strokeWidth={2} dot={false} name="Predicted BG" />
-                            </ComposedChart>
-                          </ResponsiveContainer>
-                        </div>
-                      )}
+                      {selectedLeaderboardModel === model.name && model.predictions && (() => {
+                        const lbChartData = model.predictions.map((p: number, i: number) => {
+                          const raw = leaderboardActuals[i];
+                          const actual = raw != null && raw > 0 ? raw : null;
+                          return { time: i * 5, actual, predicted: p };
+                        });
+                        const obsCount = lbChartData.filter((d: any) => d.actual !== null).length;
+                        const isSparseActuals = obsCount > 0 && obsCount < model.predictions.length * 0.5;
+                        return (
+                          <div style={{ marginTop: '1rem', height: '200px', width: '100%' }}>
+                            <ResponsiveContainer width="100%" height="100%">
+                              <ComposedChart data={lbChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                                <CartesianGrid strokeDasharray="3 3" stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} vertical={false} />
+                                <XAxis dataKey="time" stroke="var(--text-muted)" tickFormatter={(val) => `${val}m`} fontSize={11} />
+                                <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} fontSize={11} />
+                                <Tooltip
+                                  contentStyle={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)', borderRadius: '8px', color: 'var(--text-main)' }}
+                                  formatter={(value: any, name: any) => [value != null ? `${Number(value).toFixed(1)} mg/dL` : '—', name]}
+                                  labelFormatter={(label) => `T+${label} min`}
+                                />
+                                <Line
+                                  type="monotone"
+                                  dataKey="actual"
+                                  stroke={isSparseActuals ? 'transparent' : 'var(--text-muted)'}
+                                  strokeDasharray={isSparseActuals ? undefined : '5 5'}
+                                  strokeWidth={isSparseActuals ? 0 : 2}
+                                  dot={isSparseActuals ? { r: 4, fill: 'var(--status-info)', stroke: 'var(--bg-surface)', strokeWidth: 1.5 } : false}
+                                  activeDot={isSparseActuals ? { r: 6, fill: 'var(--status-info)' } : { r: 4 }}
+                                  connectNulls={false}
+                                  isAnimationActive={false}
+                                  name={isSparseActuals ? 'Fingerstick BG' : 'Actual BG'}
+                                />
+                                <Line type="monotone" dataKey="predicted" stroke={idx === 0 ? 'var(--accent-primary)' : 'var(--text-main)'} strokeWidth={2} dot={false} isAnimationActive={false} name="Predicted BG" />
+                              </ComposedChart>
+                            </ResponsiveContainer>
+                          </div>
+                        );
+                      })()}
                     </div>
                   ))}
                 </div>
               ) : (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                  <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                  <TrendingUp size={52} style={{ marginBottom: '1rem', opacity: 0.25 }} />
                   <p>No leaderboard data available. Click Refresh Rankings to evaluate models.</p>
                 </div>
               )}
             </div>
-          ) : activeTab === 'logbook' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                <div>
-                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Recommendation Logbook</h2>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Tracking model recommendations vs actual decisions</span>
-                </div>
-                <button className="action-btn primary" onClick={() => fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries)}>
-                  Refresh
-                </button>
-              </div>
-              <div style={{ flex: 1, overflowY: 'auto' }}>
-                {logbookEntries.length === 0 ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
-                    <BookOpen size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
-                    <h3 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)' }}>No Entries Yet</h3>
-                    <p>Save a recommendation from the Optimize tab to start building your logbook.</p>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                    {logbookEntries.map((entry: any) => (
-                      <div key={entry.id} className="glass-panel" style={{ padding: '1.25rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
-                          <div>
-                            <span style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)', fontWeight: 600 }}>
-                              {new Date(entry.created_at.includes('T') ? entry.created_at : entry.created_at.replace(' ', 'T') + 'Z').toLocaleString()}
-                            </span>
-                            {entry.user_action && (
-                              <span style={{
-                                fontSize: '0.6rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em',
-                                padding: '0.15rem 0.4rem', borderRadius: '4px', marginLeft: '0.5rem',
-                                background: entry.user_action === 'followed' ? 'rgba(34,197,94,0.15)' : entry.user_action === 'deviated' ? 'rgba(250,204,21,0.15)' : 'rgba(239,68,68,0.15)',
-                                color: entry.user_action === 'followed' ? 'rgb(34,197,94)' : entry.user_action === 'deviated' ? 'rgb(250,204,21)' : 'rgb(239,68,68)',
-                                border: `1px solid ${entry.user_action === 'followed' ? 'rgba(34,197,94,0.3)' : entry.user_action === 'deviated' ? 'rgba(250,204,21,0.3)' : 'rgba(239,68,68,0.3)'}`
-                              }}>{entry.user_action}</span>
-                            )}
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
-                              {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} • BG: {entry.starting_bg} mg/dL
-                            </div>
-                          </div>
-                          <button 
-                            style={{ background: 'none', border: '1px solid var(--border-color)', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem' }}
-                            onClick={() => { setLogbookEditId(logbookEditId === entry.id ? null : entry.id); setLogbookEditData({ actual_dose: entry.actual_dose?.toString() || '', user_notes: entry.user_notes || '', outcome_notes: entry.outcome_notes || '', user_action: entry.user_action || '' }); }}
-                          >
-                            {logbookEditId === entry.id ? 'Cancel' : 'Edit'}
-                          </button>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(0,255,200,0.05)', border: '1px solid rgba(0,255,200,0.15)', textAlign: 'center' }}>
-                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Recommended</div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--accent-cyan)' }}>{entry.recommended_immediate.toFixed(1)}U</div>
-                            {entry.recommended_delayed > 0 && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>+{entry.recommended_delayed.toFixed(1)}U @ {entry.recommended_delay_min}m</div>}
-                          </div>
-                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,200,0,0.05)', border: '1px solid rgba(255,200,0,0.15)', textAlign: 'center' }}>
-                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Actual Dose</div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: entry.actual_dose != null ? 'rgb(250,204,21)' : 'var(--text-muted)' }}>{entry.actual_dose != null ? `${entry.actual_dose.toFixed(1)}U` : '—'}</div>
-                          </div>
-                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', textAlign: 'center' }}>
-                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Meal</div>
-                            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-main)' }}>{entry.meal_carbs_g > 0 ? `${entry.meal_carbs_g}g` : 'None'}</div>
-                            {entry.meal_fat_g > 0 && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>F:{entry.meal_fat_g}g P:{entry.meal_protein_g}g</div>}
-                          </div>
-                          <div style={{ padding: '0.5rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', textAlign: 'center' }}>
-                            <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Model Params</div>
-                            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                              ISM:{entry.p_is.toFixed(2)} IAS:{entry.p_ia.toFixed(2)}<br/>ABG:{entry.p_abg.toFixed(2)}
-                            </div>
-                          </div>
-                        </div>
-
-                        {entry.user_notes && !logbookEditId && (
-                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', marginBottom: '0.5rem' }}>
-                            📝 {entry.user_notes}
-                          </div>
-                        )}
-
-                        {entry.outcome_notes && !logbookEditId && (
-                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem', background: 'rgba(0,255,200,0.03)', borderRadius: '6px' }}>
-                            📊 {entry.outcome_notes}
-                          </div>
-                        )}
-
-                        {entry.predicted_trajectory && entry.predicted_trajectory.length > 0 && (
-                          <div style={{ marginTop: '0.5rem' }}>
-                            <button
-                              style={{ background: 'none', border: 'none', color: 'var(--accent-cyan)', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}
-                              onClick={(e) => {
-                                const wrapper = e.currentTarget.nextElementSibling as HTMLElement;
-                                if (wrapper.style.display !== 'none') {
-                                  wrapper.style.display = 'none';
-                                } else {
-                                  wrapper.style.display = 'block';
-                                }
-                              }}
-                            >
-                              📈 {entry.predicted_trajectory.length} point prediction — click to toggle
-                            </button>
-                            <div style={{ display: 'none', marginTop: '0.5rem', height: '140px' }}>
-                              <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
-                            </div>
-                          </div>
-                        )}
-
-                        {logbookEditId === entry.id && (
-                          <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '0.5rem', alignItems: 'center' }}>
-                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Actual Dose (U)</label>
-                              <input type="number" step="0.1" value={logbookEditData.actual_dose} onChange={e => setLogbookEditData({...logbookEditData, actual_dose: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
-                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Notes</label>
-                              <input type="text" placeholder="Why did you follow/deviate?" value={logbookEditData.user_notes} onChange={e => setLogbookEditData({...logbookEditData, user_notes: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
-                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Outcome</label>
-                              <input type="text" placeholder="How did it go?" value={logbookEditData.outcome_notes} onChange={e => setLogbookEditData({...logbookEditData, outcome_notes: e.target.value})} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.8rem' }} />
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', alignItems: 'center' }}>
-                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginRight: '0.25rem' }}>Action:</label>
-                              {(['followed', 'deviated', 'ignored'] as const).map(action => (
-                                <button key={action} onClick={() => setLogbookEditData({...logbookEditData, user_action: logbookEditData.user_action === action ? '' : action})} style={{
-                                  padding: '0.25rem 0.6rem', borderRadius: '6px', fontSize: '0.7rem', fontWeight: 600, cursor: 'pointer', textTransform: 'uppercase',
-                                  background: logbookEditData.user_action === action 
-                                    ? (action === 'followed' ? 'rgba(34,197,94,0.2)' : action === 'deviated' ? 'rgba(250,204,21,0.2)' : 'rgba(239,68,68,0.2)')
-                                    : 'transparent',
-                                  color: action === 'followed' ? 'rgb(34,197,94)' : action === 'deviated' ? 'rgb(250,204,21)' : 'rgb(239,68,68)',
-                                  border: `1px solid ${action === 'followed' ? 'rgba(34,197,94,0.4)' : action === 'deviated' ? 'rgba(250,204,21,0.4)' : 'rgba(239,68,68,0.4)'}`
-                                }}>{action}</button>
-                              ))}
-                            </div>
-                            <button className="action-btn primary" style={{ marginTop: '0.5rem', fontSize: '0.75rem', padding: '0.35rem 1rem' }} onClick={() => {
-                              const body: any = { id: entry.id };
-                              if (logbookEditData.actual_dose) body.actual_dose = parseFloat(logbookEditData.actual_dose);
-                              if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
-                              if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
-                              if (logbookEditData.user_action) body.user_action = logbookEditData.user_action;
-                              fetch('http://localhost:8080/api/logbook', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
-                                .then(() => { setLogbookEditId(null); fetch('http://localhost:8080/api/logbook').then(r => r.json()).then(setLogbookEntries); });
-                            }}>
-                              Save Changes
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
           ) : activeTab === 'physiology' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%', gap: '2rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '1.5rem' }}>
+            <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto', gap: '1.25rem', paddingRight: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div>
-                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.8rem', margin: 0, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    <Activity size={28} style={{ color: 'var(--accent-cyan)' }} />
-                    Physiological & Clinical Profile
+                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.45rem', margin: 0, display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                    <Activity size={22} style={{ color: 'var(--accent-primary)' }} />
+                    Physiological &amp; Clinical Profile
                   </h2>
-                  <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.25rem', display: 'block' }}>
+                  <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.2rem', display: 'block' }}>
                     Personalized metabolic constants derived via System Identification alongside your clinical parameters.
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
                   {physiologyData && (
                     <span
                       style={{
-                        padding: '0.35rem 0.75rem',
+                        padding: '0.3rem 0.7rem',
                         borderRadius: '999px',
-                        fontSize: '0.78rem',
+                        fontSize: '0.74rem',
                         fontWeight: 700,
-                        background: physiologyData.is_calibrated ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.14)',
-                        color: physiologyData.is_calibrated ? '#10b981' : '#f59e0b',
+                        background: physiologyData.is_calibrated ? 'var(--status-ok-soft)' : 'var(--status-warn-soft)',
+                        border: physiologyData.is_calibrated ? '1px solid var(--status-ok-border)' : '1px solid var(--status-warn-border)',
+                        color: physiologyData.is_calibrated ? 'var(--status-ok)' : 'var(--status-warn)',
                       }}
                     >
                       {physiologyData.is_calibrated ? 'MAP-Calibrated' : 'Population Baseline'}
                     </span>
                   )}
                   <button
-                    className="action-btn"
+                    type="button"
+                    className="btn-secondary"
                     onClick={() => handleCalibratePhysiology()}
                     disabled={isCalibrating}
-                    style={{
-                      padding: '0.55rem 1rem',
-                      borderRadius: '10px',
-                      border: '1px solid var(--accent-primary)',
-                      background: 'rgba(20, 184, 166, 0.14)',
-                      color: 'var(--accent-primary)',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
                   >
                     {isCalibrating ? 'Discovering...' : 'Discover Physiology Now'}
                   </button>
-                  <button className="action-btn primary" onClick={() => loadPhysiology()} disabled={isPhysiologyLoading}>
+                  <button type="button" className="btn-primary" onClick={() => loadPhysiology()} disabled={isPhysiologyLoading}>
                     {isPhysiologyLoading ? 'Refreshing...' : 'Refresh Multipliers'}
                   </button>
                 </div>
@@ -2386,12 +2562,11 @@ function App() {
 
               {calibrationStatus && (
                 <div
-                  className="glass-panel"
+                  className="inset-panel tabular-nums"
                   style={{
-                    padding: '0.85rem 1.25rem',
-                    borderColor: 'rgba(16, 185, 129, 0.4)',
-                    background: 'rgba(16, 185, 129, 0.08)',
-                    fontSize: '0.88rem',
+                    borderColor: 'var(--status-ok-border)',
+                    background: 'var(--status-ok-soft)',
+                    fontSize: '0.84rem',
                     color: 'var(--text-main)',
                   }}
                 >
@@ -2400,143 +2575,153 @@ function App() {
               )}
 
               {isPhysiologyLoading || !physiologyData ? (
-                <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '1.1rem' }}>
-                  <div className="spinner" style={{ marginBottom: '1rem' }}></div>
+                <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '1rem' }}>
+                  <div className="loader-spinner" style={{ margin: '0 auto 1rem' }}></div>
                   Loading your physiological model...
                 </div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: '2.5fr 1.5fr', gap: '2rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem', alignItems: 'start' }}>
                   {/* Left Column: Physiological Model Parameters */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                    <div className="glass-panel" style={{ padding: '2rem', background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '16px', boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)' }}>
-                      <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <Zap size={22} style={{ color: 'var(--accent-primary)' }} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', gridColumn: 'span 1' }}>
+                    <div className="inset-panel" style={{ padding: '1.25rem' }}>
+                      <h3 style={{ fontSize: '1.1rem', marginBottom: '0.4rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <Zap size={18} style={{ color: 'var(--accent-primary)' }} />
                         Identified Model Multipliers &amp; Discovered Ratios
                       </h3>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem', lineHeight: 1.6 }}>
-                        BetaDaemon&apos;s 4D MAP CMA-ES optimizer calibrates insulin sensitivity, gastric emptying, hepatic output, and subcutaneous absorption against your real history, then simulates your ODEs to discover your emergent Correction Factor (CF) and Carb Ratio (ICR).
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginBottom: '1.15rem', lineHeight: 1.55 }}>
+                        BetaDaemon&apos;s 6D biphasic MAP CMA-ES optimizer calibrates insulin sensitivity, gastric emptying, hepatic output, and subcutaneous absorption against your real history, then simulates your ODEs to discover emergent CF and ICR.
                       </p>
 
                       {/* Highlight Cards: Model-Discovered CF and ICR */}
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.12), transparent)', padding: '1.35rem', borderRadius: '16px', border: '1px solid rgba(16, 185, 129, 0.4)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Model-Discovered Correction Factor (CF)</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.45rem 0', color: '#10b981' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
+                        <div className="stat-card highlight" style={{ background: 'var(--bg-surface)' }}>
+                          <span className="stat-label">Discovered Correction Factor (CF)</span>
+                          <div className="stat-value" style={{ fontSize: '1.75rem', margin: '0.3rem 0', color: 'var(--accent-primary)' }}>
                             ~{Math.round(physiologyData.discovered_cf || 0)} mg/dL / U
                           </div>
-                          <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            Expected 5-hour glucose drop per 1U bolus from calibrated ODE physics (Peak action ~{physiologyData.peak_action_min || 60} min).
+                          <div className="tabular-nums" style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            Expected 5h glucose drop per 1U bolus (Peak action ~{physiologyData.peak_action_min || 60} min).
                           </div>
                         </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(56, 189, 248, 0.12), transparent)', padding: '1.35rem', borderRadius: '16px', border: '1px solid rgba(56, 189, 248, 0.4)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Model-Discovered Carb Ratio (ICR)</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.45rem 0', color: '#38bdf8' }}>
+                        <div className="stat-card" style={{ background: 'var(--bg-surface)', borderColor: 'var(--status-info-border)' }}>
+                          <span className="stat-label">Discovered Carb Ratio (ICR)</span>
+                          <div className="stat-value" style={{ fontSize: '1.75rem', margin: '0.3rem 0', color: 'var(--status-info)' }}>
                             1 : {Math.round(physiologyData.discovered_icr || 0)}g
                           </div>
-                          <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
                             Grams of carbohydrate covered cleanly by 1U rapid insulin over 5 hours.
                           </div>
                         </div>
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(20, 184, 166, 0.08), transparent)', borderColor: 'var(--accent-primary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Insulin Sensitivity Multiplier</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.insulin_sensitivity_multiplier.toFixed(2)}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.insulin_sensitivity_multiplier > 1.0 ? "You are more sensitive to insulin than average." : "You are more resistant to insulin than average."}
-                          </div>
-                        </div>
+                      {(() => {
+                        const describeMult = (val: number, lowText: string, highText: string) =>
+                          val >= 0.98 && val <= 1.02
+                            ? 'At physiological baseline.'
+                            : val > 1.02
+                              ? highText
+                              : lowText;
+                        const ktrVal = physiologyData.ktr_multiplier ?? 1.0;
+                        const bioVal = physiologyData.carb_bioavailability_multiplier ?? 1.0;
+                        const km0Val = physiologyData.km0_multiplier ?? 1.0;
+                        return (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem' }}>
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">Insulin Sensitivity</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{physiologyData.insulin_sensitivity_multiplier.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(physiologyData.insulin_sensitivity_multiplier, 'More resistant to insulin than average.', 'More sensitive to insulin than average.')}
+                              </div>
+                            </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.08), transparent)', borderColor: 'var(--accent-secondary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Gastric Emptying Multiplier</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.gastric_emptying_multiplier.toFixed(2)}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.gastric_emptying_multiplier > 1.0 ? "Your digestion and carb absorption is faster than average." : "Your digestion and carb absorption is slower than average."}
-                          </div>
-                        </div>
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">Gastric Emptying</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{physiologyData.gastric_emptying_multiplier.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(physiologyData.gastric_emptying_multiplier, 'Digestion and carb absorption slower than average.', 'Digestion and carb absorption faster than average.')}
+                              </div>
+                            </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.08), transparent)', borderColor: 'var(--accent-tertiary)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Endogenous Glucose Prod. (Liver)</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.egp_multiplier.toFixed(2)}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.egp_multiplier > 1.0 ? "Your liver produces more baseline glucose than average." : "Your liver produces less baseline glucose than average."}
-                          </div>
-                        </div>
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">Hepatic EGP (Liver)</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{physiologyData.egp_multiplier.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(physiologyData.egp_multiplier, 'Lower baseline liver glucose output than average.', 'Higher baseline liver glucose output than average.')}
+                              </div>
+                            </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(236, 72, 153, 0.08), transparent)', borderColor: '#ec4899', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>SubQ Absorption Speed (Ktr)</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.ktr_multiplier ? physiologyData.ktr_multiplier.toFixed(2) : "1.00"}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {(physiologyData.ktr_multiplier || 1.0) >= 1.0 ? "Subcutaneous insulin enters circulation at normal/fast speed." : "Subcutaneous insulin absorbs more slowly into plasma."}
-                          </div>
-                        </div>
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">SubQ Absorption (Ktr)</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{ktrVal.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(ktrVal, 'Subcutaneous insulin absorbs more slowly into plasma.', 'Subcutaneous insulin enters circulation faster than average.')}
+                              </div>
+                            </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.08), transparent)', borderColor: '#10b981', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Carb Bioavailability</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.carb_bioavailability_multiplier ? physiologyData.carb_bioavailability_multiplier.toFixed(2) : "1.00"}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.carb_bioavailability_multiplier > 1.0 ? "Carbs have a stronger glycemic impact than average." : "Carbs have a weaker glycemic impact than average."}
-                          </div>
-                        </div>
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">Carb Bioavailability</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{bioVal.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(bioVal, 'Carbs have a weaker glycemic impact than average.', 'Carbs have a stronger glycemic impact than average.')}
+                              </div>
+                            </div>
 
-                        <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(6, 182, 212, 0.08), transparent)', borderColor: 'var(--accent-cyan)', padding: '1.5rem', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
-                          <span className="stat-label" style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>Glucose Disposal Efficiency (Km0)</span>
-                          <div className="stat-value" style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0.5rem 0', color: 'var(--text-main)' }}>{physiologyData.km0_multiplier ? physiologyData.km0_multiplier.toFixed(2) : "0.60"}x</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                            {physiologyData.km0_multiplier < 1.0 ? "Your cells dispose of glucose more efficiently at normal BG ranges." : "Your cells dispose of glucose less efficiently at normal BG ranges."}
+                            <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                              <span className="stat-label">Glucose Disposal (Km0)</span>
+                              <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{km0Val.toFixed(2)}x</div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                                {describeMult(km0Val, 'Cells dispose of glucose more efficiently at normal ranges.', 'Cells dispose of glucose less efficiently at normal ranges.')}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
 
                       {/* Coherence Gauge */}
                       {physiologyData.coherence && (() => {
                         const coh = physiologyData.coherence;
                         const score = coh.score;
-                        const gaugeColor = score >= 85 ? '#10b981' : score >= 65 ? '#f59e0b' : score >= 40 ? '#f97316' : '#ef4444';
+                        const gaugeColor = score >= 85 ? 'var(--status-ok)' : score >= 65 ? 'var(--status-warn)' : 'var(--status-crit)';
                         const radius = 54;
                         const circumference = 2 * Math.PI * radius;
                         const progress = (score / 100) * circumference;
                         return (
-                          <div style={{ marginTop: '2rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-color)' }}>
-                            <h4 style={{ fontSize: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                              <Activity size={18} style={{ color: gaugeColor }} />
+                          <div style={{ marginTop: '1.25rem', paddingTop: '1.15rem', borderTop: '1px solid var(--border-subtle)' }}>
+                            <h4 style={{ fontSize: '0.95rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', marginBottom: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                              <Activity size={16} style={{ color: gaugeColor }} />
                               Model Coherence
                             </h4>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '2rem' }}>
-                              {/* Circular gauge */}
-                              <div style={{ position: 'relative', width: '120px', height: '120px', flexShrink: 0 }}>
-                                <svg width="120" height="120" viewBox="0 0 130 130" style={{ transform: 'rotate(-90deg)' }}>
-                                  <circle cx="65" cy="65" r={radius} fill="none" stroke="var(--border-color)" strokeWidth="8" opacity={0.3} />
-                                  <circle cx="65" cy="65" r={radius} fill="none" stroke={gaugeColor} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${progress} ${circumference}`} style={{ transition: 'stroke-dasharray 1s ease-out' }} />
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
+                              <div style={{ position: 'relative', width: '106px', height: '106px', flexShrink: 0 }}>
+                                <svg width="106" height="106" viewBox="0 0 130 130" style={{ transform: 'rotate(-90deg)' }}>
+                                  <circle cx="65" cy="65" r={radius} fill="none" stroke="var(--border-subtle)" strokeWidth="8" />
+                                  <circle cx="65" cy="65" r={radius} fill="none" stroke={gaugeColor} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${progress} ${circumference}`} style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
                                 </svg>
                                 <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center' }}>
-                                  <div style={{ fontSize: '1.6rem', fontWeight: 700, color: gaugeColor, fontFamily: 'var(--font-mono)' }}>{score.toFixed(0)}</div>
-                                  <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>/ 100</div>
+                                  <div className="tabular-nums" style={{ fontSize: '1.45rem', fontWeight: 700, color: gaugeColor, fontFamily: 'var(--font-mono)' }}>{score.toFixed(0)}</div>
+                                  <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>/ 100</div>
                                 </div>
                               </div>
-                              {/* Rating + description */}
                               <div style={{ flex: 1 }}>
-                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.75rem', borderRadius: '999px', background: `${gaugeColor}20`, color: gaugeColor, fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.5rem' }}>
-                                  {score >= 85 ? '✓' : score >= 40 ? '⚠' : '⛔'} {coh.rating}
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.65rem', borderRadius: '999px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: gaugeColor, fontSize: '0.76rem', fontWeight: 700, marginBottom: '0.45rem' }}>
+                                  {coh.rating}
                                 </div>
-                                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, margin: 0 }}>
+                                <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', lineHeight: 1.5, margin: 0 }}>
                                   {score >= 85 ? 'All identified parameters are within clinically expected ranges. The model is physiologically plausible.' : score >= 65 ? 'Some parameters have drifted from clinical norms. Predictions remain usable but may lose accuracy in edge cases.' : 'Multiple parameters have diverged significantly from expected values. Model predictions may be unreliable.'}
                                 </p>
                               </div>
                             </div>
 
-                            {/* Flagged parameters */}
                             {coh.flags && coh.flags.length > 0 && (
-                              <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                              <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                                 {coh.flags.map((flag: any) => (
-                                  <div key={flag.name} style={{ padding: '0.75rem 1rem', borderRadius: '10px', background: flag.severity === 'critical' ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.08)', border: `1px solid ${flag.severity === 'critical' ? 'rgba(239, 68, 68, 0.25)' : 'rgba(245, 158, 11, 0.25)'}`, fontSize: '0.82rem' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.3rem' }}>
-                                      <span style={{ fontWeight: 600, color: flag.severity === 'critical' ? '#ef4444' : '#f59e0b', textTransform: 'uppercase', fontSize: '0.7rem', letterSpacing: '0.04em' }}>{flag.severity === 'critical' ? '⛔' : '⚠'} {flag.severity}</span>
+                                  <div key={flag.name} style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', background: flag.severity === 'critical' ? 'var(--status-crit-soft)' : 'var(--status-warn-soft)', border: `1px solid ${flag.severity === 'critical' ? 'var(--status-crit-border)' : 'var(--status-warn-border)'}`, fontSize: '0.8rem' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.2rem' }}>
+                                      <span style={{ fontWeight: 700, color: flag.severity === 'critical' ? 'var(--status-crit-text)' : 'var(--status-warn)', textTransform: 'uppercase', fontSize: '0.68rem', letterSpacing: '0.04em' }}>{flag.severity}</span>
                                       <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>{flag.name}</span>
                                     </div>
-                                    <div style={{ color: 'var(--text-muted)', lineHeight: 1.4 }}>{flag.note}</div>
+                                    <div style={{ color: 'var(--text-secondary)', lineHeight: 1.4 }}>{flag.note}</div>
                                   </div>
                                 ))}
                               </div>
@@ -2548,59 +2733,59 @@ function App() {
                   </div>
 
                   {/* Right Column: Clinical Parameters */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                    <div className="glass-panel" style={{ padding: '2rem', background: 'rgba(255,255,255,0.01)', border: '1px solid var(--border-color)', borderRadius: '16px', boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)' }}>
-                      <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <BookOpen size={22} style={{ color: 'var(--accent-cyan)' }} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div className="inset-panel" style={{ padding: '1.25rem' }}>
+                      <h3 style={{ fontSize: '1.1rem', marginBottom: '0.4rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <BookOpen size={18} style={{ color: 'var(--accent-primary)' }} />
                         Clinical Parameters
                       </h3>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.5 }}>
-                        Your established clinical settings. These represent your real-world settings used for comparison with the model predictions.
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginBottom: '1.25rem', lineHeight: 1.5 }}>
+                        Your established clinical settings used for reference alongside model predictions.
                       </p>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
                         <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Insulin-to-Carb Ratio (ICR)</label>
+                          <label>Insulin-to-Carb Ratio (ICR)</label>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                             <input type="number" step="0.5" min="1" value={clinicalSettings.icr}
-                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              style={{ width: '96px', background: 'var(--bg-surface)' }}
                               onChange={(e) => {
                                 const val = parseFloat(e.target.value) || 10;
                                 setClinicalSettings(prev => ({ ...prev, icr: val }));
                               }}
                               onBlur={() => saveClinicalSettings()}
                             />
-                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>g/U (1U covers {clinicalSettings.icr}g carbs)</span>
+                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>g/U (1U covers {clinicalSettings.icr}g carbs)</span>
                           </div>
                         </div>
 
                         <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Correction Factor (ISF)</label>
+                          <label>Correction Factor (ISF)</label>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                             <input type="number" step="1" min="1" value={clinicalSettings.cf}
-                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              style={{ width: '96px', background: 'var(--bg-surface)' }}
                               onChange={(e) => {
                                 const val = parseFloat(e.target.value) || 40;
                                 setClinicalSettings(prev => ({ ...prev, cf: val }));
                               }}
                               onBlur={() => saveClinicalSettings()}
                             />
-                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>mg/dL/U (1U drops BG by {clinicalSettings.cf} mg/dL)</span>
+                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>mg/dL/U (1U drops BG by {clinicalSettings.cf} mg/dL)</span>
                           </div>
                         </div>
 
                         <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label style={{ fontSize: '0.9rem', color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}>Target Glucose</label>
+                          <label>Target Glucose</label>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                             <input type="number" step="5" min="70" max="180" value={clinicalSettings.target_bg}
-                              style={{ width: '90px', padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-darker)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '1rem' }}
+                              style={{ width: '96px', background: 'var(--bg-surface)' }}
                               onChange={(e) => {
                                 const val = parseFloat(e.target.value) || 110;
                                 setClinicalSettings(prev => ({ ...prev, target_bg: val }));
                               }}
                               onBlur={() => saveClinicalSettings()}
                             />
-                            <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>mg/dL (optimal steady-state target)</span>
+                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>mg/dL (optimal steady-state target)</span>
                           </div>
                         </div>
                       </div>
@@ -2618,766 +2803,43 @@ function App() {
           ) : isLoading ? (
             <SimsLoadingScreen />
           ) : results ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1, minHeight: 0 }}>
-
-              {results.is_coherent === false && (
-                <div style={{
-                  padding: '1rem',
-                  backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                  border: '1px solid rgba(239, 68, 68, 0.4)',
-                  borderRadius: '12px',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '0.75rem',
-                  color: 'rgb(252, 165, 165)'
-                }}>
-                  <svg style={{ width: '20px', height: '20px', flexShrink: 0, marginTop: '2px', color: '#ef4444' }} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                  </svg>
-                  <div>
-                    <h4 style={{ margin: '0 0 0.25rem 0', fontWeight: 600, color: '#fca5a5' }}>Safety Check Failed: Incoherent Model</h4>
-                    <p style={{ margin: 0, fontSize: '0.875rem', lineHeight: '1.4' }}>
-                      {results.coherence_reason} Bolus recommendations may be highly unreliable. Please use caution and consider manually adjusting or switching to a more stable model.
-                    </p>
-                  </div>
-                </div>
+            <OptimizeResultsPanel
+              results={results}
+              parsedSchedule={parsedSchedule}
+              executeOverride={executeOverride}
+              setExecuteOverride={setExecuteOverride}
+              formData={formData}
+              optimizeMealComponents={optimizeMealComponents}
+              foods={foods}
+              syncStatus={syncStatus}
+              logbookSaving={logbookSaving}
+              setLogbookSaving={setLogbookSaving}
+              chartData={chartData}
+              currentState={currentState}
+              currentTimeIndex={currentTimeIndex}
+              setCurrentTimeIndex={setCurrentTimeIndex}
+              isPlaying={isPlaying}
+              togglePlayback={togglePlayback}
+              setIsPlaying={setIsPlaying}
+              playbackSpeed={playbackSpeed}
+              setPlaybackSpeed={setPlaybackSpeed}
+              layoutView={layoutView}
+              setLayoutView={setLayoutView}
+              diagramMode={diagramMode}
+              setDiagramMode={setDiagramMode}
+              theme={theme}
+              renderDiagram={() => (
+                <PhysiologicalDiagram
+                  state={currentState!}
+                  theme={theme}
+                  mode={diagramMode}
+                  infusionSite={formData.infusion_site}
+                  modelType={results.model_type || formData.model_type}
+                />
               )}
-
-              {/* Stability Assessment Banner */}
-              {results.stability && (() => {
-                const s = results.stability;
-                const colors: Record<string, { bg: string; border: string; icon: string; label: string }> = {
-                  high: { bg: 'rgba(16, 185, 129, 0.08)', border: 'rgba(16, 185, 129, 0.4)', icon: '✓', label: 'HIGH CONFIDENCE' },
-                  medium: { bg: 'rgba(245, 158, 11, 0.08)', border: 'rgba(245, 158, 11, 0.4)', icon: '⚠', label: 'MEDIUM CONFIDENCE' },
-                  low: { bg: 'rgba(239, 68, 68, 0.08)', border: 'rgba(239, 68, 68, 0.4)', icon: '⛔', label: 'LOW CONFIDENCE — VOLATILE' },
-                };
-                const c = colors[s.confidence] || colors.medium;
-                return (
-                  <div style={{
-                    background: c.bg,
-                    border: `1px solid ${c.border}`,
-                    borderRadius: '16px',
-                    padding: '1rem 1.25rem',
-                    marginBottom: '0.75rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.5rem'
-                  }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span style={{ fontSize: '1.1rem' }}>{c.icon}</span>
-                        <span style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: c.border }}>{c.label}</span>
-                      </div>
-                      {s.raw_dose !== s.smoothed_dose && (
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                          Raw: {s.raw_dose.toFixed(1)}U → Smoothed: {s.smoothed_dose.toFixed(1)}U
-                        </div>
-                      )}
-                    </div>
-                    {s.confidence_note && (
-                      <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
-                        {s.confidence_note}
-                      </p>
-                    )}
-                    {!s.is_stable && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', fontStyle: 'italic' }}>
-                        σ = {Math.sqrt(s.variance).toFixed(2)}U — Wait for 1-2 additional CGM ticks before dosing.
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              <div className="top-row" style={{ marginBottom: 0 }}>
-                {parsedSchedule && !parsedSchedule.isSplit ? (
-                  <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
-                    <div className="stat-card highlight" title="Immediate discrete bolus.">
-                      <span className="stat-label">Immediate</span>
-                      <div className="stat-value">{parsedSchedule.immediateU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                        {parsedSchedule.immediateU > 0
-                          ? parsedSchedule.preBolusMin > 0
-                            ? `Pre-bolus ${parsedSchedule.preBolusMin}m`
-                            : parsedSchedule.preBolusMin < 0
-                              ? `Post-bolus +${Math.abs(parsedSchedule.preBolusMin)}m`
-                              : 'At meal'
-                          : 'None'}
-                      </div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="Continuous extended/square-wave SC infusion.">
-                      <span className="stat-label">Extended Wave</span>
-                      <div className="stat-value">{parsedSchedule.extendedU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                        {parsedSchedule.extendedU > 0
-                          ? `over ${parsedSchedule.extendedDurMin} min (start +${parsedSchedule.extendedStartMin}m)`
-                          : 'None'}
-                      </div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="Optional late discrete follow-up bolus.">
-                      <span className="stat-label">Follow-Up</span>
-                      <div className="stat-value">{parsedSchedule.followUpU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                        {parsedSchedule.followUpU > 0 ? `@ +${parsedSchedule.followUpMin}m` : 'None'}
-                      </div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="Total planned insulin across immediate, extended wave, and follow-up.">
-                      <span className="stat-label">Total Plan</span>
-                      <div className="stat-value">{parsedSchedule.totalU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                        Manual Mode Wave
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
-                    <div className="stat-card highlight" title="The amount of insulin to deliver immediately right now.">
-                      <span className="stat-label">Immediate</span>
-                      <div className="stat-value">{results.bolus_plan.ImmediateUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="The amount of insulin to deliver later to cover future glucose spikes.">
-                      <span className="stat-label">Delayed Split</span>
-                      <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title={results.bolus_plan.PreBolusMin < 0 ? "The number of minutes you should wait AFTER eating BEFORE you take the Immediate bolus." : "The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating."}>
-                      <span className="stat-label">{results.bolus_plan.PreBolusMin < 0 ? 'Post-Bolus' : 'Pre-Bolus'}</span>
-                      <div className="stat-value">{Math.abs(results.bolus_plan.PreBolusMin)} <span style={{ fontSize: '1rem' }}>min</span></div>
-                    </div>
-                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="The number of minutes AFTER you eat when you should deliver the Delayed bolus (Omnipod Automated Mode compatible).">
-                      <span className="stat-label">Delay At</span>
-                      <div className="stat-value">{results.bolus_plan.DelayMin} <span style={{ fontSize: '1rem' }}>min</span></div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Clinical ICR Recommendation */}
-              {results.clinical_recommendation && results.clinical_recommendation.total_dose > 0 && (
-                <div style={{
-                  background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.06), rgba(139, 92, 246, 0.03))',
-                  border: '1px solid rgba(168, 85, 247, 0.25)',
-                  borderRadius: '16px',
-                  padding: '1rem 1.25rem',
-                  marginBottom: '0rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '1rem',
-                  flexWrap: 'wrap'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: '0 0 auto' }}>
-                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'linear-gradient(135deg, #a855f7, #7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.1rem' }}>
-                      📋
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: '#a855f7' }}>Your ICR Suggests</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)' }}>Based on your clinical ratios (1:{results.clinical_recommendation.icr})</div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '1rem', flex: 1, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                    {results.clinical_recommendation.carb_dose > 0 && (
-                      <div style={{ textAlign: 'center', minWidth: '80px' }}>
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>Carb Cover</div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#c084fc' }}>{results.clinical_recommendation.carb_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
-                      </div>
-                    )}
-                    {results.clinical_recommendation.correction_dose > 0 && (
-                      <div style={{ textAlign: 'center', minWidth: '80px' }}>
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>Correction</div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#c084fc' }}>{results.clinical_recommendation.correction_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
-                      </div>
-                    )}
-                    <div style={{ textAlign: 'center', minWidth: '80px', borderLeft: '1px solid rgba(168, 85, 247, 0.2)', paddingLeft: '1rem' }}>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600 }}>ICR Total</div>
-                      <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#a855f7' }}>{results.clinical_recommendation.total_dose.toFixed(1)}<span style={{ fontSize: '0.8rem', fontWeight: 400 }}>U</span></div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
-                {results.confidence_metrics && (
-                  <div style={{
-                    flex: 1,
-                    minWidth: '250px',
-                    background: 'rgba(30, 41, 59, 0.4)',
-                    border: '1px solid var(--border-color)',
-                    padding: '1rem',
-                    borderRadius: '16px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.75rem'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <div style={{ padding: '0.5rem', background: 'rgba(14, 165, 233, 0.1)', borderRadius: '8px', color: 'var(--accent-primary)' }}>
-                        <Activity size={20} />
-                      </div>
-                      <div>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Safe Dosage Ranges</div>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Based on evaluated near-optimal trajectories within safety margin</div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-primary)' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Immediate</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {results.confidence_metrics.min_immediate_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_immediate_dose.toFixed(1)}U
-                        </div>
-                      </div>
-
-                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--accent-secondary)' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Delayed</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {results.confidence_metrics.min_delayed_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_delayed_dose.toFixed(1)}U
-                        </div>
-                      </div>
-
-                      <div style={{ flex: 1, minWidth: '120px', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: '12px', borderLeft: '3px solid var(--text-primary)' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.25rem' }}>Total Dose</div>
-                        <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {results.confidence_metrics.min_total_dose.toFixed(1)}U <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem', margin: '0 0.15rem' }}>to</span> {results.confidence_metrics.max_total_dose.toFixed(1)}U
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-              {/* Take Action */}
-              {results && (
-                <div style={{ flex: 1, minWidth: '250px', display: 'flex', flexDirection: 'column', gap: '0.75rem', background: 'rgba(30, 41, 59, 0.4)', border: '1px solid var(--border-color)', padding: '1rem', borderRadius: '16px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    <div style={{ padding: '0.5rem', background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(20, 184, 166, 0.1))', borderRadius: '8px', color: 'var(--accent-emerald)' }}>
-                      <Zap size={20} />
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Execute & Log Plan</div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.1rem' }}>Automatically record meal and bolus timings to your log data</div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
-                    <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Imm (U)</label>
-                      <input type="number" step="0.1" value={executeOverride.immediate} onChange={(e) => setExecuteOverride({...executeOverride, immediate: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Pre (m)</label>
-                      <input type="number" step="5" value={executeOverride.preBolusMin} onChange={(e) => setExecuteOverride({...executeOverride, preBolusMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                    </div>
-                    {parsedSchedule && !parsedSchedule.isSplit ? (
-                      <>
-                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Ext (U)</label>
-                          <input type="number" step="0.1" value={executeOverride.extendedUnits} onChange={(e) => setExecuteOverride({...executeOverride, extendedUnits: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Dur (m)</label>
-                          <input type="number" step="15" min="0" max="480" value={executeOverride.extendedDurationMin} onChange={(e) => setExecuteOverride({...executeOverride, extendedDurationMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Ext +m</label>
-                          <input type="number" step="5" min="0" value={executeOverride.extendedStartMin} onChange={(e) => setExecuteOverride({...executeOverride, extendedStartMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>FU (U)</label>
-                          <input type="number" step="0.1" min="0" value={executeOverride.followUpUnits} onChange={(e) => setExecuteOverride({...executeOverride, followUpUnits: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>FU +m</label>
-                          <input type="number" step="15" min="0" value={executeOverride.followUpMin} onChange={(e) => setExecuteOverride({...executeOverride, followUpMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (U)</label>
-                          <input type="number" step="0.1" value={executeOverride.delayed} onChange={(e) => setExecuteOverride({...executeOverride, delayed: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (min)</label>
-                          <input type="number" step="5" value={executeOverride.delayMin} onChange={(e) => setExecuteOverride({...executeOverride, delayMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                  
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <input
-                      type="text"
-                      placeholder="Add a note (optional)..."
-                      id="execute-note-input"
-                      style={{
-                        flex: 1, minWidth: '150px', padding: '0.6rem 0.75rem', borderRadius: '10px',
-                        border: '1px solid var(--border-color)', background: 'var(--bg-darker)',
-                        color: 'var(--text-main)', fontSize: '0.85rem'
-                      }}
-                    />
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button
-                        className="action-btn"
-                        disabled={logbookSaving}
-                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem', background: 'rgba(255, 255, 255, 0.05)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', fontWeight: 600, cursor: 'pointer' }}
-                        onClick={async () => {
-                          setLogbookSaving(true);
-                          const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
-                          const note = noteEl?.value || null;
-                          const modelNames: Record<string, string> = {
-                            'stubbington': 'Stubbington-Padova',
-                            'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
-                            'hovorka': 'Hovorka'
-                          };
-                          let logCarbs = formData.carbs_g;
-                          let logFat = formData.fat_g;
-                          let logProtein = formData.protein_g;
-                          if (optimizeMealComponents.length > 0) {
-                            logCarbs = 0; logFat = 0; logProtein = 0;
-                            optimizeMealComponents.forEach((mc: any) => {
-                              const f = foods.find((x: any) => x.id === mc.foodId);
-                              if (f) {
-                                logCarbs += f.carbs_g * mc.servings;
-                                logFat += f.fat_g * mc.servings;
-                                logProtein += f.protein_g * mc.servings;
-                              }
-                            });
-                          }
-                          const entry = {
-                            starting_bg: results.bg_curve[0],
-                            model_name: modelNames[formData.model_type] || formData.model_type,
-                            lstm_enabled: formData.enable_lstm,
-                            meal_carbs_g: logCarbs,
-                            meal_fat_g: logFat,
-                            meal_protein_g: logProtein,
-                            recommended_immediate: executeOverride.immediate,
-                            recommended_delayed: parsedSchedule && !parsedSchedule.isSplit
-                              ? Math.round((executeOverride.extendedUnits + executeOverride.followUpUnits) * 10) / 10
-                              : executeOverride.delayed,
-                            recommended_delay_min: parsedSchedule && !parsedSchedule.isSplit
-                              ? (executeOverride.extendedUnits > 0 ? executeOverride.extendedStartMin : executeOverride.followUpMin)
-                              : executeOverride.delayMin,
-                            recommended_prebolus_min: executeOverride.preBolusMin,
-                            user_notes: note,
-                            predicted_trajectory: results.bg_curve,
-                          };
-                          try {
-                            await fetch('http://localhost:8080/api/logbook', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify(entry)
-                            });
-                            if (noteEl) noteEl.value = '';
-                            alert('Saved to logbook (Simulation Only)');
-                          } catch (e) {
-                            alert('Failed to save to logbook');
-                          }
-                          setLogbookSaving(false);
-                        }}
-                      >
-                        Save Only
-                      </button>
-                      <button
-                        className="action-btn primary"
-                        disabled={logbookSaving}
-                        style={{ whiteSpace: 'nowrap', padding: '0.6rem 1rem', background: 'var(--accent-emerald)', color: '#0f172a', border: 'none', borderRadius: '10px', fontWeight: 700, cursor: 'pointer', boxShadow: '0 0 10px rgba(16, 185, 129, 0.3)' }}
-                        onClick={async () => {
-                          setLogbookSaving(true);
-                          const noteEl = document.getElementById('execute-note-input') as HTMLInputElement;
-                          const note = noteEl?.value || null;
-                          const modelNames: Record<string, string> = {
-                            'stubbington': 'Stubbington-Padova',
-                            'uva_padova_baseline': 'UVA/Padova (Dalla Man 2014)',
-                            'hovorka': 'Hovorka'
-                          };
-                          let logCarbs = formData.carbs_g;
-                          let logFat = formData.fat_g;
-                          let logProtein = formData.protein_g;
-                          let logSugar = formData.sugar_g;
-                          let logFiber = formData.fiber_g;
-                          let logName = formData.name || "Optimized Meal";
-                          if (optimizeMealComponents.length > 0) {
-                            logCarbs = 0; logFat = 0; logProtein = 0; logSugar = 0; logFiber = 0;
-                            const names: string[] = [];
-                            optimizeMealComponents.forEach((mc: any) => {
-                              const f = foods.find((x: any) => x.id === mc.foodId);
-                              if (f) {
-                                logCarbs += f.carbs_g * mc.servings;
-                                logFat += f.fat_g * mc.servings;
-                                logProtein += f.protein_g * mc.servings;
-                                logSugar += f.sugar_g * mc.servings;
-                                logFiber += f.fiber_g * mc.servings;
-                                names.push(`${mc.servings}x ${f.name}`);
-                              }
-                            });
-                            logName = names.join(" + ");
-                          }
-                          const logbookEntry = {
-                            starting_bg: results.bg_curve[0],
-                            model_name: modelNames[formData.model_type] || formData.model_type,
-                            lstm_enabled: formData.enable_lstm,
-                            meal_carbs_g: logCarbs,
-                            meal_fat_g: logFat,
-                            meal_protein_g: logProtein,
-                            recommended_immediate: results.bolus_plan.ImmediateUnits,
-                            recommended_delayed: results.bolus_plan.DelayedUnits,
-                            recommended_delay_min: results.bolus_plan.DelayMin,
-                            recommended_prebolus_min: results.bolus_plan.PreBolusMin,
-                            user_notes: note,
-                            predicted_trajectory: results.bg_curve,
-                          };
-                          const payload = {
-                            name: logName,
-                            carbs_g: logCarbs,
-                            fat_g: logFat,
-                            protein_g: logProtein,
-                            sugar_g: logSugar,
-                            fiber_g: logFiber,
-                            glycemic_index: formData.glycemic_index,
-                            delivery_mode: results.delivery_mode || formData.delivery_mode,
-                            immediate_units: executeOverride.immediate,
-                            delayed_units: executeOverride.delayed,
-                            extended_units: executeOverride.extendedUnits,
-                            extended_duration_min: executeOverride.extendedDurationMin,
-                            extended_start_min: executeOverride.extendedStartMin,
-                            follow_up_units: executeOverride.followUpUnits,
-                            follow_up_min: executeOverride.followUpMin,
-                            prebolus_min: executeOverride.preBolusMin,
-                            delay_min: executeOverride.delayMin,
-                            logbook_entry: logbookEntry,
-                          };
-                          try {
-                            const resp = await fetch('http://localhost:8080/api/log/execute', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify(payload)
-                            });
-                            if (!resp.ok) throw new Error("Server error");
-                            if (noteEl) noteEl.value = '';
-                            alert('Plan executed and logged successfully!');
-                          } catch (e) {
-                            alert('Failed to execute plan');
-                          }
-                          setLogbookSaving(false);
-                        }}
-                      >
-                        {logbookSaving ? 'Executing...' : 'Execute & Log'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-              {results.bg_curve.some(bg => bg < 70) && (
-                <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '1rem', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '1rem', color: '#ef4444', fontWeight: 800 }}>
-                  <Zap size={20} />
-                  <span>CRITICAL ALERT: Predicted glucose nadir below 70 mg/dL. Consider reducing bolus or adding carbs.</span>
-                </div>
-              )}
-
-              {/* Glassmorphic Layout Tabs Switcher */}
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                background: theme === 'dark' ? 'rgba(30, 41, 59, 0.4)' : 'rgba(241, 245, 249, 0.6)',
-                padding: '0.5rem',
-                borderRadius: '16px',
-                border: '1px solid var(--border-color)',
-                backdropFilter: 'blur(12px)',
-                boxShadow: theme === 'dark' ? '0 4px 30px rgba(0, 0, 0, 0.2)' : '0 4px 30px rgba(0, 0, 0, 0.05)',
-                marginTop: '0.25rem'
-              }}>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button
-                    onClick={() => setLayoutView('split')}
-                    style={{
-                      background: layoutView === 'split' ? 'var(--accent-cyan)' : 'transparent',
-                      color: layoutView === 'split' ? '#0f172a' : 'var(--text-main)',
-                      border: 'none',
-                      padding: '0.6rem 1.2rem',
-                      borderRadius: '12px',
-                      cursor: 'pointer',
-                      fontWeight: '700',
-                      fontSize: '0.85rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.5rem',
-                      transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                      boxShadow: layoutView === 'split' ? '0 0 12px var(--glow-cyan)' : 'none'
-                    }}
-                  >
-                    📊 Split View
-                  </button>
-                  <button
-                    onClick={() => setLayoutView('graph')}
-                    style={{
-                      background: layoutView === 'graph' ? 'var(--accent-cyan)' : 'transparent',
-                      color: layoutView === 'graph' ? '#0f172a' : 'var(--text-main)',
-                      border: 'none',
-                      padding: '0.6rem 1.2rem',
-                      borderRadius: '12px',
-                      cursor: 'pointer',
-                      fontWeight: '700',
-                      fontSize: '0.85rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.5rem',
-                      transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                      boxShadow: layoutView === 'graph' ? '0 0 12px var(--glow-cyan)' : 'none'
-                    }}
-                  >
-                    📈 Prediction Graph
-                  </button>
-                  <button
-                    onClick={() => setLayoutView('flow')}
-                    style={{
-                      background: layoutView === 'flow' ? 'var(--accent-cyan)' : 'transparent',
-                      color: layoutView === 'flow' ? '#0f172a' : 'var(--text-main)',
-                      border: 'none',
-                      padding: '0.6rem 1.2rem',
-                      borderRadius: '12px',
-                      cursor: 'pointer',
-                      fontWeight: '700',
-                      fontSize: '0.85rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.5rem',
-                      transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                      boxShadow: layoutView === 'flow' ? '0 0 12px var(--glow-cyan)' : 'none'
-                    }}
-                  >
-                    👤 Physiological Flow
-                  </button>
-                </div>
-
-                {/* Anatomical Mode Toggle inside active tab switcher */}
-                {(layoutView === 'split' || layoutView === 'flow') && (
-                  <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.25rem',
-                    background: theme === 'dark' ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.05)',
-                    padding: '0.25rem',
-                    borderRadius: '10px'
-                  }}>
-                    <button
-                      onClick={() => setDiagramMode('anatomical')}
-                      style={{
-                        background: diagramMode === 'anatomical' ? 'rgba(0, 242, 254, 0.15)' : 'transparent',
-                        color: diagramMode === 'anatomical' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-                        border: diagramMode === 'anatomical' ? '1px solid rgba(0, 242, 254, 0.3)' : '1px solid transparent',
-                        padding: '0.35rem 0.75rem',
-                        borderRadius: '8px',
-                        cursor: 'pointer',
-                        fontWeight: '700',
-                        fontSize: '0.75rem',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.25rem',
-                        transition: 'all 0.2s'
-                      }}
-                    >
-                      👤 Anatomical
-                    </button>
-                    <button
-                      onClick={() => setDiagramMode('technical')}
-                      style={{
-                        background: diagramMode === 'technical' ? 'rgba(0, 242, 254, 0.15)' : 'transparent',
-                        color: diagramMode === 'technical' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-                        border: diagramMode === 'technical' ? '1px solid rgba(0, 242, 254, 0.3)' : '1px solid transparent',
-                        padding: '0.35rem 0.75rem',
-                        borderRadius: '8px',
-                        cursor: 'pointer',
-                        fontWeight: '700',
-                        fontSize: '0.75rem',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.25rem',
-                        transition: 'all 0.2s'
-                      }}
-                    >
-                      ⚙️ Technical
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Main content grid: Flow on the left, Graph on the right */}
-              <div
-                className="dashboard-results-grid"
-                style={{
-                  gridTemplateColumns: layoutView === 'split' ? '1fr 1fr' : '1fr',
-                  gap: '1.5rem',
-                  marginTop: '0.5rem',
-                  minHeight: 0
-                }}
-              >
-
-                {/* Animated Physiological Dashboard */}
-                {currentState && (layoutView === 'split' || layoutView === 'flow') && (
-                  <div className="dashboard-section glass-panel" style={{ margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem', flex: 1, minHeight: 0 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                      <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>
-                          {(results.model_type || formData.model_type) === 'hovorka'
-                            ? 'Hovorka Physiology Flow'
-                            : (results.model_type || formData.model_type) === 'uva_padova_baseline'
-                              ? 'UVA/Padova (Dalla Man) Physiology Flow'
-                              : 'Stubbington-Padova Physiology Flow'}
-                        </h2>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-                          {diagramMode === 'anatomical'
-                            ? ((results.model_type || formData.model_type) === 'hovorka'
-                                ? 'Visualizing subcutaneous depots, circulatory tracks, and organ disposal'
-                                : '47-state EnKF posterior: SC transit depots, multi-stream gut, liver, and GLUT4 disposal')
-                            : 'Compartmental modeling schematic representation'}
-                        </span>
-                      </div>
-                      <div className="timeline-badge" style={{ fontSize: '0.9rem', padding: '0.4rem 0.8rem', background: 'var(--accent-cyan)', color: '#000', fontWeight: 'bold' }}>
-                        T {currentState.time_min > 0 ? '+' : ''}{currentState.time_min} min
-                      </div>
-                    </div>
-
-                    <PhysiologicalDiagram state={currentState} theme={theme} mode={diagramMode} infusionSite={formData.infusion_site} modelType={results.model_type || formData.model_type} />
-
-                    <div className="playback-controls" style={{ marginTop: '1.5rem' }}>
-                      <button className="play-btn" onClick={togglePlayback} style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', minWidth: '85px', justifyContent: 'center' }}>
-                        {isPlaying ? '⏸ Pause' : '▶ Play'}
-                      </button>
-                      <input
-                        type="range"
-                        className="time-slider"
-                        min={0}
-                        max={results.states.length - 1}
-                        value={currentTimeIndex}
-                        onChange={(e) => {
-                          setIsPlaying(false);
-                          setCurrentTimeIndex(parseInt(e.target.value));
-                        }}
-                      />
-                      <select
-                        className="speed-selector"
-                        value={playbackSpeed}
-                        onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
-                      >
-                        <option value={1}>1x Speed</option>
-                        <option value={2}>2x Speed</option>
-                        <option value={4}>4x Speed</option>
-                        <option value={8}>8x Speed</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {/* Glucose Prediction Graph */}
-                {(layoutView === 'split' || layoutView === 'graph') && (
-                  <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1, minHeight: 0 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                      <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Glucose Prediction Curve</h2>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-                          {results.schedule_breakdown ? `Schedule: ${results.schedule_breakdown}` : 'Simulated glycemic response under insulin bolus plan'}
-                        </span>
-                      </div>
-                      {parsedSchedule && (parsedSchedule.chartWaves.length > 0 || parsedSchedule.chartBoluses.length > 0) && (
-                        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
-                          {parsedSchedule.chartBoluses.length > 0 && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                              <span style={{ width: '10px', height: '2px', background: '#14b8a6', display: 'inline-block' }} /> Bolus Marker
-                            </span>
-                          )}
-                          {parsedSchedule.chartWaves.length > 0 && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                              <span style={{ width: '12px', height: '10px', background: 'rgba(245, 158, 11, 0.25)', border: '1px dashed #f59e0b', display: 'inline-block', borderRadius: '2px' }} /> Extended Wave
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="chart-container" style={{ flex: 1, minHeight: 0, height: '100%', marginTop: 0 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <ComposedChart data={chartData} margin={{ top: 18, right: 10, left: -20, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
-                          <XAxis
-                            dataKey="time"
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                            fontSize={11}
-                            tickFormatter={(t) => t === 0 ? 'Now' : `${t}m`}
-                          />
-                          <YAxis
-                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                            domain={[0, 300]}
-                            allowDataOverflow={true}
-                            fontSize={11}
-                          />
-                          <Tooltip content={<CustomTooltip />} />
-                          <ReferenceLine y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                          <ReferenceLine y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-
-                          {/* Shaded Extended Wave Delivery Bars */}
-                          {parsedSchedule?.chartWaves.map((w, idx) => (
-                            <ReferenceArea
-                              key={`wave-${idx}`}
-                              x1={w.x1}
-                              x2={w.x2}
-                              fill="rgba(245, 158, 11, 0.16)"
-                              stroke="#f59e0b"
-                              strokeOpacity={0.55}
-                              strokeDasharray="4 4"
-                              label={{ value: w.label, position: 'insideTopLeft', fill: '#f59e0b', fontSize: 11, fontWeight: 700 }}
-                            />
-                          ))}
-
-                          {/* Discrete Bolus Delivery Markers */}
-                          {parsedSchedule?.chartBoluses.map((b, idx) => (
-                            <ReferenceLine
-                              key={`bolus-${idx}`}
-                              x={b.x}
-                              stroke={b.color}
-                              strokeWidth={2}
-                              strokeDasharray="3 3"
-                              strokeOpacity={0.85}
-                              label={{ value: b.label, position: 'top', fill: b.color, fontSize: 11, fontWeight: 700 }}
-                            />
-                          ))}
-
-                          {/* Synchronized Timeline Indicator */}
-                          {currentState && (
-                            <ReferenceLine x={currentState.time_min} stroke="var(--accent-cyan)" strokeWidth={2} strokeOpacity={0.8} />
-                          )}
-
-
-
-
-                          <Line
-                            type="monotone"
-                            dataKey="history_bg"
-                            stroke="#94a3b8"
-                            strokeWidth={3}
-                            dot={false}
-                            name="Actual BG"
-                            strokeOpacity={0.5}
-                            isAnimationActive={false}
-                            connectNulls={true}
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="predicted_bg"
-                            stroke="var(--accent-cyan)"
-                            strokeWidth={5}
-                            dot={false}
-                            name="Current Prediction"
-                            filter="drop-shadow(0 0 8px var(--glow-cyan))"
-                            isAnimationActive={false}
-                            connectNulls={true}
-                          />
-                        </ComposedChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                )}
-
-              </div>
-            </div>
-
+              showNotification={showNotification}
+              onPlanExecuted={handlePlanExecuted}
+            />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
               <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
@@ -3389,13 +2851,13 @@ function App() {
       </div>
 
       {isSimulationSettingsOpen && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '90%', maxWidth: '500px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Simulation Settings</h2>
-              <button onClick={() => setIsSimulationSettingsOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsSimulationSettingsOpen(false)}>
+          <div className="modal-content" style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h2>Simulation Settings</h2>
+              <button type="button" onClick={() => setIsSimulationSettingsOpen(false)} className="modal-close"><X size={18} /></button>
             </div>
-            
+
             <div className="controls-form">
               <div className="input-group">
                 <label>Infusion Site</label>
@@ -3413,7 +2875,7 @@ function App() {
                   <option value="hovorka">Hovorka (2004)</option>
                 </select>
               </div>
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <label style={{ margin: 0 }}>Manual Simulation Mode</label>
                 <input
                   type="checkbox"
@@ -3424,12 +2886,12 @@ function App() {
                 />
               </div>
               {formData.simulate_only && (
-                <div className="input-group" style={{ marginTop: '10px' }}>
-                  <label style={{ color: 'var(--accent-secondary)' }}>Manual Insulin (Units)</label>
-                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--accent-secondary)' }} />
+                <div className="input-group">
+                  <label style={{ color: 'var(--status-warn)' }}>Manual Insulin (Units)</label>
+                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--status-warn-border)' }} />
                 </div>
               )}
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
+              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
                 <input
                   type="checkbox"
@@ -3440,51 +2902,51 @@ function App() {
                 />
               </div>
             </div>
-            
-            <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end' }}>
-              <button className="primary" onClick={() => setIsSimulationSettingsOpen(false)}>Done</button>
+
+            <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="primary" onClick={() => setIsSimulationSettingsOpen(false)}>Done</button>
             </div>
           </div>
         </div>
       )}
 
       {isFoodLibraryModalOpen && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '90%', maxWidth: '600px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Library</h2>
-              <button onClick={() => setIsFoodLibraryModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsFoodLibraryModalOpen(false)}>
+          <div className="modal-content" style={{ maxWidth: '620px' }}>
+            <div className="modal-header">
+              <h2>Food Library</h2>
+              <button type="button" onClick={() => setIsFoodLibraryModalOpen(false)} className="modal-close"><X size={18} /></button>
             </div>
 
-            <div style={{ marginBottom: '2rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                <h3 style={{ color: 'var(--text-primary)', margin: 0 }}>Saved Foods</h3>
+            <div style={{ marginBottom: '1.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem', gap: '0.75rem' }}>
+                <h3 style={{ color: 'var(--text-main)', margin: 0, fontSize: '1rem', fontFamily: 'var(--font-title)' }}>Saved Foods</h3>
                 <input
                   type="text"
                   placeholder="Search foods..."
                   value={foodSearchQuery}
                   onChange={e => setFoodSearchQuery(e.target.value)}
-                  style={{ padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                  style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.85rem' }}
                 />
               </div>
               {foods.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)' }}>No foods saved yet.</p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>No foods saved yet.</p>
               ) : (
-                <div style={{ display: 'grid', gap: '0.5rem' }}>
+                <div style={{ display: 'grid', gap: '0.45rem' }}>
                   {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).map(f => (
-                    <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
+                    <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)', padding: '0.65rem 0.8rem', borderRadius: '8px' }}>
                       <div>
-                        <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span>{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: tier.color }}>{tier.badge} {f.gi_tier.replace('_', ' ')}</span> : null; })()}<br />
-                        <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g | Fib: {f.fiber_g}g</span>
+                        <strong style={{ fontSize: '0.9rem' }}>{f.name}</strong> <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>({f.serving_desc})</span>{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.5rem', fontSize: '0.76rem', color: tier.color }}>{tier.badge} {f.gi_tier.replace('_', ' ')}</span> : null; })()}<br />
+                        <span className="tabular-nums" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{f.category} · C: {f.carbs_g}g · F: {f.fat_g}g · P: {f.protein_g}g · Fib: {f.fiber_g}g</span>
                       </div>
-                      <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <button onClick={() => {
+                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <button type="button" className="btn-ghost" onClick={() => {
                           setEditingFoodId(f.id);
                           setNewFoodForm({
                             name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g, gi_tier: f.gi_tier || '', glycemic_index: f.glycemic_index || 0
                           });
-                        }} style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
-                        <button onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
+                        }}>Edit</button>
+                        <button type="button" className="btn-danger-subtle" onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }}>Delete</button>
                       </div>
                     </div>
                   ))}
@@ -3495,38 +2957,36 @@ function App() {
               )}
             </div>
 
-            <h3 style={{ color: 'var(--text-primary)', marginBottom: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>{editingFoodId ? 'Edit Food' : 'Add New Food'}</h3>
-            <form onSubmit={handleCreateFood} style={{ display: 'grid', gap: '1rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '1rem' }}>
+            <h3 style={{ color: 'var(--text-main)', marginBottom: '0.85rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '1.15rem', fontSize: '1rem', fontFamily: 'var(--font-title)' }}>{editingFoodId ? 'Edit Food' : 'Add New Food'}</h3>
+            <form onSubmit={handleCreateFood} style={{ display: 'grid', gap: '0.85rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.85rem' }}>
                 <div className="input-group"><label>Food Name</label><input type="text" required value={newFoodForm.name} onChange={e => setNewFoodForm({ ...newFoodForm, name: e.target.value })} placeholder="e.g. Medium Apple" /></div>
                 <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({ ...newFoodForm, category: e.target.value })} placeholder="e.g. Breakfast" /></div>
               </div>
               <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({ ...newFoodForm, serving_desc: e.target.value })} placeholder="e.g. 1 apple (182g)" /></div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
                 <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({ ...newFoodForm, carbs_g: parseFloat(e.target.value) || 0 })} /></div>
                 <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({ ...newFoodForm, sugar_g: parseFloat(e.target.value) || 0 })} /></div>
                 <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({ ...newFoodForm, fat_g: parseFloat(e.target.value) || 0 })} /></div>
                 <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({ ...newFoodForm, protein_g: parseFloat(e.target.value) || 0 })} /></div>
                 <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({ ...newFoodForm, fiber_g: parseFloat(e.target.value) || 0 })} /></div>
               </div>
-              <div style={{ marginTop: '0.5rem' }}>
-                <div className="input-group">
-                  <label>Glycemic Speed</label>
-                  <select value={newFoodForm.gi_tier} onChange={e => setNewFoodForm({ ...newFoodForm, gi_tier: e.target.value })} style={{ width: '100%', padding: '0.5rem', background: 'var(--bg-color)', color: 'var(--text-main)', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
-                    {GI_TIERS.map(tier => (
-                      <option key={tier.value} value={tier.value}>{tier.label}</option>
-                    ))}
-                  </select>
-                  {newFoodForm.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === newFoodForm.gi_tier); return tier && 'examples' in tier ? <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>Examples: {tier.examples}</div> : null; })()}
-                </div>
+              <div className="input-group">
+                <label>Glycemic Speed</label>
+                <select value={newFoodForm.gi_tier} onChange={e => setNewFoodForm({ ...newFoodForm, gi_tier: e.target.value })}>
+                  {GI_TIERS.map(tier => (
+                    <option key={tier.value} value={tier.value}>{tier.label}</option>
+                  ))}
+                </select>
+                {newFoodForm.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === newFoodForm.gi_tier); return tier && 'examples' in tier ? <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Examples: {tier.examples}</div> : null; })()}
               </div>
-              <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.35rem' }}>
                 <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
                 {editingFoodId && (
-                  <button type="button" onClick={() => {
+                  <button type="button" className="btn-secondary" onClick={() => {
                     setEditingFoodId(null);
                     setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0 });
-                  }} style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
+                  }}>Cancel</button>
                 )}
               </div>
             </form>
@@ -3535,8 +2995,8 @@ function App() {
       )}
 
       {notification && (
-        <div className="notification" style={{ borderColor: notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)' }}>
-          <Zap size={20} color={notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)'} />
+        <div className="notification" style={{ borderColor: notification.type === 'error' ? 'var(--status-crit-border)' : 'var(--accent-primary-border)' }}>
+          <Zap size={18} color={notification.type === 'error' ? 'var(--status-crit)' : 'var(--accent-primary)'} />
           <span>{notification.message}</span>
         </div>
       )}
@@ -3559,27 +3019,27 @@ function App() {
       )}
 
       {isFastAddModalOpen && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ background: 'var(--bg-color)', padding: '2rem', borderRadius: '12px', width: '95%', maxWidth: '900px', border: '1px solid var(--border-color)', maxHeight: '90vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '1rem' }}>
-              <h2 style={{ margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Fast Add Menu</h2>
-              <button onClick={() => setIsFastAddModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>✕</button>
+        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsFastAddModalOpen(false)}>
+          <div className="modal-content" style={{ width: '95%', maxWidth: '880px' }}>
+            <div className="modal-header" style={{ borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.85rem' }}>
+              <h2>Fast Add Menu</h2>
+              <button type="button" onClick={() => setIsFastAddModalOpen(false)} className="modal-close"><X size={18} /></button>
             </div>
 
-            <div style={{ marginBottom: '2rem' }}>
+            <div style={{ marginBottom: '1.25rem' }}>
               <input
                 type="text"
                 placeholder="Search foods or categories..."
                 value={fastAddSearchQuery}
                 onChange={e => setFastAddSearchQuery(e.target.value)}
-                style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '1rem' }}
+                style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '9px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.92rem' }}
               />
             </div>
 
             {foods.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No foods in library. Add foods using the Food Library button first!</p>
+              <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No foods in library. Add foods using the Food Library button first.</p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                 {Object.entries(foods.filter(f => f.name.toLowerCase().includes(fastAddSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(fastAddSearchQuery.toLowerCase())).reduce((acc, f) => {
                   const cat = f.category || 'Uncategorized';
                   if (!acc[cat]) acc[cat] = [];
@@ -3587,12 +3047,13 @@ function App() {
                   return acc;
                 }, {} as Record<string, FoodItem[]>)).sort((a, b) => a[0].localeCompare(b[0])).map(([category, catFoods]) => (
                   <div key={category}>
-                    <h3 style={{ margin: '0 0 1rem 0', color: 'var(--text-primary)', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>{category}</h3>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '1rem' }}>
+                    <h3 style={{ margin: '0 0 0.75rem 0', color: 'var(--text-main)', fontSize: '0.95rem', fontFamily: 'var(--font-title)', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.4rem' }}>{category}</h3>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.75rem' }}>
                       {catFoods.map(f => (
                         <button
                           key={f.id}
                           type="button"
+                          className="fast-add-food-btn"
                           onClick={() => {
                             const newComp = { foodId: f.id, servings: 1 };
                             if (modalContext === 'log') {
@@ -3602,26 +3063,11 @@ function App() {
                             }
                             showNotification(`Added ${f.name} to meal`, 'success');
                           }}
-                          style={{
-                            background: 'var(--bg-secondary)',
-                            border: '1px solid var(--border-color)',
-                            borderRadius: '8px',
-                            padding: '1rem',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'flex-start',
-                            textAlign: 'left',
-                            gap: '4px',
-                            transition: 'all 0.2s',
-                          }}
-                          onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent-primary)'}
-                          onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border-color)'}
                         >
-                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '1rem' }}>{f.name}{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.4rem', fontSize: '0.8rem' }} title={tier.label}>{tier.badge}</span> : null; })()}</span>
-                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.serving_desc}</span>
-                          <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', fontSize: '0.8rem', width: '100%', justifyContent: 'space-between' }}>
-                            <span style={{ color: 'var(--accent-secondary)' }}>C: {f.carbs_g}g</span>
+                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.94rem' }}>{f.name}{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.4rem', fontSize: '0.78rem' }} title={tier.label}>{tier.badge}</span> : null; })()}</span>
+                          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{f.serving_desc}</span>
+                          <div className="tabular-nums" style={{ display: 'flex', gap: '0.5rem', marginTop: '0.35rem', fontSize: '0.78rem', width: '100%', justifyContent: 'space-between' }}>
+                            <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>C: {f.carbs_g}g</span>
                             <span style={{ color: 'var(--text-muted)' }}>P: {f.protein_g}g</span>
                             <span style={{ color: 'var(--text-muted)' }}>Fib: {f.fiber_g}g</span>
                             <span style={{ color: 'var(--text-muted)' }}>F: {f.fat_g}g</span>

@@ -446,17 +446,10 @@ const AblationTab: React.FC = () => {
 
       {/* View Toggle */}
       {results.length > 0 && (
-        <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.15)', padding: '4px', borderRadius: '12px', alignSelf: 'flex-start' }}>
+        <div className="segmented-control" style={{ alignSelf: 'flex-start' }}>
           {(['chart', 'table', 'scorecard', 'heatmap'] as const).map(v => (
-            <button key={v} onClick={() => setView(v)} style={{
-              padding: '0.5rem 1rem', borderRadius: '8px', border: 'none',
-              background: view === v ? 'var(--panel-bg)' : 'transparent',
-              color: view === v ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer',
-              boxShadow: view === v ? '0 2px 8px rgba(0,0,0,0.2)' : 'none',
-              textTransform: 'capitalize',
-            }}>
-              {v === 'chart' ? '📊 Charts' : v === 'table' ? '📋 Results Table' : v === 'scorecard' ? '🧬 Feature Scorecard' : '🔥 Divergence'}
+            <button key={v} type="button" onClick={() => setView(v)} className={`segmented-btn ${view === v ? 'active' : ''}`}>
+              {v === 'chart' ? 'Charts' : v === 'table' ? 'Results Table' : v === 'scorecard' ? 'Feature Scorecard' : 'Divergence'}
             </button>
           ))}
         </div>
@@ -704,9 +697,9 @@ const AblationTab: React.FC = () => {
                 {['Configuration', 'Ext', 'RMSE', 'ΔRMSE', 'CG-EGA%', 'Δ%', 'Description'].map(h => (
                   <th key={h} style={{
                     textAlign: 'left', padding: '0.6rem 0.75rem', color: 'var(--text-muted)',
-                    fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '0.7rem',
-                    borderBottom: '1px solid var(--border-color)', position: 'sticky', top: 0,
-                    background: 'var(--bg-color)', zIndex: 1,
+                    fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '0.7rem',
+                    borderBottom: '1px solid var(--border-subtle)', position: 'sticky', top: 0,
+                    background: 'var(--bg-surface)', zIndex: 1,
                   }}>{h}</th>
                 ))}
               </tr>
