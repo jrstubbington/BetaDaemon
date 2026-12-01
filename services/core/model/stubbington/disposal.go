@@ -154,6 +154,11 @@ type DisposalSubsystem struct {
 
 	EnableCircadianInsulinSens bool
 
+	// ─── Epinephrine Peripheral IR ──────────────────────────────────────
+	// Max peripheral insulin-resistance fraction from β₂-adrenergic activation.
+	// Wired from Params.EpiIR in wireSubsystems (was a dead hard-coded 0.25).
+	EpiIR float64
+
 	// ─── Glucose Toxicity ───────────────────────────────────────────────
 
 	EnableGlucoseToxicity bool
@@ -209,12 +214,17 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	effectiveKReceptor := d.KReceptor
 
 	// ─── AMPK Activity Flux (Exercise Persistence) ─────────────────────────
+	// SMOOTH CHARGE/RELAX THRESHOLD (ODE audit, Bucket 2, Item 5): identical
+	// continuous treatment as StateSigma in liver.go — charge when
+	// ActivityLevel >= ampk (equality is stationary), relax toward
+	// ActivityLevel when above it. The old strict `ActivityLevel > ampk`
+	// flip-flop had a discontinuous derivative at the equilibrium
+	// ampk == ActivityLevel and chattered under RK4; the fast charge
+	// (tau = 2 min) and slow decay (tau = 6 h) are unchanged away from the
+	// threshold, and the relaxation still decays through 0 exactly when
+	// ActivityLevel == 0 (post-exercise persistence preserved).
 	ampk := state[StateAMPK]
-	if ctx.ActivityLevel > ampk {
-		derivs[StateAMPK] = 0.5 * (ctx.ActivityLevel - ampk) // Fast charge
-	} else {
-		derivs[StateAMPK] = -ampk / 360.0 // Slow decay (tau = 6 hours)
-	}
+	derivs[StateAMPK] = smoothChargeDecayRate(ampk, ctx.ActivityLevel, 0.5, 360.0)
 
 	// Exercise boosts receptor sensitivity (AMPK primes IRS1, Wojtaszewski 2000)
 	// Now driven by the persistent AMPK state, not instantaneous ActivityLevel
@@ -363,11 +373,16 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── EXERCISE CONTRACTION UPTAKE (AMPK) ─────────────────────────────
 	// Completely independent of the insulin signaling cascade.
 	// AMPK directly translocates GLUT4 via a separate signaling pathway.
-	// Acts on Gp (plasma glucose), not Gt (tissue), because exercising
-	// muscle has massively increased blood flow.
+	//
+	// SUBSTRATE FIX: U_E is subtracted from dGt/dt (tissue glucose) by
+	// EquationsInto — the same pool as U_M (UidMuscle) and U_A (UidAdipose).
+	// It therefore must consume TISSUE glucose Gt, not plasma Gp. Mixing
+	// plasma-substrate uptake into a tissue-pool outflow violated
+	// Conservation of Mass: the exercise flux drained the plasma pool (via
+	// the missing Gp coupling) while the tissue pool went negative.
 	UidExercise := 0.0
 	if d.EnableExerciseContractionUptake && ctx.ActivityLevel > 0 {
-		UidExercise = d.VmExercise * ctx.ActivityLevel * Gp / (d.KmExercise + Gp)
+		UidExercise = d.VmExercise * ctx.ActivityLevel * Gt / (d.KmExercise + Gt)
 	}
 
 	// ─── TEF DISPOSAL BOOST ─────────────────────────────────────────────
@@ -413,9 +428,20 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 
 	// ─── EPINEPHRINE PERIPHERAL IR ──────────────────────────────────────
-	// β₂-adrenergic activation suppresses muscle GLUT4 translocation
+	// β₂-adrenergic activation suppresses muscle GLUT4 translocation.
+	// Clamp epiEffect to [0, 1]: it is a dimensionless 0–1 effect compartment,
+	// but the integration of dEpi/dt can overshoot during steep ramps.
 	if epiEffect > 0.01 {
-		epiIR := 0.25
+		if epiEffect > 1.0 {
+			epiEffect = 1.0
+		}
+		// Use the STORED parameter (m.Params.EpiIR, wired in wireSubsystems)
+		// instead of a dead hard-coded 0.25 literal; fall back to the literature
+		// value only when the stored value is unset (zero).
+		epiIR := d.EpiIR
+		if epiIR <= 0 {
+			epiIR = 0.25
+		}
 		insulinDependentPortion := UidMuscle + UidAdipose
 		epiReduction := insulinDependentPortion * epiIR * epiEffect
 		Uid -= epiReduction

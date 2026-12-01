@@ -103,13 +103,25 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 			physModel.AddInsulin(plan.DelayedUnits)
 		}
 
-		// Step physics simulation forward by 1 minute
+		// Step physics simulation forward by 1 minute.
+		//
+		// CLOCK CONVENTION (shared with the replay path — see evaluation.go/main.go):
+		// `t` is integration time WITHIN the current solver step (it restarts at 0
+		// each step here and stays < 5 in replay). It must NEVER be interpreted as
+		// wall-clock time. The ONLY clock advancing the model's WallClockHour is the
+		// explicit AdvanceWallClock call below — exactly one 1/60-hour increment per
+		// elapsed minute, identical to replay's per-bucket SetWallClockHour.
 		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 		physModel.SetStateVector(newState)
 
-		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
-		if mm, ok := physModel.(solver.MetabolicModel); ok {
-			mm.AdvanceWallClock(1.0)
+		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour).
+		// The loop is inclusive (t = 0..horizonMin) so the t=horizonMin iteration
+		// performs one extra integration whose result is never sampled; it must
+		// NOT advance the clock, or the trajectory ends horizonMin+1 minutes ahead.
+		if t < float64(horizonMin) {
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.AdvanceWallClock(dt)
+			}
 		}
 	}
 
@@ -177,12 +189,22 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 		// NOTE: IntegrateFast returns scratch.Result (shared memory). We must copy
 		// into the model's state rather than using SetStateVector (which would alias
 		// the scratch buffer, causing read-after-write corruption on the next step).
+		//
+		// CLOCK CONVENTION: `t` is integration time WITHIN the current solver step
+		// (restarts at 0 each step). It is NOT wall-clock time. WallClockHour is
+		// advanced ONLY by the explicit AdvanceWallClock call below — one 1/60-hour
+		// increment per elapsed minute, identical to PredictTrajectory and to the
+		// replay path's per-bucket SetWallClockHour.
 		newState := solver.IntegrateFast(t, physModel.GetStateVector(), dt, eqInto, scratch)
 		physModel.SetStateVector(newState)
 
-		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour)
-		if mm, ok := physModel.(solver.MetabolicModel); ok {
-			mm.AdvanceWallClock(1.0)
+		// Advance wall-clock for circadian modifiers (1 min = 1/60 hour).
+		// Same inclusive-loop guard as PredictTrajectory: the final t=horizonMin
+		// integration is unsampled and must not advance the clock.
+		if t < float64(horizonMin) {
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.AdvanceWallClock(dt)
+			}
 		}
 	}
 

@@ -37,6 +37,12 @@ type StubbingtonModel struct {
 	// providing massive "free" disposal that suppressed ISM to 0.25.
 	DisposalIpb float64
 
+	// baseParams is an immutable snapshot of the untuned constructor-default
+	// parameters, captured once in NewStubbingtonModel. ApplyTuning applies its
+	// multipliers relative to these ORIGINAL values so repeated calls are
+	// strictly idempotent (never compounding on already-tuned fields).
+	baseParams StubbingtonParameters
+
 	// Optimizer integration
 	EGPOffset       float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain   float64 // Reactive basal scaling (Omnipod 5 virtual pump)
@@ -301,6 +307,11 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.Bio = 1.0
 	p.KtrMultiplier = 1.0
 
+	// Immutable snapshot of the untuned base parameters. ApplyTuning applies all
+	// of its multipliers relative to THIS copy so that repeated ApplyTuning calls
+	// are strictly idempotent (they can never compound on tuned values).
+	m.baseParams = *p
+
 	m.wireSubsystems()
 	m.InitializeFastingState()
 	return m
@@ -355,6 +366,10 @@ func (m *StubbingtonModel) wireSubsystems() {
 		ISM: p.ISM, KPortal: p.KPortal,
 		// Dalla Man 2007/2014 ke1 = 0.0005 min⁻¹ -> 0.0005 * VG mg/kg/min per mg/dL
 		RenalThreshold: p.RenalThreshold, RenalSlope: 0.0005 * p.VG,
+		// Epinephrine EGP boost (Params.KEpiEGP replaces a dead 1.5 literal)
+		KEpiEGP: p.KEpiEGP,
+		// Glucagon response gate (default true — see StubbingtonModel field)
+		EnableGlucagonResponse: m.EnableGlucagonResponse,
 	}
 
 	m.Disposal = DisposalSubsystem{
@@ -374,12 +389,17 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableGlucoseToxicity:           false, // Chronic glucotoxicity is captured by T1D kp2=0.0007 and RenalThreshold=200; acute feedback loop disabled per ablation findings
 		EnableMIIR:                      true, // Re-enabled Meal-Induced Insulin Resistance
 		TEFGain:                         p.TEFGain, TEFRef: p.TEFRef,
+		// Epinephrine peripheral IR (Params.EpiIR replaces a dead 0.25 literal)
+		EpiIR: p.EpiIR,
 	}
 
 	m.Endocrine = EndocrineSubsystem{
 		Kg1: p.Kg1, Kg2: p.Kg2, Kg3: p.Kg3, Kg4: p.Kg4,
 		BGThresholdGlucagon: p.BGThresholdGlucagon,
-		KEpi1:               p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
+		// Glucagon response gate (default true) — honored consistently in both
+		// the endocrine (secretion) and liver (hepatic response) subsystems.
+		EnableGlucagonResponse: m.EnableGlucagonResponse,
+		KEpi1:                 p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
 		KEpiEGP: p.KEpiEGP, EpiIR: p.EpiIR,
 		CortisolTauUp:       p.CortisolTauUp,
 		CortisolTauDown:     p.CortisolTauDown,
@@ -714,6 +734,32 @@ func (m *StubbingtonModel) SetStateVector(s []float64) {
 	copy(m.State, s)
 }
 
+// Post-step clamp registration (ODE audit, Bucket 2, Item 6).
+//
+// StateSympXRTimer counts down at a piecewise-constant -1/min (endocrine.go)
+// and can overshoot below zero under RK4 sub-steps (e.g. a 5-min step from
+// 3.5 min evaluates k4 at -1.5 and lands at -0.67), skewing the XR
+// delayed-release boundary. Registering solver.PostStepClamp applies the
+// >= 0 clamp after EVERY RK4 step on BOTH solver paths (solver.Integrate and
+// solver.IntegrateFast) without altering the state vector layout or the RK4
+// mathematics. The hook is length-guarded so foreign state vectors
+// (Hovorka = 10, UvaPadova = 24/27) pass through untouched.
+func init() {
+	solver.PostStepClamp = clampPostStepState
+}
+
+// clampPostStepState enforces physical floors on states whose derivatives
+// are piecewise constant and can overshoot under RK4. Guarded to the exact
+// Stubbington state vector length.
+func clampPostStepState(s []float64) {
+	if len(s) != NumStates {
+		return // foreign model vector — leave untouched
+	}
+	if s[StateSympXRTimer] < 0 {
+		s[StateSympXRTimer] = 0
+	}
+}
+
 func (m *StubbingtonModel) NumODEStates() int { return NumStates }
 
 func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi float64) {
@@ -804,11 +850,21 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 	G := Gp / p.VG
 
 	effBasal := m.effectiveBasalRate(G)
+
+	// CLOCK CONVENTION: `t` is integration time WITHIN the current solver step
+	// (each driver restarts it at 0 every ≤5-minute bucket). It is NOT wall-clock
+	// time and must never be added to the circadian hour. The model's
+	// WallClockHour is advanced exclusively by SetWallClockHour /
+	// AdvanceWallClock — exactly one 1/60-hour increment per elapsed minute in
+	// both the replay path and PredictTrajectory/PredictTrajectoryFast. The old
+	// `+ t/60.0` here double-counted elapsed time in the forecast path (which
+	// already advances the clock per step) and made the RHS depend on step
+	// position within a bucket.
 	ctx := &StepContext{
 		T:                t,
 		TimeSinceMeal:    m.CurrentTimeSinceMeal,
-		WallClockHour:    m.WallClockHour + (t / 60.0),
-		ActivityLevel:    m.ActivityLevel,
+		WallClockHour:    m.WallClockHour,
+		ActivityLevel:    clampActivityLevel(m.ActivityLevel),
 		BW:               p.BW,
 		BasalInsulinRate: effBasal * 6000.0 / 60.0,
 		SiteAgeHours:     m.SiteAgeHours,
@@ -1009,9 +1065,23 @@ func (m *StubbingtonModel) SetWallClockHour(hour float64) {
 	m.WallClockHour = hour
 }
 
-// SetActivityLevel updates the model's exercise intensity.
+// clampActivityLevel clamps a raw activity intensity to the physiological
+// [0, 1] range. Step-rate inputs (e.g. steps/min ÷ 120) or UI values can exceed
+// the range; downstream modifiers (AMPK charge, ExerciseSCBloodFlowFactor,
+// anaerobic epinephrine in endocrine.go) all assume a normalized input.
+func clampActivityLevel(level float64) float64 {
+	if level < 0 {
+		return 0
+	}
+	if level > 1 {
+		return 1
+	}
+	return level
+}
+
+// SetActivityLevel updates the model's exercise intensity (clamped to [0, 1]).
 func (m *StubbingtonModel) SetActivityLevel(level float64) {
-	m.ActivityLevel = level
+	m.ActivityLevel = clampActivityLevel(level)
 }
 
 // ─── Optimizer Integration Methods ──────────────────────────────────────────
@@ -1091,6 +1161,19 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	if len(params) < 3 {
 		return
 	}
+
+	// IDEMPOTENCY: ApplyTuning applies all multipliers relative to the
+	// immutable baseParams snapshot captured at construction, never relative
+	// to the current (possibly already-tuned) values. Repeated calls with the
+	// same vector therefore converge to bit-identical parameters instead of
+	// compounding. A lazy back-fill guard covers models constructed via a
+	// zero-value struct literal (baseParams unset) — the first ApplyTuning
+	// snapshots the then-current params as the untuned base.
+	if m.baseParams.RenalThreshold == 0 {
+		m.baseParams = m.Params
+	}
+	b := &m.baseParams
+
 	p := &m.Params
 
 	// p[0] = ISM (Insulin Sensitivity Multiplier)
@@ -1099,11 +1182,12 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	p.ISM = params[0]
 
 	// p[1] = GER (Gastric Emptying Rate)
-	// Scales Kmax, Kmin, and KGri (grinding and emptying speeds).
+	// Scales Kmax, Kmin, and KGri (grinding and emptying speeds) — always
+	// relative to the untuned base (idempotent).
 	p.GER = params[1]
-	p.Kmax *= params[1]
-	p.Kmin *= params[1]
-	p.KGri *= params[1]
+	p.Kmax = b.Kmax * params[1]
+	p.Kmin = b.Kmin * params[1]
+	p.KGri = b.KGri * params[1]
 
 	// p[2] = EGP Multiplier
 	p.EGP = params[2]
@@ -1122,24 +1206,25 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		p.Bio = params[4]
 	}
 
-	// p[9] = VG Multiplier
+	// p[9] = VG Multiplier — applied to the base value (idempotent)
 	vgRef := 1.88
 	if len(params) >= 10 {
-		p.VG *= params[9]
-		// K1 decoupling: same as UvaPadova — prevent flux inflation
+		p.VG = b.VG * params[9]
+		// K1 decoupling: same as UvaPadova — prevent flux inflation.
+		// Derived from the base pair (b.K1, b.VG) so it does not compound.
 		if p.VG > 0 {
-			p.K1 *= vgRef / p.VG
+			p.K1 = b.K1 * (vgRef / p.VG)
 		}
 	}
 
-	// p[16] = KtrMultiplier (Insulin Absorption Speed)
+	// p[16] = KtrMultiplier (Insulin Absorption Speed) — relative to base
 	if len(params) >= 17 {
 		p.KtrMultiplier = params[16]
-		p.BaseKtr *= params[16]
-		p.FiaspKtr *= params[16]
+		p.BaseKtr = b.BaseKtr * params[16]
+		p.FiaspKtr = b.FiaspKtr * params[16]
 	}
 
-	// p[17] = Renal Threshold Multiplier (SGLT2 Upregulation)
+	// p[17] = Renal Threshold Multiplier (SGLT2 Upregulation) — anchored at 200
 	if len(params) >= 18 {
 		p.RenalThreshold = 200.0 * params[17]
 	}
@@ -1150,7 +1235,10 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	// at EGP=1.0 and then jump to the actual value on the first ODE step.
 	p.EGP = params[2]
 
-	// Re-wire subsystems with the new parameters (ISM, IAS, EGP now scale correctly)
+	// Re-wire subsystems with the new parameters (ISM, IAS, EGP now scale correctly).
+	// wireSubsystems preserves all feature-switch booleans that the caller may
+	// have set on the subsystems (EnableExerciseInsulinSens, EnableGlucoseToxicity,
+	// the model's EnableAutoBasal, etc.) — no feature switch is silently reset.
 	m.wireSubsystems()
 	m.InitializeFastingState()
 
@@ -1161,14 +1249,14 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	// Bio multiplier was removed from AddMeal to prevent the optimizer from
 	// conjuring or destroying food mass. p.Bio is still stored but has no effect.
 
-	// p[6] = Fat Delay Multiplier
+	// p[6] = Fat Delay Multiplier — relative to base KabsFat (idempotent)
 	if len(params) >= 7 {
-		m.Gut.KabsFat *= params[6]
+		m.Gut.KabsFat = b.KabsFat * params[6]
 	}
 
-	// p[7] = Protein Delay Multiplier
+	// p[7] = Protein Delay Multiplier — relative to base KabsProt (idempotent)
 	if len(params) >= 8 {
-		m.Gut.KabsProt *= params[7]
+		m.Gut.KabsProt = b.KabsProt * params[7]
 	}
 
 	// p[8] = Auto-Basal Gain
@@ -1191,9 +1279,9 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		m.Endocrine.Kg4 = params[12]
 	}
 
-	// p[13] = TauCGM Multiplier
+	// p[13] = TauCGM Multiplier — relative to base TauCGM (idempotent)
 	if len(params) >= 14 {
-		m.Sensor.TauCGM *= params[13]
+		m.Sensor.TauCGM = b.TauCGM * params[13]
 	}
 
 	// p[14] = SympGain

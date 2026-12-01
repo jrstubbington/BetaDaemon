@@ -92,6 +92,16 @@ type MetabolicModel interface {
 // acting on a generic state vector.
 type SystemEq func(t float64, state []float64) []float64
 
+// PostStepClamp is an optional package-level hook applied to the integrated
+// state vector after EVERY RK4 step, on both solver paths (Integrate and
+// IntegrateFast). Models with piecewise-constant derivative terms (e.g. a
+// -1/min countdown) can overshoot their physical floor under RK4 sub-steps;
+// registering a clamp here enforces per-state bounds on every integration
+// route without changing the state vector layout or the RK4 mathematics.
+// Registrants must length-guard their clamps so foreign state vectors pass
+// through untouched. Set once at package init; not synchronized.
+var PostStepClamp func(state []float64)
+
 // Integrate steps the physiological state forward in time by 'dt' using the
 // 4th-Order Runge-Kutta (RK4) numerical integration method.
 func Integrate(t float64, currentState []float64, dt float64, eq SystemEq) []float64 {
@@ -120,6 +130,13 @@ func Integrate(t float64, currentState []float64, dt float64, eq SystemEq) []flo
 	newState := make([]float64, n)
 	for i := 0; i < n; i++ {
 		newState[i] = currentState[i] + (dt/6.0)*(k1[i]+2*k2[i]+2*k3[i]+k4[i])
+	}
+
+	// Post-step clamp hook (ODE audit, Bucket 2, Item 6): applied identically
+	// on both solver paths so every integration route enforces registered
+	// state bounds (e.g. StateSympXRTimer >= 0 in the stubbington model).
+	if PostStepClamp != nil {
+		PostStepClamp(newState)
 	}
 	
 	return newState

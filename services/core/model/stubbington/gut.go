@@ -343,7 +343,18 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
 	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
 	// so that when the state is initialized to 0.0, the stomach is wide open.
+	//
+	// CLAMP: the brake target B = 1 - c is bounded to [0, 1]. The GI gastric
+	// boost (GIGastricBoost, up to 2.0× at GI=100) multiplies c and can push
+	// targetPhysicalConstraint above 1.0, driving the target brake strength
+	// NEGATIVE — which would reverse-integrate the pyloric brake state below
+	// zero (an open sphincter cannot be "more than fully open").
 	targetBrakeStrength := 1.0 - targetPhysicalConstraint
+	if targetBrakeStrength < 0 {
+		targetBrakeStrength = 0
+	} else if targetBrakeStrength > 1 {
+		targetBrakeStrength = 1
+	}
 	actualBrakeStrength := state[StatePyloricBrake]
 	
 	tauBrake := 12.0 // roughly 10-15 minute physiological latency
