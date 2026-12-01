@@ -85,8 +85,10 @@ func configureDB(conn *sql.DB) {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,
 		units REAL NOT NULL DEFAULT 0,
-		type TEXT NOT NULL DEFAULT 'rapid'
+		type TEXT NOT NULL DEFAULT 'rapid',
+		duration_min INTEGER NOT NULL DEFAULT 0
 	)`)
+	_, _ = conn.Exec(`ALTER TABLE insulin_doses ADD COLUMN duration_min INTEGER NOT NULL DEFAULT 0`)
 	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS basal_rates (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,
@@ -1107,14 +1109,15 @@ func getDB() *sql.DB {
 }
 
 type Meal struct {
-	ID        int       `json:"id"`
-	Timestamp time.Time `json:"timestamp"`
-	Name      string    `json:"name"`
-	CarbsG    float64   `json:"carbs_g"`
-	FatG      float64   `json:"fat_g"`
-	ProteinG  float64   `json:"protein_g"`
-	SugarG    float64   `json:"sugar_g"`
-	FiberG    float64   `json:"fiber_g"`
+	ID            int       `json:"id"`
+	Timestamp     time.Time `json:"timestamp"`
+	Name          string    `json:"name"`
+	CarbsG        float64   `json:"carbs_g"`
+	FatG          float64   `json:"fat_g"`
+	ProteinG      float64   `json:"protein_g"`
+	SugarG        float64   `json:"sugar_g"`
+	FiberG        float64   `json:"fiber_g"`
+	GlycemicIndex int       `json:"glycemic_index"`
 }
 
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
@@ -1152,6 +1155,8 @@ func parseFlexibleTimestamp(s string) (time.Time, error) {
 		"2006-01-02 15:04:05-07:00",
 		"2006-01-02 15:04:05.999999999",
 		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
 	}
 	for _, layout := range layouts {
 		if t, err := time.Parse(layout, s); err == nil {
@@ -1219,7 +1224,7 @@ func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64
 		return 0
 	}
 	insRows, insErr := conn.Query(
-		`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+		`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
 		startUTC.UTC().Format("2006-01-02 15:04:05"), endUTC.UTC().Format("2006-01-02 15:04:05"),
 	)
 	if insErr != nil {
@@ -1405,6 +1410,70 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 	return historyWithSpread
 }
 
+// applyExtendedBolusesToHistory spreads logged extended-wave boluses (duration_min > 0)
+// evenly across overlapping 5-minute buckets as continuous SC infusion (ExtendedInsulinUHr).
+// Must run AFTER DeduplicateBolusesInHistory so equal consecutive 5-min wave rates are preserved.
+func applyExtendedBolusesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	endBucket := startBucket.Add(time.Duration(len(history)*5) * time.Minute)
+	queryStart := startBucket.Add(-12 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+	queryEnd := endBucket.UTC().Format("2006-01-02 15:04:05")
+
+	rows, err := conn.Query(
+		`SELECT timestamp, units, COALESCE(duration_min, 0)
+		 FROM insulin_doses
+		 WHERE units > 0 AND COALESCE(duration_min, 0) > 0 AND LOWER(COALESCE(type,'')) != 'basal'
+		 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		queryStart, queryEnd,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tsStr string
+		var units float64
+		var durMin int
+		if scanErr := rows.Scan(&tsStr, &units, &durMin); scanErr != nil {
+			continue
+		}
+		if units <= 0 || durMin <= 0 {
+			continue
+		}
+		ts, parseErr := parseFlexibleTimestamp(tsStr)
+		if parseErr != nil {
+			continue
+		}
+		ts = ts.UTC()
+		waveEnd := ts.Add(time.Duration(durMin) * time.Minute)
+		rateUHr := (units / float64(durMin)) * 60.0
+
+		for i := range history {
+			bStart := startBucket.Add(time.Duration(i*5) * time.Minute)
+			bEnd := bStart.Add(5 * time.Minute)
+			if !bEnd.After(ts) || !bStart.Before(waveEnd) {
+				continue
+			}
+			overlapStart := bStart
+			if ts.After(overlapStart) {
+				overlapStart = ts
+			}
+			overlapEnd := bEnd
+			if waveEnd.Before(overlapEnd) {
+				overlapEnd = waveEnd
+			}
+			overlapMin := overlapEnd.Sub(overlapStart).Minutes()
+			if overlapMin > 0 {
+				history[i].ExtendedInsulinUHr += rateUHr * (overlapMin / 5.0)
+			}
+		}
+	}
+}
+
 // FetchHistoryIntervals retrieves history data starting from startBucket for numSteps intervals.
 func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	history := make([]mpc.TimeStep, numSteps)
@@ -1417,16 +1486,23 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
 		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
 	}
-	return DeduplicateBolusesInHistory(history)
+	deduped := DeduplicateBolusesInHistory(history)
+	applyExtendedBolusesToHistory(db, startBucket, deduped)
+	return deduped
 }
 
-// FetchExtendedHistoryFromDB retrieves history for a specific number of hours.
+// FetchExtendedHistoryFromDB retrieves history for a specific number of hours up to now.
 func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
+	return FetchExtendedHistoryFromDBAt(hours, time.Now().UTC())
+}
+
+// FetchExtendedHistoryFromDBAt retrieves history for a specific number of hours up to the given UTC timestamp.
+func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 	if db == nil {
 		return make([]mpc.TimeStep, 0)
 	}
 
-	now := time.Now().UTC()
+	now = now.UTC()
 	startBucket := now.Add(-time.Duration(hours) * time.Hour)
 
 	var firstEventStr sql.NullString
@@ -1458,8 +1534,11 @@ func FetchExtendedHistoryFromDB(hours int) []mpc.TimeStep {
 		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
 	}
 
-	// Second pass: Spread out macros and deduplicate adjacent sync-duplicate boluses.
-	return spreadMealMacros(DeduplicateBolusesInHistory(history))
+	// Second pass: Deduplicate adjacent discrete sync-duplicate boluses, spread macros,
+	// then spread extended-wave boluses so equal 5-min wave buckets are preserved intact.
+	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
+	applyExtendedBolusesToHistory(db, startBucket, out)
+	return out
 }
 
 func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
@@ -1512,11 +1591,12 @@ func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicInd
 }
 
 func GetMeals() ([]Meal, error) {
-	if db == nil {
+	conn := getDB()
+	if conn == nil {
 		return nil, nil
 	}
 
-	rows, err := db.Query(`SELECT id, timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g FROM meals ORDER BY timestamp DESC LIMIT 100`)
+	rows, err := conn.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index FROM meals ORDER BY datetime(timestamp) DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -1525,8 +1605,12 @@ func GetMeals() ([]Meal, error) {
 	var meals []Meal
 	for rows.Next() {
 		var m Meal
-		if err := rows.Scan(&m.ID, &m.Timestamp, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG); err != nil {
+		var tsStr string
+		if err := rows.Scan(&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex); err != nil {
 			return nil, err
+		}
+		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+			m.Timestamp = ts
 		}
 		meals = append(meals, m)
 	}
@@ -1534,19 +1618,16 @@ func GetMeals() ([]Meal, error) {
 }
 
 func UpdateMeal(id int, timestamp time.Time, name string, carbs, fat, protein, sugar, fiber float64) error {
-	if db == nil {
-		return nil
+	existing, err := GetMealByID(id)
+	if err != nil {
+		return err
 	}
-	_, err := db.Exec(`UPDATE meals SET timestamp=?, name=?, carbs_g=?, fat_g=?, protein_g=?, sugar_g=?, fiber_g=? WHERE id=?`,
-		timestamp.UTC(), name, carbs, fat, protein, sugar, fiber, id)
+	_, _, err = UpdateMealFull(id, timestamp, name, carbs, fat, protein, sugar, fiber, existing.GlycemicIndex)
 	return err
 }
 
 func DeleteMeal(id int) error {
-	if db == nil {
-		return nil
-	}
-	_, err := db.Exec(`DELETE FROM meals WHERE id=?`, id)
+	_, err := DeleteMealByID(id)
 	return err
 }
 
@@ -1648,17 +1729,20 @@ func GetLatestSensorChange() (*SensorChangeRecord, error) {
 	return &rec, nil
 }
 
-func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {
+func LogInsulinWithDurationID(ts time.Time, units float64, insulinType string, durationMin int) (int64, error) {
 	conn := getDB()
 	if conn == nil {
-		return fmt.Errorf("database unavailable")
+		return 0, fmt.Errorf("database unavailable")
+	}
+	if durationMin < 0 {
+		durationMin = 0
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
-			ts, units, insulinType)
+		result, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min) VALUES (?, ?, ?, ?)`,
+			ts, units, insulinType, durationMin)
 		if err != nil {
-			log.Printf("[LogInsulin] FAILED to insert %.2fU %s: %v", units, insulinType, err)
+			log.Printf("[LogInsulin] FAILED to insert %.2fU %s (dur=%dm): %v", units, insulinType, durationMin, err)
 			if attempt == 0 {
 				log.Printf("[LogInsulin] Attempting DB reconnect and retry...")
 				dbMu.Lock()
@@ -1667,7 +1751,7 @@ func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {
 				dbMu.Unlock()
 				continue
 			}
-			return err
+			return 0, err
 		}
 
 		// Verify the write actually persisted
@@ -1684,13 +1768,22 @@ func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {
 				dbMu.Unlock()
 				continue
 			}
-			return fmt.Errorf("insulin write verification failed: %w", verifyErr)
+			return 0, fmt.Errorf("insulin write verification failed: %w", verifyErr)
 		}
 
-		log.Printf("[LogInsulin] Recorded %.2fU %s [verified id=%d] at %s", units, insulinType, verifyID, ts.Format(time.RFC3339))
-		return nil
+		log.Printf("[LogInsulin] Recorded %.2fU %s (dur=%dm) [verified id=%d] at %s", units, insulinType, durationMin, verifyID, ts.Format(time.RFC3339))
+		return insertedID, nil
 	}
-	return fmt.Errorf("insulin write failed after retry")
+	return 0, fmt.Errorf("insulin write failed after retry")
+}
+
+func LogInsulinWithDuration(ts time.Time, units float64, insulinType string, durationMin int) error {
+	_, err := LogInsulinWithDurationID(ts, units, insulinType, durationMin)
+	return err
+}
+
+func LogInsulinWithTime(ts time.Time, units float64, insulinType string) error {
+	return LogInsulinWithDuration(ts, units, insulinType, 0)
 }
 
 func LogInsulin(units float64, insulinType string) error {
@@ -1829,22 +1922,31 @@ func GetLatestPrediction() (*LatestPredictionResponse, error) {
 }
 
 type BGReading struct {
+	ID        int     `json:"id"`
 	Timestamp string  `json:"timestamp"`
 	Value     float64 `json:"value"`
 	Source    string  `json:"source"`
+	Trend     string  `json:"trend,omitempty"`
 }
 
 type MealEvent struct {
-	Timestamp string  `json:"timestamp"`
-	CarbsG    float64 `json:"carbs_g"`
-	FatG      float64 `json:"fat_g"`
-	ProteinG  float64 `json:"protein_g"`
+	ID            int     `json:"id"`
+	Timestamp     string  `json:"timestamp"`
+	Name          string  `json:"name"`
+	CarbsG        float64 `json:"carbs_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	SugarG        float64 `json:"sugar_g"`
+	FiberG        float64 `json:"fiber_g"`
+	GlycemicIndex int     `json:"glycemic_index"`
 }
 
 type InsulinEvent struct {
-	Timestamp string  `json:"timestamp"`
-	Units     float64 `json:"units"`
-	Type      string  `json:"type"`
+	ID          int     `json:"id"`
+	Timestamp   string  `json:"timestamp"`
+	Units       float64 `json:"units"`
+	Type        string  `json:"type"`
+	DurationMin int     `json:"duration_min"`
 }
 
 type ActivityEvent struct {
@@ -1878,48 +1980,65 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 	// Fetch BG Readings
 	startStr := startTime.UTC().Format("2006-01-02 15:04:05")
-	bgRows, err := db.Query(`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm') FROM bg_readings WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	bgRows, err := db.Query(`SELECT id, timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm'), COALESCE(trend, '') FROM bg_readings WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
 	defer bgRows.Close()
 	for bgRows.Next() {
+		var id int
 		var tsStr string
 		var val float64
-		var src string
-		if err := bgRows.Scan(&tsStr, &val, &src); err == nil {
+		var src, trend string
+		if err := bgRows.Scan(&id, &tsStr, &val, &src, &trend); err == nil {
 			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
-				data.BGReadings = append(data.BGReadings, BGReading{Timestamp: ts.Format(time.RFC3339), Value: val, Source: src})
+				data.BGReadings = append(data.BGReadings, BGReading{ID: id, Timestamp: ts.Format(time.RFC3339), Value: val, Source: src, Trend: trend})
 			}
 		}
 	}
 
 	// Fetch Meals
-	mealRows, err := db.Query(`SELECT timestamp, carbs_g, fat_g, protein_g FROM meals WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
 	defer mealRows.Close()
 	for mealRows.Next() {
-		var ts time.Time
-		var carbs, fat, protein float64
-		if err := mealRows.Scan(&ts, &carbs, &fat, &protein); err == nil {
-			data.Meals = append(data.Meals, MealEvent{Timestamp: ts.Format(time.RFC3339), CarbsG: carbs, FatG: fat, ProteinG: protein})
+		var id int
+		var tsStr, name string
+		var carbs, fat, protein, sugar, fiber float64
+		var gi int
+		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi); err == nil {
+			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+				data.Meals = append(data.Meals, MealEvent{
+					ID:            id,
+					Timestamp:     ts.Format(time.RFC3339),
+					Name:          name,
+					CarbsG:        carbs,
+					FatG:          fat,
+					ProteinG:      protein,
+					SugarG:        sugar,
+					FiberG:        fiber,
+					GlycemicIndex: gi,
+				})
+			}
 		}
 	}
 
 	// Fetch Insulin
-	insRows, err := db.Query(`SELECT timestamp, units, type FROM insulin_doses WHERE timestamp >= ? ORDER BY timestamp ASC`, startTime)
+	insRows, err := db.Query(`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0) FROM insulin_doses WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
 	defer insRows.Close()
 	for insRows.Next() {
-		var ts time.Time
+		var id, durationMin int
+		var tsStr, insType string
 		var units float64
-		var insType string
-		if err := insRows.Scan(&ts, &units, &insType); err == nil {
-			data.Insulin = append(data.Insulin, InsulinEvent{Timestamp: ts.Format(time.RFC3339), Units: units, Type: insType})
+		if err := insRows.Scan(&id, &tsStr, &units, &insType, &durationMin); err == nil {
+			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+				data.Insulin = append(data.Insulin, InsulinEvent{ID: id, Timestamp: ts.Format(time.RFC3339), Units: units, Type: insType, DurationMin: durationMin})
+			}
 		}
 	}
 
