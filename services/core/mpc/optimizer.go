@@ -23,6 +23,25 @@ type EvaluatedPlan struct {
 	Cost float64
 }
 
+// MaxSafePreBolusMin returns the clinically safe pre-bolus limit (minutes)
+// based on starting blood glucose.
+func MaxSafePreBolusMin(currentBG float64) int {
+	if currentBG < 80.0 {
+		return 0
+	} else if currentBG < 90.0 {
+		return 5
+	} else if currentBG < 100.0 {
+		return 10
+	} else if currentBG < 130.0 {
+		return 20
+	} else if currentBG < 180.0 {
+		return 30
+	} else if currentBG < 220.0 {
+		return 40
+	}
+	return 45
+}
+
 // OptimizeBolus runs a parallelized 2-pass grid search to find the optimal split bolus plan
 // that minimizes the clinical cost function over the prediction horizon.
 //
@@ -65,22 +84,7 @@ func OptimizeBolus(
 
 	// Clinically safe pre-bolus limits based on starting blood glucose.
 	currentBG := physModel.GetBG()
-	var maxPreBolus int
-	if currentBG < 80.0 {
-		maxPreBolus = 0
-	} else if currentBG < 90.0 {
-		maxPreBolus = 5
-	} else if currentBG < 100.0 {
-		maxPreBolus = 10
-	} else if currentBG < 130.0 {
-		maxPreBolus = 20
-	} else if currentBG < 180.0 {
-		maxPreBolus = 30
-	} else if currentBG < 220.0 {
-		maxPreBolus = 40
-	} else {
-		maxPreBolus = 45
-	}
+	maxPreBolus := MaxSafePreBolusMin(currentBG)
 
 	// ─── Adaptive Grid Narrowing ─────────────────────────────────────────────
 	// Narrow the coarse bolus range using ICR/CF estimates when available.

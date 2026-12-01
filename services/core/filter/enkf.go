@@ -154,9 +154,22 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			sm.AddInsulin(step.ActiveInsulin)
 		}
 
+		baseBasalUHr := sm.BasalRateUHr
+		useBasalWave := step.ExtendedInsulinUHr > 0 && !sm.EnableAutoBasal
+		if useBasalWave {
+			sm.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
+		}
+
 		for sub := 0.0; sub < 5.0; sub += 1.0 {
+			if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+				sm.AddInsulin(step.ExtendedInsulinUHr / 60.0)
+			}
 			next := solver.IntegrateFast(sub, sm.GetStateVector(), 1.0, sm.EquationsInto, f.Scratches[idx])
 			sm.SetStateVector(next)
+		}
+
+		if useBasalWave {
+			sm.SetBasalRate(baseBasalUHr)
 		}
 	}
 
@@ -459,6 +472,47 @@ func (f *EnKF) ForecastStep(minutes int) {
 	}
 }
 
+// ComputeStubbingtonCOB returns total carbohydrates on board (grams) across all 5
+// carbohydrate gut compartments of the Stubbington-Padova state vector.
+func ComputeStubbingtonCOB(s []float64) float64 {
+	if len(s) <= stubbington.StateQsto_LipidBound {
+		return 0
+	}
+	cobG := (s[stubbington.StateQsto1Carb] + s[stubbington.StateQsto1_Antrum] +
+		s[stubbington.StateQsto_LipidBound] + s[stubbington.StateQsto2Carb] +
+		s[stubbington.StateQgutCarb]) / 1000.0
+	if cobG < 0 {
+		return 0
+	}
+	return cobG
+}
+
+// Clone creates an independent deep copy of the EnKF ensemble and its scratch buffers.
+func (f *EnKF) Clone() *EnKF {
+	if f == nil {
+		return nil
+	}
+	models := make([]*stubbington.StubbingtonModel, len(f.Models))
+	scratches := make([]*solver.ScratchBuffer, len(f.Models))
+	for i, sm := range f.Models {
+		if sm != nil {
+			models[i] = sm.Clone().(*stubbington.StubbingtonModel)
+		}
+		scratches[i] = solver.NewScratchBuffer(stubbington.NumStates)
+	}
+	specs := make([]MemberSpec, len(f.Specs))
+	copy(specs, f.Specs)
+	innovs := make([]float64, len(f.RecentInnovations))
+	copy(innovs, f.RecentInnovations)
+	return &EnKF{
+		Models:            models,
+		Scratches:         scratches,
+		Specs:             specs,
+		BaseISM:           f.BaseISM,
+		RecentInnovations: innovs,
+	}
+}
+
 // Summary returns ensemble mean BG, [low, high] (10th–90th percentile), IOB, and COB.
 func (f *EnKF) Summary(mode string) (mean, low, high, iob, cob float64) {
 	n := len(f.Models)
@@ -479,13 +533,7 @@ func (f *EnKF) Summary(mode string) (mean, low, high, iob, cob float64) {
 		bgs[i] = bg
 		mean += bg
 		iob += sm.ComputeIOB()
-		s := sm.State
-		cobG := (s[stubbington.StateQsto1Carb] + s[stubbington.StateQsto1_Antrum] +
-			s[stubbington.StateQsto_LipidBound] + s[stubbington.StateQsto2Carb] +
-			s[stubbington.StateQgutCarb]) / 1000.0
-		if cobG > 0 {
-			cob += cobG
-		}
+		cob += ComputeStubbingtonCOB(sm.State)
 	}
 	mean /= float64(n)
 	iob /= float64(n)
@@ -560,22 +608,31 @@ func (f *EnKF) PosteriorMeanModel() *stubbington.StubbingtonModel {
 }
 
 // PredictBolusLowerBound evaluates a candidate BolusPlan across all EnKF ensemble members
-// (accounting for per-member ISM, EGP, CarbScale, and current state posterior) and returns
-// the 10th-percentile minimum predicted BG (mg/dL) along with the mean minimum BG.
+// (accounting for per-member ISM, EGP, CarbScale, and current state posterior) over at least
+// max(horizonMin, lastDeliveryMin+240) minutes so late delayed waves cannot mask a hypo nadir.
 func (f *EnKF) PredictBolusLowerBound(plan mpc.BolusPlan, horizonMin int, carbs, sugars, fat, protein, fiber, gi float64) (p10MinBG float64, meanMinBG float64) {
+	return f.PredictScheduleLowerBound(mpc.ScheduleFromBolusPlan(plan), horizonMin, carbs, sugars, fat, protein, fiber, gi)
+}
+
+// PredictScheduleLowerBound evaluates a general DoseSchedule across all EnKF ensemble members
+// over at least max(horizonMin, schedule.LastDeliveryMin()+240) minutes and returns the
+// 10th-percentile minimum predicted BG (mg/dL) along with the mean minimum BG.
+func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin int, carbs, sugars, fat, protein, fiber, gi float64) (p10MinBG float64, meanMinBG float64) {
 	n := len(f.Models)
 	if n == 0 {
 		return 0, 0
 	}
+	evalHorizon := mpc.GuardHorizonMin(horizonMin, schedule.LastDeliveryMin())
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	minBGs := make([]float64, n)
 	var sumMin float64
 	for i, sm := range f.Models {
 		spec := f.Specs[i]
 		clone := sm.Clone()
-		traj, _ := mpc.PredictTrajectory(
-			clone, plan, horizonMin,
+		traj := mpc.PredictScheduleFast(
+			clone, schedule, evalHorizon,
 			carbs*spec.CarbScale, sugars*spec.CarbScale, fat*spec.CarbScale,
-			protein*spec.CarbScale, fiber*spec.CarbScale, gi,
+			protein*spec.CarbScale, fiber*spec.CarbScale, gi, scratch,
 		)
 		mMin := math.MaxFloat64
 		for _, bg := range traj {
