@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, logSiteChange } from '../../api';
-import type { HistoricalData, CurrentStateResponse } from '../../types';
+import type { HistoricalData, CurrentStateResponse, EditableEvent } from '../../types';
+import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
 const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
@@ -10,13 +11,16 @@ const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
 const DashboardTab: React.FC<{
   theme: string;
   onNavigate: (tab: 'optimize' | 'log') => void;
+  refreshKey?: number;
+  onEventsMutated?: () => void;
+  showNotification?: (msg: string, type: 'success' | 'error') => void;
   // Pure-ODE (pre-LSTM-residual) glucose baseline from the latest optimize run.
   odeBaseline?: number[];
   // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
   lstmMaxAbsDelta?: number;
   // Wall-clock ms anchor for the start of the ODE baseline curve.
   odeBaselineStartMs?: number;
-}> = ({ theme, onNavigate, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs }) => {
+}> = ({ theme, onNavigate, refreshKey, onEventsMutated, showNotification, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs }) => {
   const [currentBG, setCurrentBG] = useState<number | null>(null);
   const [bgTimestamp, setBgTimestamp] = useState<string | null>(null);
   const [bgTrend, setBgTrend] = useState<string>('flat');
@@ -37,6 +41,15 @@ const DashboardTab: React.FC<{
     return [n - 6 * 3600000, n + 6 * 3600000];
   });
   const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
+  const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
+  const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
+
+  const notify = useCallback(
+    (msg: string, type: 'success' | 'error') => {
+      if (showNotification) showNotification(msg, type);
+    },
+    [showNotification]
+  );
 
   // Collapsed-by-default on mobile widths (< 768px) unless a persisted preference exists.
   const [telemetryCollapsed, setTelemetryCollapsed] = useState<boolean>(() => {
@@ -222,7 +235,15 @@ useEffect(() => {
   loadDashboard();
   const interval = setInterval(loadDashboard, 60000); // Refresh every 60s
   return () => clearInterval(interval);
-}, [loadDashboard]);
+}, [loadDashboard, refreshKey]);
+
+const handleEventMutated = useCallback(async (updatedState?: CurrentStateResponse) => {
+  if (updatedState) {
+    setCurrentState(updatedState);
+  }
+  await loadDashboard();
+  onEventsMutated?.();
+}, [loadDashboard, onEventsMutated]);
 
 // Merge the pure-ODE baseline (from the latest optimize run, passed down via
 // props) onto the unified 12h time axis so it overlays behind the hybrid forecast.
@@ -416,8 +437,60 @@ const getBGColor = (bg: number | null) => {
     }
   };
 
-  const recentMeals = historyData?.meals?.slice(-3) || [];
-  const recentInsulin = historyData?.insulin?.slice(-3) || [];
+  const recentEvents = useMemo(() => {
+    const items: { tsMs: number; label: string; event: EditableEvent }[] = [];
+    (historyData?.meals || []).forEach((m) => {
+      if (!m.id) return;
+      items.push({
+        tsMs: new Date(m.timestamp).getTime(),
+        label: m.name || `${m.carbs_g}g carbs`,
+        event: {
+          kind: 'meal',
+          id: m.id,
+          timestamp: m.timestamp,
+          name: m.name || '',
+          carbs_g: m.carbs_g ?? 0,
+          fat_g: m.fat_g ?? 0,
+          protein_g: m.protein_g ?? 0,
+          sugar_g: m.sugar_g ?? 0,
+          fiber_g: m.fiber_g ?? 0,
+          glycemic_index: m.glycemic_index ?? 0,
+        },
+      });
+    });
+    (historyData?.insulin || []).forEach((ins) => {
+      if (!ins.id) return;
+      items.push({
+        tsMs: new Date(ins.timestamp).getTime(),
+        label: `${ins.units}U ${ins.type}${ins.duration_min && ins.duration_min > 0 ? ` / ${ins.duration_min}m` : ''}`,
+        event: {
+          kind: 'bolus',
+          id: ins.id,
+          timestamp: ins.timestamp,
+          units: ins.units,
+          type: ins.type || 'rapid',
+          duration_min: ins.duration_min ?? 0,
+        },
+      });
+    });
+    (historyData?.bg_readings || []).forEach((bg) => {
+      if (!bg.id) return;
+      if (bg.source !== 'fingerstick' && bg.source !== 'fingerstick_hi') return;
+      items.push({
+        tsMs: new Date(bg.timestamp).getTime(),
+        label: bg.source === 'fingerstick_hi' ? 'Meter HI (>600)' : `${Math.round(bg.value)} mg/dL`,
+        event: {
+          kind: 'fingerstick',
+          id: bg.id,
+          timestamp: bg.timestamp,
+          value_mgdl: bg.value,
+          source: bg.source,
+          trend: bg.trend || '',
+        },
+      });
+    });
+    return items.sort((a, b) => b.tsMs - a.tsMs).slice(0, 8);
+  }, [historyData]);
 
   return (
     <div className="dashboard-split-layout">
@@ -632,25 +705,47 @@ const getBGColor = (bg: number | null) => {
         <div className="dashboard-recent glass-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <h3>Recent Activity</h3>
           <div className="recent-list custom-scroll" style={{ overflowY: 'auto', flex: 1 }}>
-            {recentMeals.map((meal: any, i: number) => (
-              <div key={`m-${i}`} className="recent-item">
-                <Coffee size={14} className="recent-icon meal" />
-                <div className="recent-info">
-                  <span className="recent-name">{meal.name || `${meal.carbs_g}g carbs`}</span>
-                  <span className="recent-time">{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            {recentEvents.map((item) => {
+              const ev = item.event;
+              return (
+                <div key={`${ev.kind}-${ev.id}`} className="recent-item">
+                  {ev.kind === 'meal' ? (
+                    <Coffee size={14} className="recent-icon meal" />
+                  ) : ev.kind === 'bolus' ? (
+                    <Syringe size={14} className="recent-icon insulin" />
+                  ) : (
+                    <Droplet size={14} className="recent-icon fingerstick" />
+                  )}
+                  <div className="recent-info" style={{ minWidth: 0 }}>
+                    <span className="recent-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+                    <span className="recent-time" style={{ flexShrink: 0, marginLeft: '0.4rem' }}>
+                      {new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                  <div className="recent-item-actions">
+                    <button
+                      type="button"
+                      className="event-action-btn icon-only edit"
+                      title="Edit event"
+                      aria-label={`Edit ${item.label}`}
+                      onClick={() => setEditingEvent(ev)}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="event-action-btn icon-only delete"
+                      title="Delete event"
+                      aria-label={`Delete ${item.label}`}
+                      onClick={() => setDeletingEvent(ev)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-            {recentInsulin.map((ins: any, i: number) => (
-              <div key={`i-${i}`} className="recent-item">
-                <Syringe size={14} className="recent-icon insulin" />
-                <div className="recent-info">
-                  <span className="recent-name">{ins.units}U {ins.type}</span>
-                  <span className="recent-time">{new Date(ins.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                </div>
-              </div>
-            ))}
-            {recentMeals.length === 0 && recentInsulin.length === 0 && (
+              );
+            })}
+            {recentEvents.length === 0 && (
               <p className="text-muted" style={{ fontSize: '0.85rem', textAlign: 'center', padding: '1rem 0' }}>No recent activity</p>
             )}
           </div>
@@ -1019,6 +1114,23 @@ const getBGColor = (bg: number | null) => {
           </div>
         )}
       </div>
+
+      {editingEvent && (
+        <EventEditModal
+          event={editingEvent}
+          onClose={() => setEditingEvent(null)}
+          onSaved={handleEventMutated}
+          showNotification={notify}
+        />
+      )}
+      {deletingEvent && (
+        <EventDeleteConfirmModal
+          event={deletingEvent}
+          onClose={() => setDeletingEvent(null)}
+          onDeleted={handleEventMutated}
+          showNotification={notify}
+        />
+      )}
     </div>
   );
 };

@@ -2,7 +2,22 @@ const API_BASE = 'http://localhost:8080';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, options);
-  if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try {
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.error) msg = parsed.error;
+          else msg = text;
+        } catch {
+          msg = text;
+        }
+      }
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
   return res.json();
 }
 
@@ -17,6 +32,14 @@ function post<T>(path: string, body: unknown): Promise<T> {
 function put<T>(path: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+function patch<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -93,15 +116,75 @@ export const updateFood = (id: number, food: unknown) =>
 export const deleteFood = (id: number) =>
   del<any>(`/api/foods?id=${id}`);
 
-// ── Meals ───────────────────────────────────────────────
+// ── Meals, Boluses & Fingersticks CRUD ──────────────────
 export const fetchMeals = () =>
   request<any[]>('/api/meals').catch(() => []);
 
 export const saveMeal = (meal: unknown) =>
-  put<any>('/api/meals', meal);
+  put<import('./types').EventMutationResponse>('/api/meals', meal);
 
 export const deleteMeal = (id: number) =>
-  del<any>('/api/meals', { id });
+  del<import('./types').EventMutationResponse>('/api/meals', { id });
+
+export const updateMeal = (
+  id: number,
+  payload: {
+    timestamp?: string;
+    name?: string;
+    carbs_g?: number;
+    fat_g?: number;
+    protein_g?: number;
+    sugar_g?: number;
+    fiber_g?: number;
+    glycemic_index?: number;
+  }
+) => put<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
+
+export const patchMeal = (
+  id: number,
+  payload: Partial<{
+    timestamp: string;
+    name: string;
+    carbs_g: number;
+    fat_g: number;
+    protein_g: number;
+    sugar_g: number;
+    fiber_g: number;
+    glycemic_index: number;
+  }>
+) => patch<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
+
+export const deleteMealById = (id: number) =>
+  del<import('./types').EventMutationResponse>(`/api/meals/${id}`);
+
+export const fetchBoluses = (hours = 168) =>
+  request<any[]>(`/api/boluses?hours=${hours}`).catch(() => []);
+
+export const createBolus = (payload: {
+  timestamp?: string;
+  units: number;
+  type?: string;
+  duration_min?: number;
+}) => post<import('./types').EventMutationResponse>('/api/boluses', payload);
+
+export const updateBolus = (
+  id: number,
+  payload: { timestamp?: string; units?: number; type?: string; duration_min?: number }
+) => put<import('./types').EventMutationResponse>(`/api/boluses/${id}`, payload);
+
+export const deleteBolus = (id: number) =>
+  del<import('./types').EventMutationResponse>(`/api/boluses/${id}`);
+
+export const fetchFingersticks = (hours = 168) =>
+  request<any[]>(`/api/fingersticks?hours=${hours}`).catch(() => []);
+
+export const updateFingerstick = (
+  id: number,
+  payload: { timestamp?: string; value_mgdl?: number; source?: string; trend?: string; censored_high?: boolean }
+) => put<import('./types').EventMutationResponse>(`/api/fingersticks/${id}`, payload);
+
+export const deleteFingerstick = (id: number) =>
+  del<import('./types').EventMutationResponse>(`/api/fingersticks/${id}`);
 
 // ── Logging ─────────────────────────────────────────────
 export const logMeal = (data: unknown) =>

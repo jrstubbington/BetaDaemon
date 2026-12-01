@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
 import { triggerPhysiologyCalibration, fetchSyncStatus } from './api';
-import type { SyncStatusResponse } from './types';
+import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule } from './types';
+import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
+import { EventLogTable } from './components/shared/EventLogTable';
 import './index.css';
 
 interface FoodItem {
@@ -65,21 +67,28 @@ interface TrajectoryState {
   q2: number;
 }
 
-interface HistoricalData {
-  start_time: string;
-  bg_readings: { timestamp: string; value: number }[];
-  meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number; fiber_g?: number }[];
-  insulin: { timestamp: string; units: number; type: string }[];
-  forecast_band?: { min: number; max: number; mean: number }[];
+interface StartingStateSnapshot {
+  mode: string;
+  bg: number;
+  iob: number;
+  cob: number;
+  raw_ode_iob: number;
+  model_type: string;
+  parameters_source: string;
 }
 
 interface ResultsData {
+  model_type?: string;
+  delivery_mode?: 'extended_wave' | 'split_bolus';
+  starting_state?: StartingStateSnapshot;
   bolus_plan: {
     ImmediateUnits: number;
     DelayedUnits: number;
     DelayMin: number;
     PreBolusMin: number;
   };
+  dose_schedule?: DoseSchedule;
+  schedule_breakdown?: string;
   bg_curve: number[];
   history: {
     timestamp: string;
@@ -145,9 +154,10 @@ const CustomTooltip = ({ active, payload, label }: any) => {
 };
 
 // Sub-component for the interactive diagram
-const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen' }: { state: TrajectoryState, theme: string, mode?: 'anatomical' | 'technical', infusionSite?: string }) => {
+const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen', modelType = 'stubbington' }: { state: TrajectoryState, theme: string, mode?: 'anatomical' | 'technical', infusionSite?: string, modelType?: string }) => {
   if (!state) return null;
   const isDark = theme === 'dark';
+  const isHovorka = modelType === 'hovorka';
 
   // Fills (clamped 0-100)
   const stomachFill = Math.min(100, (state.gut_stomach / 80) * 100);
@@ -208,8 +218,8 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Stomach Fill:</span> <span style={{ color: 'var(--text-main)' }}>{stomachFill.toFixed(0)}%</span></div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Intestine Fill:</span> <span style={{ color: 'var(--text-main)' }}>{intestineFill.toFixed(0)}%</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Gluc (Q1):</span> <span style={{ color: 'var(--text-main)' }}>{state.q1.toFixed(1)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Tiss (Q2):</span> <span style={{ color: 'var(--text-main)' }}>{state.q2.toFixed(1)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{isHovorka ? 'Gluc (Q1)' : 'Plasma (Gp)'}:</span> <span style={{ color: 'var(--text-main)' }}>{state.q1.toFixed(1)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{isHovorka ? 'Tiss (Q2)' : 'Tissue (Gt)'}:</span> <span style={{ color: 'var(--text-main)' }}>{state.q2.toFixed(1)}</span></div>
           </div>
         </div>
 
@@ -217,8 +227,8 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
           <h4 style={{ margin: '0 0 0.5rem 0', color: insulinColor, fontFamily: 'var(--font-title)', fontSize: '0.9rem' }}>Insulin Kinetics</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Site:</span> <span style={{ color: 'var(--text-main)' }}>{infusionSite}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Depot S1:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_1.toFixed(2)} U</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Depot S2:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_2.toFixed(2)} U</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{isHovorka ? 'Depot S1' : 'SC Depot (T1)'}:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_1.toFixed(2)} U</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{isHovorka ? 'Depot S2' : 'Total SC Depot'}:</span> <span style={{ color: 'var(--text-main)' }}>{state.subq_2.toFixed(2)} U</span></div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Plasma I:</span> <span style={{ color: 'var(--text-main)' }}>{state.plasma_insulin.toFixed(1)} mU/L</span></div>
           </div>
         </div>
@@ -263,21 +273,21 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
               {state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
               {state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
 
-              {/* Tissues (Q2) Top Center */}
+              {/* Tissues (Q2 / Gt) Top Center */}
               <g transform="translate(350, 20)">
                 <rect width="100" height="60" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(q2Fill, 60)} width="100" height={60 - getLiquidY(q2Fill, 60)} rx="10" fill="url(#glucoseGrad)" />
-                <text x="50" y="35" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Tissues (Q2)</text>
+                <text x="50" y="35" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Tissues (Q2)' : 'Tissue (Gt)'}</text>
               </g>
 
-              {/* Blood Plasma (Q1 & I) Center */}
+              {/* Blood Plasma (Q1/Gp & I) Center */}
               <g transform="translate(300, 150)">
                 <rect width="200" height="80" rx="15" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect x="0" y={getLiquidY(q1Fill, 80)} width="100" height={80 - getLiquidY(q1Fill, 80)} rx="15" fill="url(#glucoseGrad)" />
                 <rect x="100" y={getLiquidY(plasmaFill, 80)} width="100" height={80 - getLiquidY(plasmaFill, 80)} rx="15" fill="url(#insulinGrad)" />
                 <text x="100" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="16" fontWeight="800">Blood Plasma</text>
-                <text x="50" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">Glucose (Q1)</text>
-                <text x="150" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">Insulin (I)</text>
+                <text x="50" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">{isHovorka ? 'Glucose (Q1)' : 'Plasma (Gp)'}</text>
+                <text x="150" y="65" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="10">{isHovorka ? 'Insulin (I)' : 'Plasma (Ip)'}</text>
               </g>
 
               {/* Gut (D1, D2) Left */}
@@ -292,16 +302,16 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Intestine</text>
               </g>
 
-              {/* Subq (S1, S2) Right */}
+              {/* Subq (S1, S2 / T1, Total SC) Right */}
               <g transform="translate(600, 40)">
                 <rect width="100" height="80" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(subq1Fill, 80)} width="100" height={80 - getLiquidY(subq1Fill, 80)} rx="10" fill="url(#insulinGrad)" />
-                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Depot (S1)</text>
+                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Depot (S1)' : 'SC Hexamer (T1)'}</text>
               </g>
               <g transform="translate(600, 180)">
                 <rect width="100" height="80" rx="10" fill={isDark ? "#1e293b" : "#e2e8f0"} stroke={isDark ? "#475569" : "#cbd5e1"} strokeWidth="2" />
                 <rect y={getLiquidY(subq2Fill, 80)} width="100" height={80 - getLiquidY(subq2Fill, 80)} rx="10" fill="url(#insulinGrad)" />
-                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">Depot (S2)</text>
+                <text x="50" y="45" textAnchor="middle" fill={isDark ? "#fff" : "#000"} fontSize="14" fontWeight="800">{isHovorka ? 'Depot (S2)' : 'SC Total Depot'}</text>
               </g>
             </>
           ) : (
@@ -389,12 +399,12 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
 
           {/* Insulin Actions UI Indicator */}
           <g transform="translate(300, 320)">
-            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700" fontFamily="var(--font-title)">Insulin Action (X1, X2, X3)</text>
+            <text x="100" y="10" textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize="11" fontWeight="700" fontFamily="var(--font-title)">{isHovorka ? 'Insulin Action (X1, X2, X3)' : 'Insulin Action (Receptor, GLUT4, EGP Sup.)'}</text>
             <rect x="0" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="0" y="18" width={Math.min(60, state.x1 * 600)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
+            <rect x="0" y="18" width={isHovorka ? Math.min(60, state.x1 * 600) : Math.min(60, (state.x1 / 500) * 60)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
 
             <rect x="70" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
-            <rect x="70" y="18" width={Math.min(60, state.x2 * 120)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
+            <rect x="70" y="18" width={isHovorka ? Math.min(60, state.x2 * 120) : Math.min(60, (state.x2 / 500) * 60)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
 
             <rect x="140" y="18" width="60" height="6" rx="3" fill={isDark ? "#334155" : "#cbd5e1"} />
             <rect x="140" y="18" width={Math.min(60, state.x3 * 60)} height="6" rx="3" fill={insulinColor} filter="url(#glow)" />
@@ -595,6 +605,7 @@ function App() {
     glycemic_index: 0,
     infusion_site: 'Abdomen',
     model_type: 'stubbington',
+    delivery_mode: 'extended_wave' as 'extended_wave' | 'split_bolus',
     enable_lstm: true,
     simulate_only: false,
     manual_bolus: 0.0
@@ -614,40 +625,168 @@ function App() {
   const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
-    units: 0, type: 'rapid', location: 'Abdomen', notes: ''
+    units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: ''
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
 
   // History State
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
+  const [historyHours, setHistoryHours] = useState<number>(24);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
+  const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
 
   // Food Library State
   const [foods, setFoods] = useState<FoodItem[]>([]);
   const [, setMealComponents] = useState<MealComponent[]>([]);
   const [optimizeMealComponents, setOptimizeMealComponents] = useState<MealComponent[]>([]);
+  const [manualMacrosOpen, setManualMacrosOpen] = useState(true);
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
 
+  useEffect(() => {
+    setManualMacrosOpen(optimizeMealComponents.length === 0);
+  }, [optimizeMealComponents.length]);
+
+  const parsedSchedule = useMemo(() => {
+    if (!results) return null;
+    const sched = results.dose_schedule;
+    const mealStart = sched?.meal_start_min ?? 0;
+    const boluses = sched?.boluses || [];
+    const waves = sched?.extended_waves || [];
+    const isSplit = results.delivery_mode === 'split_bolus' && waves.length === 0;
+
+    let immediateU = 0;
+    let preBolusMin = 0; // + = pre-bolus before meal, - = post-bolus delay
+    let delayedU = 0;
+    let delayMin = 0;
+    let extendedU = 0;
+    let extendedDurMin = 0;
+    let extendedStartMin = 0;
+    let followUpU = 0;
+    let followUpMin = 0;
+
+    if (sched && (boluses.length > 0 || waves.length > 0)) {
+      if (isSplit) {
+        boluses.forEach((b, idx) => {
+          if (b.units <= 0) return;
+          if (idx === 0 && b.at_min <= 45) {
+            immediateU += b.units;
+            preBolusMin = -b.at_min;
+          } else {
+            delayedU += b.units;
+            delayMin = b.at_min + mealStart;
+          }
+        });
+      } else {
+        boluses.forEach((b) => {
+          if (b.units <= 0) return;
+          if (b.at_min <= 45) {
+            immediateU += b.units;
+            preBolusMin = -b.at_min;
+          } else {
+            followUpU += b.units;
+            followUpMin = b.at_min;
+          }
+        });
+        waves.forEach((w) => {
+          if (w.total_units <= 0 || w.duration_min <= 0) return;
+          extendedU += w.total_units;
+          extendedDurMin = w.duration_min;
+          extendedStartMin = Math.max(0, w.start_min + mealStart);
+        });
+      }
+    } else if (results.bolus_plan) {
+      immediateU = results.bolus_plan.ImmediateUnits;
+      delayedU = results.bolus_plan.DelayedUnits;
+      delayMin = results.bolus_plan.DelayMin;
+      preBolusMin = results.bolus_plan.PreBolusMin;
+    }
+
+    const totalU = Math.round((immediateU + extendedU + followUpU + delayedU) * 10) / 10;
+    const snap5 = (v: number) => Math.round(v / 5) * 5;
+    const chartBoluses = boluses
+      .filter((b) => b.units > 0)
+      .map((b, idx) => ({
+        x: snap5(Math.max(0, b.at_min + mealStart)),
+        units: b.units,
+        label: b.at_min <= 45 ? `Imm ${b.units.toFixed(1)}U` : isSplit && idx > 0 ? `Del ${b.units.toFixed(1)}U` : `FU ${b.units.toFixed(1)}U`,
+        color: b.at_min <= 45 ? '#14b8a6' : '#0ea5e9',
+      }));
+    const chartWaves = waves
+      .filter((w) => w.total_units > 0 && w.duration_min > 0)
+      .map((w) => {
+        const startSim = snap5(Math.max(0, w.start_min + mealStart));
+        const endSim = snap5(Math.min(600, startSim + w.duration_min));
+        return {
+          x1: startSim,
+          x2: Math.max(startSim + 5, endSim),
+          units: w.total_units,
+          durationMin: w.duration_min,
+          startOffsetMin: Math.max(0, w.start_min + mealStart),
+          label: `Ext ${w.total_units.toFixed(1)}U / ${w.duration_min}m`,
+        };
+      });
+
+    return {
+      isSplit,
+      immediateU,
+      preBolusMin,
+      delayedU,
+      delayMin,
+      extendedU,
+      extendedDurMin,
+      extendedStartMin,
+      followUpU,
+      followUpMin,
+      totalU,
+      chartBoluses,
+      chartWaves,
+    };
+  }, [results]);
+
   const [executeOverride, setExecuteOverride] = useState({
     immediate: 0,
     delayed: 0,
     delayMin: 0,
-    preBolusMin: 0
+    preBolusMin: 0,
+    extendedUnits: 0,
+    extendedDurationMin: 0,
+    extendedStartMin: 0,
+    followUpUnits: 0,
+    followUpMin: 0
   });
 
   useEffect(() => {
-    if (results && results.bolus_plan) {
+    if (results && parsedSchedule) {
+      setExecuteOverride({
+        immediate: parsedSchedule.immediateU,
+        delayed: parsedSchedule.delayedU,
+        delayMin: parsedSchedule.delayMin,
+        preBolusMin: parsedSchedule.preBolusMin,
+        extendedUnits: parsedSchedule.extendedU,
+        extendedDurationMin: parsedSchedule.extendedDurMin,
+        extendedStartMin: parsedSchedule.extendedStartMin,
+        followUpUnits: parsedSchedule.followUpU,
+        followUpMin: parsedSchedule.followUpMin
+      });
+    } else if (results && results.bolus_plan) {
       setExecuteOverride({
         immediate: results.bolus_plan.ImmediateUnits,
         delayed: results.bolus_plan.DelayedUnits,
         delayMin: results.bolus_plan.DelayMin,
-        preBolusMin: results.bolus_plan.PreBolusMin
+        preBolusMin: results.bolus_plan.PreBolusMin,
+        extendedUnits: 0,
+        extendedDurationMin: 0,
+        extendedStartMin: 0,
+        followUpUnits: 0,
+        followUpMin: 0
       });
     }
-  }, [results]);
+  }, [results, parsedSchedule]);
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
@@ -714,8 +853,6 @@ function App() {
 
   // Meals State
   const [mealsList, setMealsList] = useState<any[]>([]);
-  const [editingMealId, setEditingMealId] = useState<number | null>(null);
-  const [editMealData, setEditMealData] = useState<any>(null);
 
   // Playback State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -764,10 +901,10 @@ function App() {
     return [];
   };
 
-  const loadHistoricalRecords = async () => {
+  const loadHistoricalRecords = async (hours = historyHours) => {
     setIsHistoryLoading(true);
     try {
-      const res = await fetch('http://localhost:8080/api/history?hours=24');
+      const res = await fetch(`http://localhost:8080/api/history?hours=${hours}`);
       if (res.ok) {
         const data = await res.json();
         setHistoryData(data);
@@ -778,6 +915,15 @@ function App() {
     } finally {
       setIsHistoryLoading(false);
     }
+  };
+
+  const handleEventsMutated = async (_updatedState?: CurrentStateResponse) => {
+    setDataVersion((v) => v + 1);
+    await Promise.all([
+      loadHistoricalRecords(historyHours),
+      fetchMeals(),
+      loadSyncStatus(),
+    ]);
   };
 
   const loadFoods = async () => {
@@ -835,13 +981,13 @@ function App() {
 
   useEffect(() => {
     if (activeTab === 'history') {
-      loadHistoricalRecords();
+      loadHistoricalRecords(historyHours);
     } else if (activeTab === 'leaderboard') {
       loadLeaderboard();
     } else if (activeTab === 'physiology') {
       loadClinicalSettings();
     }
-  }, [activeTab]);
+  }, [activeTab, historyHours]);
 
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
@@ -967,7 +1113,7 @@ function App() {
         body = { location: logFormData.location || 'Abdomen', notes: logFormData.notes || '' };
       } else {
         endpoint = '/api/log/insulin';
-        body = { units: logFormData.units, type: logFormData.type };
+        body = { units: logFormData.units, type: logFormData.type, duration_min: logFormData.duration_min || 0 };
       }
 
       const res = await fetch(`http://localhost:8080${endpoint}`, {
@@ -979,7 +1125,7 @@ function App() {
       if (res.ok) {
         showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
         if (logType !== 'meal') {
-          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', location: 'Abdomen', notes: '' });
+          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '' });
         } else {
           setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
           setOptimizeMealComponents([]);
@@ -1011,38 +1157,18 @@ function App() {
     }
   };
 
-  const deleteMeal = async (id: number) => {
-    try {
-      const res = await fetch('http://localhost:8080/api/meals', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id })
-      });
-      if (res.ok) {
-        showNotification('Meal deleted', 'success');
-        fetchMeals();
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const saveMealEdit = async () => {
-    try {
-      const res = await fetch('http://localhost:8080/api/meals', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editMealData)
-      });
-      if (res.ok) {
-        showNotification('Meal updated', 'success');
-        setEditingMealId(null);
-        fetchMeals();
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
+  const mealToEditableEvent = (meal: any): EditableEvent => ({
+    kind: 'meal',
+    id: meal.id,
+    timestamp: meal.timestamp,
+    name: meal.name || '',
+    carbs_g: meal.carbs_g ?? 0,
+    fat_g: meal.fat_g ?? 0,
+    protein_g: meal.protein_g ?? 0,
+    sugar_g: meal.sugar_g ?? 0,
+    fiber_g: meal.fiber_g ?? 0,
+    glycemic_index: meal.glycemic_index ?? 0,
+  });
 
   useEffect(() => {
     if (activeTab === 'log') {
@@ -1451,8 +1577,16 @@ function App() {
             </div>
           ) : activeTab === 'history' ? (
             <div className="controls-form">
-              <p style={{ color: 'var(--text-muted)' }}>Viewing the last 24 hours of autonomous activity, including all logged meals and insulin injections.</p>
-              <button className="primary" onClick={loadHistoricalRecords} disabled={isHistoryLoading}>
+              <p style={{ color: 'var(--text-muted)' }}>Viewing the last {historyHours} hours of autonomous activity, including all logged meals, boluses, and fingerstick checks.</p>
+              <div className="input-group">
+                <label>Time Window</label>
+                <select value={historyHours} onChange={(e) => setHistoryHours(Number(e.target.value))}>
+                  <option value={24}>24 Hours</option>
+                  <option value={48}>48 Hours</option>
+                  <option value={168}>7 Days</option>
+                </select>
+              </div>
+              <button className="primary" onClick={() => loadHistoricalRecords(historyHours)} disabled={isHistoryLoading}>
                 {isHistoryLoading ? 'Loading...' : 'Refresh History'}
               </button>
             </div>
@@ -1480,8 +1614,8 @@ function App() {
               </button>
             </div>
           ) : activeTab === 'optimize' ? (
-            <div className="controls-form">
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '1rem', flexWrap: 'wrap' }}>
+            <div className="controls-form optimize-sidebar-shell">
+              <div className="optimize-subtabs">
                 <button className="tab-btn" style={{ background: logType === 'meal' ? 'rgba(20, 184, 166, 0.15)' : 'transparent', color: logType === 'meal' ? 'var(--accent-primary)' : 'var(--text-muted)' }} onClick={() => setLogType('meal')}>
                   <Coffee size={16} style={{ marginRight: '8px' }} /> Meal
                 </button>
@@ -1500,102 +1634,189 @@ function App() {
               </div>
 
               {logType === 'meal' ? (
-                <form onSubmit={handleSimulate}>
-                  <div className="input-group">
-                    <label>Weight (kg)</label>
-                    <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', marginTop: '1rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.1rem' }}>Meal Builder</h3>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
-                        ⚙️
-                      </button>
-                      <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 12px', fontSize: '0.9rem' }}>
-                        + Food Library
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="input-group">
-                    <label>Meal Name / Description</label>
-                    <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" />
-                  </div>
-
-                  <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1rem' }}>
-                    {optimizeMealComponents.length > 0 ? (
-                      optimizeMealComponents.map((mc, idx) => {
-                        const f = foods.find(x => x.id === mc.foodId);
-                        return (
-                          <div key={idx} style={{ display: 'flex', gap: '1rem', alignItems: 'center', marginBottom: '0.5rem' }}>
-                            <span style={{ flex: 1, color: 'var(--text-primary)' }}>{f?.name}</span>
-                            <input
-                              type="number"
-                              min="0.1" step="0.1"
-                              value={mc.servings}
-                              onChange={(e) => {
-                                const newComps = [...optimizeMealComponents];
-                                newComps[idx].servings = parseFloat(e.target.value) || 0;
-                                setOptimizeMealComponents(newComps);
-                              }}
-                              style={{ width: '80px', padding: '4px 8px' }}
-                            />
-                            <span style={{ color: 'var(--text-muted)' }}>servings</span>
-                            <button type="button" onClick={() => {
-                              setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
-                            }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer' }}>✕</button>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontStyle: 'italic', marginBottom: '1rem' }}>
-                        No foods added to meal yet. Select below or manually enter macros.
+                <form onSubmit={handleSimulate} className="optimize-meal-form">
+                  <div className="optimize-form-scroll custom-scroll">
+                    <div style={{ padding: '0.75rem', borderRadius: '10px', background: 'rgba(15, 23, 42, 0.45)', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
+                        Pump Delivery Mode
                       </div>
-                    )}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, delivery_mode: 'extended_wave' })}
+                          style={{
+                            padding: '0.5rem 0.55rem',
+                            borderRadius: '8px',
+                            border: formData.delivery_mode === 'extended_wave' ? '1px solid var(--accent-primary)' : '1px solid var(--border-color)',
+                            background: formData.delivery_mode === 'extended_wave' ? 'rgba(20, 184, 166, 0.16)' : 'transparent',
+                            color: formData.delivery_mode === 'extended_wave' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Manual / Extended Wave
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, delivery_mode: 'split_bolus' })}
+                          style={{
+                            padding: '0.5rem 0.55rem',
+                            borderRadius: '8px',
+                            border: formData.delivery_mode === 'split_bolus' ? '1px solid var(--accent-tertiary)' : '1px solid var(--border-color)',
+                            background: formData.delivery_mode === 'split_bolus' ? 'rgba(14, 165, 233, 0.16)' : 'transparent',
+                            color: formData.delivery_mode === 'split_bolus' ? 'var(--accent-tertiary)' : 'var(--text-muted)',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Auto-Safe Split
+                        </button>
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', marginTop: '0.45rem', lineHeight: 1.35 }}>
+                        {formData.delivery_mode === 'split_bolus'
+                          ? 'Omnipod Automated Mode compatible — 2-part discrete split bolus (no extended waves).'
+                          : 'Pump Manual Mode — Immediate + Extended Square Wave + optional Follow-Up bolus.'}
+                      </div>
+                    </div>
 
-                    <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                    <div className="input-group">
+                      <label>Weight (kg)</label>
+                      <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem', borderRadius: '12px' }} />
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <h3 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '1.05rem' }}>Meal Builder</h3>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        <button type="button" className="tab-btn" onClick={() => setIsSimulationSettingsOpen(true)} style={{ padding: '4px 8px', fontSize: '1.1rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Simulation Settings">
+                          ⚙️
+                        </button>
+                        <button type="button" className="tab-btn" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }} style={{ padding: '4px 10px', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
+                          + Food Library
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="input-group">
+                      <label>Meal Name / Description</label>
+                      <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem', borderRadius: '12px' }} />
+                    </div>
+
+                    <div style={{ background: 'var(--bg-secondary)', padding: '0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
+                      {optimizeMealComponents.length > 0 ? (
+                        optimizeMealComponents.map((mc, idx) => {
+                          const f = foods.find(x => x.id === mc.foodId);
+                          return (
+                            <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem', minWidth: 0 }}>
+                              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)', fontSize: '0.88rem' }} title={f?.name}>{f?.name}</span>
+                              <input
+                                type="number"
+                                min="0.1" step="0.1"
+                                value={mc.servings}
+                                onChange={(e) => {
+                                  const newComps = [...optimizeMealComponents];
+                                  newComps[idx].servings = parseFloat(e.target.value) || 0;
+                                  setOptimizeMealComponents(newComps);
+                                }}
+                                style={{ width: '64px', flexShrink: 0, padding: '4px 6px', boxSizing: 'border-box', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'rgba(0, 0, 0, 0.2)', color: 'var(--text-main)' }}
+                              />
+                              <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', flexShrink: 0 }}>srv</span>
+                              <button type="button" onClick={() => {
+                                setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
+                              }} style={{ background: 'none', border: 'none', color: 'var(--accent-secondary)', cursor: 'pointer', flexShrink: 0 }}>✕</button>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontStyle: 'italic', marginBottom: '0.75rem' }}>
+                          No foods added to meal yet. Select below or manually enter macros.
+                        </div>
+                      )}
+
+                      <div style={{ marginTop: '0.65rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.65rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
+                          style={{
+                            width: '100%',
+                            background: 'var(--gradient-brand)',
+                            color: 'white',
+                            border: 'none',
+                            borderRadius: '8px',
+                            padding: '10px',
+                            fontSize: '0.95rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.5rem',
+                            boxShadow: 'var(--shadow)'
+                          }}
+                        >
+                          + Open Fast Add Menu
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="macro-override-section">
                       <button
                         type="button"
-                        onClick={() => { setModalContext('optimize'); setIsFastAddModalOpen(true); }}
-                        style={{
-                          width: '100%',
-                          background: 'var(--gradient-brand)',
-                          color: 'white',
-                          border: 'none',
-                          borderRadius: '8px',
-                          padding: '12px',
-                          fontSize: '1rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '0.5rem',
-                          boxShadow: 'var(--shadow)'
-                        }}
+                        className="macro-override-toggle"
+                        aria-expanded={manualMacrosOpen}
+                        onClick={() => setManualMacrosOpen(prev => !prev)}
                       >
-                        + Open Fast Add Menu
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                          {manualMacrosOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                          <span>Manual Macro Override</span>
+                        </span>
+                        {!manualMacrosOpen && optimizeMealComponents.length > 0 && (
+                          <span style={{ fontSize: '0.72rem', color: 'var(--accent-primary)', fontWeight: 700 }}>
+                            {optimizeMealComponents.length} item{optimizeMealComponents.length === 1 ? '' : 's'} active
+                          </span>
+                        )}
                       </button>
+
+                      {manualMacrosOpen && (
+                        <div className="macro-override-grid">
+                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.72rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.72rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
+                      <h3 style={{ fontSize: '1rem', marginBottom: '0.75rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                        {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No meals logged yet.</span>}
+                        {mealsList.map(meal => (
+                          <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.35rem', gap: '0.5rem' }}>
+                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.88rem' }}>{meal.name || 'Unnamed Meal'}</div>
+                              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', flexShrink: 0 }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.45rem' }}>
+                              {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.75rem' }}>
+                              <button type="button" onClick={() => setEditingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
+                              <button type="button" onClick={() => setDeletingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem', marginTop: '1rem', marginBottom: '1rem' }}>
-                    <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Manual Macro Override</p>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Carbs</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Sugar</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Fat</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                      <div className="input-group" style={{ marginBottom: 0 }}><label style={{ fontSize: '0.75rem' }}>Protein</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                      <div className="input-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}><label style={{ fontSize: '0.75rem' }}>Fiber</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} style={{ padding: '6px' }} /></div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '1rem', marginTop: '15px' }}>
+                  <div className="optimize-sidebar-footer">
                     <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading}>
-                      {isLoading ? 'Processing Physics...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
+                      {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
                     </button>
                     <button type="button" className="secondary" style={{ flex: 1, border: '1px solid var(--accent-primary)', color: 'var(--accent-primary)', background: 'transparent' }} onClick={() => {
                         handleLogSubmit(new Event('submit') as any);
@@ -1603,57 +1824,10 @@ function App() {
                       Log Meal Only
                     </button>
                   </div>
-                  
-                  <div style={{ marginTop: '2rem', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
-                    <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Food Log Book</h3>
-                    <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '250px', paddingRight: '4px' }}>
-                      {mealsList.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No meals logged yet.</span>}
-                      {mealsList.map(meal => (
-                        <div key={meal.id} style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                          {editingMealId === meal.id ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                              <input type="text" value={editMealData.name} onChange={e => setEditMealData({ ...editMealData, name: e.target.value })} style={{ padding: '0.25rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)' }} placeholder="Name" />
-                              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                <input type="number" value={editMealData.carbs_g} onChange={e => setEditMealData({ ...editMealData, carbs_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Carbs" />
-                                <input type="number" value={editMealData.fat_g} onChange={e => setEditMealData({ ...editMealData, fat_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fat" />
-                                <input type="number" value={editMealData.protein_g} onChange={e => setEditMealData({ ...editMealData, protein_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Protein" />
-                                <input type="number" value={editMealData.sugar_g || 0} onChange={e => setEditMealData({ ...editMealData, sugar_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Sugar" />
-                                <input type="number" value={editMealData.fiber_g || 0} onChange={e => setEditMealData({ ...editMealData, fiber_g: parseFloat(e.target.value) || 0 })} style={{ width: '60px', padding: '0.25rem' }} title="Fiber" />
-                              </div>
-                              <div style={{ display: 'flex', gap: '0.25rem', fontSize: '0.65rem', color: 'var(--text-muted)', paddingLeft: '0.25rem' }}>
-                                <span style={{ width: '60px' }}>Carbs</span>
-                                <span style={{ width: '60px' }}>Fat</span>
-                                <span style={{ width: '60px' }}>Protein</span>
-                                <span style={{ width: '60px' }}>Sugar</span>
-                                <span style={{ width: '60px' }}>Fiber</span>
-                              </div>
-                              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-                                <button type="button" onClick={saveMealEdit} style={{ background: 'var(--accent-cyan)', color: '#0f172a', border: 'none', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>Save</button>
-                                <button type="button" onClick={() => setEditingMealId(null)} style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border-color)', padding: '0.25rem 0.5rem', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}>Cancel</button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
-                                <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.9rem' }}>{meal.name || 'Unnamed Meal'}</div>
-                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
-                              </div>
-                              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                                {meal.carbs_g}g C | {meal.fat_g}g F | {meal.protein_g}g P{meal.sugar_g ? ` | ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` | ${meal.fiber_g}g Fib` : ''}
-                              </div>
-                              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                <button type="button" onClick={() => { setEditingMealId(meal.id); setEditMealData({ ...meal }); }} style={{ background: 'transparent', color: 'var(--accent-cyan)', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Edit</button>
-                                <button type="button" onClick={() => deleteMeal(meal.id)} style={{ background: 'transparent', color: '#ef4444', border: 'none', cursor: 'pointer', fontSize: '0.75rem', padding: 0 }}>Delete</button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
                 </form>
               ) : (
-                <form onSubmit={handleLogSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                <form onSubmit={handleLogSubmit} className="optimize-meal-form">
+                  <div className="optimize-form-scroll custom-scroll">
                   {logType === 'medication' ? (
                   <>
                     <div style={{ background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.08), rgba(139, 92, 246, 0.04))', padding: '1.25rem', borderRadius: '12px', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
@@ -1679,8 +1853,13 @@ function App() {
                       <div className="input-group"><label>Type</label>
                         <select name="type" value={logFormData.type} onChange={handleLogInputChange}>
                           <option value="rapid">Rapid-Acting</option>
+                          <option value="extended">Extended Square Wave</option>
                           <option value="long">Long-Acting</option>
                         </select>
+                      </div>
+                      <div className="input-group">
+                        <label>Duration (min, 0 = Instant)</label>
+                        <input type="number" name="duration_min" min="0" max="480" step="15" value={logFormData.duration_min} onChange={handleLogInputChange} />
                       </div>
                     </>
                   ) : logType === 'site_change' ? (
@@ -1745,7 +1924,10 @@ function App() {
                       </div>
                     </>
                   ) : null}
-                  <button type="submit" className="primary">Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : 'Insulin'}</button>
+                  </div>
+                  <div className="optimize-sidebar-footer">
+                    <button type="submit" className="primary" style={{ flex: 1 }}>Commit {logType === 'medication' ? 'Adderall Dose' : logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : 'Insulin'}</button>
+                  </div>
                 </form>
               )}
             </div>
@@ -1756,136 +1938,149 @@ function App() {
           ) : null}
         </aside>
 
-        <main className="glass-panel main-panel-scroll">
+        <main className={activeTab === 'history' ? 'main-panel-scroll history-main-column custom-scroll' : 'glass-panel main-panel-scroll'}>
           {activeTab === 'dashboard' ? (
             <DashboardTab
               theme={theme}
               onNavigate={(tab) => setActiveTab(tab)}
+              refreshKey={dataVersion}
+              onEventsMutated={handleEventsMutated}
+              showNotification={showNotification}
               odeBaseline={results?.ode_baseline_mgdl}
               lstmMaxAbsDelta={results?.lstm_max_abs_delta}
               odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
             />
           ) : activeTab === 'history' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-                    24-hour retrospective of blood glucose, meals, and insulin dosing
-                  </span>
-                </div>
-              </div>
-
-              {!historyData || preparedHistoryData.length === 0 ? (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                  <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
-                  <p>No historical data available for the last 24 hours.</p>
-                </div>
-              ) : (
-                <>
-                  <HistoryMetrics data={historyData} />
-                  <div className="chart-container" style={{ flex: 1, minHeight: 0, width: '100%' }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
-                        <XAxis
-                          dataKey="time"
-                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                          fontSize={11}
-                          minTickGap={30}
-                        />
-                        <YAxis
-                          yAxisId="bg"
-                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                          domain={[0, 'dataMax + 50']}
-                          fontSize={11}
-                        />
-                        <YAxis
-                          yAxisId="events"
-                          orientation="right"
-                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                          domain={[0, 'dataMax + 10']}
-                          fontSize={11}
-                          hide={true}
-                        />
-                        <YAxis
-                          yAxisId="steps"
-                          orientation="right"
-                          stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
-                          domain={[0, 'dataMax + 100']}
-                          fontSize={11}
-                          hide={true}
-                        />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
-                        />
-
-                        {/* Target ranges */}
-                        <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                        <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-
-                        {/* Activity step bars — rendered first so they sit beneath everything */}
-                        <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
-
-                        {/* Forecast Uncertainty Band */}
-                        <Area
-                          yAxisId="bg"
-                          type="monotone"
-                          dataKey={['pred_min', 'pred_max'] as any}
-                          stroke="none"
-                          fill="var(--accent-secondary)"
-                          fillOpacity={0.15}
-                          name="Historical Forecast Range"
-                          isAnimationActive={false}
-                          connectNulls={true}
-                        />
-
-                        <Line
-                          yAxisId="bg"
-                          type="monotone"
-                          dataKey="pred_mean"
-                          stroke="var(--accent-secondary)"
-                          strokeWidth={2}
-                          dot={false}
-                          strokeDasharray="4 4"
-                          name="Historical Forecast Mean"
-                          isAnimationActive={false}
-                          connectNulls={true}
-                        />
-
-                        <Line
-                          yAxisId="bg"
-                          type="monotone"
-                          dataKey="bg"
-                          stroke="#94a3b8"
-                          strokeWidth={3}
-                          dot={{ r: 2, fill: '#94a3b8' }}
-                          name="Actual Blood Glucose"
-                          isAnimationActive={false}
-                          connectNulls={true}
-                        />
-
-                        <Scatter
-                          yAxisId="events"
-                          dataKey="carbs"
-                          fill="var(--accent-cyan)"
-                          name="Carbs (g)"
-                          shape="triangle"
-                        />
-
-                        <Scatter
-                          yAxisId="events"
-                          dataKey="insulin"
-                          fill="var(--accent-secondary)"
-                          name="Insulin (U)"
-                          shape="circle"
-                        />
-                      </ComposedChart>
-                    </ResponsiveContainer>
+            <>
+              <section className="glass-panel history-chart-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                      {historyHours}-hour retrospective of blood glucose, meals, and insulin dosing
+                    </span>
                   </div>
-                </>
+                </div>
+
+                {!historyData || preparedHistoryData.length === 0 ? (
+                  <div style={{ minHeight: '260px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                    <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+                    <p>No historical data available for the last {historyHours} hours.</p>
+                  </div>
+                ) : (
+                  <>
+                    <HistoryMetrics data={historyData} />
+                    <div className="chart-container" style={{ height: '340px', flexShrink: 0, width: '100%' }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                          <XAxis
+                            dataKey="time"
+                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            fontSize={11}
+                            minTickGap={30}
+                          />
+                          <YAxis
+                            yAxisId="bg"
+                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            domain={[0, 'dataMax + 50']}
+                            fontSize={11}
+                          />
+                          <YAxis
+                            yAxisId="events"
+                            orientation="right"
+                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            domain={[0, 'dataMax + 10']}
+                            fontSize={11}
+                            hide={true}
+                          />
+                          <YAxis
+                            yAxisId="steps"
+                            orientation="right"
+                            stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
+                            domain={[0, 'dataMax + 100']}
+                            fontSize={11}
+                            hide={true}
+                          />
+                          <Tooltip
+                            contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }}
+                          />
+
+                          {/* Target ranges */}
+                          <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                          <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+
+                          {/* Activity step bars — rendered first so they sit beneath everything */}
+                          <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
+
+                          {/* Forecast Uncertainty Band */}
+                          <Area
+                            yAxisId="bg"
+                            type="monotone"
+                            dataKey={['pred_min', 'pred_max'] as any}
+                            stroke="none"
+                            fill="var(--accent-secondary)"
+                            fillOpacity={0.15}
+                            name="Historical Forecast Range"
+                            isAnimationActive={false}
+                            connectNulls={true}
+                          />
+
+                          <Line
+                            yAxisId="bg"
+                            type="monotone"
+                            dataKey="pred_mean"
+                            stroke="var(--accent-secondary)"
+                            strokeWidth={2}
+                            dot={false}
+                            strokeDasharray="4 4"
+                            name="Historical Forecast Mean"
+                            isAnimationActive={false}
+                            connectNulls={true}
+                          />
+
+                          <Line
+                            yAxisId="bg"
+                            type="monotone"
+                            dataKey="bg"
+                            stroke="#94a3b8"
+                            strokeWidth={3}
+                            dot={{ r: 2, fill: '#94a3b8' }}
+                            name="Actual Blood Glucose"
+                            isAnimationActive={false}
+                            connectNulls={true}
+                          />
+
+                          <Scatter
+                            yAxisId="events"
+                            dataKey="carbs"
+                            fill="var(--accent-cyan)"
+                            name="Carbs (g)"
+                            shape="triangle"
+                          />
+
+                          <Scatter
+                            yAxisId="events"
+                            dataKey="insulin"
+                            fill="var(--accent-secondary)"
+                            name="Insulin (U)"
+                            shape="circle"
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {historyData && (
+                <EventLogTable
+                  data={historyData}
+                  onEdit={setEditingEvent}
+                  onDelete={setDeletingEvent}
+                />
               )}
-            </div>
+            </>
           ) : activeTab === 'trends' ? (
             <TrendsTab theme={theme} showNotification={showNotification} />
           ) : activeTab === 'leaderboard' ? (
@@ -2494,24 +2689,65 @@ function App() {
               })()}
 
               <div className="top-row" style={{ marginBottom: 0 }}>
-                <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
-                  <div className="stat-card highlight" title="The amount of insulin to deliver immediately right now.">
-                    <span className="stat-label">Immediate</span>
-                    <div className="stat-value">{results.bolus_plan.ImmediateUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                {parsedSchedule && !parsedSchedule.isSplit ? (
+                  <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
+                    <div className="stat-card highlight" title="Immediate discrete bolus.">
+                      <span className="stat-label">Immediate</span>
+                      <div className="stat-value">{parsedSchedule.immediateU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {parsedSchedule.immediateU > 0
+                          ? parsedSchedule.preBolusMin > 0
+                            ? `Pre-bolus ${parsedSchedule.preBolusMin}m`
+                            : parsedSchedule.preBolusMin < 0
+                              ? `Post-bolus +${Math.abs(parsedSchedule.preBolusMin)}m`
+                              : 'At meal'
+                          : 'None'}
+                      </div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="Continuous extended/square-wave SC infusion.">
+                      <span className="stat-label">Extended Wave</span>
+                      <div className="stat-value">{parsedSchedule.extendedU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {parsedSchedule.extendedU > 0
+                          ? `over ${parsedSchedule.extendedDurMin} min (start +${parsedSchedule.extendedStartMin}m)`
+                          : 'None'}
+                      </div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title="Optional late discrete follow-up bolus.">
+                      <span className="stat-label">Follow-Up</span>
+                      <div className="stat-value">{parsedSchedule.followUpU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {parsedSchedule.followUpU > 0 ? `@ +${parsedSchedule.followUpMin}m` : 'None'}
+                      </div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="Total planned insulin across immediate, extended wave, and follow-up.">
+                      <span className="stat-label">Total Plan</span>
+                      <div className="stat-value">{parsedSchedule.totalU.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        Manual Mode Wave
+                      </div>
+                    </div>
                   </div>
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="The amount of insulin to deliver later to cover future glucose spikes.">
-                    <span className="stat-label">Delayed</span>
-                    <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                ) : (
+                  <div className="result-cards" style={{ flex: 1, marginBottom: 0 }}>
+                    <div className="stat-card highlight" title="The amount of insulin to deliver immediately right now.">
+                      <span className="stat-label">Immediate</span>
+                      <div className="stat-value">{results.bolus_plan.ImmediateUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.12), transparent)', borderColor: 'var(--accent-secondary)' }} title="The amount of insulin to deliver later to cover future glucose spikes.">
+                      <span className="stat-label">Delayed Split</span>
+                      <div className="stat-value">{results.bolus_plan.DelayedUnits.toFixed(1)} <span style={{ fontSize: '1rem' }}>U</span></div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title={results.bolus_plan.PreBolusMin < 0 ? "The number of minutes you should wait AFTER eating BEFORE you take the Immediate bolus." : "The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating."}>
+                      <span className="stat-label">{results.bolus_plan.PreBolusMin < 0 ? 'Post-Bolus' : 'Pre-Bolus'}</span>
+                      <div className="stat-value">{Math.abs(results.bolus_plan.PreBolusMin)} <span style={{ fontSize: '1rem' }}>min</span></div>
+                    </div>
+                    <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="The number of minutes AFTER you eat when you should deliver the Delayed bolus (Omnipod Automated Mode compatible).">
+                      <span className="stat-label">Delay At</span>
+                      <div className="stat-value">{results.bolus_plan.DelayMin} <span style={{ fontSize: '1rem' }}>min</span></div>
+                    </div>
                   </div>
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(14, 165, 233, 0.1), transparent)', borderColor: 'var(--accent-tertiary)' }} title={results.bolus_plan.PreBolusMin < 0 ? "The number of minutes you should wait AFTER eating BEFORE you take the Immediate bolus." : "The number of minutes you should wait AFTER taking the Immediate bolus BEFORE you start eating."}>
-                    <span className="stat-label">{results.bolus_plan.PreBolusMin < 0 ? 'Post-Bolus' : 'Pre-Bolus'}</span>
-                    <div className="stat-value">{Math.abs(results.bolus_plan.PreBolusMin)} <span style={{ fontSize: '1rem' }}>min</span></div>
-                  </div>
-                  <div className="stat-card" style={{ background: 'linear-gradient(180deg, rgba(5, 150, 105, 0.1), transparent)', borderColor: 'var(--accent-emerald)' }} title="The number of minutes AFTER you eat when you should deliver the Delayed bolus.">
-                    <span className="stat-label">Delay At</span>
-                    <div className="stat-value">{results.bolus_plan.DelayMin} <span style={{ fontSize: '1rem' }}>min</span></div>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Clinical ICR Recommendation */}
@@ -2618,22 +2854,49 @@ function App() {
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
-                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                    <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                       <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Imm (U)</label>
                       <input type="number" step="0.1" value={executeOverride.immediate} onChange={(e) => setExecuteOverride({...executeOverride, immediate: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
                     </div>
-                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (U)</label>
-                      <input type="number" step="0.1" value={executeOverride.delayed} onChange={(e) => setExecuteOverride({...executeOverride, delayed: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (min)</label>
-                      <input type="number" step="5" value={executeOverride.delayMin} onChange={(e) => setExecuteOverride({...executeOverride, delayMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Pre (min)</label>
+                    <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                      <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Pre (m)</label>
                       <input type="number" step="5" value={executeOverride.preBolusMin} onChange={(e) => setExecuteOverride({...executeOverride, preBolusMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
                     </div>
+                    {parsedSchedule && !parsedSchedule.isSplit ? (
+                      <>
+                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Ext (U)</label>
+                          <input type="number" step="0.1" value={executeOverride.extendedUnits} onChange={(e) => setExecuteOverride({...executeOverride, extendedUnits: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Dur (m)</label>
+                          <input type="number" step="15" min="0" max="480" value={executeOverride.extendedDurationMin} onChange={(e) => setExecuteOverride({...executeOverride, extendedDurationMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Ext +m</label>
+                          <input type="number" step="5" min="0" value={executeOverride.extendedStartMin} onChange={(e) => setExecuteOverride({...executeOverride, extendedStartMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>FU (U)</label>
+                          <input type="number" step="0.1" min="0" value={executeOverride.followUpUnits} onChange={(e) => setExecuteOverride({...executeOverride, followUpUnits: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: '65px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>FU +m</label>
+                          <input type="number" step="15" min="0" value={executeOverride.followUpMin} onChange={(e) => setExecuteOverride({...executeOverride, followUpMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (U)</label>
+                          <input type="number" step="0.1" value={executeOverride.delayed} onChange={(e) => setExecuteOverride({...executeOverride, delayed: parseFloat(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: '70px', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Del (min)</label>
+                          <input type="number" step="5" value={executeOverride.delayMin} onChange={(e) => setExecuteOverride({...executeOverride, delayMin: parseInt(e.target.value) || 0})} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-darker)', color: 'var(--text-main)', fontSize: '0.85rem', width: '100%' }} />
+                        </div>
+                      </>
+                    )}
                   </div>
                   
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -2683,8 +2946,12 @@ function App() {
                             meal_fat_g: logFat,
                             meal_protein_g: logProtein,
                             recommended_immediate: executeOverride.immediate,
-                            recommended_delayed: executeOverride.delayed,
-                            recommended_delay_min: executeOverride.delayMin,
+                            recommended_delayed: parsedSchedule && !parsedSchedule.isSplit
+                              ? Math.round((executeOverride.extendedUnits + executeOverride.followUpUnits) * 10) / 10
+                              : executeOverride.delayed,
+                            recommended_delay_min: parsedSchedule && !parsedSchedule.isSplit
+                              ? (executeOverride.extendedUnits > 0 ? executeOverride.extendedStartMin : executeOverride.followUpMin)
+                              : executeOverride.delayMin,
                             recommended_prebolus_min: executeOverride.preBolusMin,
                             user_notes: note,
                             predicted_trajectory: results.bg_curve,
@@ -2762,8 +3029,14 @@ function App() {
                             sugar_g: logSugar,
                             fiber_g: logFiber,
                             glycemic_index: formData.glycemic_index,
+                            delivery_mode: results.delivery_mode || formData.delivery_mode,
                             immediate_units: executeOverride.immediate,
                             delayed_units: executeOverride.delayed,
+                            extended_units: executeOverride.extendedUnits,
+                            extended_duration_min: executeOverride.extendedDurationMin,
+                            extended_start_min: executeOverride.extendedStartMin,
+                            follow_up_units: executeOverride.followUpUnits,
+                            follow_up_min: executeOverride.followUpMin,
                             prebolus_min: executeOverride.preBolusMin,
                             delay_min: executeOverride.delayMin,
                             logbook_entry: logbookEntry,
@@ -2942,9 +3215,19 @@ function App() {
                   <div className="dashboard-section glass-panel" style={{ margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.5rem', flex: 1, minHeight: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Hovorka Physiology Flow</h2>
+                        <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>
+                          {(results.model_type || formData.model_type) === 'hovorka'
+                            ? 'Hovorka Physiology Flow'
+                            : (results.model_type || formData.model_type) === 'uva_padova_baseline'
+                              ? 'UVA/Padova (Dalla Man) Physiology Flow'
+                              : 'Stubbington-Padova Physiology Flow'}
+                        </h2>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-                          {diagramMode === 'anatomical' ? 'Visualizing subcutaneous depots, circulatory tracks, and organ disposal' : 'Compartmental modeling schematic representation'}
+                          {diagramMode === 'anatomical'
+                            ? ((results.model_type || formData.model_type) === 'hovorka'
+                                ? 'Visualizing subcutaneous depots, circulatory tracks, and organ disposal'
+                                : '47-state EnKF posterior: SC transit depots, multi-stream gut, liver, and GLUT4 disposal')
+                            : 'Compartmental modeling schematic representation'}
                         </span>
                       </div>
                       <div className="timeline-badge" style={{ fontSize: '0.9rem', padding: '0.4rem 0.8rem', background: 'var(--accent-cyan)', color: '#000', fontWeight: 'bold' }}>
@@ -2952,7 +3235,7 @@ function App() {
                       </div>
                     </div>
 
-                    <PhysiologicalDiagram state={currentState} theme={theme} mode={diagramMode} infusionSite={formData.infusion_site} />
+                    <PhysiologicalDiagram state={currentState} theme={theme} mode={diagramMode} infusionSite={formData.infusion_site} modelType={results.model_type || formData.model_type} />
 
                     <div className="playback-controls" style={{ marginTop: '1.5rem' }}>
                       <button className="play-btn" onClick={togglePlayback} style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', minWidth: '85px', justifyContent: 'center' }}>
@@ -2990,14 +3273,28 @@ function App() {
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Glucose Prediction Curve</h2>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-                          Simulated glycemic response under insulin bolus plan
+                          {results.schedule_breakdown ? `Schedule: ${results.schedule_breakdown}` : 'Simulated glycemic response under insulin bolus plan'}
                         </span>
                       </div>
+                      {parsedSchedule && (parsedSchedule.chartWaves.length > 0 || parsedSchedule.chartBoluses.length > 0) && (
+                        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+                          {parsedSchedule.chartBoluses.length > 0 && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                              <span style={{ width: '10px', height: '2px', background: '#14b8a6', display: 'inline-block' }} /> Bolus Marker
+                            </span>
+                          )}
+                          {parsedSchedule.chartWaves.length > 0 && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                              <span style={{ width: '12px', height: '10px', background: 'rgba(245, 158, 11, 0.25)', border: '1px dashed #f59e0b', display: 'inline-block', borderRadius: '2px' }} /> Extended Wave
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="chart-container" style={{ flex: 1, minHeight: 0, height: '100%', marginTop: 0 }}>
                       <ResponsiveContainer width="100%" height="100%">
-                        <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                        <ComposedChart data={chartData} margin={{ top: 18, right: 10, left: -20, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
                           <XAxis
                             dataKey="time"
@@ -3014,6 +3311,33 @@ function App() {
                           <Tooltip content={<CustomTooltip />} />
                           <ReferenceLine y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
                           <ReferenceLine y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+
+                          {/* Shaded Extended Wave Delivery Bars */}
+                          {parsedSchedule?.chartWaves.map((w, idx) => (
+                            <ReferenceArea
+                              key={`wave-${idx}`}
+                              x1={w.x1}
+                              x2={w.x2}
+                              fill="rgba(245, 158, 11, 0.16)"
+                              stroke="#f59e0b"
+                              strokeOpacity={0.55}
+                              strokeDasharray="4 4"
+                              label={{ value: w.label, position: 'insideTopLeft', fill: '#f59e0b', fontSize: 11, fontWeight: 700 }}
+                            />
+                          ))}
+
+                          {/* Discrete Bolus Delivery Markers */}
+                          {parsedSchedule?.chartBoluses.map((b, idx) => (
+                            <ReferenceLine
+                              key={`bolus-${idx}`}
+                              x={b.x}
+                              stroke={b.color}
+                              strokeWidth={2}
+                              strokeDasharray="3 3"
+                              strokeOpacity={0.85}
+                              label={{ value: b.label, position: 'top', fill: b.color, fontSize: 11, fontWeight: 700 }}
+                            />
+                          ))}
 
                           {/* Synchronized Timeline Indicator */}
                           {currentState && (
@@ -3215,6 +3539,23 @@ function App() {
           <Zap size={20} color={notification.type === 'error' ? '#ef4444' : 'var(--accent-primary)'} />
           <span>{notification.message}</span>
         </div>
+      )}
+
+      {editingEvent && (
+        <EventEditModal
+          event={editingEvent}
+          onClose={() => setEditingEvent(null)}
+          onSaved={handleEventsMutated}
+          showNotification={showNotification}
+        />
+      )}
+      {deletingEvent && (
+        <EventDeleteConfirmModal
+          event={deletingEvent}
+          onClose={() => setDeletingEvent(null)}
+          onDeleted={handleEventsMutated}
+          showNotification={showNotification}
+        />
       )}
 
       {isFastAddModalOpen && (

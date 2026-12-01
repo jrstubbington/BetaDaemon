@@ -85,22 +85,119 @@ export interface CurrentStateResponse {
   next_check?: NextCheck;
 }
 
+export interface HistoricalBGReading {
+  id: number;
+  timestamp: string;
+  value: number;
+  source?: string;
+  trend?: string;
+}
+
+export interface HistoricalMealEvent {
+  id: number;
+  name?: string;
+  timestamp: string;
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  sugar_g?: number;
+  fiber_g?: number;
+  glycemic_index?: number;
+}
+
+export interface HistoricalInsulinEvent {
+  id: number;
+  timestamp: string;
+  units: number;
+  type: string;
+  duration_min?: number;
+}
+
 export interface HistoricalData {
   start_time: string;
-  bg_readings: { timestamp: string; value: number; source?: string }[];
-  meals: { id?: number; name?: string; timestamp: string; carbs_g: number; fat_g: number; protein_g: number; sugar_g?: number; fiber_g?: number }[];
-  insulin: { timestamp: string; units: number; type: string }[];
+  bg_readings: HistoricalBGReading[];
+  meals: HistoricalMealEvent[];
+  insulin: HistoricalInsulinEvent[];
   activity?: { timestamp: string; steps: number }[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
 
+export type EditableEvent =
+  | {
+      kind: 'meal';
+      id: number;
+      timestamp: string;
+      name: string;
+      carbs_g: number;
+      fat_g: number;
+      protein_g: number;
+      sugar_g: number;
+      fiber_g: number;
+      glycemic_index: number;
+    }
+  | {
+      kind: 'bolus';
+      id: number;
+      timestamp: string;
+      units: number;
+      type: string;
+      duration_min?: number;
+    }
+  | {
+      kind: 'fingerstick';
+      id: number;
+      timestamp: string;
+      value_mgdl: number;
+      source: string;
+      trend: string;
+    };
+
+export interface EventMutationResponse {
+  status: string;
+  id: number;
+  replayed_from?: string;
+  state?: CurrentStateResponse;
+}
+
+export interface StartingStateSnapshot {
+  mode: string;
+  bg: number;
+  iob: number;
+  cob: number;
+  raw_ode_iob: number;
+  model_type: string;
+  parameters_source: string;
+}
+
+export interface DiscreteBolus {
+  at_min: number;
+  units: number;
+}
+
+export interface ExtendedWave {
+  start_min: number;
+  duration_min: number;
+  total_units: number;
+}
+
+export interface DoseSchedule {
+  meal_start_min: number;
+  boluses: DiscreteBolus[];
+  extended_waves: ExtendedWave[];
+}
+
 export interface ResultsData {
+  model_type?: string;
+  delivery_mode?: 'extended_wave' | 'split_bolus';
+  starting_state?: StartingStateSnapshot;
   bolus_plan: {
     ImmediateUnits: number;
     DelayedUnits: number;
     DelayMin: number;
     PreBolusMin: number;
   };
+  dose_schedule?: DoseSchedule;
+  schedule_breakdown?: string;
   bg_curve: number[];
   history: {
     timestamp: string;

@@ -1,0 +1,542 @@
+import React, { useState, useEffect } from 'react';
+import { Coffee, Syringe, Droplet, AlertTriangle } from 'lucide-react';
+import type { CurrentStateResponse, EditableEvent } from '../../types';
+import {
+  updateMeal,
+  deleteMealById,
+  updateBolus,
+  deleteBolus,
+  updateFingerstick,
+  deleteFingerstick,
+} from '../../api';
+
+export function toLocalDateTimeInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function fromLocalDateTimeInput(localStr: string): string {
+  const d = new Date(localStr);
+  if (Number.isNaN(d.getTime())) return localStr;
+  return d.toISOString();
+}
+
+function formatEventTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+interface EventEditModalProps {
+  event: EditableEvent;
+  onClose: () => void;
+  onSaved: (state?: CurrentStateResponse) => Promise<void> | void;
+  showNotification: (msg: string, type: 'success' | 'error') => void;
+}
+
+export const EventEditModal: React.FC<EventEditModalProps> = ({
+  event,
+  onClose,
+  onSaved,
+  showNotification,
+}) => {
+  const [localTime, setLocalTime] = useState(() => toLocalDateTimeInput(event.timestamp));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Meal fields
+  const [name, setName] = useState(event.kind === 'meal' ? event.name : '');
+  const [carbs, setCarbs] = useState(event.kind === 'meal' ? String(event.carbs_g) : '0');
+  const [sugar, setSugar] = useState(event.kind === 'meal' ? String(event.sugar_g) : '0');
+  const [fat, setFat] = useState(event.kind === 'meal' ? String(event.fat_g) : '0');
+  const [protein, setProtein] = useState(event.kind === 'meal' ? String(event.protein_g) : '0');
+  const [fiber, setFiber] = useState(event.kind === 'meal' ? String(event.fiber_g) : '0');
+  const [gi, setGi] = useState(event.kind === 'meal' ? String(event.glycemic_index) : '0');
+
+  // Bolus fields
+  const [units, setUnits] = useState(event.kind === 'bolus' ? String(event.units) : '0');
+  const [bolusType, setBolusType] = useState(event.kind === 'bolus' ? event.type || 'rapid' : 'rapid');
+  const [durationMin, setDurationMin] = useState(
+    event.kind === 'bolus' ? String(event.duration_min ?? 0) : '0'
+  );
+
+  // Fingerstick fields
+  const [bgValue, setBgValue] = useState(event.kind === 'fingerstick' ? String(event.value_mgdl) : '120');
+  const [censoredHigh, setCensoredHigh] = useState(
+    event.kind === 'fingerstick' && event.source === 'fingerstick_hi'
+  );
+
+  useEffect(() => {
+    setLocalTime(toLocalDateTimeInput(event.timestamp));
+    setError(null);
+    if (event.kind === 'meal') {
+      setName(event.name);
+      setCarbs(String(event.carbs_g));
+      setSugar(String(event.sugar_g));
+      setFat(String(event.fat_g));
+      setProtein(String(event.protein_g));
+      setFiber(String(event.fiber_g));
+      setGi(String(event.glycemic_index));
+    } else if (event.kind === 'bolus') {
+      setUnits(String(event.units));
+      setBolusType(event.type || 'rapid');
+      setDurationMin(String(event.duration_min ?? 0));
+    } else {
+      setBgValue(String(event.value_mgdl));
+      setCensoredHigh(event.source === 'fingerstick_hi');
+    }
+  }, [event]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localTime) {
+      setError('Please select a valid date and time.');
+      return;
+    }
+    const tsISO = fromLocalDateTimeInput(localTime);
+    setError(null);
+    setSaving(true);
+
+    try {
+      if (event.kind === 'meal') {
+        const c = parseFloat(carbs) || 0;
+        const s = parseFloat(sugar) || 0;
+        const f = parseFloat(fat) || 0;
+        const p = parseFloat(protein) || 0;
+        const fib = parseFloat(fiber) || 0;
+        const giVal = Math.round(parseFloat(gi) || 0);
+        if (c < 0 || s < 0 || f < 0 || p < 0 || fib < 0) {
+          setError('Macronutrients cannot be negative.');
+          setSaving(false);
+          return;
+        }
+        if (giVal < 0 || giVal > 150) {
+          setError('Glycemic index must be between 0 (Auto) and 150.');
+          setSaving(false);
+          return;
+        }
+        const resp = await updateMeal(event.id, {
+          timestamp: tsISO,
+          name: name.trim(),
+          carbs_g: c,
+          sugar_g: s,
+          fat_g: f,
+          protein_g: p,
+          fiber_g: fib,
+          glycemic_index: giVal,
+        });
+        showNotification('Meal updated and metabolic state replayed', 'success');
+        await onSaved(resp.state);
+        onClose();
+      } else if (event.kind === 'bolus') {
+        const u = parseFloat(units);
+        if (Number.isNaN(u) || u <= 0 || u > 100) {
+          setError('Insulin units must be between 0.05 and 100.');
+          setSaving(false);
+          return;
+        }
+        const dur = Math.round(parseFloat(durationMin) || 0);
+        if (dur < 0 || dur > 480) {
+          setError('Duration must be between 0 (Instant) and 480 min.');
+          setSaving(false);
+          return;
+        }
+        const resp = await updateBolus(event.id, {
+          timestamp: tsISO,
+          units: u,
+          type: bolusType.trim() || 'rapid',
+          duration_min: dur,
+        });
+        showNotification('Bolus updated and IOB replayed', 'success');
+        await onSaved(resp.state);
+        onClose();
+      } else {
+        const val = censoredHigh ? 600 : parseFloat(bgValue);
+        if (!censoredHigh && (Number.isNaN(val) || val < 20 || val > 600)) {
+          setError('Fingerstick BG must be between 20 and 600 mg/dL.');
+          setSaving(false);
+          return;
+        }
+        const resp = await updateFingerstick(event.id, {
+          timestamp: tsISO,
+          value_mgdl: val,
+          censored_high: censoredHigh,
+          source: censoredHigh ? 'fingerstick_hi' : 'fingerstick',
+          trend: censoredHigh ? 'HI' : 'Manual',
+        });
+        showNotification('Fingerstick updated and EnKF trajectory replayed', 'success');
+        await onSaved(resp.state);
+        onClose();
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save changes';
+      setError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const titleMeta =
+    event.kind === 'meal'
+      ? { label: 'Edit Meal', icon: <Coffee size={20} color="var(--accent-cyan)" /> }
+      : event.kind === 'bolus'
+        ? { label: 'Edit Insulin Bolus', icon: <Syringe size={20} color="var(--accent-secondary)" /> }
+        : { label: 'Edit Fingerstick BG', icon: <Droplet size={20} color="#ec4899" /> };
+
+  const bolusTypeOptions = ['rapid', 'long', 'deliveredBolus', 'correction', 'extended', 'basal'];
+  if (event.kind === 'bolus' && event.type && !bolusTypeOptions.includes(event.type)) {
+    bolusTypeOptions.unshift(event.type);
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && !saving && onClose()}>
+      <div className="modal-content" style={{ maxWidth: '500px' }}>
+        <div className="modal-header">
+          <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.35rem' }}>
+            {titleMeta.icon}
+            <span>{titleMeta.label}</span>
+          </h2>
+          <button type="button" onClick={onClose} disabled={saving} className="modal-close">
+            ✕
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="controls-form" style={{ gap: '1rem' }}>
+          <div className="input-group">
+            <label>Local Date & Time</label>
+            <input
+              type="datetime-local"
+              value={localTime}
+              onChange={(e) => setLocalTime(e.target.value)}
+              required
+              style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+            />
+          </div>
+
+          {event.kind === 'meal' && (
+            <>
+              <div className="input-group">
+                <label>Meal Name / Description</label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Turkey Sandwich"
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <div className="input-group">
+                  <label>Carbs (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={carbs}
+                    onChange={(e) => setCarbs(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Sugar (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={sugar}
+                    onChange={(e) => setSugar(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Fat (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={fat}
+                    onChange={(e) => setFat(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Protein (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={protein}
+                    onChange={(e) => setProtein(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Fiber (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={fiber}
+                    onChange={(e) => setFiber(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Glycemic Index (0 = Auto)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="150"
+                    step="1"
+                    value={gi}
+                    onChange={(e) => setGi(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {event.kind === 'bolus' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+              <div className="input-group">
+                <label>Dose (Units)</label>
+                <input
+                  type="number"
+                  min="0.05"
+                  max="100"
+                  step="0.05"
+                  value={units}
+                  onChange={(e) => setUnits(e.target.value)}
+                  required
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                />
+              </div>
+              <div className="input-group">
+                <label>Insulin Type</label>
+                <select
+                  value={bolusType}
+                  onChange={(e) => setBolusType(e.target.value)}
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                >
+                  {bolusTypeOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="input-group" style={{ gridColumn: '1 / -1' }}>
+                <label>Duration (min, 0 = Instant)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="480"
+                  step="15"
+                  value={durationMin}
+                  onChange={(e) => setDurationMin(e.target.value)}
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                />
+              </div>
+            </div>
+          )}
+
+          {event.kind === 'fingerstick' && (
+            <>
+              <div className="input-group">
+                <label>Blood Glucose (mg/dL)</label>
+                <input
+                  type="number"
+                  min="20"
+                  max="600"
+                  step="1"
+                  value={censoredHigh ? '600' : bgValue}
+                  disabled={censoredHigh}
+                  onChange={(e) => setBgValue(e.target.value)}
+                  required={!censoredHigh}
+                  style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
+                />
+              </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.55rem',
+                  fontSize: '0.85rem',
+                  color: 'var(--text-main)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={censoredHigh}
+                  onChange={(e) => setCensoredHigh(e.target.checked)}
+                />
+                <span>Meter read HI (&gt;600 mg/dL)</span>
+              </label>
+            </>
+          )}
+
+          {error && (
+            <div style={{ color: '#f87171', fontSize: '0.82rem', padding: '0.45rem 0.65rem', borderRadius: '8px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)' }}>
+              {error}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              style={{
+                padding: '0.65rem 1.15rem',
+                borderRadius: '10px',
+                border: '1px solid var(--border-color)',
+                background: 'transparent',
+                color: 'var(--text-muted)',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="primary"
+              style={{ marginTop: 0, padding: '0.65rem 1.35rem', fontSize: '0.95rem', borderRadius: '10px' }}
+            >
+              {saving ? 'Replaying...' : 'Save & Replay'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface EventDeleteConfirmModalProps {
+  event: EditableEvent;
+  onClose: () => void;
+  onDeleted: (state?: CurrentStateResponse) => Promise<void> | void;
+  showNotification: (msg: string, type: 'success' | 'error') => void;
+}
+
+export const EventDeleteConfirmModal: React.FC<EventDeleteConfirmModalProps> = ({
+  event,
+  onClose,
+  onDeleted,
+  showNotification,
+}) => {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const summary =
+    event.kind === 'meal'
+      ? `${event.name || 'Meal'} (${event.carbs_g}g carbs, ${event.fat_g}g fat, ${event.protein_g}g protein)`
+      : event.kind === 'bolus'
+        ? `${event.units}U ${event.type}`
+        : event.source === 'fingerstick_hi'
+          ? 'Meter HI (>600 mg/dL)'
+          : `${Math.round(event.value_mgdl)} mg/dL fingerstick`;
+
+  const handleConfirmDelete = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      let resp;
+      if (event.kind === 'meal') {
+        resp = await deleteMealById(event.id);
+      } else if (event.kind === 'bolus') {
+        resp = await deleteBolus(event.id);
+      } else {
+        resp = await deleteFingerstick(event.id);
+      }
+      showNotification('Event deleted and metabolic state replayed', 'success');
+      await onDeleted(resp.state);
+      onClose();
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to delete event';
+      setError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && !deleting && onClose()}>
+      <div className="modal-content" style={{ maxWidth: '440px' }}>
+        <div className="modal-header" style={{ marginBottom: '1rem' }}>
+          <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1.25rem', color: '#f87171' }}>
+            <AlertTriangle size={20} color="#ef4444" />
+            <span>Delete Logged Event?</span>
+          </h2>
+          <button type="button" onClick={onClose} disabled={deleting} className="modal-close">
+            ✕
+          </button>
+        </div>
+
+        <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', marginBottom: '0.75rem' }}>
+          <div style={{ fontWeight: 700 }}>{summary}</div>
+          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+            Logged at {formatEventTimestamp(event.timestamp)}
+          </div>
+        </div>
+
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.5, marginBottom: '1.25rem' }}>
+          Removing this entry will immediately re-replay the EnKF physiological model from that timestamp forward to update IOB, COB, and forecast telemetry.
+        </p>
+
+        {error && (
+          <div style={{ color: '#f87171', fontSize: '0.82rem', marginBottom: '0.75rem', padding: '0.45rem 0.65rem', borderRadius: '8px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)' }}>
+            {error}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={deleting}
+            style={{
+              padding: '0.6rem 1.1rem',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color)',
+              background: 'transparent',
+              color: 'var(--text-muted)',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmDelete}
+            disabled={deleting}
+            style={{
+              padding: '0.6rem 1.2rem',
+              borderRadius: '10px',
+              border: '1px solid rgba(239, 68, 68, 0.5)',
+              background: 'rgba(239, 68, 68, 0.85)',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {deleting ? 'Deleting...' : 'Delete & Replay'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

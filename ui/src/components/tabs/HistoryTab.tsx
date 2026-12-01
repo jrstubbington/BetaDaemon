@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 import { fetchHistory } from '../../api';
-import type { HistoricalData } from '../../types';
+import type { EditableEvent, HistoricalData } from '../../types';
+import { EventLogTable } from '../shared/EventLogTable';
+import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 
 // ── History Metrics ─────────────────────────────────────
 const HistoryMetrics: React.FC<{ data: HistoricalData }> = ({ data }) => {
@@ -64,25 +66,34 @@ const HistoryMetrics: React.FC<{ data: HistoricalData }> = ({ data }) => {
 interface HistoryTabProps {
   theme: string;
   showNotification: (msg: string, type: 'success' | 'error') => void;
+  onEventsMutated?: () => void;
 }
 
-const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification }) => {
+const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEventsMutated }) => {
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
+  const [historyHours, setHistoryHours] = useState<number>(24);
   const [isLoading, setIsLoading] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
+  const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
 
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async (hours = historyHours) => {
     setIsLoading(true);
     try {
-      const data = await fetchHistory(24);
+      const data = await fetchHistory(hours);
       setHistoryData(data);
     } catch {
       showNotification('Failed to load historical data', 'error');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [historyHours, showNotification]);
 
-  useEffect(() => { loadHistory(); }, []);
+  useEffect(() => { loadHistory(historyHours); }, [loadHistory, historyHours]);
+
+  const handleMutated = async () => {
+    await loadHistory(historyHours);
+    onEventsMutated?.();
+  };
 
   const preparedData = useMemo(() => {
     if (!historyData) return [];
@@ -134,55 +145,86 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification }) => {
     <>
       {/* Sidebar content */}
       <div className="controls-form" data-slot="sidebar">
-        <p style={{ color: 'var(--text-muted)' }}>Viewing the last 24 hours of autonomous activity, including all logged meals and insulin injections.</p>
-        <button className="primary" onClick={loadHistory} disabled={isLoading}>
+        <p style={{ color: 'var(--text-muted)' }}>Viewing the last {historyHours} hours of autonomous activity, including all logged meals, boluses, and fingerstick checks.</p>
+        <div className="input-group">
+          <label>Time Window</label>
+          <select value={historyHours} onChange={(e) => setHistoryHours(Number(e.target.value))}>
+            <option value={24}>24 Hours</option>
+            <option value={48}>48 Hours</option>
+            <option value={168}>7 Days</option>
+          </select>
+        </div>
+        <button className="primary" onClick={() => loadHistory(historyHours)} disabled={isLoading}>
           {isLoading ? 'Loading...' : 'Refresh History'}
         </button>
       </div>
 
       {/* Main panel content */}
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-slot="main">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
-              24-hour retrospective of blood glucose, meals, and insulin dosing
-            </span>
-          </div>
-        </div>
-
-        {!historyData || preparedData.length === 0 ? (
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-            <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
-            <p>No historical data available for the last 24 hours.</p>
-          </div>
-        ) : (
-          <>
-            <HistoryMetrics data={historyData} />
-            <div className="chart-container" style={{ flex: 1, minHeight: '400px', width: '100%' }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={preparedData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
-                  <XAxis dataKey="time" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} fontSize={11} minTickGap={30} />
-                  <YAxis yAxisId="bg" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 50']} fontSize={11} />
-                  <YAxis yAxisId="events" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 10']} fontSize={11} hide={true} />
-                  <YAxis yAxisId="steps" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 100']} fontSize={11} hide={true} />
-                  <Tooltip contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }} />
-                  <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                  <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
-                  {/* Activity step bars — rendered first so they sit beneath everything */}
-                  <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
-                  <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
-                  <Line yAxisId="bg" type="monotone" dataKey="pred_mean" stroke="var(--accent-secondary)" strokeWidth={2} dot={false} strokeDasharray="4 4" name="Historical Forecast Mean" isAnimationActive={false} connectNulls={true} />
-                  <Line yAxisId="bg" type="monotone" dataKey="bg" stroke="#94a3b8" strokeWidth={3} dot={{ r: 2, fill: '#94a3b8' }} name="Actual Blood Glucose" isAnimationActive={false} connectNulls={true} />
-                  <Scatter yAxisId="events" dataKey="carbs" fill="var(--accent-cyan)" name="Carbs (g)" shape="triangle" />
-                  <Scatter yAxisId="events" dataKey="insulin" fill="var(--accent-secondary)" name="Insulin (U)" shape="circle" />
-                </ComposedChart>
-              </ResponsiveContainer>
+      <div className="history-main-column custom-scroll" data-slot="main">
+        <section className="glass-panel history-chart-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.4rem', margin: 0 }}>Historical Data View</h2>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
+                {historyHours}-hour retrospective of blood glucose, meals, and insulin dosing
+              </span>
             </div>
-          </>
+          </div>
+
+          {!historyData || preparedData.length === 0 ? (
+            <div style={{ minHeight: '260px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+              <TrendingUp size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
+              <p>No historical data available for the last {historyHours} hours.</p>
+            </div>
+          ) : (
+            <>
+              <HistoryMetrics data={historyData} />
+              <div className="chart-container" style={{ height: '340px', flexShrink: 0, width: '100%' }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={preparedData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
+                    <XAxis dataKey="time" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} fontSize={11} minTickGap={30} />
+                    <YAxis yAxisId="bg" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 50']} fontSize={11} />
+                    <YAxis yAxisId="events" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 10']} fontSize={11} hide={true} />
+                    <YAxis yAxisId="steps" orientation="right" stroke={theme === 'dark' ? '#475569' : '#94a3b8'} domain={[0, 'dataMax + 100']} fontSize={11} hide={true} />
+                    <Tooltip contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }} />
+                    <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                    <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                    {/* Activity step bars — rendered first so they sit beneath everything */}
+                    <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
+                    <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
+                    <Line yAxisId="bg" type="monotone" dataKey="pred_mean" stroke="var(--accent-secondary)" strokeWidth={2} dot={false} strokeDasharray="4 4" name="Historical Forecast Mean" isAnimationActive={false} connectNulls={true} />
+                    <Line yAxisId="bg" type="monotone" dataKey="bg" stroke="#94a3b8" strokeWidth={3} dot={{ r: 2, fill: '#94a3b8' }} name="Actual Blood Glucose" isAnimationActive={false} connectNulls={true} />
+                    <Scatter yAxisId="events" dataKey="carbs" fill="var(--accent-cyan)" name="Carbs (g)" shape="triangle" />
+                    <Scatter yAxisId="events" dataKey="insulin" fill="var(--accent-secondary)" name="Insulin (U)" shape="circle" />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          )}
+        </section>
+
+        {historyData && (
+          <EventLogTable data={historyData} onEdit={setEditingEvent} onDelete={setDeletingEvent} />
         )}
       </div>
+
+      {editingEvent && (
+        <EventEditModal
+          event={editingEvent}
+          onClose={() => setEditingEvent(null)}
+          onSaved={handleMutated}
+          showNotification={showNotification}
+        />
+      )}
+      {deletingEvent && (
+        <EventDeleteConfirmModal
+          event={deletingEvent}
+          onClose={() => setDeletingEvent(null)}
+          onDeleted={handleMutated}
+          showNotification={showNotification}
+        />
+      )}
     </>
   );
 };
