@@ -203,10 +203,11 @@ type rawMealEvent struct {
 }
 
 type rawBolusEvent struct {
-	ts    time.Time
-	local time.Time
-	units float64
-	kind  string
+	ts          time.Time
+	local       time.Time
+	units       float64
+	kind        string
+	durationMin int
 }
 
 type rawSiteChange struct {
@@ -494,7 +495,7 @@ func queryReportMeals(conn *sql.DB, startStr, endStr string, loc *time.Location)
 }
 
 func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Location) []rawBolusEvent {
-	rows, err := conn.Query(`SELECT timestamp, units, COALESCE(NULLIF(type,''), 'rapid')
+	rows, err := conn.Query(`SELECT timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0)
 		FROM insulin_doses
 		WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal'
 		AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
@@ -508,7 +509,8 @@ func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Locatio
 	for rows.Next() {
 		var tsStr, kind string
 		var units float64
-		if err := rows.Scan(&tsStr, &units, &kind); err != nil {
+		var durationMin int
+		if err := rows.Scan(&tsStr, &units, &kind, &durationMin); err != nil {
 			continue
 		}
 		ts, err := parseFlexibleTimestamp(tsStr)
@@ -516,10 +518,11 @@ func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Locatio
 			continue
 		}
 		events = append(events, rawBolusEvent{
-			ts:    ts,
-			local: ts.In(loc),
-			units: units,
-			kind:  kind,
+			ts:          ts,
+			local:       ts.In(loc),
+			units:       units,
+			kind:        kind,
+			durationMin: durationMin,
 		})
 	}
 	return events
@@ -537,7 +540,7 @@ func deduplicateBoluses(sorted []rawBolusEvent) []rawBolusEvent {
 			if cur.ts.Sub(prev.ts) > 5*time.Minute {
 				break
 			}
-			if math.Abs(cur.units-prev.units) < 0.05 {
+			if math.Abs(cur.units-prev.units) < 0.05 && cur.durationMin == prev.durationMin {
 				isDup = true
 				break
 			}

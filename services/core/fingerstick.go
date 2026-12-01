@@ -1,13 +1,18 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"betadaemon/core/filter"
+	"betadaemon/core/model/stubbington"
+	"betadaemon/core/mpc"
 )
 
 const (
@@ -180,32 +185,159 @@ func nextCheckAt(now time.Time, minutes int, reason, urgency string) NextCheck {
 	}
 }
 
-// ComputeCurrentState propagates a 15-member deterministic Square-Root Ensemble Kalman Filter
-// (EnKF) from recent history, assimilating sparse fingersticks or CGM readings with distinct
-// observation operators to estimate current BG, uncertainty, IOB, COB, and a 6-hour forecast cone.
-func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
+const liveSnapshotCacheTTL = 30 * time.Second
+
+// LiveEnKFSnapshot captures a single deterministic EnKF replay up to Now so both
+// the Dashboard (/api/state/current) and Log & Optimize (/api/optimize) consume the
+// exact same posterior ODE state, tuned parameters, IOB, COB, and estimated BG.
+type LiveEnKFSnapshot struct {
+	Now                   time.Time
+	Weight                float64
+	Mode                  string // "cgm", "fingerstick", "no_data"
+	LastReading           *LatestBGReading
+	MinutesSinceLastBG    float64
+	ChampionParams        []float64
+	HasCalibratedChampion bool
+	EnKF                  *filter.EnKF
+	PosteriorModel        *stubbington.StubbingtonModel
+	EstMean               float64
+	EstLow                float64
+	EstHigh               float64
+	UncertaintyPM         float64
+	RawIOB                float64
+	ClinicalIOB           float64
+	IOB                   float64
+	COB                   float64
+	RecentBoluses         []rawBolusEvent
+	SimHistory            []mpc.TimeStep
+	EvalHistory           []mpc.TimeStep
+	LstmHistory           []mpc.TimeStep
+	EvalStates            []TrajectoryState
+	SimulatedBGs          []float64
+	ActualBGs             []float64
+	HistoryTrajectory     []ForecastPoint
+	LastSite              *SiteChangeRecord
+	LastSensor            *SensorChangeRecord
+	MedicationDoses       []MedicationDose
+	Fingerprint           string
+}
+
+var (
+	liveStateMu       sync.RWMutex
+	cachedLiveState   *CurrentStateResponse
+	cachedLiveStateAt time.Time
+	cachedLiveSnap    *LiveEnKFSnapshot
+	cachedLiveSnapAt  time.Time
+)
+
+func setCachedCurrentState(resp *CurrentStateResponse) {
+	liveStateMu.Lock()
+	cachedLiveState = resp
+	cachedLiveStateAt = time.Now().UTC()
+	liveStateMu.Unlock()
+}
+
+func invalidateLiveSnapshotCache() {
+	liveStateMu.Lock()
+	cachedLiveSnap = nil
+	cachedLiveSnapAt = time.Time{}
+	liveStateMu.Unlock()
+}
+
+// GetCachedCurrentState returns the most recently computed/replayed CurrentStateResponse
+// along with when it was cached, if available.
+func GetCachedCurrentState() (*CurrentStateResponse, time.Time) {
+	liveStateMu.RLock()
+	defer liveStateMu.RUnlock()
+	return cachedLiveState, cachedLiveStateAt
+}
+
+// queryLiveStateFingerprint builds a lightweight DB-state signature so any direct
+// SQLite insert/update/delete or DB connection swap immediately invalidates the snapshot cache.
+func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "db=%p|w=%.4f|", conn, weight)
+	if conn == nil {
+		return b.String()
+	}
+
+	queries := []struct {
+		name string
+		sql  string
+	}{
+		{"bg", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(value_mgdl), 0) FROM bg_readings`},
+		{"meal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(carbs_g + fat_g + protein_g + sugar_g + fiber_g + glycemic_index), 0) FROM meals`},
+		{"ins", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(units + COALESCE(duration_min, 0) * 0.001), 0) FROM insulin_doses`},
+		{"basal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(rate_u_hr), 0) FROM basal_rates`},
+		{"act", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(steps), 0) FROM activity_data`},
+		{"med", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(dose_mg), 0) FROM medication_doses`},
+		{"site", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM site_changes`},
+		{"sens", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM sensor_changes`},
+		{"param", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), ''), COALESCE(SUM(p_is + p_ger + p_egp + p_ktr_mult), 0) FROM patient_parameters WHERE is_champion = 1`},
+	}
+
+	for _, q := range queries {
+		var cnt int64
+		var maxID int64
+		var maxTS string
+		var sumVal float64
+		if err := conn.QueryRow(q.sql).Scan(&cnt, &maxID, &maxTS, &sumVal); err == nil {
+			fmt.Fprintf(&b, "%s:%d:%d:%s:%.4f|", q.name, cnt, maxID, maxTS, sumVal)
+		} else {
+			fmt.Fprintf(&b, "%s:err|", q.name)
+		}
+	}
+	_ = now
+	return b.String()
+}
+
+// GetOrBuildLiveEnKFSnapshot returns a fresh cached LiveEnKFSnapshot when earliestAffected is nil
+// and the underlying DB state + weight have not changed within liveSnapshotCacheTTL; otherwise
+// it runs BuildLiveEnKFSnapshot at time.Now().UTC().
+func GetOrBuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time) (*LiveEnKFSnapshot, error) {
+	if weight <= 0 {
+		weight = 81.87
+	}
 	now := time.Now().UTC()
+	if earliestAffected == nil {
+		fp := queryLiveStateFingerprint(getDB(), weight, now)
+		liveStateMu.RLock()
+		snap := cachedLiveSnap
+		snapAt := cachedLiveSnapAt
+		liveStateMu.RUnlock()
+		if snap != nil && snap.Fingerprint == fp && now.Sub(snapAt) < liveSnapshotCacheTTL {
+			return snap, nil
+		}
+	}
+	return BuildLiveEnKFSnapshot(weight, earliestAffected, now)
+}
+
+// BuildLiveEnKFSnapshot performs a deterministic EnKF replay up to the given UTC timestamp now,
+// updates the live snapshot cache, and returns the resulting snapshot.
+func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time.Time) (*LiveEnKFSnapshot, error) {
+	if weight <= 0 {
+		weight = 81.87
+	}
+	now = now.UTC()
+	fp := queryLiveStateFingerprint(getDB(), weight, now)
+
 	last, err := GetLatestBGReading()
 	if err != nil {
 		return nil, err
 	}
-
 	if last == nil || now.Sub(last.Timestamp) > 24*time.Hour {
-		reason := "No blood glucose reading in the last 24 hours — log a fingerstick reading to anchor the model."
-		return &CurrentStateResponse{
-			Mode:              "no_data",
-			Trend:             "unknown",
-			NeedsFingerstick:  true,
-			FingerstickReason: reason,
-			HistoryTrajectory: []ForecastPoint{},
-			Forecast:          []ForecastPoint{},
-			NextCheck: NextCheck{
-				MinutesFromNow: 0,
-				SuggestedTime:  now.Format(time.RFC3339),
-				Reason:          "No BG data in the last 24 hours — log a fingerstick now",
-				Urgency:         "high",
-			},
-		}, nil
+		snap := &LiveEnKFSnapshot{
+			Now:         now,
+			Weight:      weight,
+			Mode:        "no_data",
+			LastReading: last,
+			Fingerprint: fp,
+		}
+		liveStateMu.Lock()
+		cachedLiveSnap = snap
+		cachedLiveSnapAt = now
+		liveStateMu.Unlock()
+		return snap, nil
 	}
 
 	minutesSinceLastBG := now.Sub(last.Timestamp).Minutes()
@@ -218,7 +350,8 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		mode = "cgm"
 	}
 
-	// Fetch enough history to cover at least 2h prior to the latest BG (clamped to [8, 26] hours).
+	// Fetch enough history to cover at least 2h prior to the latest BG (clamped to [8, 26] hours),
+	// or at least 2h prior to earliestAffected (clamped up to 48h) on edit/delete re-replays.
 	fetchHours := int(math.Ceil(minutesSinceLastBG/60.0)) + 2
 	if fetchHours < 8 {
 		fetchHours = 8
@@ -226,7 +359,16 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 	if fetchHours > 26 {
 		fetchHours = 26
 	}
-	history := FetchExtendedHistoryFromDB(fetchHours)
+	if earliestAffected != nil && !earliestAffected.IsZero() && earliestAffected.Before(now) {
+		affectedHours := int(math.Ceil(now.Sub(*earliestAffected).Hours())) + 2
+		if affectedHours > 48 {
+			affectedHours = 48
+		}
+		if affectedHours > fetchHours {
+			fetchHours = affectedHours
+		}
+	}
+	history := FetchExtendedHistoryFromDBAt(fetchHours, now)
 
 	// Find earliest real BG observation and earliest active event (BG, bolus, or meal)
 	// so we never integrate or plot unanchored phantom history prior to actual data.
@@ -238,7 +380,7 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 			firstObsIdx = i
 			startBG = step.BGError
 		}
-		if simStartIdx == -1 && ((step.HasBG && step.BGError > 0) || step.ActiveInsulin > 0 || step.CarbsG > 0) {
+		if simStartIdx == -1 && ((step.HasBG && step.BGError > 0) || step.ActiveInsulin > 0 || step.ExtendedInsulinUHr > 0 || step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0) {
 			simStartIdx = i
 		}
 	}
@@ -264,9 +406,24 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 
 	lastSite, _ := GetLatestSiteChange()
 	lastSensor, _ := GetLatestSensorChange()
-	medicationDoses, _ := GetRecentMedicationDoses(fetchHours + 48)
+	medicationDoses, _ := GetMedicationDosesInRange(now.Add(-time.Duration(fetchHours+48)*time.Hour), now.Add(5*time.Minute))
+	var doseTimes []time.Time
+	for _, md := range medicationDoses {
+		if dt, err := time.Parse(time.RFC3339, md.Timestamp); err == nil {
+			doseTimes = append(doseTimes, dt)
+		}
+	}
 
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, FetchChampionParameters(), mode == "cgm")
+	var recentBoluses []rawBolusEvent
+	if conn := getDB(); conn != nil {
+		startBolusStr := now.Add(-12 * time.Hour).Format("2006-01-02 15:04:05")
+		endBolusStr := now.Add(time.Minute).Format("2006-01-02 15:04:05")
+		recentBoluses = deduplicateBoluses(queryReportBoluses(conn, startBolusStr, endBolusStr, time.UTC))
+	}
+
+	champParams := FetchChampionParameters()
+	hasCalibrated := HasCalibratedChampion()
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, mode == "cgm")
 
 	if len(simHistory) > 0 {
 		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {
@@ -285,11 +442,20 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		}
 	}
 
+	evalStartIdx := 0
+	if len(simHistory) > 72 {
+		evalStartIdx = len(simHistory) - 72
+	}
+	evalHistory := simHistory[evalStartIdx:]
+	lstmHistory := make([]mpc.TimeStep, 0, len(evalHistory))
+	evalStates := make([]TrajectoryState, 0, len(evalHistory))
+	var simulatedBGs, actualBGs []float64
+
 	historyTrajectory := make([]ForecastPoint, 0, 75)
 	sixHoursAgo := now.Add(-6 * time.Hour)
 
 	medDoseIdx := 0
-	for _, step := range simHistory {
+	for i, step := range simHistory {
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 			stepTime = ts
@@ -312,6 +478,46 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 			}
 		}
 
+		if i >= evalStartIdx {
+			evalIdx := i - evalStartIdx
+			timeMin := (evalIdx - len(evalHistory)) * 5
+			postPre := enkf.PosteriorMeanModel()
+			st := mapStateToTrajectoryState(timeMin, postPre)
+			if !stepTime.IsZero() && len(recentBoluses) > 0 {
+				if clinIOB := ComputeClinicalIOB(recentBoluses, stepTime, 60.0, 300.0); clinIOB > st.IOB {
+					st.IOB = clinIOB
+				}
+			}
+			evalStates = append(evalStates, st)
+
+			obsMode := mode
+			if step.BGSource == "fingerstick" || step.BGSource == "fingerstick_hi" {
+				obsMode = "fingerstick"
+			} else if step.BGSource == "cgm" {
+				obsMode = "cgm"
+			}
+			predMeanPre, _, _, _, _ := enkf.Summary(obsMode)
+			lstmStep := step
+			if postPre != nil {
+				endo := postPre.Endocrine.GetCurrentOutputs(postPre.State)
+				lstmStep.SympSigma = endo.SympTone
+				lstmStep.SympTolerance = postPre.State[stubbington.StateSympTolerance]
+			}
+			lstmStep.HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+			if step.HasBG && step.BGError > 0 {
+				resid := step.BGError - predMeanPre
+				if resid > 250.0 {
+					resid = 250.0
+				} else if resid < -250.0 {
+					resid = -250.0
+				}
+				lstmStep.BGError = resid
+			} else {
+				lstmStep.BGError = 0.0
+			}
+			lstmHistory = append(lstmHistory, lstmStep)
+		}
+
 		activityLevel := step.StepRate / 120.0
 		if activityLevel > 1.0 {
 			activityLevel = 1.0
@@ -324,6 +530,11 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 				src = "fingerstick"
 			} else if src == "" {
 				src = mode
+			}
+			if i >= evalStartIdx {
+				predMean, _, _, _, _ := enkf.Summary(src)
+				simulatedBGs = append(simulatedBGs, predMean)
+				actualBGs = append(actualBGs, step.BGError)
 			}
 			enkf.AssimilateObservation(step.BGError, src)
 		}
@@ -339,14 +550,14 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		}
 	}
 
-	estMean, estLow, estHigh, iob, cobGrams := enkf.Summary(mode)
-	if conn := getDB(); conn != nil {
-		startBolusStr := now.Add(-6 * time.Hour).Format("2006-01-02 15:04:05")
-		endBolusStr := now.Add(time.Minute).Format("2006-01-02 15:04:05")
-		recentBoluses := deduplicateBoluses(queryReportBoluses(conn, startBolusStr, endBolusStr, time.UTC))
-		if clinicalIOB := ComputeClinicalIOB(recentBoluses, now, 60.0, 300.0); clinicalIOB > iob {
-			iob = clinicalIOB
-		}
+	estMean, estLow, estHigh, rawIOB, cobGrams := enkf.Summary(mode)
+	clinicalIOB := 0.0
+	if len(recentBoluses) > 0 {
+		clinicalIOB = ComputeClinicalIOB(recentBoluses, now, 60.0, 300.0)
+	}
+	iob := rawIOB
+	if clinicalIOB > iob {
+		iob = clinicalIOB
 	}
 	uncertaintyPM := (estHigh - estLow) / 2.0
 	historyTrajectory = append(historyTrajectory, ForecastPoint{
@@ -356,24 +567,122 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		High:      estHigh,
 	})
 
-	// Capture posterior ODE snapshot at "now" before rolling the ensemble 6h forward.
-	nowModel := enkf.PosteriorMeanModel()
-	nowDiag := nowModel.GetDiagnostics()
-	nowEGPOffset := enkf.MeanEGPOffset()
-	nowISMRatio := 1.0
-	if enkf.BaseISM > 0 {
-		nowISMRatio = enkf.MeanISM() / enkf.BaseISM
+	postModel := enkf.PosteriorMeanModel()
+	if postModel != nil {
+		// Align the sensor state with the live EnKF estimate (cgm or plasma in fingerstick mode)
+		// without altering StateGp/StateGt, so physModel.GetBG() matches EstimatedBG bit-for-bit.
+		postModel.State[stubbington.StateGcgm] = estMean
+		postModel.PrevBG = estMean
 	}
-	nowMeanInnov := enkf.MeanRecentInnovation()
+
+	snap := &LiveEnKFSnapshot{
+		Now:                   now,
+		Weight:                weight,
+		Mode:                  mode,
+		LastReading:           last,
+		MinutesSinceLastBG:    minutesSinceLastBG,
+		ChampionParams:        champParams,
+		HasCalibratedChampion: hasCalibrated,
+		EnKF:                  enkf,
+		PosteriorModel:        postModel,
+		EstMean:               estMean,
+		EstLow:                estLow,
+		EstHigh:               estHigh,
+		UncertaintyPM:         uncertaintyPM,
+		RawIOB:                rawIOB,
+		ClinicalIOB:           clinicalIOB,
+		IOB:                   iob,
+		COB:                   cobGrams,
+		RecentBoluses:         recentBoluses,
+		SimHistory:            simHistory,
+		EvalHistory:           evalHistory,
+		LstmHistory:           lstmHistory,
+		EvalStates:            evalStates,
+		SimulatedBGs:          simulatedBGs,
+		ActualBGs:             actualBGs,
+		HistoryTrajectory:     historyTrajectory,
+		LastSite:              lastSite,
+		LastSensor:            lastSensor,
+		MedicationDoses:       medicationDoses,
+		Fingerprint:           fp,
+	}
+
+	liveStateMu.Lock()
+	cachedLiveSnap = snap
+	cachedLiveSnapAt = now
+	liveStateMu.Unlock()
+
+	return snap, nil
+}
+
+// ComputeCurrentState propagates a 15-member deterministic Square-Root Ensemble Kalman Filter
+// (EnKF) from recent history, assimilating sparse fingersticks or CGM readings with distinct
+// observation operators to estimate current BG, uncertainty, IOB, COB, and a 6-hour forecast cone.
+func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
+	return ComputeCurrentStateFrom(weight, nil)
+}
+
+// ComputeCurrentStateFrom propagates the 15-member deterministic EnKF from at least 2h prior
+// to earliestAffected (when non-nil, up to 48h) forward to now, updates the live state cache,
+// and returns the refreshed summary.
+func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*CurrentStateResponse, error) {
+	snap, err := GetOrBuildLiveEnKFSnapshot(weight, earliestAffected)
+	if err != nil {
+		return nil, err
+	}
+
+	now := snap.Now
+	last := snap.LastReading
+	if snap.Mode == "no_data" || last == nil {
+		reason := "No blood glucose reading in the last 24 hours — log a fingerstick reading to anchor the model."
+		resp := &CurrentStateResponse{
+			Mode:              "no_data",
+			Trend:             "unknown",
+			NeedsFingerstick:  true,
+			FingerstickReason: reason,
+			HistoryTrajectory: []ForecastPoint{},
+			Forecast:          []ForecastPoint{},
+			NextCheck: NextCheck{
+				MinutesFromNow: 0,
+				SuggestedTime:  now.Format(time.RFC3339),
+				Reason:         "No BG data in the last 24 hours — log a fingerstick now",
+				Urgency:        "high",
+			},
+		}
+		setCachedCurrentState(resp)
+		return resp, nil
+	}
+
+	mode := snap.Mode
+	minutesSinceLastBG := snap.MinutesSinceLastBG
+	estMean := snap.EstMean
+	estLow := snap.EstLow
+	estHigh := snap.EstHigh
+	uncertaintyPM := snap.UncertaintyPM
+	iob := snap.IOB
+	cobGrams := snap.COB
+	simHistory := snap.SimHistory
+	historyTrajectory := make([]ForecastPoint, len(snap.HistoryTrajectory))
+	copy(historyTrajectory, snap.HistoryTrajectory)
+
+	// Capture posterior ODE snapshot at "now" before rolling a clone of the ensemble 6h forward.
+	nowModel := snap.PosteriorModel.Clone().(*stubbington.StubbingtonModel)
+	nowDiag := nowModel.GetDiagnostics()
+	nowEGPOffset := snap.EnKF.MeanEGPOffset()
+	nowISMRatio := 1.0
+	if snap.EnKF.BaseISM > 0 {
+		nowISMRatio = snap.EnKF.MeanISM() / snap.EnKF.BaseISM
+	}
+	nowMeanInnov := snap.EnKF.MeanRecentInnovation()
 
 	siteAgeHoursNow := -1.0
-	if lastSite != nil {
-		if age := now.Sub(lastSite.Timestamp).Hours(); age >= 0 && age <= maxTrackedSiteAgeHours {
+	if snap.LastSite != nil {
+		if age := now.Sub(snap.LastSite.Timestamp).Hours(); age >= 0 && age <= maxTrackedSiteAgeHours {
 			siteAgeHoursNow = age
 		}
 	}
 	hoursSinceStim := -1.0
-	for _, md := range medicationDoses {
+	for _, md := range snap.MedicationDoses {
 		if md.Medication != "adderall_xr" && md.Medication != "adderall" {
 			continue
 		}
@@ -385,7 +694,8 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		}
 	}
 
-	// Project 6 hours (72 x 5-min steps) forward
+	// Project 6 hours (72 x 5-min steps) forward on an isolated EnKF clone.
+	forecastEnKF := snap.EnKF.Clone()
 	const horizonSteps = 72
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
 	forecast = append(forecast, ForecastPoint{
@@ -396,8 +706,8 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 	})
 
 	for stepIdx := 1; stepIdx <= horizonSteps; stepIdx++ {
-		enkf.ForecastStep(5)
-		fMean, fLow, fHigh, _, _ := enkf.Summary(mode)
+		forecastEnKF.ForecastStep(5)
+		fMean, fLow, fHigh, _, _ := forecastEnKF.Summary(mode)
 		forecast = append(forecast, ForecastPoint{
 			Timestamp: now.Add(time.Duration(stepIdx*5) * time.Minute).Format(time.RFC3339),
 			Mean:      fMean,
@@ -457,11 +767,8 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 			fingerstickReason = fmt.Sprintf("Model uncertainty is wide (±%.0f mg/dL) — check fingerstick to narrow estimate.", uncertaintyPM)
 		}
 
-		egpDrift := enkf.MeanEGPOffset()
-		ismRatio := 1.0
-		if enkf.BaseISM > 0 {
-			ismRatio = enkf.MeanISM() / enkf.BaseISM
-		}
+		egpDrift := nowEGPOffset
+		ismRatio := nowISMRatio
 
 		// Empirical occlusion / severe resistance check using actual measured boluses & BG deltas
 		var priorBolusU, earlierBG float64
@@ -524,7 +831,7 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 	})
 
 	lastBGVal := last.ValueMgDl
-	return &CurrentStateResponse{
+	resp := &CurrentStateResponse{
 		Mode:                   mode,
 		LastBG:                 &lastBGVal,
 		LastBGTimestamp:        last.Timestamp.Format(time.RFC3339),
@@ -545,7 +852,9 @@ func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
 		HistoryTrajectory:      historyTrajectory,
 		Forecast:               forecast,
 		NextCheck:              nextCheck,
-	}, nil
+	}
+	setCachedCurrentState(resp)
+	return resp, nil
 }
 
 // ComputeClinicalIOB calculates remaining pharmacodynamic Insulin on Board (Units)
@@ -562,6 +871,23 @@ func ComputeClinicalIOB(boluses []rawBolusEvent, now time.Time, peakMin, diaMin 
 	var totalIOB float64
 	for _, b := range boluses {
 		if b.units <= 0 {
+			continue
+		}
+		if b.durationMin > 0 {
+			chunkU := b.units / float64(b.durationMin)
+			for m := 0; m < b.durationMin; m++ {
+				dt := now.Sub(b.ts.Add(time.Duration(m) * time.Minute)).Minutes()
+				if dt < 0 || dt >= diaMin {
+					continue
+				}
+				rem := 1.0 - S*(1.0-a)*(((dt*dt)/(tau*diaMin*(1.0-a))-(dt/tau)-1.0)*math.Exp(-dt/tau)+1.0)
+				if rem < 0 {
+					rem = 0
+				} else if rem > 1.0 {
+					rem = 1.0
+				}
+				totalIOB += chunkU * rem
+			}
 			continue
 		}
 		dt := now.Sub(b.ts).Minutes()
@@ -621,9 +947,7 @@ func handleLogBG(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	doseHistoryMu.Lock()
-	lastCacheKey = ""
-	doseHistoryMu.Unlock()
+	invalidateOptCache()
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
