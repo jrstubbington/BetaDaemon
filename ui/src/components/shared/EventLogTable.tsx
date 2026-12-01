@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Coffee, Syringe, Droplet, Pencil, Trash2 } from 'lucide-react';
+import { Coffee, Syringe, Droplet, Activity, Radio, Pencil, Trash2 } from 'lucide-react';
 import type { EditableEvent, HistoricalData } from '../../types';
 
 interface EventLogTableProps {
@@ -8,7 +8,7 @@ interface EventLogTableProps {
   onDelete: (ev: EditableEvent) => void;
 }
 
-type EventFilter = 'all' | 'meal' | 'bolus' | 'fingerstick';
+type EventFilter = 'all' | 'meal' | 'bolus' | 'fingerstick' | 'site_change' | 'sensor_change';
 
 export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDelete }) => {
   const [filter, setFilter] = useState<EventFilter>('all');
@@ -67,6 +67,34 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
       });
     });
 
+    (data.site_changes || []).forEach((sc) => {
+      if (!sc.id) return;
+      list.push({
+        tsMs: new Date(sc.timestamp).getTime(),
+        event: {
+          kind: 'site_change',
+          id: sc.id,
+          timestamp: sc.timestamp,
+          location: sc.location || 'Abdomen',
+          notes: sc.notes || '',
+        },
+      });
+    });
+
+    (data.sensor_changes || []).forEach((sc) => {
+      if (!sc.id) return;
+      list.push({
+        tsMs: new Date(sc.timestamp).getTime(),
+        event: {
+          kind: 'sensor_change',
+          id: sc.id,
+          timestamp: sc.timestamp,
+          location: sc.location || 'Abdomen',
+          notes: sc.notes || '',
+        },
+      });
+    });
+
     return list.sort((a, b) => b.tsMs - a.tsMs).map((item) => item.event);
   }, [data]);
 
@@ -74,12 +102,16 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
     let meal = 0;
     let bolus = 0;
     let fingerstick = 0;
+    let site_change = 0;
+    let sensor_change = 0;
     events.forEach((ev) => {
       if (ev.kind === 'meal') meal++;
       else if (ev.kind === 'bolus') bolus++;
-      else fingerstick++;
+      else if (ev.kind === 'fingerstick') fingerstick++;
+      else if (ev.kind === 'site_change') site_change++;
+      else sensor_change++;
     });
-    return { all: events.length, meal, bolus, fingerstick };
+    return { all: events.length, meal, bolus, fingerstick, site_change, sensor_change };
   }, [events]);
 
   const filtered = useMemo(() => {
@@ -95,7 +127,7 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
             Logged Events
           </h3>
           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Edit or remove past meals, boluses, and fingerstick checks (automatically replays EnKF state)
+            Edit or remove past meals, boluses, fingersticks, and site/sensor changes (automatically replays EnKF state)
           </span>
         </div>
 
@@ -106,6 +138,8 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
               { id: 'meal', label: `Meals (${counts.meal})` },
               { id: 'bolus', label: `Boluses (${counts.bolus})` },
               { id: 'fingerstick', label: `Fingersticks (${counts.fingerstick})` },
+              { id: 'site_change', label: `Sites (${counts.site_change})` },
+              { id: 'sensor_change', label: `Sensors (${counts.sensor_change})` },
             ] as { id: EventFilter; label: string }[]
           ).map((pill) => (
             <button
@@ -163,6 +197,16 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
                   badgeClass = 'bolus';
                   const durLabel = ev.duration_min && ev.duration_min > 0 ? ` · ${ev.duration_min}m wave` : '';
                   details = `${ev.units.toFixed(2).replace(/\.?0+$/, '')} U (${ev.type}${durLabel})`;
+                } else if (ev.kind === 'site_change') {
+                  badgeIcon = <Activity size={13} />;
+                  badgeLabel = 'Site Change';
+                  badgeClass = 'site';
+                  details = `${ev.location || 'Unknown'}${ev.notes ? ` · ${ev.notes}` : ''}`;
+                } else if (ev.kind === 'sensor_change') {
+                  badgeIcon = <Radio size={13} />;
+                  badgeLabel = 'Sensor Change';
+                  badgeClass = 'sensor';
+                  details = `${ev.location || 'Unknown'}${ev.notes ? ` · ${ev.notes}` : ''}`;
                 } else {
                   badgeIcon = <Droplet size={13} />;
                   badgeLabel = 'Fingerstick';

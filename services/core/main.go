@@ -2122,6 +2122,10 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/fingersticks", handleFingersticksCollection)
 	mux.HandleFunc("/api/fingersticks/{id}", handleFingerstickByID)
 	mux.HandleFunc("/api/bg/{id}", handleFingerstickByID)
+	mux.HandleFunc("/api/site_changes", handleSiteChangesCollection)
+	mux.HandleFunc("/api/site_changes/{id}", handleSiteChangeByID)
+	mux.HandleFunc("/api/sensor_changes", handleSensorChangesCollection)
+	mux.HandleFunc("/api/sensor_changes/{id}", handleSensorChangeByID)
 
 	// Recommendation Logbook API
 	mux.HandleFunc("/api/logbook", func(w http.ResponseWriter, r *http.Request) {
@@ -2507,8 +2511,9 @@ func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Location string `json:"location"`
-		Notes    string `json:"notes"`
+		Timestamp string `json:"timestamp"`
+		Location  string `json:"location"`
+		Notes     string `json:"notes"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -2516,8 +2521,17 @@ func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Always logs as "now" since site changes are usually logged right away.
-	err := LogSiteChange(time.Now(), req.Location, req.Notes)
+	ts := time.Now().UTC()
+	if strings.TrimSpace(req.Timestamp) != "" {
+		parsed, err := parseFlexibleTimestamp(req.Timestamp)
+		if err != nil {
+			http.Error(w, "Invalid timestamp: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		ts = parsed
+	}
+
+	err := LogSiteChange(ts, req.Location, req.Notes)
 	if err != nil {
 		http.Error(w, "Failed to log site change", http.StatusInternalServerError)
 		return
@@ -2563,8 +2577,9 @@ func handleLogSensorChange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Location string `json:"location"`
-		Notes    string `json:"notes"`
+		Timestamp string `json:"timestamp"`
+		Location  string `json:"location"`
+		Notes     string `json:"notes"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -2572,8 +2587,17 @@ func handleLogSensorChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Always logs as "now" since sensor changes are usually logged right away.
-	err := LogSensorChange(time.Now(), req.Location, req.Notes)
+	ts := time.Now().UTC()
+	if strings.TrimSpace(req.Timestamp) != "" {
+		parsed, err := parseFlexibleTimestamp(req.Timestamp)
+		if err != nil {
+			http.Error(w, "Invalid timestamp: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		ts = parsed
+	}
+
+	err := LogSensorChange(ts, req.Location, req.Notes)
 	if err != nil {
 		http.Error(w, "Failed to log sensor change", http.StatusInternalServerError)
 		return

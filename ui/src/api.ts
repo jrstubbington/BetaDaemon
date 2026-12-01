@@ -186,6 +186,22 @@ export const updateFingerstick = (
 export const deleteFingerstick = (id: number) =>
   del<import('./types').EventMutationResponse>(`/api/fingersticks/${id}`);
 
+export const updateSiteChange = (
+  id: number,
+  payload: { timestamp?: string; location?: string; notes?: string }
+) => put<import('./types').EventMutationResponse>(`/api/site_changes/${id}`, payload);
+
+export const deleteSiteChange = (id: number) =>
+  del<import('./types').EventMutationResponse>(`/api/site_changes/${id}`);
+
+export const updateSensorChange = (
+  id: number,
+  payload: { timestamp?: string; location?: string; notes?: string }
+) => put<import('./types').EventMutationResponse>(`/api/sensor_changes/${id}`, payload);
+
+export const deleteSensorChange = (id: number) =>
+  del<import('./types').EventMutationResponse>(`/api/sensor_changes/${id}`);
+
 // ── Logging ─────────────────────────────────────────────
 export const logMeal = (data: unknown) =>
   post<any>('/api/log/meal', data);

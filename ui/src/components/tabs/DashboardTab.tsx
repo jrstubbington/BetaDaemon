@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, logSiteChange } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
@@ -501,6 +501,34 @@ const getBGColor = (bg: number | null) => {
         },
       });
     });
+    (historyData?.site_changes || []).forEach((sc) => {
+      if (!sc.id) return;
+      items.push({
+        tsMs: new Date(sc.timestamp).getTime(),
+        label: `Site Change · ${sc.location || 'Abdomen'}`,
+        event: {
+          kind: 'site_change',
+          id: sc.id,
+          timestamp: sc.timestamp,
+          location: sc.location || 'Abdomen',
+          notes: sc.notes || '',
+        },
+      });
+    });
+    (historyData?.sensor_changes || []).forEach((sc) => {
+      if (!sc.id) return;
+      items.push({
+        tsMs: new Date(sc.timestamp).getTime(),
+        label: `Sensor Change · ${sc.location || 'Abdomen'}`,
+        event: {
+          kind: 'sensor_change',
+          id: sc.id,
+          timestamp: sc.timestamp,
+          location: sc.location || 'Abdomen',
+          notes: sc.notes || '',
+        },
+      });
+    });
     return items.sort((a, b) => b.tsMs - a.tsMs).slice(0, 8);
   }, [historyData]);
 
@@ -708,6 +736,10 @@ const getBGColor = (bg: number | null) => {
                     <Coffee size={14} className="recent-icon meal" />
                   ) : ev.kind === 'bolus' ? (
                     <Syringe size={14} className="recent-icon insulin" />
+                  ) : ev.kind === 'site_change' ? (
+                    <Activity size={14} className="recent-icon site" />
+                  ) : ev.kind === 'sensor_change' ? (
+                    <Radio size={14} className="recent-icon sensor" />
                   ) : (
                     <Droplet size={14} className="recent-icon fingerstick" />
                   )}

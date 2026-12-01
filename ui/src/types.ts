@@ -118,12 +118,21 @@ export interface HistoricalInsulinEvent {
   duration_min?: number;
 }
 
+export interface HistoricalDeviceChangeEvent {
+  id: number;
+  timestamp: string;
+  location: string;
+  notes?: string;
+}
+
 export interface HistoricalData {
   start_time: string;
   bg_readings: HistoricalBGReading[];
   meals: HistoricalMealEvent[];
   insulin: HistoricalInsulinEvent[];
   activity?: { timestamp: string; steps: number }[];
+  site_changes?: HistoricalDeviceChangeEvent[];
+  sensor_changes?: HistoricalDeviceChangeEvent[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
 
@@ -155,6 +164,20 @@ export type EditableEvent =
       value_mgdl: number;
       source: string;
       trend: string;
+    }
+  | {
+      kind: 'site_change';
+      id: number;
+      timestamp: string;
+      location: string;
+      notes: string;
+    }
+  | {
+      kind: 'sensor_change';
+      id: number;
+      timestamp: string;
+      location: string;
+      notes: string;
     };
 
 export interface EventMutationResponse {

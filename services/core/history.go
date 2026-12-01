@@ -2208,13 +2208,29 @@ type ActivityEvent struct {
 	Steps     int    `json:"steps"`
 }
 
+type SiteChangeEvent struct {
+	ID        int    `json:"id"`
+	Timestamp string `json:"timestamp"`
+	Location  string `json:"location"`
+	Notes     string `json:"notes"`
+}
+
+type SensorChangeEvent struct {
+	ID        int    `json:"id"`
+	Timestamp string `json:"timestamp"`
+	Location  string `json:"location"`
+	Notes     string `json:"notes"`
+}
+
 type HistoricalData struct {
-	StartTime    string           `json:"start_time"`
-	BGReadings   []BGReading      `json:"bg_readings"`
-	Meals        []MealEvent      `json:"meals"`
-	Insulin      []InsulinEvent   `json:"insulin"`
-	Activity     []ActivityEvent  `json:"activity"`
-	ForecastBand []ForecastBucket `json:"forecast_band"`
+	StartTime     string              `json:"start_time"`
+	BGReadings    []BGReading         `json:"bg_readings"`
+	Meals         []MealEvent         `json:"meals"`
+	Insulin       []InsulinEvent      `json:"insulin"`
+	Activity      []ActivityEvent     `json:"activity"`
+	SiteChanges   []SiteChangeEvent   `json:"site_changes"`
+	SensorChanges []SensorChangeEvent `json:"sensor_changes"`
+	ForecastBand  []ForecastBucket    `json:"forecast_band"`
 }
 
 func GetHistoricalData(hours int) (*HistoricalData, error) {
@@ -2225,11 +2241,13 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	startTime := time.Now().UTC().Add(time.Duration(-hours) * time.Hour)
 
 	data := &HistoricalData{
-		StartTime:  startTime.Format(time.RFC3339),
-		BGReadings: []BGReading{},
-		Meals:      []MealEvent{},
-		Insulin:    []InsulinEvent{},
-		Activity:   []ActivityEvent{},
+		StartTime:     startTime.Format(time.RFC3339),
+		BGReadings:    []BGReading{},
+		Meals:         []MealEvent{},
+		Insulin:       []InsulinEvent{},
+		Activity:      []ActivityEvent{},
+		SiteChanges:   []SiteChangeEvent{},
+		SensorChanges: []SensorChangeEvent{},
 	}
 
 	// Fetch BG Readings
@@ -2305,6 +2323,48 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			var steps int
 			if err := actRows.Scan(&ts, &steps); err == nil {
 				data.Activity = append(data.Activity, ActivityEvent{Timestamp: ts.Format(time.RFC3339), Steps: steps})
+			}
+		}
+	}
+
+	// Fetch Site Changes
+	siteRows, err := db.Query(`SELECT id, timestamp, COALESCE(location,''), COALESCE(notes,'') FROM site_changes WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	if err != nil {
+		return nil, err
+	}
+	defer siteRows.Close()
+	for siteRows.Next() {
+		var id int
+		var tsStr, loc, notes string
+		if err := siteRows.Scan(&id, &tsStr, &loc, &notes); err == nil {
+			if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
+				data.SiteChanges = append(data.SiteChanges, SiteChangeEvent{
+					ID:        id,
+					Timestamp: ts.Format(time.RFC3339),
+					Location:  loc,
+					Notes:     notes,
+				})
+			}
+		}
+	}
+
+	// Fetch Sensor Changes
+	sensorRows, err := db.Query(`SELECT id, timestamp, COALESCE(location,''), COALESCE(notes,'') FROM sensor_changes WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	if err != nil {
+		return nil, err
+	}
+	defer sensorRows.Close()
+	for sensorRows.Next() {
+		var id int
+		var tsStr, loc, notes string
+		if err := sensorRows.Scan(&id, &tsStr, &loc, &notes); err == nil {
+			if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
+				data.SensorChanges = append(data.SensorChanges, SensorChangeEvent{
+					ID:        id,
+					Timestamp: ts.Format(time.RFC3339),
+					Location:  loc,
+					Notes:     notes,
+				})
 			}
 		}
 	}

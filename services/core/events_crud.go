@@ -376,6 +376,193 @@ func DeleteFingerstickByID(id int) (time.Time, error) {
 	return existing.Timestamp.UTC(), nil
 }
 
+// ── Site & Sensor Change CRUD ────────────────────────────────────────
+
+type deviceChangeRow struct {
+	ID        int
+	Timestamp time.Time
+	Location  string
+	Notes     string
+}
+
+func getDeviceChanges(table string, hours int) ([]deviceChangeRow, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	if hours <= 0 {
+		hours = 168
+	}
+	cutoffStr := time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format("2006-01-02 15:04:05")
+	rows, err := conn.Query(
+		fmt.Sprintf(`SELECT id, timestamp, COALESCE(location,''), COALESCE(notes,'')
+		 FROM %s
+		 WHERE datetime(timestamp) >= datetime(?)
+		 ORDER BY datetime(timestamp) DESC LIMIT 200`, table),
+		cutoffStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []deviceChangeRow
+	for rows.Next() {
+		var rec deviceChangeRow
+		var tsStr string
+		if err := rows.Scan(&rec.ID, &tsStr, &rec.Location, &rec.Notes); err != nil {
+			continue
+		}
+		if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
+			rec.Timestamp = ts
+		}
+		list = append(list, rec)
+	}
+	return list, nil
+}
+
+func getDeviceChangeByID(table string, id int) (*deviceChangeRow, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	var rec deviceChangeRow
+	var tsStr string
+	err := conn.QueryRow(
+		fmt.Sprintf(`SELECT id, timestamp, COALESCE(location,''), COALESCE(notes,'') FROM %s WHERE id = ?`, table),
+		id,
+	).Scan(&rec.ID, &tsStr, &rec.Location, &rec.Notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEventNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
+		rec.Timestamp = ts
+	}
+	return &rec, nil
+}
+
+func updateDeviceChangeByID(table string, id int, ts time.Time, location, notes string) (*deviceChangeRow, time.Time, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, time.Time{}, fmt.Errorf("database unavailable")
+	}
+	existing, err := getDeviceChangeByID(table, id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	tsUTC := ts.UTC()
+	tsStr := tsUTC.Format("2006-01-02 15:04:05")
+	res, err := conn.Exec(
+		fmt.Sprintf(`UPDATE %s SET timestamp = ?, location = ?, notes = ? WHERE id = ?`, table),
+		tsStr, location, notes, id,
+	)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return nil, time.Time{}, ErrEventNotFound
+	}
+	updated, err := getDeviceChangeByID(table, id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return updated, earliestTime(existing.Timestamp, tsUTC), nil
+}
+
+func deleteDeviceChangeByID(table string, id int) (time.Time, error) {
+	conn := getDB()
+	if conn == nil {
+		return time.Time{}, fmt.Errorf("database unavailable")
+	}
+	existing, err := getDeviceChangeByID(table, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	res, err := conn.Exec(fmt.Sprintf(`DELETE FROM %s WHERE id = ?`, table), id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return time.Time{}, ErrEventNotFound
+	}
+	return existing.Timestamp.UTC(), nil
+}
+
+// GetSiteChanges returns site changes within the last `hours` hours, newest first.
+func GetSiteChanges(hours int) ([]SiteChangeRecord, error) {
+	rows, err := getDeviceChanges("site_changes", hours)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SiteChangeRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, SiteChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes})
+	}
+	return out, nil
+}
+
+// GetSiteChangeByID returns a single site_changes row by ID or ErrEventNotFound.
+func GetSiteChangeByID(id int) (*SiteChangeRecord, error) {
+	r, err := getDeviceChangeByID("site_changes", id)
+	if err != nil {
+		return nil, err
+	}
+	return &SiteChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes}, nil
+}
+
+// UpdateSiteChangeByID updates a site change and returns (updated, min(oldTS, newTS), err).
+func UpdateSiteChangeByID(id int, ts time.Time, location, notes string) (*SiteChangeRecord, time.Time, error) {
+	r, earliestTS, err := updateDeviceChangeByID("site_changes", id, ts, location, notes)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &SiteChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes}, earliestTS, nil
+}
+
+// DeleteSiteChangeByID removes a site change and returns its prior timestamp.
+func DeleteSiteChangeByID(id int) (time.Time, error) {
+	return deleteDeviceChangeByID("site_changes", id)
+}
+
+// GetSensorChanges returns sensor changes within the last `hours` hours, newest first.
+func GetSensorChanges(hours int) ([]SensorChangeRecord, error) {
+	rows, err := getDeviceChanges("sensor_changes", hours)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SensorChangeRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, SensorChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes})
+	}
+	return out, nil
+}
+
+// GetSensorChangeByID returns a single sensor_changes row by ID or ErrEventNotFound.
+func GetSensorChangeByID(id int) (*SensorChangeRecord, error) {
+	r, err := getDeviceChangeByID("sensor_changes", id)
+	if err != nil {
+		return nil, err
+	}
+	return &SensorChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes}, nil
+}
+
+// UpdateSensorChangeByID updates a sensor change and returns (updated, min(oldTS, newTS), err).
+func UpdateSensorChangeByID(id int, ts time.Time, location, notes string) (*SensorChangeRecord, time.Time, error) {
+	r, earliestTS, err := updateDeviceChangeByID("sensor_changes", id, ts, location, notes)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &SensorChangeRecord{ID: r.ID, Timestamp: r.Timestamp, Location: r.Location, Notes: r.Notes}, earliestTS, nil
+}
+
+// DeleteSensorChangeByID removes a sensor change and returns its prior timestamp.
+func DeleteSensorChangeByID(id int) (time.Time, error) {
+	return deleteDeviceChangeByID("sensor_changes", id)
+}
+
 // ── Mandatory Deterministic EnKF Re-Replay Consistency Hook ──────────
 
 // ReplayFromAffectedTimestamp invalidates cached optimizer/prediction state, removes
@@ -477,6 +664,13 @@ type UpdateFingerstickRequest struct {
 	Source       *string  `json:"source"`
 	Trend        *string  `json:"trend"`
 	CensoredHigh *bool    `json:"censored_high"`
+}
+
+type UpdateDeviceChangeRequest struct {
+	ID        int     `json:"id"`
+	Timestamp *string `json:"timestamp"`
+	Location  *string `json:"location"`
+	Notes     *string `json:"notes"`
 }
 
 // ── Meal Handlers ────────────────────────────────────────────────────
@@ -922,4 +1116,144 @@ func handleFingerstickByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// ── Site & Sensor Change Handlers ────────────────────────────────────
+
+func handleSiteChangesCollection(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	hours := 168
+	if hStr := r.URL.Query().Get("hours"); hStr != "" {
+		if h, err := strconv.Atoi(hStr); err == nil && h > 0 {
+			hours = h
+		}
+	}
+	list, err := GetSiteChanges(hours)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func handleSensorChangesCollection(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	hours := 168
+	if hStr := r.URL.Query().Get("hours"); hStr != "" {
+		if h, err := strconv.Atoi(hStr); err == nil && h > 0 {
+			hours = h
+		}
+	}
+	list, err := GetSensorChanges(hours)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func handleDeviceChangeByID(w http.ResponseWriter, r *http.Request, table, prefix, label, respKey string) {
+	id, err := extractRecordID(r, prefix)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch r.Method {
+	case http.MethodPut, http.MethodPatch:
+		var req UpdateDeviceChangeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
+		existing, err := getDeviceChangeByID(table, id)
+		if err != nil {
+			writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
+			return
+		}
+
+		ts := existing.Timestamp
+		if req.Timestamp != nil {
+			if strings.TrimSpace(*req.Timestamp) == "" {
+				writeJSONError(w, http.StatusBadRequest, "timestamp cannot be empty")
+				return
+			}
+			parsed, parseErr := parseFlexibleTimestamp(*req.Timestamp)
+			if parseErr != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid timestamp: "+parseErr.Error())
+				return
+			}
+			ts = parsed
+		}
+
+		location := existing.Location
+		if req.Location != nil {
+			location = strings.TrimSpace(*req.Location)
+		}
+		if location == "" {
+			location = "Abdomen"
+		}
+
+		notes := existing.Notes
+		if req.Notes != nil {
+			notes = strings.TrimSpace(*req.Notes)
+		}
+
+		updated, earliestTS, err := updateDeviceChangeByID(table, id, ts, location, notes)
+		if err != nil {
+			writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
+			return
+		}
+		state, err := ReplayFromAffectedTimestamp(earliestTS)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, label+" updated but replay failed: "+err.Error())
+			return
+		}
+
+		var rec interface{}
+		if table == "site_changes" {
+			rec = SiteChangeRecord{ID: updated.ID, Timestamp: updated.Timestamp, Location: updated.Location, Notes: updated.Notes}
+		} else {
+			rec = SensorChangeRecord{ID: updated.ID, Timestamp: updated.Timestamp, Location: updated.Location, Notes: updated.Notes}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":        "updated",
+			"id":            id,
+			respKey:         rec,
+			"replayed_from": earliestTS.Format(time.RFC3339),
+			"state":         state,
+		})
+	case http.MethodDelete:
+		oldTS, err := deleteDeviceChangeByID(table, id)
+		if err != nil {
+			writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
+			return
+		}
+		state, err := ReplayFromAffectedTimestamp(oldTS)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, label+" deleted but replay failed: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":        "deleted",
+			"id":            id,
+			"replayed_from": oldTS.Format(time.RFC3339),
+			"state":         state,
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func handleSiteChangeByID(w http.ResponseWriter, r *http.Request) {
+	handleDeviceChangeByID(w, r, "site_changes", "/api/site_changes/", "site change", "site_change")
+}
+
+func handleSensorChangeByID(w http.ResponseWriter, r *http.Request) {
+	handleDeviceChangeByID(w, r, "sensor_changes", "/api/sensor_changes/", "sensor change", "sensor_change")
 }

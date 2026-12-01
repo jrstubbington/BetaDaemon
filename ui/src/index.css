@@ -2641,6 +2641,14 @@ button.primary:disabled {
   color: var(--status-info);
 }
 
+.recent-icon.site {
+  color: #c084fc;
+}
+
+.recent-icon.sensor {
+  color: #22d3ee;
+}
+
 .recent-item-actions {
   display: flex;
   align-items: center;
@@ -2724,6 +2732,18 @@ button.primary:disabled {
   background: var(--status-info-soft);
   color: var(--status-info);
   border: 1px solid var(--status-info-border);
+}
+
+.event-type-badge.site {
+  background: rgba(168, 85, 247, 0.12);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.3);
+}
+
+.event-type-badge.sensor {
+  background: rgba(6, 182, 212, 0.12);
+  color: #22d3ee;
+  border: 1px solid rgba(6, 182, 212, 0.3);
 }
 
 .event-type-badge.med,
