@@ -199,6 +199,18 @@ func CGEGA(predictions, actuals []float64, dtMinutes float64) CGEGAScores {
 		return CGEGAScores{}
 	}
 
+	// Collect indices with valid actual BG observations so unmeasured 5-min slots
+	// (0 mg/dL in sparse fingerstick windows) are skipped cleanly.
+	obsIdx := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		if actuals[i] > 0 {
+			obsIdx = append(obsIdx, i)
+		}
+	}
+	if len(obsIdx) < 2 {
+		return CGEGAScores{}
+	}
+
 	var scores CGEGAScores
 
 	// Region-specific counters
@@ -207,15 +219,20 @@ func CGEGA(predictions, actuals []float64, dtMinutes float64) CGEGAScores {
 	var hyperAcc, hyperBenign, hyperTotal int
 	var totalAcc, totalBenign int
 
-	// We need at least 2 points to compute rates, so we start from index 1.
-	// For each point i (starting at 1), we compute rates from i-1 to i.
-	for i := 1; i < n; i++ {
-		// Compute rates of change (mg/dL/min)
-		ratePred := (predictions[i] - predictions[i-1]) / dtMinutes
-		rateActual := (actuals[i] - actuals[i-1]) / dtMinutes
+	// Compute rates of change (mg/dL/min) between successive observed timestamps.
+	for k := 1; k < len(obsIdx); k++ {
+		prev := obsIdx[k-1]
+		curr := obsIdx[k]
+		dt := float64(curr-prev) * dtMinutes
+		if dt <= 0 {
+			continue
+		}
 
-		// P-EGA classification (Clarke zone for this point)
-		pZone := ClarkeZone(predictions[i], actuals[i])
+		ratePred := (predictions[curr] - predictions[prev]) / dt
+		rateActual := (actuals[curr] - actuals[prev]) / dt
+
+		// P-EGA classification (Clarke zone for this observed point)
+		pZone := ClarkeZone(predictions[curr], actuals[curr])
 
 		// R-EGA classification
 		rZone := RateZone(ratePred, rateActual)
@@ -235,7 +252,7 @@ func CGEGA(predictions, actuals []float64, dtMinutes float64) CGEGAScores {
 		}
 
 		// Glycemic region
-		region := classifyGlycemicRegion(actuals[i])
+		region := classifyGlycemicRegion(actuals[curr])
 
 		// Combined CG-EGA classification
 		result := classifyCGEGA(pZone, rZone, region)
@@ -273,7 +290,7 @@ func CGEGA(predictions, actuals []float64, dtMinutes float64) CGEGAScores {
 		}
 	}
 
-	totalPoints := n - 1 // we skip the first point (no prior for rate)
+	totalPoints := len(obsIdx) - 1 // we skip the first observed point (no prior for rate)
 
 	// Per-region accuracy percentages
 	if hypoTotal > 0 {

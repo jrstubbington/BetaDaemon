@@ -32,7 +32,7 @@ type ModelScore struct {
 }
 
 type LeaderboardResponse struct {
-	ActualBGs []float64    `json:"actualBGs"`
+	ActualBGs []*float64   `json:"actualBGs"`
 	Scores    []ModelScore `json:"scores"`
 }
 
@@ -78,18 +78,64 @@ type CaseStudyResponse struct {
 	Windows   []CaseStudyWindow `json:"windows"`
 }
 
+func countObservedActuals(actuals []float64) int {
+	count := 0
+	for _, a := range actuals {
+		if a > 0 {
+			count++
+		}
+	}
+	return count
+}
+
+func toNullableBGs(actuals []float64) []*float64 {
+	if len(actuals) == 0 {
+		return nil
+	}
+	out := make([]*float64, len(actuals))
+	for i, a := range actuals {
+		if a > 0 {
+			v := a
+			out[i] = &v
+		}
+	}
+	return out
+}
+
+func hasExplicitBGFlags(steps []mpc.TimeStep) bool {
+	for _, s := range steps {
+		if s.HasBG {
+			return true
+		}
+	}
+	return false
+}
+
+func stepObservedBG(step mpc.TimeStep, hasExplicitFlags bool) float64 {
+	if step.BGError <= 0 {
+		return 0.0
+	}
+	if hasExplicitFlags && !step.HasBG {
+		return 0.0
+	}
+	return step.BGError
+}
+
 func calculateMetrics(predictions []float64, actuals []float64) (float64, float64, float64) {
 	if len(predictions) != len(actuals) || len(predictions) == 0 {
 		return 0.0, 0.0, 0.0
 	}
 	var sumAE, sumSE float64
 	var sumX, sumY, sumXY, sumX2, sumY2 float64
-
-	n := float64(len(predictions))
+	obsCount := 0
 
 	for i := range predictions {
-		p := predictions[i]
 		a := actuals[i]
+		if a <= 0 {
+			continue
+		}
+		p := predictions[i]
+		obsCount++
 
 		err := p - a
 		sumAE += math.Abs(err)
@@ -102,30 +148,36 @@ func calculateMetrics(predictions []float64, actuals []float64) (float64, float6
 		sumY2 += a * a
 	}
 
+	if obsCount == 0 {
+		return 0.0, 0.0, 0.0
+	}
+
+	n := float64(obsCount)
 	mae := sumAE / n
 	rmse := math.Sqrt(sumSE / n)
 
-	// Pearson Correlation Coefficient
-	numerator := (n * sumXY) - (sumX * sumY)
-	varX := (n * sumX2) - (sumX * sumX)
-	varY := (n * sumY2) - (sumY * sumY)
-	if varX < 0 {
-		varX = 0
-	}
-	if varY < 0 {
-		varY = 0
-	}
-	denominator := math.Sqrt(varX * varY)
-
+	// Pearson Correlation Coefficient (requires at least 2 observed points)
 	correlation := 0.0
-	if denominator != 0 {
-		correlation = numerator / denominator
+	if obsCount >= 2 {
+		numerator := (n * sumXY) - (sumX * sumY)
+		varX := (n * sumX2) - (sumX * sumX)
+		varY := (n * sumY2) - (sumY * sumY)
+		if varX < 0 {
+			varX = 0
+		}
+		if varY < 0 {
+			varY = 0
+		}
+		denominator := math.Sqrt(varX * varY)
+		if denominator > 0 {
+			correlation = numerator / denominator
+		}
 	}
 
 	return mae, rmse, correlation
 }
 
-func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64) {
+func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []*float64) {
 	// Fetch 48 hours to have plenty of windows to randomly select from
 	totalStepsNeeded := (6 + evalHours) * 12
 	fullHistory := FetchExtendedHistoryFromDB(48)
@@ -154,7 +206,7 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 		finalScores = append(finalScores, ModelScore{Name: mConfig.Name})
 	}
 
-	var recentActualBGs []float64
+	var recentActualBGs []*float64
 
 	// If we don't even have enough for one window, return early
 	if len(fullHistory) < totalStepsNeeded {
@@ -205,12 +257,12 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []float64
 			predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
 
 			if startIdx == recentStartIdx {
-				recentActualBGs = actuals
+				recentActualBGs = toNullableBGs(actuals)
 				finalScores[mIdx].Predictions = predictions
 			}
 
 			mae, rmse, correlation := calculateMetrics(predictions, actuals)
-			if rmse > 0 {
+			if countObservedActuals(actuals) > 0 {
 				// Clarke Error Grid Analysis (P-EGA)
 				zoneAPercent, avgPenalty, _ := ClarkeEGA(predictions, actuals)
 
@@ -298,7 +350,16 @@ func evaluateSingleWindow(mConfig struct {
 	IsBaseline      bool
 	EnableAutoBasal bool
 }, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
-	startingBG := contextHistory[0].BGError
+	hasCtxFlags := hasExplicitBGFlags(contextHistory)
+	hasEvalFlags := hasExplicitBGFlags(evalHistory)
+
+	startingBG := 110.0
+	for _, step := range contextHistory {
+		if obs := stepObservedBG(step, hasCtxFlags); obs > 0 {
+			startingBG = obs
+			break
+		}
+	}
 
 	var windowStart, windowEnd time.Time
 	if len(contextHistory) > 0 {
@@ -449,8 +510,8 @@ func evaluateSingleWindow(mConfig struct {
 		}
 
 		// Train Liver (Kalman Filter), no teleportation
-		if step.BGError > 0 {
-			recentBGs = append(recentBGs, step.BGError)
+		if obsBG := stepObservedBG(step, hasCtxFlags); obsBG > 0 {
+			recentBGs = append(recentBGs, obsBG)
 			if len(recentBGs) > 6 {
 				recentBGs = recentBGs[1:]
 			}
@@ -465,8 +526,8 @@ func evaluateSingleWindow(mConfig struct {
 			lstmContextFull[idx].SympTolerance = sm.State[stubbington.StateSympTolerance]
 		}
 		lstmContextFull[idx].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
-		if step.BGError > 0 {
-			resid := step.BGError - physModel.GetBG()
+		if obsBG := stepObservedBG(step, hasCtxFlags); obsBG > 0 {
+			resid := obsBG - physModel.GetBG()
 			if resid > 250.0 {
 				resid = 250.0
 			} else if resid < -250.0 {
@@ -484,24 +545,35 @@ func evaluateSingleWindow(mConfig struct {
 		}
 	}
 
-	// 2. Force match to actual BG at the start of evaluation window.
-	// Compute rate from the last 3 context readings (~15 min) so the prediction
-	// inherits the slope rather than starting with a flat tangent.
-	latestContextBG := contextHistory[len(contextHistory)-1].BGError
-	bgRateMgDlMin := 0.0
-	if len(contextHistory) >= 3 {
-		bg0 := contextHistory[len(contextHistory)-3].BGError
-		bg2 := contextHistory[len(contextHistory)-1].BGError
-		bgRateMgDlMin = (bg2 - bg0) / (2.0 * 5.0) // mg/dL per minute
-	} else if len(contextHistory) >= 2 {
-		bg0 := contextHistory[len(contextHistory)-2].BGError
-		bg1 := contextHistory[len(contextHistory)-1].BGError
-		bgRateMgDlMin = (bg1 - bg0) / 5.0
+	// 2. Force match to the latest observed actual BG at the start of evaluation window.
+	// In sparse fingerstick mode, contextHistory[len-1] may be empty (0), so scan backward
+	// for the most recent measured observation and compute slope only if a prior point
+	// exists within 60 minutes (12 steps).
+	lastObsIdx := -1
+	latestContextBG := 0.0
+	for i := len(contextHistory) - 1; i >= 0; i-- {
+		if obs := stepObservedBG(contextHistory[i], hasCtxFlags); obs > 0 {
+			lastObsIdx = i
+			latestContextBG = obs
+			break
+		}
 	}
-	if mm, ok := physModel.(solver.MetabolicModel); ok {
-		mm.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
-	} else {
-		physModel.InjectBG(latestContextBG)
+	if lastObsIdx >= 0 && latestContextBG > 0 {
+		bgRateMgDlMin := 0.0
+		for i := lastObsIdx - 1; i >= 0 && lastObsIdx-i <= 12; i-- {
+			if prevObs := stepObservedBG(contextHistory[i], hasCtxFlags); prevObs > 0 {
+				dtMin := float64(lastObsIdx-i) * 5.0
+				if dtMin > 0 {
+					bgRateMgDlMin = (latestContextBG - prevObs) / dtMin
+				}
+				break
+			}
+		}
+		if mm, ok := physModel.(solver.MetabolicModel); ok {
+			mm.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+		} else {
+			physModel.InjectBG(latestContextBG)
+		}
 	}
 
 	// Reset the EGP offset from burn-in. The liver adaptation during context may have
@@ -553,7 +625,7 @@ func evaluateSingleWindow(mConfig struct {
 		}
 
 		predictions = append(predictions, physModel.GetBG())
-		actuals = append(actuals, step.BGError)
+		actuals = append(actuals, stepObservedBG(step, hasEvalFlags))
 	}
 
 	// 4. Apply LSTM residuals if enabled
@@ -691,7 +763,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 
 		zoneA := 0.0
 		var cgega CGEGAScores
-		if rmse > 0 {
+		if countObservedActuals(actuals) > 0 {
 			zoneA, _, _ = ClarkeEGA(predictions, actuals)
 			cgega = CGEGA(predictions, actuals, 5.0)
 		}

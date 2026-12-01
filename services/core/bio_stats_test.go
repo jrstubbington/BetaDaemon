@@ -158,3 +158,108 @@ func TestBioStatsScenariosAndBounds(t *testing.T) {
 		t.Errorf("expected overnight hypo cone (48 mg/dL) to raise SleepSabotage (>=30), got %d", sleepHypo.Score)
 	}
 }
+
+func makeHistoryTrajectory(now time.Time, values []float64) []ForecastPoint {
+	pts := make([]ForecastPoint, len(values))
+	for i, v := range values {
+		ts := now.Add(-time.Duration((len(values)-1-i)*5) * time.Minute)
+		pts[i] = ForecastPoint{
+			Timestamp: ts.Format(time.RFC3339),
+			Mean:      v,
+			Low:       v - 5,
+			High:      v + 5,
+		}
+	}
+	return pts
+}
+
+func TestCognitiveClarityTrailingHangover(t *testing.T) {
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
+	mBase := stubbington.NewStubbingtonModel(81.87, 115.0, 1.1, 360.0)
+
+	// Baseline: 3.5 hours flat at 115 mg/dL (43 x 5-min points)
+	flatVals := make([]float64, 43)
+	for i := range flatVals {
+		flatVals[i] = 115.0
+	}
+	baselineSuite := ComputeBioStats(BioStatsInput{
+		Now:                 now,
+		Model:               mBase,
+		Diag:                mBase.GetDiagnostics(),
+		EstimatedBG:         115.0,
+		UncertaintyPM:       8.0,
+		IOB:                 0.3,
+		Forecast:            makeForecastCurve(115.0, 115.0, 100.0, 130.0),
+		SiteAgeHours:        12.0,
+		HoursSinceStimulant: -1,
+		ISMRatio:            1.0,
+		HistoryTrajectory:   makeHistoryTrajectory(now, flatVals),
+	})
+	baselineClarity, ok := barByID(baselineSuite, "cognitive_clarity")
+	if !ok {
+		t.Fatalf("missing cognitive_clarity in baseline suite")
+	}
+	if baselineClarity.Score < 90 || baselineClarity.Status != "Sharp" {
+		t.Errorf("expected flat 115 mg/dL baseline to score >=90 (Sharp), got %d (%s)", baselineClarity.Score, baselineClarity.Status)
+	}
+
+	// Recovery Hangover: 3 hours (36 steps) at 250 mg/dL followed by 30-min (6 steps) ramp down to 115 mg/dL
+	recoveryVals := make([]float64, 43)
+	for i := 0; i < 36; i++ {
+		recoveryVals[i] = 250.0
+	}
+	for i := 36; i < 43; i++ {
+		frac := float64(i-36) / 6.0
+		recoveryVals[i] = 250.0 + (115.0-250.0)*frac
+	}
+	recoverySuite := ComputeBioStats(BioStatsInput{
+		Now:                 now,
+		Model:               mBase,
+		Diag:                mBase.GetDiagnostics(),
+		EstimatedBG:         115.0,
+		UncertaintyPM:       8.0,
+		IOB:                 0.8,
+		Forecast:            makeForecastCurve(115.0, 115.0, 100.0, 130.0),
+		SiteAgeHours:        12.0,
+		HoursSinceStimulant: -1,
+		ISMRatio:            1.0,
+		HistoryTrajectory:   makeHistoryTrajectory(now, recoveryVals),
+	})
+	recoveryClarity, ok := barByID(recoverySuite, "cognitive_clarity")
+	if !ok {
+		t.Fatalf("missing cognitive_clarity in recovery suite")
+	}
+	if recoveryClarity.Score > baselineClarity.Score-20 {
+		t.Errorf("expected trailing 3h 250 mg/dL excursion recovery to depress CognitiveClarity by >=20 pts vs baseline (%d), got %d", baselineClarity.Score, recoveryClarity.Score)
+	}
+	if recoveryClarity.Score >= 80 || recoveryClarity.Status == "Sharp" {
+		t.Errorf("expected recovery CognitiveClarity to be <80 (not Sharp), got %d (%s)", recoveryClarity.Score, recoveryClarity.Status)
+	}
+
+	// Sustained Hyperglycemia: 3 hours at 255 mg/dL, currently at 255 mg/dL
+	mHyper := stubbington.NewStubbingtonModel(81.87, 255.0, 1.1, 360.0)
+	hyperVals := make([]float64, 37)
+	for i := range hyperVals {
+		hyperVals[i] = 255.0
+	}
+	hyperSuite := ComputeBioStats(BioStatsInput{
+		Now:                 now,
+		Model:               mHyper,
+		Diag:                mHyper.GetDiagnostics(),
+		EstimatedBG:         255.0,
+		UncertaintyPM:       10.0,
+		IOB:                 1.5,
+		Forecast:            makeForecastCurve(255.0, 255.0, 235.0, 275.0),
+		SiteAgeHours:        12.0,
+		HoursSinceStimulant: -1,
+		ISMRatio:            1.0,
+		HistoryTrajectory:   makeHistoryTrajectory(now, hyperVals),
+	})
+	hyperClarity, ok := barByID(hyperSuite, "cognitive_clarity")
+	if !ok {
+		t.Fatalf("missing cognitive_clarity in hyper suite")
+	}
+	if hyperClarity.Score >= 60 {
+		t.Errorf("expected sustained 255 mg/dL hyperglycemia to yield Foggy/Impaired CognitiveClarity (<60), got %d (%s)", hyperClarity.Score, hyperClarity.Status)
+	}
+}
