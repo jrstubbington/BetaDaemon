@@ -80,7 +80,9 @@ func ClarkeZonePenalty(zone string) float64 {
 }
 
 // ClarkeEGA computes a Clarke Error Grid Analysis score for a set of predictions.
-// Returns: zoneAPercent, totalPenalty, zoneCounts
+// Unobserved/missing actual slots (actuals[i] <= 0) are skipped so sparse fingerstick
+// series are evaluated strictly at measured timestamps.
+// Returns: zoneAPercent, avgPenalty, zoneCounts
 func ClarkeEGA(predictions, actuals []float64) (float64, float64, map[string]int) {
 	n := len(predictions)
 	if n == 0 || n != len(actuals) {
@@ -89,15 +91,24 @@ func ClarkeEGA(predictions, actuals []float64) (float64, float64, map[string]int
 
 	counts := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "E": 0}
 	totalPenalty := 0.0
+	obsCount := 0
 
 	for i := 0; i < n; i++ {
+		if actuals[i] <= 0 {
+			continue
+		}
+		obsCount++
 		zone := ClarkeZone(predictions[i], actuals[i])
 		counts[zone]++
 		totalPenalty += ClarkeZonePenalty(zone)
 	}
 
-	zoneAPercent := float64(counts["A"]) / float64(n) * 100.0
-	avgPenalty := totalPenalty / float64(n)
+	if obsCount == 0 {
+		return 0.0, 0.0, nil
+	}
+
+	zoneAPercent := float64(counts["A"]) / float64(obsCount) * 100.0
+	avgPenalty := totalPenalty / float64(obsCount)
 
 	return zoneAPercent, avgPenalty, counts
 }

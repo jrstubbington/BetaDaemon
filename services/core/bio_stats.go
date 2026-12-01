@@ -44,6 +44,7 @@ type BioStatsInput struct {
 	ISMRatio               float64
 	MeanInnovation         float64
 	SiteOcclusionSuspected bool
+	HistoryTrajectory      []ForecastPoint
 }
 
 func clamp01(v float64) float64 {
@@ -91,6 +92,79 @@ func classifyClarityTone(score int) (status, tone string) {
 	default:
 		return "Impaired", "rose"
 	}
+}
+
+func computeCognitiveHangover(now time.Time, history []ForecastPoint) (hangoverPen float64, hyperMinutes float64) {
+	if len(history) == 0 {
+		return 0, 0
+	}
+
+	const maxWindowMin = 240.0
+	const tauMin = 108.0 // exponential decay time constant (~75m half-life)
+
+	times := make([]time.Time, len(history))
+	hasTimes := make([]bool, len(history))
+	for i, pt := range history {
+		if pt.Timestamp != "" {
+			if ts, err := time.Parse(time.RFC3339, pt.Timestamp); err == nil {
+				times[i] = ts
+				hasTimes[i] = true
+			}
+		}
+	}
+
+	var weightSum, hyperArea, swingArea float64
+	for i, pt := range history {
+		var ageMin float64
+		if hasTimes[i] {
+			ageMin = now.Sub(times[i]).Minutes()
+		} else {
+			ageMin = float64(len(history)-1-i) * 5.0
+		}
+		if ageMin < 0 || ageMin > maxWindowMin {
+			continue
+		}
+
+		dtMin := 5.0
+		if i > 0 && hasTimes[i] && hasTimes[i-1] {
+			dt := times[i].Sub(times[i-1]).Minutes()
+			if dt < 1.0 {
+				dt = 1.0
+			} else if dt > 15.0 {
+				dt = 15.0
+			}
+			dtMin = dt
+		}
+
+		w := math.Exp(-ageMin / tauMin)
+		weightSum += w * dtMin
+
+		if pt.Mean > 180.0 {
+			ex := clamp01((pt.Mean - 180.0) / 100.0)
+			hyperArea += ex * w * dtMin
+			hyperMinutes += dtMin
+		}
+
+		if i > 0 {
+			var prevAgeMin float64
+			if hasTimes[i-1] {
+				prevAgeMin = now.Sub(times[i-1]).Minutes()
+			} else {
+				prevAgeMin = float64(len(history)-i) * 5.0
+			}
+			if prevAgeMin >= 0 && prevAgeMin <= maxWindowMin {
+				rate := math.Abs(pt.Mean-history[i-1].Mean) / dtMin
+				sw := clamp01((rate - 0.9) / 2.0)
+				swingArea += sw * w * dtMin
+			}
+		}
+	}
+
+	denom := math.Max(weightSum, 60.0)
+	hyperHangover := clamp01((hyperArea / denom) / 0.55)
+	swingHangover := clamp01((swingArea / denom) / 0.25)
+	hangoverPen = clamp01(0.75*hyperHangover + 0.35*swingHangover)
+	return hangoverPen, hyperMinutes
 }
 
 // ComputeBioStats transforms the live Stubbington posterior ODE state, organ fluxes,
@@ -187,9 +261,10 @@ func ComputeBioStats(in BioStatsInput) *BioStatSuite {
 
 	// ── 2. Cognitive Clarity ───────────────────────────────────────────────
 	hypoPen := clamp01((85.0 - bg) / 25.0)
-	hyperPen := 0.85 * clamp01((bg-190.0)/130.0)
+	hyperPen := clamp01((bg - 180.0) / 100.0)
 	bgPenalty := math.Max(hypoPen, hyperPen)
 	swingPen := clamp01((math.Abs(dGdt) - 0.8) / 2.2)
+	hangoverPen, hyperMinutes := computeCognitiveHangover(in.Now, in.HistoryTrajectory)
 
 	focusBoost := 0.0
 	crashPen := 0.0
@@ -204,7 +279,7 @@ func ComputeBioStats(in BioStatsInput) *BioStatSuite {
 		stimChip = fmt.Sprintf("Stim %.0f%%", stimNorm*100.0)
 	}
 
-	clarityRaw := 1.0 - 0.62*bgPenalty - 0.28*swingPen + focusBoost - crashPen
+	clarityRaw := 1.0 - 0.62*bgPenalty - 0.28*swingPen - 0.34*hangoverPen + focusBoost - crashPen
 	clarityScore := scoreInt(clarityRaw)
 	clarityStatus, clarityTone := classifyClarityTone(clarityScore)
 	var claritySummary string
@@ -215,12 +290,26 @@ func ComputeBioStats(in BioStatsInput) *BioStatSuite {
 		claritySummary = "Rapid glycemic swing causing transient fog despite current range."
 	case bg > 240.0:
 		claritySummary = "Sustained hyperglycemia slowing mental throughput."
+	case hangoverPen >= 0.30 && bg <= 180.0:
+		claritySummary = "Post-hyperglycemic recovery drag from recent high excursion — clarity rebuilding."
 	case crashPen > 0:
 		claritySummary = "Late-day stimulant wear-off reducing sharp focus."
 	case clarityScore >= 80:
 		claritySummary = "Stable glycemic rate and clear fuel delivery supporting peak focus."
 	default:
 		claritySummary = "Moderate cognitive bandwidth with mild metabolic drag."
+	}
+	clarityDrivers := []string{
+		fmt.Sprintf("BG %.0f", bg),
+		fmt.Sprintf("|dG/dt| %.1f/m", math.Abs(dGdt)),
+		stimChip,
+	}
+	if hangoverPen >= 0.15 {
+		if hyperMinutes >= 5.0 {
+			clarityDrivers = append(clarityDrivers, fmt.Sprintf("Trail >180: %.0fm", hyperMinutes))
+		} else {
+			clarityDrivers = append(clarityDrivers, fmt.Sprintf("Swing Drag -%.0f", hangoverPen*34.0))
+		}
 	}
 	cognitiveClarity := BioStatBar{
 		ID:         "cognitive_clarity",
@@ -231,11 +320,7 @@ func ComputeBioStats(in BioStatsInput) *BioStatSuite {
 		Tone:       clarityTone,
 		HigherGood: true,
 		Summary:    claritySummary,
-		Drivers: []string{
-			fmt.Sprintf("BG %.0f", bg),
-			fmt.Sprintf("|dG/dt| %.1f/m", math.Abs(dGdt)),
-			stimChip,
-		},
+		Drivers:    clarityDrivers,
 	}
 
 	// ── 3. Bonk Risk (Exercise / Walk Readiness) ───────────────────────────
