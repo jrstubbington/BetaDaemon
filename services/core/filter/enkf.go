@@ -472,6 +472,75 @@ func (f *EnKF) ForecastStep(minutes int) {
 	}
 }
 
+func stepModelWithSchedule(sm *stubbington.StubbingtonModel, scratch *solver.ScratchBuffer, minute int, carbScale float64, sched *mpc.FutureSchedule) {
+	extraWaveUHr := 0.0
+	if sched != nil && !sched.IsEmpty() {
+		extraWaveUHr = sched.ApplyAtMinute(sm, minute, carbScale)
+	}
+	baseBasalUHr := sm.BasalRateUHr
+	useBasalWave := extraWaveUHr > 0 && !sm.EnableAutoBasal
+	if useBasalWave {
+		sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
+	} else if extraWaveUHr > 0 {
+		sm.AddInsulin(extraWaveUHr / 60.0)
+	}
+	next := solver.IntegrateFast(0.0, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
+	sm.SetStateVector(next)
+	sm.AdvanceWallClock(1.0)
+	if useBasalWave {
+		sm.SetBasalRate(baseBasalUHr)
+	}
+}
+
+// ForecastStepWithSchedule integrates all ensemble members forward from simulation minute
+// startMin for `minutes`, injecting any scheduled future meals and boluses (including
+// extended waves) identically across the forecast horizon.
+func (f *EnKF) ForecastStepWithSchedule(startMin, minutes int, sched *mpc.FutureSchedule) {
+	if sched == nil || sched.IsEmpty() {
+		f.ForecastStep(minutes)
+		return
+	}
+	for idx, sm := range f.Models {
+		carbScale := f.Specs[idx].CarbScale
+		for m := startMin; m < startMin+minutes; m++ {
+			stepModelWithSchedule(sm, f.Scratches[idx], m, carbScale, sched)
+		}
+	}
+}
+
+// RolloutModelWithSchedule clones a nominal StubbingtonModel and integrates it forward
+// for horizonSteps 5-minute intervals under the exact same FutureSchedule used by the EnKF.
+func RolloutModelWithSchedule(m *stubbington.StubbingtonModel, horizonSteps int, sched *mpc.FutureSchedule, mode string) []float64 {
+	if m == nil {
+		return nil
+	}
+	clone := m.Clone().(*stubbington.StubbingtonModel)
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	readBG := func() float64 {
+		var bg float64
+		if mode == "fingerstick" {
+			bg = clone.GetPlasmaBG()
+		} else {
+			bg = clone.GetBG()
+		}
+		if bg < 30.0 {
+			return 30.0
+		}
+		return bg
+	}
+
+	out := make([]float64, 0, horizonSteps+1)
+	out = append(out, readBG())
+	for stepIdx := 1; stepIdx <= horizonSteps; stepIdx++ {
+		startMin := (stepIdx - 1) * 5
+		for min := startMin; min < startMin+5; min++ {
+			stepModelWithSchedule(clone, scratch, min, 1.0, sched)
+		}
+		out = append(out, readBG())
+	}
+	return out
+}
+
 // ComputeStubbingtonCOB returns total carbohydrates on board (grams) across all 5
 // carbohydrate gut compartments of the Stubbington-Padova state vector.
 func ComputeStubbingtonCOB(s []float64) float64 {
@@ -629,8 +698,12 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 	for i, sm := range f.Models {
 		spec := f.Specs[i]
 		clone := sm.Clone()
+		memberSched := schedule
+		if schedule.Background != nil && !schedule.Background.IsEmpty() {
+			memberSched.Background = schedule.Background.CloneWithCarbScale(spec.CarbScale)
+		}
 		traj := mpc.PredictScheduleFast(
-			clone, schedule, evalHorizon,
+			clone, memberSched, evalHorizon,
 			carbs*spec.CarbScale, sugars*spec.CarbScale, fat*spec.CarbScale,
 			protein*spec.CarbScale, fiber*spec.CarbScale, gi, scratch,
 		)

@@ -54,6 +54,11 @@ type CurrentStateResponse struct {
 	HistoryTrajectory      []ForecastPoint `json:"history_trajectory"`
 	Forecast               []ForecastPoint `json:"forecast"`
 	NextCheck              NextCheck       `json:"next_check"`
+	UpcomingCarbsG         float64         `json:"upcoming_carbs_g,omitempty"`
+	NextMealInMin          int             `json:"next_meal_in_min,omitempty"`
+	UpcomingBolusU         float64         `json:"upcoming_bolus_u,omitempty"`
+	NextBolusInMin         int             `json:"next_bolus_in_min,omitempty"`
+	PureODEForecast        []float64       `json:"pure_ode_forecast,omitempty"`
 }
 
 // NextCheck recommends when the user should take their next high-value
@@ -219,6 +224,7 @@ type LiveEnKFSnapshot struct {
 	LastSite              *SiteChangeRecord
 	LastSensor            *SensorChangeRecord
 	MedicationDoses       []MedicationDose
+	HistoryCoveredUntil   time.Time
 	Fingerprint           string
 }
 
@@ -604,6 +610,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		LastSite:              lastSite,
 		LastSensor:            lastSensor,
 		MedicationDoses:       medicationDoses,
+		HistoryCoveredUntil:   historyCoverageEnd(history, now),
 		Fingerprint:           fp,
 	}
 
@@ -630,7 +637,25 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 	if err != nil {
 		return nil, err
 	}
+	resp, err := computeCurrentStateFromSnapshot(snap)
+	if err != nil {
+		return nil, err
+	}
+	setCachedCurrentState(resp)
+	return resp, nil
+}
 
+// ComputeCurrentStateAt evaluates the full live state and forward EnKF/Pure-ODE forecasts at
+// an explicit UTC timestamp `now` (primarily used by parity and replay tests).
+func ComputeCurrentStateAt(weight float64, earliestAffected *time.Time, now time.Time) (*CurrentStateResponse, error) {
+	snap, err := BuildLiveEnKFSnapshot(weight, earliestAffected, now)
+	if err != nil {
+		return nil, err
+	}
+	return computeCurrentStateFromSnapshot(snap)
+}
+
+func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateResponse, error) {
 	now := snap.Now
 	last := snap.LastReading
 	if snap.Mode == "no_data" || last == nil {
@@ -649,7 +674,6 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 				Urgency:        "high",
 			},
 		}
-		setCachedCurrentState(resp)
 		return resp, nil
 	}
 
@@ -694,9 +718,13 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 		}
 	}
 
-	// Project 6 hours (72 x 5-min steps) forward on an isolated EnKF clone.
-	forecastEnKF := snap.EnKF.Clone()
+	// Project 6 hours (72 x 5-min steps) forward on an isolated EnKF clone, injecting
+	// any future-scheduled meals, discrete boluses, and remaining extended waves from SQLite.
 	const horizonSteps = 72
+	futureSched, upcoming := QueryFutureSchedule(getDB(), snap.HistoryCoveredUntil, now, horizonSteps*5)
+	pureODEForecast := filter.RolloutModelWithSchedule(nowModel, horizonSteps, futureSched, mode)
+
+	forecastEnKF := snap.EnKF.Clone()
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
 	forecast = append(forecast, ForecastPoint{
 		Timestamp: now.Format(time.RFC3339),
@@ -706,7 +734,7 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 	})
 
 	for stepIdx := 1; stepIdx <= horizonSteps; stepIdx++ {
-		forecastEnKF.ForecastStep(5)
+		forecastEnKF.ForecastStepWithSchedule((stepIdx-1)*5, 5, futureSched)
 		fMean, fLow, fHigh, _, _ := forecastEnKF.Summary(mode)
 		forecast = append(forecast, ForecastPoint{
 			Timestamp: now.Add(time.Duration(stepIdx*5) * time.Minute).Format(time.RFC3339),
@@ -828,6 +856,7 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 		ISMRatio:               nowISMRatio,
 		MeanInnovation:         nowMeanInnov,
 		SiteOcclusionSuspected: siteOcclusionSuspected,
+		HistoryTrajectory:      historyTrajectory,
 	})
 
 	lastBGVal := last.ValueMgDl
@@ -852,8 +881,12 @@ func ComputeCurrentStateFrom(weight float64, earliestAffected *time.Time) (*Curr
 		HistoryTrajectory:      historyTrajectory,
 		Forecast:               forecast,
 		NextCheck:              nextCheck,
+		UpcomingCarbsG:         upcoming.UpcomingCarbsG,
+		NextMealInMin:          upcoming.NextMealInMin,
+		UpcomingBolusU:         upcoming.UpcomingBolusU,
+		NextBolusInMin:         upcoming.NextBolusInMin,
+		PureODEForecast:        pureODEForecast,
 	}
-	setCachedCurrentState(resp)
 	return resp, nil
 }
 

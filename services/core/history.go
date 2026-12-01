@@ -1258,7 +1258,13 @@ func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64
 }
 
 func queryHistoryBucket(conn *sql.DB, bucketTime time.Time, lastMealTime *time.Time) mpc.TimeStep {
-	bucketEnd := bucketTime.Add(5 * time.Minute)
+	return queryHistoryBucketRange(conn, bucketTime, bucketTime.Add(5*time.Minute), lastMealTime)
+}
+
+func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, lastMealTime *time.Time) mpc.TimeStep {
+	if !bucketEnd.After(bucketTime) {
+		bucketEnd = bucketTime.Add(time.Second)
+	}
 	bucketTimeStr := bucketTime.UTC().Format("2006-01-02 15:04:05")
 	bucketEndStr := bucketEnd.UTC().Format("2006-01-02 15:04:05")
 
@@ -1414,10 +1420,17 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 // evenly across overlapping 5-minute buckets as continuous SC infusion (ExtendedInsulinUHr).
 // Must run AFTER DeduplicateBolusesInHistory so equal consecutive 5-min wave rates are preserved.
 func applyExtendedBolusesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep) {
+	applyExtendedBolusesToHistoryUntil(conn, startBucket, history, time.Time{})
+}
+
+func applyExtendedBolusesToHistoryUntil(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
 	if conn == nil || len(history) == 0 {
 		return
 	}
 	endBucket := startBucket.Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.Before(endBucket) {
+		endBucket = maxEnd
+	}
 	queryStart := startBucket.Add(-12 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 	queryEnd := endBucket.UTC().Format("2006-01-02 15:04:05")
 
@@ -1455,6 +1468,12 @@ func applyExtendedBolusesToHistory(conn *sql.DB, startBucket time.Time, history 
 		for i := range history {
 			bStart := startBucket.Add(time.Duration(i*5) * time.Minute)
 			bEnd := bStart.Add(5 * time.Minute)
+			if !maxEnd.IsZero() && bEnd.After(maxEnd) {
+				bEnd = maxEnd
+			}
+			if !bEnd.After(bStart) {
+				continue
+			}
 			if !bEnd.After(ts) || !bStart.Before(waveEnd) {
 				continue
 			}
@@ -1527,18 +1546,253 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 		return make([]mpc.TimeStep, 0)
 	}
 
+	// Enforce a strict upper bound just past now (at SQLite 1s datetime granularity)
+	// so future-scheduled events (e.g. a +20m pre-bolus meal or delayed split) are never
+	// swallowed into a partial trailing 5-minute history bucket.
+	nowCutoff := now.UTC().Truncate(time.Second).Add(time.Second)
+
 	history := make([]mpc.TimeStep, numSteps)
 	lastMealTime := getLastMealTimeBefore(startBucket)
 	for i := 0; i < numSteps; i++ {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
-		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
+		bucketEnd := bucketTime.Add(5 * time.Minute)
+		if bucketEnd.After(nowCutoff) {
+			bucketEnd = nowCutoff
+		}
+		history[i] = queryHistoryBucketRange(db, bucketTime, bucketEnd, &lastMealTime)
 	}
 
 	// Second pass: Deduplicate adjacent discrete sync-duplicate boluses, spread macros,
 	// then spread extended-wave boluses so equal 5-min wave buckets are preserved intact.
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
-	applyExtendedBolusesToHistory(db, startBucket, out)
+	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
 	return out
+}
+
+// UpcomingEventsSummary summarizes future-scheduled meals/boluses and active extended
+// waves not yet delivered at `now`, for UI display and clinical sanity checks.
+type UpcomingEventsSummary struct {
+	UpcomingCarbsG float64
+	NextMealInMin  int
+	UpcomingBolusU float64
+	NextBolusInMin int
+}
+
+// historyCoverageEnd returns the exact exclusive UTC boundary [start, coveredUntil)
+// already ingested by FetchExtendedHistoryFromDBAt, preventing any gap or double-counting
+// between historical replay and forward future-schedule injection.
+func historyCoverageEnd(history []mpc.TimeStep, now time.Time) time.Time {
+	nowCutoff := now.UTC().Truncate(time.Second).Add(time.Second)
+	if len(history) == 0 {
+		return nowCutoff
+	}
+	lastTS, err := parseFlexibleTimestamp(history[len(history)-1].Timestamp)
+	if err != nil {
+		return nowCutoff
+	}
+	lastEnd := lastTS.UTC().Add(5 * time.Minute)
+	if lastEnd.Before(nowCutoff) {
+		return lastEnd
+	}
+	return nowCutoff
+}
+
+// QueryFutureSchedule queries SQLite for all future-scheduled meals, discrete boluses,
+// and future or in-progress extended square waves falling in [historyCoveredUntil, now+horizonMin).
+func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horizonMin int) (*mpc.FutureSchedule, UpcomingEventsSummary) {
+	sched := &mpc.FutureSchedule{}
+	var summary UpcomingEventsSummary
+	if conn == nil || horizonMin <= 0 {
+		return sched, summary
+	}
+
+	now = now.UTC()
+	if historyCoveredUntil.IsZero() {
+		historyCoveredUntil = now.Truncate(time.Second).Add(time.Second)
+	}
+	horizonEnd := now.Add(time.Duration(horizonMin) * time.Minute)
+	startStr := historyCoveredUntil.UTC().Format("2006-01-02 15:04:05")
+	endStr := horizonEnd.UTC().Format("2006-01-02 15:04:05")
+
+	// 1. Scheduled meals
+	mealRows, err := conn.Query(
+		`SELECT timestamp, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index
+		 FROM meals
+		 WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		startStr, endStr,
+	)
+	if err == nil {
+		defer mealRows.Close()
+		for mealRows.Next() {
+			var tsStr string
+			var carbs, fat, protein, sugar, fiber, gi float64
+			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein, &sugar, &fiber, &gi); scanErr != nil {
+				continue
+			}
+			if carbs+fat+protein+fiber <= 0 {
+				continue
+			}
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
+				continue
+			}
+			ts = ts.UTC()
+			offsetMin := int(math.Round(ts.Sub(now).Minutes()))
+			if offsetMin < 0 {
+				offsetMin = 0
+			}
+			sched.Meals = append(sched.Meals, mpc.ScheduledMeal{
+				OffsetMin:     offsetMin,
+				CarbsG:        carbs,
+				SugarsG:       sugar,
+				FatG:          fat,
+				ProteinG:      protein,
+				FiberG:        fiber,
+				GlycemicIndex: gi,
+			})
+			if ts.After(now) {
+				summary.UpcomingCarbsG += carbs
+				if carbs > 0 {
+					inMin := int(math.Round(ts.Sub(now).Minutes()))
+					if inMin < 1 {
+						inMin = 1
+					}
+					if summary.NextMealInMin == 0 || inMin < summary.NextMealInMin {
+						summary.NextMealInMin = inMin
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Scheduled discrete rapid boluses (with same adjacent-5m/0.15U sync-duplicate guard)
+	insRows, err := conn.Query(
+		`SELECT timestamp, units
+		 FROM insulin_doses
+		 WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal'
+		 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		startStr, endStr,
+	)
+	if err == nil {
+		defer insRows.Close()
+		var prevTS time.Time
+		var prevUnits float64
+		hasPrev := false
+		for insRows.Next() {
+			var tsStr string
+			var units float64
+			if scanErr := insRows.Scan(&tsStr, &units); scanErr != nil {
+				continue
+			}
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
+				continue
+			}
+			ts = ts.UTC()
+			if hasPrev && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(units-prevUnits) <= 0.15 {
+				continue
+			}
+			prevTS = ts
+			prevUnits = units
+			hasPrev = true
+
+			offsetMin := int(math.Round(ts.Sub(now).Minutes()))
+			if offsetMin < 0 {
+				offsetMin = 0
+			}
+			sched.Boluses = append(sched.Boluses, mpc.ScheduledBolus{
+				OffsetMin:   offsetMin,
+				DurationMin: 0,
+				Units:       units,
+			})
+			if ts.After(now) {
+				summary.UpcomingBolusU += units
+				inMin := int(math.Round(ts.Sub(now).Minutes()))
+				if inMin < 1 {
+					inMin = 1
+				}
+				if summary.NextBolusInMin == 0 || inMin < summary.NextBolusInMin {
+					summary.NextBolusInMin = inMin
+				}
+			}
+		}
+	}
+
+	// 3. Future or in-progress extended square waves (remaining portion >= historyCoveredUntil)
+	waveStartStr := now.Add(-12 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+	waveRows, err := conn.Query(
+		`SELECT timestamp, units, COALESCE(duration_min, 0)
+		 FROM insulin_doses
+		 WHERE units > 0 AND COALESCE(duration_min, 0) > 0 AND LOWER(COALESCE(type,'')) != 'basal'
+		 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		waveStartStr, endStr,
+	)
+	if err == nil {
+		defer waveRows.Close()
+		for waveRows.Next() {
+			var tsStr string
+			var units float64
+			var durMin int
+			if scanErr := waveRows.Scan(&tsStr, &units, &durMin); scanErr != nil {
+				continue
+			}
+			if units <= 0 || durMin <= 0 {
+				continue
+			}
+			ts, parseErr := parseFlexibleTimestamp(tsStr)
+			if parseErr != nil {
+				continue
+			}
+			ts = ts.UTC()
+			waveEnd := ts.Add(time.Duration(durMin) * time.Minute)
+			if !waveEnd.After(historyCoveredUntil) {
+				continue
+			}
+
+			effStart := ts
+			if historyCoveredUntil.After(effStart) {
+				effStart = historyCoveredUntil
+			}
+			remDur := waveEnd.Sub(effStart).Minutes()
+			remMin := int(math.Round(remDur))
+			if remMin <= 0 {
+				continue
+			}
+			remUnits := units * (remDur / float64(durMin))
+			offsetMin := int(math.Round(effStart.Sub(now).Minutes()))
+			if offsetMin < 0 {
+				offsetMin = 0
+			}
+			sched.Boluses = append(sched.Boluses, mpc.ScheduledBolus{
+				OffsetMin:   offsetMin,
+				DurationMin: remMin,
+				Units:       remUnits,
+			})
+
+			if ts.After(now) {
+				summary.UpcomingBolusU += units
+				inMin := int(math.Round(ts.Sub(now).Minutes()))
+				if inMin < 1 {
+					inMin = 1
+				}
+				if summary.NextBolusInMin == 0 || inMin < summary.NextBolusInMin {
+					summary.NextBolusInMin = inMin
+				}
+			} else if waveEnd.After(now) {
+				summary.UpcomingBolusU += units * (waveEnd.Sub(now).Minutes() / float64(durMin))
+			}
+		}
+	}
+
+	summary.UpcomingCarbsG = math.Round(summary.UpcomingCarbsG*10.0) / 10.0
+	summary.UpcomingBolusU = math.Round(summary.UpcomingBolusU*100.0) / 100.0
+	if summary.UpcomingBolusU < 0.05 {
+		summary.UpcomingBolusU = 0
+	}
+	return sched, summary
 }
 
 func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
