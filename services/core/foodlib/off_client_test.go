@@ -45,11 +45,15 @@ func TestOFFClient_PerServingAndCacheHit(t *testing.T) {
 				"brands": "H-E-B",
 				"serving_size": "1 pack (39g)",
 				"serving_quantity": 39,
+				"nova_group": 4,
+				"nutriscore_grade": "D",
+				"additives_n": 3,
 				"ingredients_text_en": "Enriched wheat flour, peanut butter, palm oil",
 				"nutriments": {
 					"carbohydrates_serving": 25.0,
 					"sugars_serving": 2.0,
 					"fat_serving": 8.0,
+					"saturated-fat_serving": 2.5,
 					"proteins_serving": 4.0,
 					"fiber_serving": 1.0,
 					"carbohydrates_100g": 64.1
@@ -89,6 +93,18 @@ func TestOFFClient_PerServingAndCacheHit(t *testing.T) {
 	if prod.CarbsG != 25 || prod.SugarG != 2 || prod.FatG != 8 || prod.ProteinG != 4 || prod.FiberG != 1 {
 		t.Fatalf("unexpected per-serving macros: %+v", prod)
 	}
+	if prod.NovaGroup == nil || *prod.NovaGroup != 4 {
+		t.Fatalf("expected nova_group=4, got %v", prod.NovaGroup)
+	}
+	if prod.NutriscoreGrade != "d" {
+		t.Fatalf("expected nutriscore_grade='d', got %q", prod.NutriscoreGrade)
+	}
+	if prod.SaturatedFatG == nil || *prod.SaturatedFatG != 2.5 {
+		t.Fatalf("expected saturated_fat_g=2.5, got %v", prod.SaturatedFatG)
+	}
+	if prod.AdditivesCount == nil || *prod.AdditivesCount != 3 {
+		t.Fatalf("expected additives_count=3, got %v", prod.AdditivesCount)
+	}
 
 	// Second lookup must hit SQLite cache and NOT contact upstream.
 	prod2, cached2, err := client.LookupBarcode(context.Background(), "004122069123")
@@ -114,11 +130,16 @@ func TestOFFClient_Per100gFallback(t *testing.T) {
 				"product_name": "White Jasmine Rice",
 				"serving_size": "40g dry",
 				"serving_quantity": "40",
+				"nova_group": 1,
+				"nutriscore_grade": "unknown",
+				"nutrition_grades": "A",
+				"additives_n": 0,
 				"ingredients_text": "Jasmine rice",
 				"nutriments": {
 					"carbohydrates_100g": 80.0,
 					"sugars_100g": 0.0,
-					"fat_100g": 0.5,
+					"fat_100g": 2.5,
+					"saturated-fat_100g": 1.0,
 					"proteins_100g": 7.0,
 					"fiber_100g": 0.5
 				}
@@ -132,9 +153,21 @@ func TestOFFClient_Per100gFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupBarcode failed: %v", err)
 	}
-	// 80 * 0.4 = 32g carbs; 7 * 0.4 = 2.8g protein; 0.5 * 0.4 = 0.2g fat/fiber
-	if prod.CarbsG != 32 || prod.ProteinG != 2.8 || prod.FatG != 0.2 || prod.FiberG != 0.2 {
+	// 80 * 0.4 = 32g carbs; 7 * 0.4 = 2.8g protein; 2.5 * 0.4 = 1.0g fat; 1.0 * 0.4 = 0.4g sat fat; 0.5 * 0.4 = 0.2g fiber
+	if prod.CarbsG != 32 || prod.ProteinG != 2.8 || prod.FatG != 1.0 || prod.FiberG != 0.2 {
 		t.Fatalf("unexpected scaled macros from 100g: %+v", prod)
+	}
+	if prod.SaturatedFatG == nil || *prod.SaturatedFatG != 0.4 {
+		t.Fatalf("expected scaled saturated_fat_g=0.4, got %v", prod.SaturatedFatG)
+	}
+	if prod.NovaGroup == nil || *prod.NovaGroup != 1 {
+		t.Fatalf("expected nova_group=1, got %v", prod.NovaGroup)
+	}
+	if prod.NutriscoreGrade != "a" {
+		t.Fatalf("expected fallback nutriscore_grade='a' when nutriscore_grade='unknown', got %q", prod.NutriscoreGrade)
+	}
+	if prod.AdditivesCount == nil || *prod.AdditivesCount != 0 {
+		t.Fatalf("expected additives_count=0, got %v", prod.AdditivesCount)
 	}
 }
 

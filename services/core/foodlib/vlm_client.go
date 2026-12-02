@@ -66,6 +66,7 @@ type ScannedFoodPreview struct {
 	SugarG             float64   `json:"sugar_g"`
 	FiberG             float64   `json:"fiber_g"`
 	FatG               float64   `json:"fat_g"`
+	SaturatedFatG      *float64  `json:"saturated_fat_g,omitempty"`
 	ProteinG           float64   `json:"protein_g"`
 	IngredientsText    string    `json:"ingredients_text"`
 	Barcode            string    `json:"barcode,omitempty"`
@@ -78,6 +79,9 @@ type ScannedFoodPreview struct {
 	Source             string    `json:"source"`
 	Cached             bool      `json:"cached,omitempty"`
 	ExistingFood       *FoodItem `json:"existing_food,omitempty"`
+	NovaGroup          *int      `json:"nova_group,omitempty"`
+	NutriscoreGrade    string    `json:"nutriscore_grade,omitempty"`
+	AdditivesCount     *int      `json:"additives_count,omitempty"`
 }
 
 // VLMClient communicates with an OpenAI-compatible /chat/completions server.
@@ -360,6 +364,7 @@ Required JSON keys:
   "sugar_g": number,
   "fiber_g": number,
   "fat_g": number,
+  "saturated_fat_g": number or null,
   "protein_g": number,
   "ingredients_text": string,
   "gi_tier": "very_slow" | "slow" | "medium" | "fast" | "rapid",
@@ -411,6 +416,16 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 	fiber = round1(fiber)
 	fat = round1(fat)
 	protein = round1(protein)
+
+	var saturatedFatG *float64
+	if parsed.SaturatedFatG.Valid && parsed.SaturatedFatG.Value >= 0 {
+		sf := sanitizeNonNeg(parsed.SaturatedFatG.Value)
+		if fat > 0 && sf > fat {
+			sf = fat
+		}
+		sf = round1(sf)
+		saturatedFatG = &sf
+	}
 
 	var servingWeight *float64
 	if parsed.ServingWeightG.Valid && parsed.ServingWeightG.Value > 0 {
@@ -476,6 +491,7 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		SugarG:             sugars,
 		FiberG:             fiber,
 		FatG:               fat,
+		SaturatedFatG:      saturatedFatG,
 		ProteinG:           protein,
 		IngredientsText:    ingredients,
 		GiTier:             tier,
@@ -643,6 +659,7 @@ type vlmLabelOutput struct {
 	SugarG             flexFloat `json:"sugar_g"`
 	FiberG             flexFloat `json:"fiber_g"`
 	FatG               flexFloat `json:"fat_g"`
+	SaturatedFatG      flexFloat `json:"saturated_fat_g"`
 	ProteinG           flexFloat `json:"protein_g"`
 	IngredientsText    string    `json:"ingredients_text"`
 	GITier             string    `json:"gi_tier"`

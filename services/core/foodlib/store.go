@@ -39,6 +39,10 @@ type FoodItem struct {
 	Source          string   `json:"source,omitempty"`
 	GiClamped       bool     `json:"gi_clamped,omitempty"`
 	UpdatedAt       string   `json:"updated_at,omitempty"`
+	NovaGroup       *int     `json:"nova_group,omitempty"`
+	NutriscoreGrade string   `json:"nutriscore_grade,omitempty"`
+	SaturatedFatG   *float64 `json:"saturated_fat_g,omitempty"`
+	AdditivesCount  *int     `json:"additives_count,omitempty"`
 }
 
 // FoodUpsertRequest accepts both legacy /api/foods payloads and extended scanner metadata.
@@ -64,6 +68,30 @@ type FoodUpsertRequest struct {
 	GiRationale        *string  `json:"gi_rationale,omitempty"`
 	Source             *string  `json:"source,omitempty"`
 	GiClamped          *bool    `json:"gi_clamped,omitempty"`
+	NovaGroup          *int     `json:"nova_group,omitempty"`
+	NutriscoreGrade    *string  `json:"nutriscore_grade,omitempty"`
+	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
+	AdditivesCount     *int     `json:"additives_count,omitempty"`
+}
+
+// NormalizeNovaGroup returns a pointer to v when v is in [1, 4], or nil otherwise.
+func NormalizeNovaGroup(v int) *int {
+	if v < 1 || v > 4 {
+		return nil
+	}
+	n := v
+	return &n
+}
+
+// NormalizeNutriscoreGrade trims, lowercases, and validates a Nutri-Score grade ('a'-'e').
+func NormalizeNutriscoreGrade(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "a", "b", "c", "d", "e":
+		return s
+	default:
+		return ""
+	}
 }
 
 // NormalizeBarcode strips whitespace, dashes, and underscores from a UPC/EAN code.
@@ -132,6 +160,10 @@ func EnsureSchema(db *sql.DB) error {
 		{"source", `ALTER TABLE foods ADD COLUMN source TEXT DEFAULT 'manual'`},
 		{"gi_clamped", `ALTER TABLE foods ADD COLUMN gi_clamped INTEGER DEFAULT 0`},
 		{"updated_at", `ALTER TABLE foods ADD COLUMN updated_at TEXT`},
+		{"nova_group", `ALTER TABLE foods ADD COLUMN nova_group INTEGER`},
+		{"nutriscore_grade", `ALTER TABLE foods ADD COLUMN nutriscore_grade TEXT`},
+		{"saturated_fat_g", `ALTER TABLE foods ADD COLUMN saturated_fat_g REAL`},
+		{"additives_count", `ALTER TABLE foods ADD COLUMN additives_count INTEGER`},
 	}
 
 	for _, m := range migrations {
@@ -211,7 +243,8 @@ func (s *Store) db() (*sql.DB, error) {
 }
 
 const foodSelectCols = `id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index,
-	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at`
+	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at,
+	nova_group, nutriscore_grade, saturated_fat_g, additives_count`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -219,9 +252,9 @@ type rowScanner interface {
 
 func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	var f FoodItem
-	var barcode, brand, ingredients, rationale, source, updatedAt sql.NullString
-	var servingWeight sql.NullFloat64
-	var giClamped sql.NullInt64
+	var barcode, brand, ingredients, rationale, source, updatedAt, nutriscore sql.NullString
+	var servingWeight, satFat sql.NullFloat64
+	var giClamped, novaGroup, additivesCount sql.NullInt64
 
 	err := scanner.Scan(
 		&f.ID, &f.Name, &f.Category, &f.ServingDesc,
@@ -229,6 +262,7 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 		&f.GiTier, &f.GlycemicIndex,
 		&barcode, &brand, &ingredients, &servingWeight,
 		&rationale, &source, &giClamped, &updatedAt,
+		&novaGroup, &nutriscore, &satFat, &additivesCount,
 	)
 	if err != nil {
 		return FoodItem{}, err
@@ -260,6 +294,20 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	}
 	if updatedAt.Valid {
 		f.UpdatedAt = updatedAt.String
+	}
+	if novaGroup.Valid {
+		f.NovaGroup = NormalizeNovaGroup(int(novaGroup.Int64))
+	}
+	if nutriscore.Valid {
+		f.NutriscoreGrade = NormalizeNutriscoreGrade(nutriscore.String)
+	}
+	if satFat.Valid && satFat.Float64 >= 0 {
+		sf := round1(satFat.Float64)
+		f.SaturatedFatG = &sf
+	}
+	if additivesCount.Valid && additivesCount.Int64 >= 0 {
+		ac := int(additivesCount.Int64)
+		f.AdditivesCount = &ac
 	}
 	return f, nil
 }
@@ -395,19 +443,44 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		giClamped = 1
 	}
 
+	var novaVal sql.NullInt64
+	if req.NovaGroup != nil {
+		novaVal = nullInt(NormalizeNovaGroup(*req.NovaGroup))
+	}
+
+	var nutriscoreVal sql.NullString
+	if req.NutriscoreGrade != nil {
+		if norm := NormalizeNutriscoreGrade(*req.NutriscoreGrade); norm != "" {
+			nutriscoreVal = sql.NullString{String: norm, Valid: true}
+		}
+	}
+
+	var satFatVal sql.NullFloat64
+	if req.SaturatedFatG != nil && *req.SaturatedFatG >= 0 {
+		sf := round1(*req.SaturatedFatG)
+		satFatVal = sql.NullFloat64{Float64: sf, Valid: true}
+	}
+
+	var additivesVal sql.NullInt64
+	if req.AdditivesCount != nil && *req.AdditivesCount >= 0 {
+		additivesVal = sql.NullInt64{Int64: int64(*req.AdditivesCount), Valid: true}
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	res, err := conn.Exec(`
 		INSERT INTO foods (
 			name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g,
 			gi_tier, glycemic_index, barcode, brand, ingredients_text, serving_weight_g,
-			gi_rationale, source, gi_clamped, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			gi_rationale, source, gi_clamped, updated_at,
+			nova_group, nutriscore_grade, saturated_fat_g, additives_count
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
 		barcodeVal, brandVal, ingredientsVal, weightVal,
 		rationaleVal, source, giClamped, nowStr,
+		novaVal, nutriscoreVal, satFatVal, additivesVal,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -494,6 +567,32 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 	if req.GiClamped != nil {
 		clamped = *req.GiClamped
 	}
+	novaGroup := existing.NovaGroup
+	if req.NovaGroup != nil {
+		novaGroup = NormalizeNovaGroup(*req.NovaGroup)
+	}
+	nutriscore := existing.NutriscoreGrade
+	if req.NutriscoreGrade != nil {
+		nutriscore = NormalizeNutriscoreGrade(*req.NutriscoreGrade)
+	}
+	satFat := existing.SaturatedFatG
+	if req.SaturatedFatG != nil {
+		if *req.SaturatedFatG >= 0 {
+			sf := round1(*req.SaturatedFatG)
+			satFat = &sf
+		} else {
+			satFat = nil
+		}
+	}
+	additivesCount := existing.AdditivesCount
+	if req.AdditivesCount != nil {
+		if *req.AdditivesCount >= 0 {
+			ac := *req.AdditivesCount
+			additivesCount = &ac
+		} else {
+			additivesCount = nil
+		}
+	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
@@ -503,13 +602,15 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?,
 			gi_tier = ?, glycemic_index = ?,
 			barcode = ?, brand = ?, ingredients_text = ?, serving_weight_g = ?,
-			gi_rationale = ?, source = ?, gi_clamped = ?, updated_at = ?
+			gi_rationale = ?, source = ?, gi_clamped = ?, updated_at = ?,
+			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?
 		WHERE id = ?`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
 		nullStr(barcode), nullStr(brand), nullStr(ingredients), nullFloat(servingWeight),
 		nullStr(rationale), source, boolToInt(clamped), nowStr,
+		nullInt(novaGroup), nullStr(nutriscore), nullFloat(satFat), nullInt(additivesCount),
 		id,
 	)
 	if err != nil {
@@ -618,6 +719,13 @@ func nullFloat(f *float64) sql.NullFloat64 {
 		return sql.NullFloat64{}
 	}
 	return sql.NullFloat64{Float64: *f, Valid: true}
+}
+
+func nullInt(i *int) sql.NullInt64 {
+	if i == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*i), Valid: true}
 }
 
 func boolToInt(b bool) int {

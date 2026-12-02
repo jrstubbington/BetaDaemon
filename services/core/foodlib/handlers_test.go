@@ -79,8 +79,8 @@ func TestHandlers_LegacyAndExtendedFoodsCRUD(t *testing.T) {
 		t.Fatalf("legacy POST status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Extended POST with barcode, brand, ingredients_text, source.
-	extBody := `{"name":"PB Crackers","category":"Snacks","serving_desc":"1 pack","serving_weight_g":39,"carbs_g":25,"fat_g":8,"protein_g":4,"sugar_g":2,"fiber_g":1,"gi_tier":"medium","glycemic_index":55,"barcode":"04122069123","brand":"H-E-B","ingredients_text":"Wheat flour, peanuts","source":"openfoodfacts","gi_clamped":true,"gi_rationale":"Capped from fast to medium."}`
+	// 2. Extended POST with barcode, brand, ingredients_text, source, and OFF quality metadata.
+	extBody := `{"name":"PB Crackers","category":"Snacks","serving_desc":"1 pack","serving_weight_g":39,"carbs_g":25,"fat_g":8,"saturated_fat_g":2.5,"protein_g":4,"sugar_g":2,"fiber_g":1,"gi_tier":"medium","glycemic_index":55,"barcode":"04122069123","brand":"H-E-B","ingredients_text":"Wheat flour, peanuts","source":"openfoodfacts","gi_clamped":true,"gi_rationale":"Capped from fast to medium.","nova_group":4,"nutriscore_grade":"d","additives_count":3}`
 	req2 := httptest.NewRequest(http.MethodPost, "/api/foods", strings.NewReader(extBody))
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, req2)
@@ -91,8 +91,13 @@ func TestHandlers_LegacyAndExtendedFoodsCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode created food: %v", err)
 	}
+	if created.NovaGroup == nil || *created.NovaGroup != 4 || created.NutriscoreGrade != "d" ||
+		created.SaturatedFatG == nil || *created.SaturatedFatG != 2.5 ||
+		created.AdditivesCount == nil || *created.AdditivesCount != 3 {
+		t.Fatalf("expected persisted food quality metadata, got %+v", created)
+	}
 
-	// 3. Legacy PUT editing carbs_g on the scanned item must preserve barcode/brand/source.
+	// 3. Legacy PUT editing carbs_g on the scanned item must preserve barcode/brand/source and OFF metadata.
 	legacyPut := `{"name":"PB Crackers","category":"Snacks","serving_desc":"1 pack","carbs_g":26,"fat_g":8,"protein_g":4,"sugar_g":2,"fiber_g":1,"gi_tier":"medium","glycemic_index":55}`
 	req3 := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/foods?id=%d", created.ID), strings.NewReader(legacyPut))
 	rec3 := httptest.NewRecorder()
@@ -106,6 +111,11 @@ func TestHandlers_LegacyAndExtendedFoodsCRUD(t *testing.T) {
 	}
 	if updated.CarbsG != 26 || updated.Barcode != "04122069123" || updated.Brand != "H-E-B" || updated.Source != "openfoodfacts" || !updated.GiClamped {
 		t.Fatalf("legacy PUT did not preserve metadata cleanly: %+v", updated)
+	}
+	if updated.NovaGroup == nil || *updated.NovaGroup != 4 || updated.NutriscoreGrade != "d" ||
+		updated.SaturatedFatG == nil || *updated.SaturatedFatG != 2.5 ||
+		updated.AdditivesCount == nil || *updated.AdditivesCount != 3 {
+		t.Fatalf("legacy PUT did not preserve OFF quality metadata: %+v", updated)
 	}
 }
 

@@ -28,6 +28,10 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
   const protPct = denom > 0 ? Math.max(0, 100 - carbPct - fatPct) : 0;
 
   const dvFat = Math.round((fat / 78) * 100);
+  const satFat = food.saturated_fat_g != null && Number.isFinite(food.saturated_fat_g)
+    ? Math.max(0, food.saturated_fat_g)
+    : null;
+  const dvSatFat = satFat != null ? Math.round((satFat / 20) * 100) : null;
   const dvCarbs = Math.round((carbs / 275) * 100);
   const dvFiber = Math.round((fiber / 28) * 100);
   const dvProtein = Math.round((protein / 50) * 100);
@@ -64,6 +68,15 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
           </span>
           <span className="fda-dv tabular-nums">{dvFat}%</span>
         </div>
+
+        {satFat != null && (
+          <div className="fda-row fda-row-sub">
+            <span>
+              Saturated Fat <span className="tabular-nums">{fmtG(satFat)}</span>
+            </span>
+            <span className="fda-dv tabular-nums">{dvSatFat}%</span>
+          </div>
+        )}
 
         <div className="fda-row fda-row-major">
           <span>

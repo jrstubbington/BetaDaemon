@@ -98,6 +98,100 @@ export const formatSourceLabel = (source?: string): { short: string; full: strin
   }
 };
 
+export interface FoodQualityBadgeMeta {
+  short: string;
+  label: string;
+  color: string;
+  bg: string;
+  border: string;
+}
+
+export const getNovaMeta = (group?: number | null): FoodQualityBadgeMeta | null => {
+  switch (group) {
+    case 1:
+      return {
+        short: 'NOVA 1',
+        label: 'Unprocessed / Minimally Processed',
+        color: '#10b981',
+        bg: 'rgba(16, 185, 129, 0.1)',
+        border: 'rgba(16, 185, 129, 0.35)',
+      };
+    case 2:
+      return {
+        short: 'NOVA 2',
+        label: 'Processed Culinary Ingredient',
+        color: '#0ea5e9',
+        bg: 'rgba(14, 165, 233, 0.1)',
+        border: 'rgba(14, 165, 233, 0.35)',
+      };
+    case 3:
+      return {
+        short: 'NOVA 3',
+        label: 'Processed Food',
+        color: '#f59e0b',
+        bg: 'rgba(245, 158, 11, 0.1)',
+        border: 'rgba(245, 158, 11, 0.35)',
+      };
+    case 4:
+      return {
+        short: 'NOVA 4',
+        label: 'Ultra-Processed Food',
+        color: '#ef4444',
+        bg: 'rgba(239, 68, 68, 0.1)',
+        border: 'rgba(239, 68, 68, 0.35)',
+      };
+    default:
+      return null;
+  }
+};
+
+export const getNutriscoreMeta = (grade?: string): FoodQualityBadgeMeta | null => {
+  switch ((grade || '').trim().toLowerCase()) {
+    case 'a':
+      return {
+        short: 'NS A',
+        label: 'Nutri-Score A',
+        color: '#10b981',
+        bg: 'rgba(16, 185, 129, 0.1)',
+        border: 'rgba(16, 185, 129, 0.35)',
+      };
+    case 'b':
+      return {
+        short: 'NS B',
+        label: 'Nutri-Score B',
+        color: '#84cc16',
+        bg: 'rgba(132, 204, 22, 0.1)',
+        border: 'rgba(132, 204, 22, 0.35)',
+      };
+    case 'c':
+      return {
+        short: 'NS C',
+        label: 'Nutri-Score C',
+        color: '#eab308',
+        bg: 'rgba(234, 179, 8, 0.1)',
+        border: 'rgba(234, 179, 8, 0.35)',
+      };
+    case 'd':
+      return {
+        short: 'NS D',
+        label: 'Nutri-Score D',
+        color: '#f97316',
+        bg: 'rgba(249, 115, 22, 0.1)',
+        border: 'rgba(249, 115, 22, 0.35)',
+      };
+    case 'e':
+      return {
+        short: 'NS E',
+        label: 'Nutri-Score E',
+        color: '#ef4444',
+        bg: 'rgba(239, 68, 68, 0.1)',
+        border: 'rgba(239, 68, 68, 0.35)',
+      };
+    default:
+      return null;
+  }
+};
+
 export const COMMON_FOOD_CATEGORIES = [
   'Uncategorized',
   'Breakfast',

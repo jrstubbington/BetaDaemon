@@ -16,7 +16,7 @@ import type { FoodItem } from '../../types';
 import GIAuditModal from './GIAuditModal';
 import NutritionFactsCard from './NutritionFactsCard';
 import ScanAddFoodModal from './ScanAddFoodModal';
-import { GI_TIERS, formatSourceLabel, getGITierMeta } from './giTiers';
+import { GI_TIERS, formatSourceLabel, getGITierMeta, getNovaMeta, getNutriscoreMeta } from './giTiers';
 
 interface FoodLibraryWorkspaceProps {
   foods: FoodItem[];
@@ -212,6 +212,8 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                 const isSelected = selectedFood?.id === f.id;
                 const tierMeta = getGITierMeta(f.gi_tier);
                 const src = formatSourceLabel(f.source);
+                const novaMeta = getNovaMeta(f.nova_group);
+                const nutriMeta = getNutriscoreMeta(f.nutriscore_grade);
                 return (
                   <button
                     key={f.id}
@@ -225,6 +227,24 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                         {f.brand && <span className="foodlib-row-brand">{f.brand}</span>}
                       </div>
                       <div className="foodlib-row-badges">
+                        {novaMeta && (
+                          <span
+                            className="quality-pill"
+                            title={novaMeta.label}
+                            style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}
+                          >
+                            {novaMeta.short}
+                          </span>
+                        )}
+                        {nutriMeta && (
+                          <span
+                            className="quality-pill"
+                            title={nutriMeta.label}
+                            style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}
+                          >
+                            {nutriMeta.short}
+                          </span>
+                        )}
                         <span className={`source-pill source-pill-${src.tone}`} title={src.full}>
                           {src.short}
                         </span>
@@ -402,6 +422,29 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                           {selectedFood.serving_weight_g && selectedFood.serving_weight_g > 0
                             ? `${selectedFood.serving_weight_g} g`
                             : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>NOVA Group</span>
+                        <strong>
+                          {selectedFood.nova_group ? `NOVA ${selectedFood.nova_group}` : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Nutri-Score</span>
+                        <strong>
+                          {selectedFood.nutriscore_grade
+                            ? selectedFood.nutriscore_grade.toUpperCase()
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Sat Fat / Additives</span>
+                        <strong>
+                          {selectedFood.saturated_fat_g != null
+                            ? `${selectedFood.saturated_fat_g}g`
+                            : '—'}{' '}
+                          / {selectedFood.additives_count != null ? selectedFood.additives_count : '—'}
                         </strong>
                       </div>
                     </div>
