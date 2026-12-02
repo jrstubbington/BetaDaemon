@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { FoodItem } from '../../types';
+import { getNovaMeta, getNutriscoreMeta } from '../FoodLibrary/giTiers';
 
 interface FoodLibraryModalProps {
   foods: FoodItem[];
@@ -78,11 +79,28 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
             <p style={{ color: 'var(--text-muted)' }}>No foods saved yet.</p>
           ) : (
             <div style={{ display: 'grid', gap: '0.5rem' }}>
-              {filteredFoods.map(f => (
+              {filteredFoods.map(f => {
+                const novaMeta = getNovaMeta(f.nova_group);
+                const nutriMeta = getNutriscoreMeta(f.nutriscore_grade);
+                return (
                 <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', padding: '0.75rem', borderRadius: '6px' }}>
                   <div>
-                    <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span><br />
-                    <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{f.category} | C: {f.carbs_g}g | F: {f.fat_g}g | P: {f.protein_g}g | Fib: {f.fiber_g}g</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span>
+                      {novaMeta && (
+                        <span className="quality-pill" title={novaMeta.label} style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}>
+                          {novaMeta.short}
+                        </span>
+                      )}
+                      {nutriMeta && (
+                        <span className="quality-pill" title={nutriMeta.label} style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}>
+                          {nutriMeta.short}
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      {f.category} | C: {f.carbs_g}g | F: {f.fat_g}g{f.saturated_fat_g != null ? ` (Sat ${f.saturated_fat_g}g)` : ''} | P: {f.protein_g}g | Fib: {f.fiber_g}g
+                    </span>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
                     <button onClick={() => { setEditingFoodId(f.id); setNewFoodForm({ name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g }); }}
@@ -91,7 +109,8 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
                       style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {filteredFoods.length === 0 && (
                 <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No matching foods found.</p>
               )}

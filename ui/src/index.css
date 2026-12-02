@@ -3102,6 +3102,18 @@ button.primary:disabled {
   padding: 0.22rem 0.68rem;
 }
 
+.quality-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
 /* Right Pane: Inspector */
 .foodlib-inspector-pane {
   background: var(--bg-inset);
@@ -3481,7 +3493,7 @@ button.primary:disabled {
 
 .scanner-macros-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.65rem;
 }
 

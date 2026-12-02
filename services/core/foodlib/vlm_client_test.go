@@ -97,7 +97,7 @@ func TestVLMClient_ScanLabelCleanAndFencedWithClamp(t *testing.T) {
 	smallJPG := makeTestJPEG(t, 200, 200)
 
 	responses := []string{
-		`{"name":"HEB Mushroom Pizza","brand":"H-E-B","serving_description":"1 pizza (450g)","serving_weight_g":450,"carbs_g":120,"sugar_g":6,"fiber_g":5,"fat_g":32,"protein_g":40,"ingredients_text":"Wheat flour, mozzarella cheese, mushrooms","gi_tier":"fast","gi_rationale":"Refined wheat crust.","is_liquid_rescue":false,"confidence":0.92}`,
+		`{"name":"HEB Mushroom Pizza","brand":"H-E-B","serving_description":"1 pizza (450g)","serving_weight_g":450,"carbs_g":120,"sugar_g":6,"fiber_g":5,"fat_g":32,"saturated_fat_g":14.5,"protein_g":40,"ingredients_text":"Wheat flour, mozzarella cheese, mushrooms","gi_tier":"fast","gi_rationale":"Refined wheat crust.","is_liquid_rescue":false,"confidence":0.92}`,
 		"<think>reading label</think>\n```json\n{\"name\":\"Mystery Snack\",\"brand\":\"\",\"serving_description\":\"1 bar\",\"serving_weight_g\":null,\"carbs_g\":20,\"sugar_g\":35,\"fiber_g\":25,\"fat_g\":-2,\"protein_g\":3,\"ingredients_text\":\"oats\",\"gi_tier\":\"rapid\",\"gi_rationale\":\"Sweet bar\",\"is_liquid_rescue\":false,\"confidence\":1.5}\n```",
 	}
 
@@ -144,13 +144,16 @@ func TestVLMClient_ScanLabelCleanAndFencedWithClamp(t *testing.T) {
 	if !strings.Contains(preview1.GiRationale, "Capped from fast to medium") {
 		t.Fatalf("expected clamp rationale appended, got %q", preview1.GiRationale)
 	}
+	if preview1.SaturatedFatG == nil || *preview1.SaturatedFatG != 14.5 {
+		t.Fatalf("expected saturated_fat_g=14.5, got %v", preview1.SaturatedFatG)
+	}
 
-	// 2) Fenced JSON + macro bounds sanitization (sugar<=carbs, fiber<=carbs, fat>=0, confidence<=1).
+	// 2) Fenced JSON + macro bounds sanitization (sugar<=carbs, fiber<=carbs, fat>=0, confidence<=1, omitted saturated_fat_g=nil).
 	preview2, err := client.ScanLabel(context.Background(), smallJPG, smallJPG)
 	if err != nil {
 		t.Fatalf("ScanLabel #2 failed: %v", err)
 	}
-	if preview2.FatG != 0 || preview2.SugarG != 20 || preview2.FiberG != 20 || preview2.Confidence != 1 {
+	if preview2.FatG != 0 || preview2.SugarG != 20 || preview2.FiberG != 20 || preview2.Confidence != 1 || preview2.SaturatedFatG != nil {
 		t.Fatalf("expected sanitized bounds, got %+v", preview2)
 	}
 }

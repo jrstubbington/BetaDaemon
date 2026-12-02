@@ -56,6 +56,10 @@ type OFFProduct struct {
 	FatG               float64  `json:"fat_g"`
 	ProteinG           float64  `json:"protein_g"`
 	FiberG             float64  `json:"fiber_g"`
+	NovaGroup          *int     `json:"nova_group,omitempty"`
+	NutriscoreGrade    string   `json:"nutriscore_grade,omitempty"`
+	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
+	AdditivesCount     *int     `json:"additives_count,omitempty"`
 }
 
 // OFFClient queries the Open Food Facts v3 read API with caching and rate limiting.
@@ -188,6 +192,10 @@ type offV3Product struct {
 	IngredientsText   string         `json:"ingredients_text"`
 	IngredientsTextEN string         `json:"ingredients_text_en"`
 	Nutriments        map[string]any `json:"nutriments"`
+	NovaGroup         flexFloat      `json:"nova_group"`
+	NutriscoreGrade   string         `json:"nutriscore_grade"`
+	NutritionGrades   string         `json:"nutrition_grades"`
+	AdditivesN        flexFloat      `json:"additives_n"`
 }
 
 type flexFloat struct {
@@ -279,6 +287,33 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 	protein := extractNutriment(nutr, "proteins", effectiveScaleWeight)
 	fiber := extractNutriment(nutr, "fiber", effectiveScaleWeight)
 
+	var saturatedFatG *float64
+	if satVal, hasSat := extractOptionalNutriment(nutr, "saturated-fat", effectiveScaleWeight); hasSat {
+		if fat > 0 && satVal > fat {
+			satVal = fat
+		}
+		sf := round1(satVal)
+		saturatedFatG = &sf
+	}
+
+	var novaGroup *int
+	if p.NovaGroup.Valid {
+		novaGroup = NormalizeNovaGroup(int(math.Round(p.NovaGroup.Value)))
+	} else if ngVal, ok := readNutrimentFloat(nutr, "nova-group"); ok {
+		novaGroup = NormalizeNovaGroup(int(math.Round(ngVal)))
+	}
+
+	nutriscoreGrade := NormalizeNutriscoreGrade(p.NutriscoreGrade)
+	if nutriscoreGrade == "" {
+		nutriscoreGrade = NormalizeNutriscoreGrade(p.NutritionGrades)
+	}
+
+	var additivesCount *int
+	if p.AdditivesN.Valid && p.AdditivesN.Value >= 0 {
+		ac := int(math.Round(p.AdditivesN.Value))
+		additivesCount = &ac
+	}
+
 	if sugars > carbs && carbs > 0 {
 		sugars = carbs
 	}
@@ -306,6 +341,10 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		FatG:               round1(fat),
 		ProteinG:           round1(protein),
 		FiberG:             round1(fiber),
+		NovaGroup:          novaGroup,
+		NutriscoreGrade:    nutriscoreGrade,
+		SaturatedFatG:      saturatedFatG,
+		AdditivesCount:     additivesCount,
 	}, nil
 }
 
@@ -326,7 +365,7 @@ func hasNutrimentServing(nutr map[string]any) bool {
 	if len(nutr) == 0 {
 		return false
 	}
-	for _, key := range []string{"carbohydrates_serving", "sugars_serving", "fat_serving", "proteins_serving", "fiber_serving"} {
+	for _, key := range []string{"carbohydrates_serving", "sugars_serving", "fat_serving", "saturated-fat_serving", "proteins_serving", "fiber_serving"} {
 		if _, ok := readNutrimentFloat(nutr, key); ok {
 			return true
 		}
@@ -338,7 +377,7 @@ func hasNutriment100g(nutr map[string]any) bool {
 	if len(nutr) == 0 {
 		return false
 	}
-	for _, key := range []string{"carbohydrates_100g", "sugars_100g", "fat_100g", "proteins_100g", "fiber_100g"} {
+	for _, key := range []string{"carbohydrates_100g", "sugars_100g", "fat_100g", "saturated-fat_100g", "proteins_100g", "fiber_100g"} {
 		if _, ok := readNutrimentFloat(nutr, key); ok {
 			return true
 		}
@@ -347,16 +386,21 @@ func hasNutriment100g(nutr map[string]any) bool {
 }
 
 func extractNutriment(nutr map[string]any, base string, servingWeightG float64) float64 {
+	val, _ := extractOptionalNutriment(nutr, base, servingWeightG)
+	return val
+}
+
+func extractOptionalNutriment(nutr map[string]any, base string, servingWeightG float64) (float64, bool) {
 	if len(nutr) == 0 {
-		return 0
+		return 0, false
 	}
 	if val, ok := readNutrimentFloat(nutr, base+"_serving"); ok {
-		return sanitizeNonNeg(val)
+		return sanitizeNonNeg(val), true
 	}
 	if val100g, ok := readNutrimentFloat(nutr, base+"_100g"); ok && servingWeightG > 0 {
-		return sanitizeNonNeg(val100g * (servingWeightG / 100.0))
+		return sanitizeNonNeg(val100g * (servingWeightG / 100.0)), true
 	}
-	return 0
+	return 0, false
 }
 
 func readNutrimentFloat(nutr map[string]any, key string) (float64, bool) {

@@ -35,6 +35,8 @@ import {
   GI_TIERS,
   formatSourceLabel,
   getGITierMeta,
+  getNovaMeta,
+  getNutriscoreMeta,
   giTierToIndex,
 } from './giTiers';
 import PerspectiveCropper from './PerspectiveCropper';
@@ -60,6 +62,7 @@ interface FormState {
   carbs_g: number;
   sugar_g: number;
   fat_g: number;
+  saturated_fat_g: string;
   protein_g: number;
   fiber_g: number;
   gi_tier: string;
@@ -68,6 +71,9 @@ interface FormState {
   ingredients_text: string;
   source: string;
   gi_clamped: boolean;
+  nova_group: string;
+  nutriscore_grade: string;
+  additives_count: string;
 }
 
 function emptyFormState(): FormState {
@@ -81,6 +87,7 @@ function emptyFormState(): FormState {
     carbs_g: 0,
     sugar_g: 0,
     fat_g: 0,
+    saturated_fat_g: '',
     protein_g: 0,
     fiber_g: 0,
     gi_tier: '',
@@ -89,6 +96,9 @@ function emptyFormState(): FormState {
     ingredients_text: '',
     source: 'manual',
     gi_clamped: false,
+    nova_group: '',
+    nutriscore_grade: '',
+    additives_count: '',
   };
 }
 
@@ -104,6 +114,10 @@ function formStateFromFood(food: FoodItem): FormState {
     carbs_g: food.carbs_g || 0,
     sugar_g: food.sugar_g || 0,
     fat_g: food.fat_g || 0,
+    saturated_fat_g:
+      food.saturated_fat_g !== undefined && food.saturated_fat_g !== null
+        ? String(food.saturated_fat_g)
+        : '',
     protein_g: food.protein_g || 0,
     fiber_g: food.fiber_g || 0,
     gi_tier: food.gi_tier || '',
@@ -112,6 +126,13 @@ function formStateFromFood(food: FoodItem): FormState {
     ingredients_text: food.ingredients_text || '',
     source: food.source || 'manual',
     gi_clamped: Boolean(food.gi_clamped),
+    nova_group:
+      food.nova_group !== undefined && food.nova_group !== null ? String(food.nova_group) : '',
+    nutriscore_grade: food.nutriscore_grade || '',
+    additives_count:
+      food.additives_count !== undefined && food.additives_count !== null
+        ? String(food.additives_count)
+        : '',
   };
 }
 
@@ -127,6 +148,10 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
     carbs_g: p.carbs_g || 0,
     sugar_g: p.sugar_g || 0,
     fat_g: p.fat_g || 0,
+    saturated_fat_g:
+      p.saturated_fat_g !== undefined && p.saturated_fat_g !== null
+        ? String(p.saturated_fat_g)
+        : '',
     protein_g: p.protein_g || 0,
     fiber_g: p.fiber_g || 0,
     gi_tier: p.gi_tier || '',
@@ -135,6 +160,13 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
     ingredients_text: p.ingredients_text || '',
     source: p.source || 'manual',
     gi_clamped: Boolean(p.gi_clamped),
+    nova_group:
+      p.nova_group !== undefined && p.nova_group !== null ? String(p.nova_group) : '',
+    nutriscore_grade: p.nutriscore_grade || '',
+    additives_count:
+      p.additives_count !== undefined && p.additives_count !== null
+        ? String(p.additives_count)
+        : '',
   };
 }
 
@@ -390,6 +422,13 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     setFormError(null);
 
     const parsedWeight = parseFloat(form.serving_weight_g);
+    const satFatTrim = form.saturated_fat_g.trim();
+    const parsedSatFat = satFatTrim !== '' ? parseFloat(satFatTrim) : NaN;
+    const novaTrim = form.nova_group.trim();
+    const parsedNova = novaTrim !== '' ? parseInt(novaTrim, 10) : NaN;
+    const addTrim = form.additives_count.trim();
+    const parsedAdditives = addTrim !== '' ? parseInt(addTrim, 10) : NaN;
+
     const payload: FoodUpsertPayload = {
       name: form.name.trim(),
       brand: form.brand.trim() || undefined,
@@ -400,6 +439,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       carbs_g: Number(form.carbs_g) || 0,
       sugar_g: Number(form.sugar_g) || 0,
       fat_g: Number(form.fat_g) || 0,
+      saturated_fat_g: Number.isFinite(parsedSatFat) && parsedSatFat >= 0 ? parsedSatFat : -1,
       protein_g: Number(form.protein_g) || 0,
       fiber_g: Number(form.fiber_g) || 0,
       gi_tier: form.gi_tier,
@@ -408,6 +448,9 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       ingredients_text: form.ingredients_text.trim() || undefined,
       source: form.source || 'manual',
       gi_clamped: form.gi_clamped,
+      nova_group: Number.isFinite(parsedNova) && parsedNova >= 1 && parsedNova <= 4 ? parsedNova : 0,
+      nutriscore_grade: form.nutriscore_grade.trim().toLowerCase(),
+      additives_count: Number.isFinite(parsedAdditives) && parsedAdditives >= 0 ? parsedAdditives : -1,
     };
 
     try {
@@ -429,6 +472,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
 
   const selectedTierMeta = getGITierMeta(form.gi_tier);
   const srcMeta = formatSourceLabel(form.source);
+  const novaMeta = getNovaMeta(form.nova_group ? parseInt(form.nova_group, 10) : null);
+  const nutriMeta = getNutriscoreMeta(form.nutriscore_grade);
   const hasReviewImages = inReviewMode && Boolean(labelImage || ingredientsImage);
 
   const renderReviewImages = () => (
@@ -484,6 +529,24 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             {form.gi_clamped && (
               <span className="gi-pill" style={{ color: 'var(--status-warn)', borderColor: 'var(--status-warn-border)' }}>
                 Clamped for fat/macro load
+              </span>
+            )}
+            {novaMeta && (
+              <span
+                className="quality-pill"
+                title={novaMeta.label}
+                style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}
+              >
+                {novaMeta.short}
+              </span>
+            )}
+            {nutriMeta && (
+              <span
+                className="quality-pill"
+                title={nutriMeta.label}
+                style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}
+              >
+                {nutriMeta.short}
               </span>
             )}
           </div>
@@ -637,6 +700,17 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
           />
         </div>
         <div className="input-group">
+          <label>Sat Fat (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.saturated_fat_g}
+            onChange={(e) => setForm({ ...form, saturated_fat_g: e.target.value })}
+            placeholder="Optional"
+          />
+        </div>
+        <div className="input-group">
           <label>Protein (g)</label>
           <input
             type="number"
@@ -654,6 +728,47 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             step="0.1"
             value={form.fiber_g}
             onChange={(e) => setForm({ ...form, fiber_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+      </div>
+
+      <div className="scanner-macros-grid">
+        <div className="input-group">
+          <label>NOVA Group (1–4)</label>
+          <select
+            value={form.nova_group}
+            onChange={(e) => setForm({ ...form, nova_group: e.target.value })}
+          >
+            <option value="">Unknown</option>
+            <option value="1">1 · Unprocessed</option>
+            <option value="2">2 · Culinary</option>
+            <option value="3">3 · Processed</option>
+            <option value="4">4 · Ultra-Processed</option>
+          </select>
+        </div>
+        <div className="input-group">
+          <label>Nutri-Score</label>
+          <select
+            value={form.nutriscore_grade}
+            onChange={(e) => setForm({ ...form, nutriscore_grade: e.target.value })}
+          >
+            <option value="">Unknown</option>
+            <option value="a">A (Best)</option>
+            <option value="b">B</option>
+            <option value="c">C</option>
+            <option value="d">D</option>
+            <option value="e">E (Lowest)</option>
+          </select>
+        </div>
+        <div className="input-group">
+          <label>Additives Count</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={form.additives_count}
+            onChange={(e) => setForm({ ...form, additives_count: e.target.value })}
+            placeholder="Optional"
           />
         </div>
       </div>

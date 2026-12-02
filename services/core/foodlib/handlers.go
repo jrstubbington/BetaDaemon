@@ -242,6 +242,7 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		SugarG:             prod.SugarG,
 		FiberG:             prod.FiberG,
 		FatG:               prod.FatG,
+		SaturatedFatG:      prod.SaturatedFatG,
 		ProteinG:           prod.ProteinG,
 		IngredientsText:    prod.IngredientsText,
 		Barcode:            prod.Barcode,
@@ -253,6 +254,9 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		Confidence:         0.9,
 		Source:             "openfoodfacts",
 		Cached:             cached,
+		NovaGroup:          prod.NovaGroup,
+		NutriscoreGrade:    prod.NutriscoreGrade,
+		AdditivesCount:     prod.AdditivesCount,
 	})
 }
 
@@ -470,6 +474,7 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		SugarG:             f.SugarG,
 		FiberG:             f.FiberG,
 		FatG:               f.FatG,
+		SaturatedFatG:      f.SaturatedFatG,
 		ProteinG:           f.ProteinG,
 		IngredientsText:    f.IngredientsText,
 		Barcode:            f.Barcode,
@@ -481,6 +486,9 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		Confidence:         1.0,
 		Source:             f.Source,
 		ExistingFood:       f,
+		NovaGroup:          f.NovaGroup,
+		NutriscoreGrade:    f.NutriscoreGrade,
+		AdditivesCount:     f.AdditivesCount,
 	}
 }
 

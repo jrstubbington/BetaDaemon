@@ -18,6 +18,10 @@ export interface FoodItem {
   source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
   gi_clamped?: boolean;
   updated_at?: string;
+  nova_group?: number | null;
+  nutriscore_grade?: string;
+  saturated_fat_g?: number | null;
+  additives_count?: number | null;
 }
 
 export interface FoodUpsertPayload {
@@ -38,6 +42,10 @@ export interface FoodUpsertPayload {
   gi_rationale?: string;
   source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
   gi_clamped?: boolean;
+  nova_group?: number | null;
+  nutriscore_grade?: string;
+  saturated_fat_g?: number | null;
+  additives_count?: number | null;
 }
 
 export interface ScannerHealthResponse {
@@ -59,6 +67,7 @@ export interface ScannedFoodPreview {
   sugar_g: number;
   fiber_g: number;
   fat_g: number;
+  saturated_fat_g?: number | null;
   protein_g: number;
   ingredients_text: string;
   barcode?: string;
@@ -71,6 +80,9 @@ export interface ScannedFoodPreview {
   source: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
   cached?: boolean;
   existing_food?: FoodItem | null;
+  nova_group?: number | null;
+  nutriscore_grade?: string;
+  additives_count?: number | null;
 }
 
 export interface GIAuditDiff {
