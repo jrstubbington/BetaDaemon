@@ -1381,12 +1381,16 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 	historyWithSpread := make([]mpc.TimeStep, numSteps)
 	copy(historyWithSpread, history)
 
+	giWeightedSum := make([]float64, numSteps)
+	giCarbWeight := make([]float64, numSteps)
+
 	for i := 0; i < numSteps; i++ {
 		historyWithSpread[i].CarbsG = 0.0
 		historyWithSpread[i].FatG = 0.0
 		historyWithSpread[i].ProteinG = 0.0
 		historyWithSpread[i].SugarsG = 0.0
 		historyWithSpread[i].FiberG = 0.0
+		historyWithSpread[i].GlycemicIndex = 0.0
 	}
 
 	for i := 0; i < numSteps; i++ {
@@ -1410,7 +1414,17 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 				historyWithSpread[i+j].ProteinG += proteinPerStep
 				historyWithSpread[i+j].SugarsG += sugarPerStep
 				historyWithSpread[i+j].FiberG += fiberPerStep
+				if history[i].GlycemicIndex > 0 && carbPerStep > 0 {
+					giWeightedSum[i+j] += history[i].GlycemicIndex * carbPerStep
+					giCarbWeight[i+j] += carbPerStep
+				}
 			}
+		}
+	}
+
+	for k := 0; k < numSteps; k++ {
+		if giCarbWeight[k] > 0 {
+			historyWithSpread[k].GlycemicIndex = giWeightedSum[k] / giCarbWeight[k]
 		}
 	}
 	return historyWithSpread

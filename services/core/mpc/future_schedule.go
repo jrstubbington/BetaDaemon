@@ -98,6 +98,9 @@ func (s *FutureSchedule) ApplyAtMinute(physModel solver.Model, minute int, carbS
 		return 0
 	}
 	for _, m := range s.Meals {
+		if m.CarbsG <= 0 && m.FatG <= 0 && m.ProteinG <= 0 {
+			continue
+		}
 		totalMacroMass := m.CarbsG + m.FatG + m.ProteinG + m.FiberG
 		if totalMacroMass <= 0 {
 			continue

@@ -424,7 +424,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		latestBG           float64
 		latestSource       string
 		minutesSinceLastBG float64
-		snapNow            = time.Now().UTC()
+		snapNow            = nowUTC()
 		recentBoluses      []rawBolusEvent
 		startMode          = "legacy"
 		startIOB           float64
@@ -617,7 +617,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 			physModel.SetActivityLevel(activityLevel)
 
-			if step.CarbsG > 0 {
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 			}
 			if step.ActiveInsulin > 0 {
@@ -686,7 +686,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 			physModel.SetActivityLevel(activityLevel)
 
-			if step.CarbsG > 0 {
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 			}
 			if step.ActiveInsulin > 0 {
@@ -1101,7 +1101,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// --- OPTIMIZATION CACHE ---
 	// Return cached result only when all inputs, clinical settings, and DB telemetry match.
 	settings := GetUserSettings()
-	fp := queryLiveStateFingerprint(getDB(), req.Weight, time.Now().UTC())
+	fp := queryLiveStateFingerprint(getDB(), req.Weight, nowUTC())
 	cacheKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t-%t-%.4f-%.2f-%.2f-%.2f-%s",
 		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
 		req.InfusionSite, req.ModelType, req.DeliveryMode, req.EnableLSTM, req.SimulateOnly, req.ManualBolus,

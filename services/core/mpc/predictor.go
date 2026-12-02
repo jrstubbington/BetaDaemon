@@ -261,7 +261,7 @@ func PredictTrajectory(physModel solver.Model, plan BolusPlan, horizonMin int, m
 		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
 		mealEndMin := mealStartMin + mealDurationMin
 		
-		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
+		if int(t) >= mealStartMin && int(t) < mealEndMin && (mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0) {
 			fraction := 1.0 / float64(mealDurationMin)
 			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
 			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
@@ -344,7 +344,7 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 		mealDurationMin := int(math.Max(1.0, math.Ceil(totalMacroMass/22.0)))
 		mealEndMin := mealStartMin + mealDurationMin
 
-		if int(t) >= mealStartMin && int(t) < mealEndMin && mealCarbsG > 0 {
+		if int(t) >= mealStartMin && int(t) < mealEndMin && (mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0) {
 			fraction := 1.0 / float64(mealDurationMin)
 			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
 			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
@@ -443,7 +443,7 @@ func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 			bgPredictions = append(bgPredictions, physModel.GetBG())
 		}
 
-		if tInt >= mealStartMin && tInt < mealEndMin && mealCarbsG > 0 {
+		if tInt >= mealStartMin && tInt < mealEndMin && (mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0) {
 			fraction := 1.0 / float64(mealDurationMin)
 			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
 			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
@@ -557,7 +557,7 @@ func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 			statePredictions = append(statePredictions, stateCopy)
 		}
 
-		if tInt >= mealStartMin && tInt < mealEndMin && mealCarbsG > 0 {
+		if tInt >= mealStartMin && tInt < mealEndMin && (mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0) {
 			fraction := 1.0 / float64(mealDurationMin)
 			mealSolidG := math.Max(0.0, (mealCarbsG-mealSugarsG)+mealProteinG+mealFiberG)
 			addMealChunk(physModel, mealCarbsG*fraction, mealSugarsG*fraction, mealFatG*fraction, mealProteinG*fraction, mealFiberG*fraction, mealGlycemicIndex, mealFatG, mealSolidG)
