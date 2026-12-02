@@ -2631,9 +2631,17 @@ func FetchCalibrationHistory(windowDays int) ([]mpc.TimeStep, string, bool, erro
 	return recent, "Recent Sparse", false, nil
 }
 
-// FetchCaseStudyCalibrationWindows builds curated 12h (6h context + 6h eval) calibration
-// windows centered on pinned case_studies events, ordered chronologically (oldest first).
+// FetchCaseStudyCalibrationWindows builds curated dynamic calibration windows
+// centered on pinned case_studies events, ordered chronologically (oldest first),
+// honoring active exclusion_windows.
 func FetchCaseStudyCalibrationWindows() ([]optimizer.CalibrationWindow, string, error) {
+	exclusions, _ := GetExclusionWindows(nil, nil)
+	return FetchCaseStudyCalibrationWindowsWithConfig(optimizer.DefaultDynamicWindowConfig(), toOptimizerExclusions(exclusions)...)
+}
+
+// FetchCaseStudyCalibrationWindowsWithConfig builds curated calibration windows centered
+// on pinned case_studies events using cfg (dynamic or legacy fixed bounds) and exclusions.
+func FetchCaseStudyCalibrationWindowsWithConfig(cfg optimizer.DynamicWindowConfig, exclusions ...optimizer.ExclusionInterval) ([]optimizer.CalibrationWindow, string, error) {
 	if db == nil {
 		return nil, "", fmt.Errorf("database unavailable")
 	}
@@ -2642,8 +2650,42 @@ func FetchCaseStudyCalibrationWindows() ([]optimizer.CalibrationWindow, string, 
 		return nil, "", nil
 	}
 
-	const contextSteps = 72
-	const evalSteps = 72
+	maxWarmupSteps := cfg.DefaultWarmupSteps
+	if maxWarmupSteps <= 0 {
+		if cfg.UseDynamicBounds {
+			maxWarmupSteps = optimizer.DefaultWarmupSteps
+		} else {
+			maxWarmupSteps = optimizer.LegacyFixedContextSteps
+		}
+	}
+	if cfg.UseDynamicBounds {
+		if cfg.MaxWarmupSteps > maxWarmupSteps {
+			maxWarmupSteps = cfg.MaxWarmupSteps
+		} else if cfg.MaxWarmupSteps <= 0 && optimizer.MaxWarmupSteps > maxWarmupSteps {
+			maxWarmupSteps = optimizer.MaxWarmupSteps
+		}
+	}
+
+	maxTailSteps := cfg.DefaultTailSteps
+	if maxTailSteps <= 0 {
+		if cfg.UseDynamicBounds {
+			maxTailSteps = optimizer.DefaultTailSteps
+		} else {
+			maxTailSteps = optimizer.LegacyFixedEvalSteps
+		}
+	}
+	if cfg.UseDynamicBounds {
+		if cfg.MaxTailSteps > maxTailSteps {
+			maxTailSteps = cfg.MaxTailSteps
+		} else if cfg.MaxTailSteps <= 0 && optimizer.MaxTailSteps > maxTailSteps {
+			maxTailSteps = optimizer.MaxTailSteps
+		}
+	}
+
+	minEvalSteps := cfg.MinEvalSteps
+	if minEvalSteps <= 0 {
+		minEvalSteps = optimizer.DefaultMinEvalSteps
+	}
 
 	clinicalICR := GetUserSettings().ICR
 	var eventTimes []time.Time
@@ -2675,37 +2717,30 @@ func FetchCaseStudyCalibrationWindows() ([]optimizer.CalibrationWindow, string, 
 		}
 	}
 
-	spanStart := minTime.Add(-time.Duration(contextSteps)*5*time.Minute - 10*time.Minute).Truncate(5 * time.Minute)
-	spanEnd := maxTime.Add(time.Duration(evalSteps)*5*time.Minute + 10*time.Minute).Truncate(5 * time.Minute)
+	spanStart := minTime.Add(-time.Duration(maxWarmupSteps)*5*time.Minute - 10*time.Minute).Truncate(5 * time.Minute)
+	spanEnd := maxTime.Add(time.Duration(maxTailSteps)*5*time.Minute + 10*time.Minute).Truncate(5 * time.Minute)
 	now := time.Now().UTC().Truncate(5 * time.Minute)
 	if spanEnd.After(now) {
 		spanEnd = now
 	}
 	numSteps := int(math.Ceil(spanEnd.Sub(spanStart).Minutes() / 5.0))
-	if numSteps <= contextSteps+6 {
+	if numSteps <= minEvalSteps+12 {
 		return nil, "", nil
 	}
 
 	spanHistory := spreadMealMacros(FetchHistoryIntervals(spanStart, numSteps))
 	var windows []optimizer.CalibrationWindow
 	for _, evTime := range eventTimes {
-		contextStartTime := evTime.Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute)
-		contextStartIdx := int(contextStartTime.Sub(spanStart).Minutes() / 5.0)
-		if contextStartIdx < 0 {
-			contextStartIdx = 0
-		}
-		evalStartIdx := contextStartIdx + contextSteps
-		evalEndIdx := evalStartIdx + evalSteps
-		if evalEndIdx > len(spanHistory) {
-			evalEndIdx = len(spanHistory)
-		}
-		if evalStartIdx >= len(spanHistory) || evalEndIdx-evalStartIdx < 6 {
+		evalStartTime := evTime.Add(-5 * time.Minute).Truncate(5 * time.Minute)
+		evalStartIdx := int(math.Round(evalStartTime.Sub(spanStart).Minutes() / 5.0))
+		if evalStartIdx <= 0 || evalStartIdx >= len(spanHistory) {
 			continue
 		}
-		windows = append(windows, optimizer.CalibrationWindow{
-			Context: spanHistory[contextStartIdx:evalStartIdx],
-			Eval:    spanHistory[evalStartIdx:evalEndIdx],
-		})
+		win, _, ok := optimizer.BuildDynamicCalibrationWindow(spanHistory, evalStartIdx, cfg, exclusions...)
+		if !ok {
+			continue
+		}
+		windows = append(windows, win)
 	}
 	label := fmt.Sprintf("Pinned Case Studies (%d events)", len(windows))
 	return windows, label, nil

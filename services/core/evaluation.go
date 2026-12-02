@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"betadaemon/core/model"
@@ -61,6 +62,16 @@ type CaseStudyWindow struct {
 	Starred         bool                   `json:"starred"`
 	Notes           string                 `json:"notes"`
 	CaseStudyID     int                    `json:"caseStudyId"`
+	// Dynamic warmup & tail metadata
+	WarmupHours          float64 `json:"warmupHours"`
+	TailHours            float64 `json:"tailHours"`
+	DynamicBounds        bool    `json:"dynamicBounds"`
+	PriorContamination   bool    `json:"priorContamination,omitempty"`
+	PriorEventDetail     string  `json:"priorEventDetail,omitempty"`
+	TruncatedByExclusion bool    `json:"truncatedByExclusion,omitempty"`
+	TruncatedByObs       bool    `json:"truncatedByObs,omitempty"`
+	Excluded             bool    `json:"excluded,omitempty"`
+	ExclusionReason      string  `json:"exclusionReason,omitempty"`
 }
 
 type CaseStudyMealEvent struct {
@@ -698,10 +709,9 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 
 func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	weight := 81.87
-	contextSteps := 72 // 6 hours context (charging)
-	evalSteps := 72    // 6 hours eval
-
 	autoBasal := r.URL.Query().Get("auto_basal") == "true"
+	windowMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window_mode")))
+
 	modelLabel := "Stubbington-Padova (Open-Loop)"
 	if autoBasal {
 		modelLabel = "Stubbington-Padova (Auto-Basal Sim)"
@@ -717,6 +727,24 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var winCfg optimizer.DynamicWindowConfig
+	var maxWarmupSteps, maxTailSteps int
+	if windowMode == "fixed" {
+		winCfg = optimizer.FixedWindowConfig()
+		maxWarmupSteps = optimizer.LegacyFixedContextSteps
+		maxTailSteps = optimizer.LegacyFixedEvalSteps
+	} else {
+		winCfg = optimizer.DefaultDynamicWindowConfig()
+		winCfg.WeightKg = weight
+		winCfg.ModelParams = FetchChampionParameters()
+		winCfg.AutoBasal = autoBasal
+		maxWarmupSteps = optimizer.MaxWarmupSteps
+		maxTailSteps = optimizer.MaxTailSteps
+	}
+
+	exclusions, _ := GetExclusionWindows(nil, nil)
+	optExclusions := toOptimizerExclusions(exclusions)
+
 	mConfig := struct {
 		Name            string
 		ModelType       string
@@ -726,37 +754,53 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	}{modelLabel, "stubbington", false, false, autoBasal}
 
 	nowUTC := time.Now().UTC()
+	nowCap := nowUTC.Truncate(5 * time.Minute)
 	var windows []CaseStudyWindow
 	for _, cs := range pinned {
-		eventTime, _ := time.Parse(time.RFC3339, cs.EventTimestamp)
-		if eventTime.IsZero() {
-			eventTime, _ = time.Parse("2006-01-02 15:04:05.999999999Z07:00", cs.EventTimestamp)
-		}
-		if eventTime.IsZero() {
+		eventTime, err := parseFlexibleTimestamp(cs.EventTimestamp)
+		if err != nil || eventTime.IsZero() {
 			continue
 		}
 
-		// Position the event at t+5 (1 eval step in):
-		// Context window starts 6hr + 5min before the event, fetched directly per window
-		// via FetchHistoryIntervals to avoid scanning months of intermediate buckets.
-		contextStartTime := eventTime.UTC().Add(-time.Duration(contextSteps)*5*time.Minute - 5*time.Minute).Truncate(5 * time.Minute)
-		maxEvalSteps := evalSteps
-		if endCap := contextStartTime.Add(time.Duration(contextSteps+maxEvalSteps) * 5 * time.Minute); endCap.After(nowUTC) {
-			avail := int(nowUTC.Sub(contextStartTime).Minutes()/5.0) - contextSteps
-			if avail < maxEvalSteps {
-				maxEvalSteps = avail
+		// Position the event at t+5 (1 eval step in) and fetch enough span for dynamic bounds.
+		evalStartTime := eventTime.UTC().Add(-5 * time.Minute).Truncate(5 * time.Minute)
+		spanStart := evalStartTime.Add(-time.Duration(maxWarmupSteps) * 5 * time.Minute)
+		spanEnd := evalStartTime.Add(time.Duration(maxTailSteps) * 5 * time.Minute)
+		if spanEnd.After(nowCap) {
+			spanEnd = nowCap
+		}
+		totalSteps := int(math.Round(spanEnd.Sub(spanStart).Minutes() / 5.0))
+		evalStartIdx := maxWarmupSteps
+		if totalSteps < evalStartIdx+6 {
+			continue
+		}
+
+		spanHist := spreadMealMacros(FetchHistoryIntervals(spanStart, totalSteps))
+		if len(spanHist) < evalStartIdx+6 {
+			continue
+		}
+
+		bounds := optimizer.ComputeDynamicWindowBounds(spanHist, evalStartIdx, winCfg, optExclusions...)
+		var contextHistory, evalHistory []mpc.TimeStep
+		if !bounds.Excluded && bounds.WarmupSteps > 0 && bounds.TailSteps >= 6 {
+			contextHistory = spanHist[bounds.ContextStartIdx:bounds.EvalStartIdx]
+			evalHistory = spanHist[bounds.EvalStartIdx:bounds.EvalEndIdx]
+		} else {
+			// Preserve card visibility for excluded windows using default warmup/tail slice.
+			ctxStart := evalStartIdx - winCfg.DefaultWarmupSteps
+			if ctxStart < 0 {
+				ctxStart = 0
 			}
+			evEnd := evalStartIdx + winCfg.DefaultTailSteps
+			if evEnd > len(spanHist) {
+				evEnd = len(spanHist)
+			}
+			if evEnd-evalStartIdx < 6 || evalStartIdx-ctxStart <= 0 {
+				continue
+			}
+			contextHistory = spanHist[ctxStart:evalStartIdx]
+			evalHistory = spanHist[evalStartIdx:evEnd]
 		}
-		if maxEvalSteps < 6 {
-			continue
-		}
-
-		windowHist := spreadMealMacros(FetchHistoryIntervals(contextStartTime, contextSteps+maxEvalSteps))
-		if len(windowHist) < contextSteps+6 {
-			continue
-		}
-		contextHistory := windowHist[:contextSteps]
-		evalHistory := windowHist[contextSteps:]
 
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
 		_, rmse, _ := calculateMetrics(predictions, actuals)
@@ -799,29 +843,38 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		}
 
 		windows = append(windows, CaseStudyWindow{
-			WindowIndex:     cs.ID,
-			Label:           cs.Label,
-			ContextBGs:      contextBGs,
-			ActualBGs:       actuals,
-			Predictions:     predictions,
-			RMSE:            rmse,
-			ClarkeZoneA:     zoneA,
-			CGEGAAccurate:   cgega.OverallAccurate,
-			CGEGABenign:     cgega.OverallBenign,
-			CGEGAHypoAcc:    cgega.HypoAccurate,
-			CGEGAEuAcc:      cgega.EuAccurate,
-			CGEGAHyperAcc:   cgega.HyperAccurate,
-			HasMeal:         hasMeal,
-			HasCorrection:      hasCorrection,
-			MealEvents:         mealEvents,
-			BolusEvents:        bolusEvents,
-			ContextMealEvents:  contextMealEvents,
-			ContextBolusEvents: contextBolusEvents,
-			EventTimestamp:     cs.EventTimestamp,
-			EventType:       cs.EventType,
-			Starred:         cs.Starred,
-			Notes:           cs.Notes,
-			CaseStudyID:     cs.ID,
+			WindowIndex:          cs.ID,
+			Label:                cs.Label,
+			ContextBGs:           contextBGs,
+			ActualBGs:            actuals,
+			Predictions:          predictions,
+			RMSE:                 rmse,
+			ClarkeZoneA:          zoneA,
+			CGEGAAccurate:        cgega.OverallAccurate,
+			CGEGABenign:          cgega.OverallBenign,
+			CGEGAHypoAcc:         cgega.HypoAccurate,
+			CGEGAEuAcc:           cgega.EuAccurate,
+			CGEGAHyperAcc:        cgega.HyperAccurate,
+			HasMeal:              hasMeal,
+			HasCorrection:        hasCorrection,
+			MealEvents:           mealEvents,
+			BolusEvents:          bolusEvents,
+			ContextMealEvents:    contextMealEvents,
+			ContextBolusEvents:   contextBolusEvents,
+			EventTimestamp:       cs.EventTimestamp,
+			EventType:            cs.EventType,
+			Starred:              cs.Starred,
+			Notes:                cs.Notes,
+			CaseStudyID:          cs.ID,
+			WarmupHours:          float64(len(contextHistory)) * 5.0 / 60.0,
+			TailHours:            float64(len(evalHistory)) * 5.0 / 60.0,
+			DynamicBounds:        winCfg.UseDynamicBounds,
+			PriorContamination:   bounds.PriorContamination,
+			PriorEventDetail:     bounds.PriorEventDetail,
+			TruncatedByExclusion: bounds.TruncatedByExclusion,
+			TruncatedByObs:       bounds.TruncatedByObs,
+			Excluded:             bounds.Excluded,
+			ExclusionReason:      bounds.ExclusionReason,
 		})
 	}
 
