@@ -234,12 +234,13 @@ var (
 	cachedLiveStateAt time.Time
 	cachedLiveSnap    *LiveEnKFSnapshot
 	cachedLiveSnapAt  time.Time
+	nowUTC            = func() time.Time { return time.Now().UTC() }
 )
 
 func setCachedCurrentState(resp *CurrentStateResponse) {
 	liveStateMu.Lock()
 	cachedLiveState = resp
-	cachedLiveStateAt = time.Now().UTC()
+	cachedLiveStateAt = nowUTC()
 	liveStateMu.Unlock()
 }
 
@@ -304,7 +305,7 @@ func GetOrBuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time) (*L
 	if weight <= 0 {
 		weight = 81.87
 	}
-	now := time.Now().UTC()
+	now := nowUTC()
 	if earliestAffected == nil {
 		fp := queryLiveStateFingerprint(getDB(), weight, now)
 		liveStateMu.RLock()
