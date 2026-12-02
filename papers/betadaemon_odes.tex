@@ -1643,9 +1643,9 @@ coefficient in \go{dFFAdt} & fat-to-FFA & relative units/mg & 0.015 & ODE 40; em
 \go{KmMuscle}, \go{KmAdipose} & $K_M,K_A$ & mg/kg & 225.59, 250 & Closure C \\
 local \go{KmGlut1} & basal half-mass & mg/kg & 150 & Closure C ($U_{M0}$) \\
 \go{Fcns} & $f_{CNS}$ & mg/kg/min & 1 & ODE 1; constant, no hypoglycemic attenuation \\
-\go{KReceptor}, \go{KGlut4} & $k_R$; unused $k_G$ & min$^{-1}$ & 0.0331, 0.05 & ODEs 24--25 ($p_2$, $p_s$); \textbf{only $k_R$ used}; tuned (IAS) \\
-\go{P2U\_slow}, \go{FracSlow} & $p_s,\;f_s^{X}$ & min$^{-1}$, 1 & 0.010, 0.35 & ODE 25; mixing in $X_{eff}$ \\
-\go{Kx} & $K_x$ & pmol/L & 1000 & Closure C action saturation (not 150) \\
+\go{KReceptor}, \go{KGlut4} & $k_R$; unused $k_G$ & min$^{-1}$ & 0.055, 0.05 & ODEs 24--25 ($p_2$, $p_s$); \textbf{only $k_R$ used}; tuned (IAS) \\
+\go{P2U\_slow}, \go{FracSlow} & $p_s,\;f_s^{X}$ & min$^{-1}$, 1 & 0.010, 0.15 & ODE 25; mixing in $X_{eff}$ \\
+\go{Kx} & $K_x$ & pmol/L & 0 & Closure C action saturation disabled by default when 0 \\
 \go{SG} & $S_G$ & min$^{-1}$ & 0 & Closure C NIMGU ($U_N$); \textbf{inactive by default} \\
 \go{VmExercise}, \go{KmExercise} & $v_E,K_E$ & mg/kg/min, mg/kg & 2.5, 200 & Closure C ($U_E$) \\
 \go{TEFGain}, \go{TEFRef} & $g_T,E_{ref}$ & mg/kg/min, kcal & 0.10, 17 & Closure C ($U_T$, gate $\chi_T$) \\
@@ -1663,8 +1663,8 @@ local \go{userMuscleKg}/\go{userAdiposeKg} & tissue scales & kg & 28.1; $0.26\,W
 \go{KGlycGlucagon}, \go{KGNGGlucagon} & $g_g,g_n$ & 1 & 2.0, 0.8 & Closure D ($a_g,a_n$) \\
 \go{KmGlucagonGlyc} & $K_S$ & mg/kg/min (inferred) & 1 & Closure D ($S_o$ saturation, threshold 0.01) \\
 \go{GlycogenMax}, \go{GlycogenFasting} & $Y_{max},Y_b$ & mg/kg & 1500, 900 & ODE 28; $Y_b$ used in $r_n$ \\
-\go{VmaxNHGU}, \go{KmNHGUPortal} & $V_v,K_v$ & mg/kg/min, mg/kg & 3, 15 & Closure D ($N_0$; cap 5 mg/kg/min) \\
-\go{KNHGUInsulin} & $g_v$ & 1 & 1.5 & Closure D ($a_I$) \\
+\go{VmaxNHGU}, \go{KmNHGUPortal} & $V_v,K_v$ & mg/kg/min, mg/kg & 1.8, 15 & Closure D ($N_0$; cap 5 mg/kg/min) \\
+\go{KNHGUInsulin} & $g_v$ & 1 & 1.0 & Closure D ($a_I$) \\
 \go{SympNHGUInhib} & $g_{vS}$ & 1 & 0 & Closure D ($N_v$); tuning element 19 \\
 \go{SympEGPGain} & --- & 1 nominal & 0 & \textbf{Unused} in liver RHS \\
 \go{RenalThreshold}/wired \go{RenalSlope} & $G_R,k_R^{renal}$ & mg/dL; mg/kg/min per mg/dL & 200; $0.0005V_G$ & ODE 1 ($E_R$); threshold tuned (element 17) \\
@@ -1685,7 +1685,7 @@ local \go{sigma} coefficients & repletion & min$^{-1}$, min & 0.5, 120 & ODE 38;
 \go{SympGain}, \go{SympWithdrawGain} & $g_s,g_w$ & 1 & 0.15, 0 & Closure D ($s$, $M_s^{drug}$); tuned (elements 14, 18) \\
 \go{SympTolTau}, \go{SympDoseRef} & $\tau_s,D_{ref}$ & min, mg & 240, 20 & ODE 47 and Closure D \\
 XR reset / absorption thresholds & --- & min, mg & 240; 0.001 & ODEs 41--43 \\
-\go{TauCGM}, \go{SensorAgeHours} & $\tau_{CGM},a_c$ & min, h & 15; age 0 initially & ODE 31 (thresholds 168/72 h) \\
+\go{TauCGM}, \go{SensorAgeHours} & $\tau_{CGM},a_c$ & min, h & 8; age 0 initially & ODE 31 (thresholds 168/72 h) \\
 local \go{maxImpairment}/\go{epiIR} & reductions & 1 & 0.15; 0.25 & Closure C ($q_{tox}$ toxicity, $q_{epi}$) \\
 \end{longtable}
 
@@ -1708,7 +1708,7 @@ local \go{maxImpairment}/\go{epiIR} & reductions & 1 & 0.15; 0.25 & Closure C ($
 \endfoot
 \go{EnableNiacinamide} & true & Monomer routing and niacinamide acceleration; the proxy ODE~\ode{11} remains \\
 \go{EnableDualPathway} & true & $T_3$ fast/slow split in ODEs 7, 10; \emph{not} the deep input or drainage \\
-\go{EnableDepotPenalty} & true & Depot speed penalty and bolus deep routing; \emph{not} the continuous deep split $f_D$ \\
+\go{EnableDepotPenalty} & \textbf{false} & Opt-in depot speed penalty and bolus deep routing; \emph{not} the continuous deep split $f_D$ \\
 \go{EnableExerciseSCBloodFlow} & true & SC transit activity multiplier in ODEs 5--10 \\
 \go{EnableDynamicGI}, \go{EnableCircadianGastric} & true, true & Meal-time coefficient update; gastric circadian factor $c_g$ \\
 \go{EnableFastingReceptorUpReg} & true & ODE 26 derivative only, not the use of a frozen $R$ \\
@@ -1718,6 +1718,7 @@ local \go{maxImpairment}/\go{epiIR} & reductions & 1 & 0.15; 0.25 & Closure C ($
 \go{EnableGlucoseToxicity} & \textbf{false} & Algebraic disposal reduction $q_{tox}$ only \\
 \go{EnableMIIR} & true & Randle brake $r_F$ on muscle capacity \\
 \go{EnableFPIA} & true & Extra plasma source $L_F$ (ODE 1) \\
+\go{EnableMITL} & true & Meal-induced transport limitation on $k_1$ during elevated gut $R_a$ \\
 \go{EnableSympathetic} & true & Five PK/timer/tolerance derivatives (ODEs 34, 41--43, 47); additionally requires positive gain for $\chi_S$ \\
 \go{EnableAutoBasal} & \textbf{false} & External delivery controller; \emph{not} endogenous physiology \\
 \go{EnableGlucagonResponse} & true, \textbf{unused} & Setting it false does \emph{not} disable glucagon/epinephrine in Stubbington \\
@@ -1841,7 +1842,7 @@ applied systemically, not as a portal extraction.
 \item \textbf{``200-minute action adaptation,''} ``receptor 5-minute time
 constant,'' ``protein conversion 0.50,'' ``full-fast fundus transit
 $5\times0.04$ / 10 min'': all contradicted by the executable constants
-(1440 min; $k_R=0.0331$ min$^{-1}$ $\Rightarrow\tau=\SI{30.21}{min}$;
+(1440 min; $k_R=0.055$ min$^{-1}$ $\Rightarrow\tau=\SI{18.18}{min}$;
 $f_{PG}=0.25$; $1+5H$ giving $6\times0.04=\SI{0.24}{min^{-1}}$,
 mean transit \SI{4.17}{min}).
 \item \textbf{``14-state legacy baseline.''} The repository UVA baseline
@@ -1979,8 +1980,8 @@ index 26 must remain $\dot X_R=0$.
 cascade; the active source collapses it. The former's lipid-bound
 description says release into intestinal carbs, but the code releases to
 the fundus. Emptying is brake-only, not double-tanh. Adaptation is
-1440 min, not the 200-min comment. The receptor rate 0.0331 min$^{-1}$
-means a \SI{30.21}{min} time constant, not 5 min. Protein conversion is
+1440 min, not the 200-min comment. The receptor rate 0.055 min$^{-1}$
+means a \SI{18.18}{min} time constant, not 5 min. Protein conversion is
 0.25, not 0.50. A full-fast fundus rate is six times 0.04 (not five
 times, not a 10-minute transit). Equations must be taken from the
 executable source, not from header prose.
