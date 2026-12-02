@@ -1342,13 +1342,15 @@ func invalidateOptCache() {
 }
 
 type LogMealRequest struct {
-	Name          string  `json:"name"`
-	CarbsG        float64 `json:"carbs_g"`
-	FatG          float64 `json:"fat_g"`
-	ProteinG      float64 `json:"protein_g"`
-	SugarG        float64 `json:"sugar_g"`
-	FiberG        float64 `json:"fiber_g"`
-	GlycemicIndex int     `json:"glycemic_index"`
+	Name          string         `json:"name"`
+	CarbsG        float64        `json:"carbs_g"`
+	FatG          float64        `json:"fat_g"`
+	ProteinG      float64        `json:"protein_g"`
+	SugarG        float64        `json:"sugar_g"`
+	FiberG        float64        `json:"fiber_g"`
+	GlycemicIndex int            `json:"glycemic_index"`
+	FoodLinks     []MealFoodLink `json:"food_links,omitempty"`
+	FoodIDs       []int          `json:"food_ids,omitempty"`
 }
 
 func handleLogMeal(w http.ResponseWriter, r *http.Request) {
@@ -1362,7 +1364,8 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := LogMeal(req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex); err != nil {
+	links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
+	if _, err := LogMealWithFoods(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, links); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1435,6 +1438,8 @@ type ExecutePlanRequest struct {
 	FollowUpMin         int                    `json:"follow_up_min"`
 	PreBolusMin         int                    `json:"prebolus_min"`
 	DelayMin            int                    `json:"delay_min"`
+	FoodLinks           []MealFoodLink         `json:"food_links,omitempty"`
+	FoodIDs             []int                  `json:"food_ids,omitempty"`
 	LogbookEntry        RecommendationLogEntry `json:"logbook_entry"`
 }
 
@@ -1469,7 +1474,8 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Meal
 	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 {
-		if err := LogMealWithTime(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex); err != nil {
+		links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
+		if _, err := LogMealWithFoods(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, links); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -2163,6 +2169,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/sensor_changes/{id}", handleSensorChangeByID)
 	mux.HandleFunc("/api/exclusions", handleExclusionsCollection)
 	mux.HandleFunc("/api/exclusions/{id}", handleExclusionByID)
+	mux.HandleFunc("/api/insights/food-correlations", handleFoodCorrelations)
 
 	// Recommendation Logbook API
 	mux.HandleFunc("/api/logbook", func(w http.ResponseWriter, r *http.Request) {

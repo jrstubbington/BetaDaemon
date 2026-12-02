@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Layers } from 'lucide-react';
 import { fetchTrends } from '../../api';
+import FoodInsightsSection from './FoodInsightsSection';
 
 interface TrendBucket {
   minute: number;
@@ -303,14 +304,14 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
       )}
 
       {!trendData || chartData.length === 0 ? (
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+        <div style={{ minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
           <Layers size={64} style={{ marginBottom: '1.5rem', opacity: 0.2 }} />
           <p>{isLoading ? 'Loading trend data...' : 'No trend data available. Need at least 2 days of CGM data.'}</p>
         </div>
       ) : (
         <>
           {/* AGP Chart */}
-          <div className="chart-container" style={{ flex: 1, minHeight: '350px', width: '100%' }}>
+          <div className="chart-container" style={{ height: '360px', flexShrink: 0, width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)'} />
@@ -472,6 +473,8 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
           )}
         </>
       )}
+
+      <FoodInsightsSection theme={theme} showNotification={showNotification} />
     </div>
   );
 };

@@ -489,6 +489,15 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       follow_up_min: executeOverride.followUpMin,
       prebolus_min: executeOverride.preBolusMin,
       delay_min: executeOverride.delayMin,
+      ...(optimizeMealComponents.length > 0
+        ? {
+            food_links: optimizeMealComponents.map((mc) => ({
+              food_id: mc.foodId,
+              servings: mc.servings,
+            })),
+            food_ids: optimizeMealComponents.map((mc) => mc.foodId),
+          }
+        : {}),
       logbook_entry: logbookEntry,
     };
     try {
