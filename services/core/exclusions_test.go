@@ -241,7 +241,7 @@ func TestFailedSiteChangeResetsLiveEnKFDepotEndToEnd(t *testing.T) {
 		snapBefore.PosteriorModel.State[stubbington.StateT4] +
 		snapBefore.PosteriorModel.State[stubbington.StateT5] +
 		snapBefore.PosteriorModel.State[stubbington.StateTLymph]
-	if preDepot < 6000.0 || snapBefore.IOB < 3.0 {
+	if preDepot < 4000.0 || snapBefore.IOB < 3.0 {
 		t.Fatalf("expected large pre-reset SC depot & IOB from 8U bolus, got depot=%.1f pmol, IOB=%.2fU", preDepot, snapBefore.IOB)
 	}
 

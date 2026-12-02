@@ -17,11 +17,11 @@ func TestEnKFGuardCatchesLateDelayedWaveNadir(t *testing.T) {
 	}
 	enkf := NewEnKF(81.87, 0.75, 360.0, 150.0, champParams, false)
 
-	// Delayed bolus at t=300m with 0g carbs: nadir occurs around t=450m, AFTER the old 360m cutoff.
+	// Delayed bolus at t=340m with 0g carbs: nadir occurs AFTER the 360m cutoff.
 	plan := mpc.BolusPlan{
 		ImmediateUnits: 0.0,
 		DelayedUnits:   8.0,
-		DelayMin:       300,
+		DelayMin:       340,
 		PreBolusMin:    0,
 	}
 
@@ -41,12 +41,12 @@ func TestEnKFGuardCatchesLateDelayedWaveNadir(t *testing.T) {
 		t.Fatalf("expected truncated 360m trajectory to remain >80 mg/dL before late wave peaks, got %.1f", shortMin)
 	}
 
-	// Verify GuardHorizonMin extends past lastDeliveryMin + 240 (300 + 240 = 540).
-	if got := mpc.GuardHorizonMin(360, mpc.BolusPlanLastDeliveryMin(plan)); got != 540 {
-		t.Fatalf("GuardHorizonMin(360, 300) = %d, want 540", got)
+	// Verify GuardHorizonMin extends past lastDeliveryMin + 240 (340 + 240 = 580).
+	if got := mpc.GuardHorizonMin(360, mpc.BolusPlanLastDeliveryMin(plan)); got != 580 {
+		t.Fatalf("GuardHorizonMin(360, 340) = %d, want 580", got)
 	}
 	if got := mpc.GuardHorizonMin(600, mpc.BolusPlanLastDeliveryMin(plan)); got != 600 {
-		t.Fatalf("GuardHorizonMin(600, 300) = %d, want 600", got)
+		t.Fatalf("GuardHorizonMin(600, 340) = %d, want 600", got)
 	}
 
 	// Check where the actual nadir occurs on the full 600m trajectory.
