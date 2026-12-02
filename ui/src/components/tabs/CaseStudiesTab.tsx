@@ -33,6 +33,15 @@ interface CaseStudyWindow {
   starred: boolean;
   notes: string;
   caseStudyId: number;
+  warmupHours?: number;
+  tailHours?: number;
+  dynamicBounds?: boolean;
+  priorContamination?: boolean;
+  priorEventDetail?: string;
+  truncatedByExclusion?: boolean;
+  truncatedByObs?: boolean;
+  excluded?: boolean;
+  exclusionReason?: string;
 }
 
 interface CaseStudyResponse {
@@ -48,19 +57,20 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [showStarredOnly, setShowStarredOnly] = useState(false);
   const [autoBasalSim, setAutoBasalSim] = useState(false);
+  const [windowMode, setWindowMode] = useState<'dynamic' | 'fixed'>('dynamic');
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const result = await fetchCaseStudies(autoBasalSim);
+      const result = await fetchCaseStudies(autoBasalSim, windowMode);
       setData(result);
     } catch (e: any) {
       setError(e.message || 'Failed to load case studies');
     } finally {
       setIsLoading(false);
     }
-  }, [autoBasalSim]);
+  }, [autoBasalSim, windowMode]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -134,11 +144,13 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const windows = data?.windows || [];
   const displayWindows = showStarredOnly ? windows.filter(w => w.starred) : windows;
   const starredCount = windows.filter(w => w.starred).length;
+  const scoredWindows = windows.filter(w => !w.excluded);
+  const statsPool = scoredWindows.length > 0 ? scoredWindows : windows;
 
-  // Aggregate stats across ALL windows (not filtered)
-  const avgRMSE = windows.length > 0 ? windows.reduce((s, w) => s + w.rmse, 0) / windows.length : 0;
-  const avgClarke = windows.length > 0 ? windows.reduce((s, w) => s + w.clarkeZoneA, 0) / windows.length : 0;
-  const avgCGEGA = windows.length > 0 ? windows.reduce((s, w) => s + w.cgegaAccurate, 0) / windows.length : 0;
+  // Aggregate stats across non-excluded windows
+  const avgRMSE = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.rmse, 0) / statsPool.length : 0;
+  const avgClarke = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.clarkeZoneA, 0) / statsPool.length : 0;
+  const avgCGEGA = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.cgegaAccurate, 0) / statsPool.length : 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%', overflow: 'auto' }} className="custom-scroll">
@@ -184,6 +196,19 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
             }}
           >
             Auto-Basal Sim: {autoBasalSim ? 'ON' : 'OFF'}
+          </button>
+          <button
+            className="quick-action-btn"
+            onClick={() => setWindowMode(windowMode === 'dynamic' ? 'fixed' : 'dynamic')}
+            title="Dynamic adapts warmup (4-8h on prior meals/boluses) and tail (6-12h on fat/protein >= 30g or COB/FFA decay) with exclusion truncation; Fixed uses legacy 6h/6h"
+            style={{
+              width: 'auto', padding: '0.5rem 1rem', fontSize: '0.8rem',
+              borderColor: windowMode === 'dynamic' ? 'rgba(20,184,166,0.65)' : undefined,
+              background: windowMode === 'dynamic' ? 'rgba(20,184,166,0.12)' : undefined,
+              color: windowMode === 'dynamic' ? 'var(--accent-primary)' : undefined,
+            }}
+          >
+            Window: {windowMode === 'dynamic' ? 'Dynamic' : 'Fixed 6h'}
           </button>
           <button
             className="quick-action-btn"
@@ -348,11 +373,39 @@ const CaseStudyCard: React.FC<{
     } catch { return ts; }
   };
 
+  const warmupH = win.warmupHours ?? (win.contextBGs.length * 5) / 60;
+  const tailH = win.tailHours ?? (Math.max(win.actualBGs.length, win.predictions.length) * 5) / 60;
+  const fmtHours = (h: number) => `${h.toFixed(1).replace(/\.0$/, '')}h`;
+  const isExtended = Boolean(win.dynamicBounds && (warmupH > 4.05 || tailH > 6.05));
+
+  const formatAxisMin = (v: number) => {
+    if (v === 0) return 'T₀';
+    const sign = v > 0 ? '+' : '-';
+    const abs = Math.abs(v);
+    if (abs >= 60) {
+      if (abs % 60 === 0) return `${sign}${abs / 60}h`;
+      return `${sign}${(abs / 60).toFixed(1).replace(/\.0$/, '')}h`;
+    }
+    return `${sign}${abs}m`;
+  };
+
+  const formatTooltipMin = (label: unknown) => {
+    const v = typeof label === 'number' ? label : Number(label);
+    if (!Number.isFinite(v)) return String(label);
+    if (v === 0) return 'T₀ (0m)';
+    const sign = v > 0 ? '+' : '-';
+    const abs = Math.abs(v);
+    const hrs = Math.floor(abs / 60);
+    const mins = abs % 60;
+    const hm = hrs > 0 ? (mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`) : `${mins}m`;
+    return `T${sign}${hm} (${sign}${abs}m)`;
+  };
+
   return (
-    <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined }}>
+    <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined, opacity: win.excluded ? 0.72 : 1 }}>
       {/* Header row */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
           <span style={{
             padding: '0.25rem 0.75rem', borderRadius: '20px', fontSize: '0.75rem',
             fontWeight: 700, background: getTypeColor(), color: '#fff',
@@ -365,6 +418,68 @@ const CaseStudyCard: React.FC<{
           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             {formatTimestamp(win.eventTimestamp)}
           </span>
+          <span
+            title={`Pre-meal warmup ${fmtHours(warmupH)} (${win.contextBGs.length} steps) -> Post-meal tail ${fmtHours(tailH)} (${Math.max(win.actualBGs.length, win.predictions.length)} steps)`}
+            style={{
+              padding: '0.15rem 0.5rem',
+              borderRadius: '12px',
+              fontSize: '0.7rem',
+              fontWeight: 600,
+              border: `1px solid ${isExtended ? 'rgba(20,184,166,0.45)' : 'var(--border-color)'}`,
+              background: isExtended ? 'rgba(20,184,166,0.1)' : 'rgba(148,163,184,0.08)',
+              color: isExtended ? 'var(--accent-primary)' : 'var(--text-muted)',
+            }}
+          >
+            {fmtHours(warmupH)} → {fmtHours(tailH)}
+          </span>
+          {win.priorContamination && (
+            <span
+              title={win.priorEventDetail || 'Prior meal/bolus in 4-8h lookback extended warmup'}
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(56,189,248,0.12)',
+                border: '1px solid rgba(56,189,248,0.35)',
+                color: '#38bdf8',
+              }}
+            >
+              Warmup +
+            </span>
+          )}
+          {win.truncatedByExclusion && (
+            <span
+              title="Tail capped early before an exclusion window"
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(245,158,11,0.12)',
+                border: '1px solid rgba(245,158,11,0.4)',
+                color: '#f59e0b',
+              }}
+            >
+              Exclusion Cap
+            </span>
+          )}
+          {win.excluded && (
+            <span
+              title={win.exclusionReason || 'Excluded from SystemID'}
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(239,68,68,0.12)',
+                border: '1px solid rgba(239,68,68,0.4)',
+                color: '#ef4444',
+              }}
+            >
+              Excluded
+            </span>
+          )}
           {win.hasMeal && (
             <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               <Utensils size={12} /> {win.mealEvents?.reduce((s, e) => s + e.carbsG, 0).toFixed(0)}g
@@ -423,9 +538,10 @@ const CaseStudyCard: React.FC<{
           <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
             <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
-              tickFormatter={(v: number) => v === 0 ? 'T₀' : v < 0 ? `${v}m` : `+${v}m`} minTickGap={30} />
-            <YAxis domain={[40, 300]} stroke="var(--text-muted)" fontSize={10} />
+              tickFormatter={formatAxisMin} minTickGap={30} />
+            <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={10} />
             <Tooltip
+              labelFormatter={formatTooltipMin}
               contentStyle={{
                 background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
                 borderRadius: '10px', border: '1px solid var(--border-color)',
@@ -436,6 +552,10 @@ const CaseStudyCard: React.FC<{
             <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
             <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
             <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
+            {tailH > 6.05 && (
+              <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
+                label={{ value: '+6h', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
+            )}
             <ReferenceLine x={5} stroke={getTypeColor()} strokeDasharray="2 2"
               label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: getTypeColor() }} />
 

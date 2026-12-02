@@ -1649,7 +1649,10 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 	useCaseStudies := false
 	var csWindows []optimizer.CalibrationWindow
 	if !isRecent {
-		if wins, csLabel, csErr := FetchCaseStudyCalibrationWindows(); csErr == nil && len(wins) >= 6 {
+		winCfg := optimizer.DefaultDynamicWindowConfig()
+		winCfg.WeightKg = weight
+		winCfg.ModelParams = currentChampion
+		if wins, csLabel, csErr := FetchCaseStudyCalibrationWindowsWithConfig(winCfg, optExclusions...); csErr == nil && len(wins) >= 6 {
 			csWindows = wins
 			windowLabel = csLabel
 			useCaseStudies = true
