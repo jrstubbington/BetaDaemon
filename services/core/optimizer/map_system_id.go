@@ -257,8 +257,12 @@ func advanceMedDoseIndex(startTime time.Time, medicationDoses []MedicationDose) 
 }
 
 func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicationDoses []MedicationDose, medDoseIdx *int) {
-	if step.BasalRateUHr > 0 {
-		m.SetBasalRate(step.BasalRateUHr)
+	if step.BasalRateUHr > 0 || step.ExtendedInsulinUHr > 0 {
+		effBasal := step.BasalRateUHr
+		if effBasal <= 0 {
+			effBasal = 0.75
+		}
+		m.SetBasalRate(effBasal + step.ExtendedInsulinUHr)
 	}
 	m.SetTimeSinceMeal(step.TimeSinceMeal)
 
@@ -695,7 +699,7 @@ func EvaluateStubbingtonWindowsLossWithExclusions(weight float64, fullParams []f
 
 		medDoseIdx := 0
 		if startTime, err := time.Parse(time.RFC3339, win.Context[startIdx].Timestamp); err == nil {
-			medDoseIdx = advanceMedDoseIndex(startTime, medicationDoses)
+			medDoseIdx = PreseedStimulantPKState(m, startTime, medicationDoses)
 		}
 
 		var recentContextBGs []float64
@@ -1274,38 +1278,51 @@ func RunMultiWindowSystemIdPipeline(
 	}
 
 	var combinedAll []mpc.TimeStep
-	var earliestStart, latestEnd time.Time
 	for _, win := range windows {
-		if len(win.Context) > 0 {
-			if ts, err := time.Parse(time.RFC3339, win.Context[0].Timestamp); err == nil {
-				if earliestStart.IsZero() || ts.Before(earliestStart) {
-					earliestStart = ts
-				}
-			}
-		}
 		if len(win.Eval) > 0 {
-			if ts, err := time.Parse(time.RFC3339, win.Eval[len(win.Eval)-1].Timestamp); err == nil {
-				endTs := ts.Add(5 * time.Minute)
-				if latestEnd.IsZero() || endTs.After(latestEnd) {
-					latestEnd = endTs
-				}
-			}
 			combinedAll = append(combinedAll, win.Eval...)
 		}
 	}
 
-	hasRelevantStim := false
-	if len(medicationDoses) > 0 && !earliestStart.IsZero() && !latestEnd.IsZero() {
-		stimStart := earliestStart.Add(-24 * time.Hour)
-		for _, md := range medicationDoses {
-			if ts, err := time.Parse(time.RFC3339, md.Timestamp); err == nil && md.DoseMg > 0 {
-				if !ts.Before(stimStart) && ts.Before(latestEnd) {
-					hasRelevantStim = true
-					break
+	stimWindows := 0
+	nonStimWindows := 0
+	if len(medicationDoses) > 0 {
+		for _, win := range windows {
+			var winStart, winEnd time.Time
+			if len(win.Eval) > 0 {
+				winStart, _ = time.Parse(time.RFC3339, win.Eval[0].Timestamp)
+				winEnd, _ = time.Parse(time.RFC3339, win.Eval[len(win.Eval)-1].Timestamp)
+				if !winEnd.IsZero() {
+					winEnd = winEnd.Add(5 * time.Minute)
 				}
 			}
+			if winStart.IsZero() || winEnd.IsZero() {
+				continue
+			}
+			stimCutoff := winStart.Add(-24 * time.Hour)
+			hasStim := false
+			for _, md := range medicationDoses {
+				if md.DoseMg <= 0 {
+					continue
+				}
+				if ts, err := time.Parse(time.RFC3339, md.Timestamp); err == nil {
+					if !ts.Before(stimCutoff) && ts.Before(winEnd) {
+						hasStim = true
+						break
+					}
+				}
+			}
+			if hasStim {
+				stimWindows++
+			} else {
+				nonStimWindows++
+			}
 		}
+	} else {
+		nonStimWindows = len(windows)
 	}
+
+	use6D := len(windows) >= 18 && stimWindows >= 4 && nonStimWindows >= 4
 
 	autoBasal := InferAutoBasalFromHistory(combinedAll)
 	fitWindows := func(trainW []CalibrationWindow) ([]float64, float64) {
@@ -1313,7 +1330,7 @@ func RunMultiWindowSystemIdPipeline(
 			loss, _, _, obs := EvaluateStubbingtonWindowsLossWithExclusions(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight)
 			return loss, obs
 		}
-		if hasRelevantStim {
+		if use6D {
 			opts6D := MAPOptimizeOptions{
 				MaxGenerations: 55,
 				PopulationSize: 12,
@@ -1329,10 +1346,12 @@ func RunMultiWindowSystemIdPipeline(
 		return optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
 	}
 
-	if hasRelevantStim {
-		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, autoBasal=%v)", len(windows), autoBasal)
+	if use6D {
+		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v)",
+			len(windows), stimWindows, nonStimWindows, autoBasal)
 	} else {
-		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, autoBasal=%v)", len(windows), autoBasal)
+		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v; retaining GSymp/GWithdraw)",
+			len(windows), stimWindows, nonStimWindows, autoBasal)
 	}
 
 	type cvFoldResult struct {
@@ -1411,25 +1430,33 @@ func RunMultiWindowSystemIdPipeline(
 type EmergentClinicalRatios struct {
 	DiscoveredCF  float64 `json:"discovered_cf"`   // mg/dL drop per 1U over 5h
 	DiscoveredICR float64 `json:"discovered_icr"`  // grams carb covered by 1U over 5h
-	PeakActionMin int     `json:"peak_action_min"` // minutes to peak insulin action (EffectiveX)
+	PeakActionMin int     `json:"peak_action_min"` // minutes to peak net glucose-lowering rate (-dBG/dt)
 	ISM           float64 `json:"ism"`
 	GER           float64 `json:"ger"`
 	EGP           float64 `json:"egp"`
 	Ktr           float64 `json:"ktr"`
 }
 
-// DiscoverEmergentClinicalRatios computes implied CF (from 250 mg/dL +/- 2U bolus)
-// and ICR (binary search for dose returning 50g carb meal to 110 mg/dL over 5h).
+// DiscoverEmergentClinicalRatios computes implied CF (from 195 mg/dL + 1U vs 0U bolus)
+// and ICR (binary search for dose returning 50g carb meal to 110 mg/dL over 5h) using default basal=1.0 U/hr.
 func DiscoverEmergentClinicalRatios(weight float64, params []float64) EmergentClinicalRatios {
+	return DiscoverEmergentClinicalRatiosWithBasal(weight, 1.0, params)
+}
+
+// DiscoverEmergentClinicalRatiosWithBasal computes implied CF and ICR using the patient's basal rate.
+func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, params []float64) EmergentClinicalRatios {
 	if weight <= 0 {
 		weight = 81.87
+	}
+	if basalRateUHr <= 0 {
+		basalRateUHr = 1.0
 	}
 	active4 := ExtractMAPParams(params)
 	full := ExpandMAPParams(DefaultStubbingtonParams(), active4)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 
-	simCF := func(bolusU float64) (endBG float64, peakMin int) {
-		m := stubbington.NewStubbingtonModel(weight, 110.0, 1.0, 360.0)
+	simCF := func(bolusU float64) (endBG float64, bgTrace []float64) {
+		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRateUHr, 360.0)
 		m.ApplyTuning(full)
 		m.EnableAutoBasal = false
 		// Probe below RenalThreshold (200 mg/dL) so renal excretion does not confound insulin CF.
@@ -1437,34 +1464,34 @@ func DiscoverEmergentClinicalRatios(weight float64, params []float64) EmergentCl
 		if bolusU > 0 {
 			m.AddInsulin(bolusU)
 		}
-		maxEffX := -1.0
+		bgTrace = make([]float64, 301)
+		bgTrace[0] = m.GetBG()
 		for min := 0; min < 300; min++ {
 			next := solver.IntegrateFast(float64(min), m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
-			if min >= 5 {
-				diag := m.GetDiagnostics()
-				effX := (1.0-m.Params.FracSlow)*diag.X + m.Params.FracSlow*diag.Xs
-				if effX > maxEffX {
-					maxEffX = effX
-					peakMin = min + 1
-				}
-			}
+			bgTrace[min+1] = m.GetBG()
 		}
-		return m.GetBG(), peakMin
+		return bgTrace[300], bgTrace
 	}
 
-	bg0, _ := simCF(0.0)
-	bg1, peakMin := simCF(1.0)
+	bg0, trace0 := simCF(0.0)
+	bg1, trace1 := simCF(1.0)
 	cf := bg0 - bg1
 	if cf < 5.0 || math.IsNaN(cf) || math.IsInf(cf, 0) {
 		cf = 5.0
 	}
-	if peakMin <= 0 {
-		peakMin = 60
+	peakMin := 60
+	maxDropRate := -1.0
+	for t := 5; t <= 300; t++ {
+		netDropRate := (trace0[t] - trace1[t]) - (trace0[t-1] - trace1[t-1])
+		if netDropRate > maxDropRate {
+			maxDropRate = netDropRate
+			peakMin = t
+		}
 	}
 
 	simMeal := func(doseU float64) float64 {
-		m := stubbington.NewStubbingtonModel(weight, 110.0, 1.0, 360.0)
+		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRateUHr, 360.0)
 		m.ApplyTuning(full)
 		m.EnableAutoBasal = false
 		m.InjectBG(110.0)

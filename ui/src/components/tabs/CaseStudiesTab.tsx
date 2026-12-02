@@ -42,6 +42,8 @@ interface CaseStudyWindow {
   truncatedByObs?: boolean;
   excluded?: boolean;
   exclusionReason?: string;
+  incoherent?: boolean;
+  incoherentReason?: string;
 }
 
 interface CaseStudyResponse {
@@ -144,7 +146,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const windows = data?.windows || [];
   const displayWindows = showStarredOnly ? windows.filter(w => w.starred) : windows;
   const starredCount = windows.filter(w => w.starred).length;
-  const scoredWindows = windows.filter(w => !w.excluded);
+  const scoredWindows = windows.filter(w => !w.excluded && !w.incoherent);
   const statsPool = scoredWindows.length > 0 ? scoredWindows : windows;
 
   // Aggregate stats across non-excluded windows
@@ -273,6 +275,11 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
             <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)' }}>
               {windows.length}
             </div>
+            {statsPool.length < windows.length && (
+              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                ({statsPool.length} scored)
+              </div>
+            )}
           </div>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
             <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Starred</div>
@@ -480,6 +487,22 @@ const CaseStudyCard: React.FC<{
               Excluded
             </span>
           )}
+          {win.incoherent && (
+            <span
+              title={win.incoherentReason || 'Skipped by SystemID due to incomplete daily carb/bolus log'}
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(245,158,11,0.12)',
+                border: '1px solid rgba(245,158,11,0.4)',
+                color: '#f59e0b',
+              }}
+            >
+              Incomplete Log
+            </span>
+          )}
           {win.hasMeal && (
             <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               <Utensils size={12} /> {win.mealEvents?.reduce((s, e) => s + e.carbsG, 0).toFixed(0)}g
@@ -542,6 +565,16 @@ const CaseStudyCard: React.FC<{
             <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={10} />
             <Tooltip
               labelFormatter={formatTooltipMin}
+              formatter={(value: any, name: any) => {
+                const labelMap: Record<string, string> = {
+                  actualBG: 'Actual BG',
+                  predictedBG: 'Predicted BG',
+                  contextBG: 'Warmup BG',
+                };
+                const num = typeof value === 'number' ? value : Number(value);
+                const formatted = Number.isFinite(num) ? `${Math.round(num)} mg/dL` : String(value ?? '—');
+                return [formatted, labelMap[String(name)] || String(name)];
+              }}
               contentStyle={{
                 background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
                 borderRadius: '10px', border: '1px solid var(--border-color)',

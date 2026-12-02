@@ -253,3 +253,43 @@ func TestDerivativeLossPenalizesOverDampedFlatTrajectory(t *testing.T) {
 		t.Errorf("expected sparse totalLoss == RMSE (%.2f == %.2f, obs=%d)", sparseTotal, sparseRMSE, sparseObs)
 	}
 }
+
+func TestDiscoverEmergentClinicalRatiosWithBasal(t *testing.T) {
+	base := DefaultStubbingtonParams()
+	r := DiscoverEmergentClinicalRatiosWithBasal(81.87, 1.12, base)
+	t.Logf("Custom basal 1.12 U/hr: CF=%.1f mg/dL/U, ICR=1:%.1fg, PeakAction=%d min",
+		r.DiscoveredCF, r.DiscoveredICR, r.PeakActionMin)
+	if r.PeakActionMin < 25 || r.PeakActionMin > 90 {
+		t.Errorf("expected PeakActionMin (-dBG/dt) in [25, 90], got %d min", r.PeakActionMin)
+	}
+	if r.DiscoveredCF <= 20.0 || r.DiscoveredICR <= 5.0 {
+		t.Errorf("unexpected custom-basal ratios: CF=%.1f ICR=%.1f", r.DiscoveredCF, r.DiscoveredICR)
+	}
+}
+
+func TestMultiWindowPipeline4DFallbackOnSmallStimSet(t *testing.T) {
+	full := generateSyntheticTimeline(108, []float64{1.25, 1.0, 0.90, 1.0}, false, 2.0, 99)
+	var windows []CalibrationWindow
+	for i := 0; i < 9; i++ {
+		start := i * 144
+		if start+144 > len(full) {
+			break
+		}
+		windows = append(windows, CalibrationWindow{
+			Context: full[start : start+72],
+			Eval:    full[start+72 : start+144],
+		})
+	}
+	champ := DefaultStubbingtonParams()
+	champ[14] = 0.21
+	champ[18] = 0.17
+	meds := []MedicationDose{{
+		ID: 1, Timestamp: windows[0].Eval[0].Timestamp, Medication: "adderall_xr", DoseMg: 20.0,
+	}}
+
+	_, fitted, _, _ := RunMultiWindowSystemIdPipeline(81.87, windows, champ, meds)
+	if math.Abs(fitted[14]-0.21) > 1e-9 || math.Abs(fitted[18]-0.17) > 1e-9 {
+		t.Errorf("expected 9-window single-stim fit to stay in 4D and preserve GSymp=0.21/GWithdraw=0.17, got %.4f/%.4f",
+			fitted[14], fitted[18])
+	}
+}

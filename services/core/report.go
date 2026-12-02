@@ -360,11 +360,8 @@ func buildEndoProfile(conn *sql.DB, isCalibrated bool) EndoProfile {
 
 	profile.IsCalibrated = true
 
-	weight := 81.87
-	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 20 {
-		weight = w
-	}
-	ratios := optimizer.DiscoverEmergentClinicalRatios(weight, params)
+	weight := GetPatientWeightKg()
+	ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), params)
 	profile.DiscoveredCF = ratios.DiscoveredCF
 	profile.DiscoveredICR = ratios.DiscoveredICR
 
@@ -1126,7 +1123,7 @@ func generateClinicalInsights(
 	} else {
 		champ := FetchChampionParameters()
 		if len(champ) >= 17 {
-			ratios := optimizer.DiscoverEmergentClinicalRatios(81.87, champ)
+			ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(GetPatientWeightKg(), GetCurrentBasalRateUHr(), champ)
 			insights = append(insights, EndoInsight{
 				ID:       "model_physiology",
 				Category: "Model Insights",
@@ -1474,10 +1471,7 @@ func computeEstimatedContinuousTIR(
 		return nil, nil
 	}
 
-	weight := 81.87
-	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 20 {
-		weight = w
-	}
+	weight := GetPatientWeightKg()
 	champParams := FetchChampionParameters()
 
 	firstStart := clusters[0][0].ts.Add(-4 * time.Hour)
