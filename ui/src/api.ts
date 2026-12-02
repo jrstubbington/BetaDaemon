@@ -54,37 +54,42 @@ function del<T>(path: string, body?: unknown): Promise<T> {
 }
 
 // ── History ─────────────────────────────────────────────
-export const fetchHistory = (hours = 24) =>
-  request<any>(`/api/history?hours=${hours}`);
+export const fetchHistory = (hours = 24, signal?: AbortSignal) =>
+  request<any>(`/api/history?hours=${hours}`, { signal });
 
-export const fetchForecastBand = async () => {
+export const fetchForecastBand = async (signal?: AbortSignal) => {
   try {
-    const data = await request<any>('/api/predictions/past');
+    const data = await request<any>('/api/predictions/past', { signal });
     return data.forecast_band || [];
-  } catch {
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
     return [];
   }
 };
 
-export const fetchLatestPrediction = async () => {
+export const fetchLatestPrediction = async (signal?: AbortSignal) => {
   try {
-    const data = await request<{ start_time: string; curve: number[] }>('/api/predictions/latest');
+    const data = await request<{ start_time: string; curve: number[] }>('/api/predictions/latest', { signal });
     return data;
-  } catch {
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
     return null;
   }
 };
 
 // ── CGM ─────────────────────────────────────────────────
-export const fetchCGM = (start: string, duration: number) =>
-  request<any[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`);
+export const fetchCGM = (start: string, duration: number, signal?: AbortSignal) =>
+  request<any[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`, { signal });
 
 // ── Dashboard & Fingerstick ─────────────────────────────
-export const fetchCurrentBG = () =>
-  request<{ value: number; timestamp: string; trend?: string }>('/api/cgm/current').catch(() => null);
+export const fetchCurrentBG = (signal?: AbortSignal) =>
+  request<{ value: number; timestamp: string; trend?: string }>('/api/cgm/current', { signal }).catch(() => null);
 
-export const fetchCurrentState = () =>
-  request<import('./types').CurrentStateResponse>('/api/state/current').catch(() => null);
+export const fetchCurrentState = (signal?: AbortSignal) =>
+  request<import('./types').CurrentStateResponse>('/api/state/current', { signal }).catch((err: any) => {
+    if (err?.name === 'AbortError') throw err;
+    return null;
+  });
 
 export const logBG = (value_mgdl: number, source = 'fingerstick', censored_high = false) =>
   post<{ status: string; value_mgdl: number; source: string; timestamp: string }>('/api/log/bg', {
@@ -214,8 +219,8 @@ export const fetchLeaderboard = (hours: number) =>
   request<any>(`/api/leaderboard?hours=${hours}`);
 
 // ── Trends ──────────────────────────────────────────────
-export const fetchTrends = (days: number = 7) =>
-  request<any>(`/api/trends?days=${days}`);
+export const fetchTrends = (days: number = 7, signal?: AbortSignal) =>
+  request<any>(`/api/trends?days=${days}`, { signal });
 
 // ── Physiology ──────────────────────────────────────────
 export const fetchPhysiology = () =>
@@ -260,8 +265,8 @@ export const deleteCaseStudy = (id: number) =>
 export const autoDetectCaseStudies = (hours: number = 168) =>
   post<import('./types').AutoDetectCaseStudiesResponse>(`/api/casestudies/autodetect?hours=${hours}`, {});
 
-export const fetchSyncStatus = () =>
-  request<import('./types').SyncStatusResponse>('/api/sync/status');
+export const fetchSyncStatus = (signal?: AbortSignal) =>
+  request<import('./types').SyncStatusResponse>('/api/sync/status', { signal });
 
 export const toggleCaseStudyStar = (id: number) =>
   put<any>('/api/casestudies/star', { id });

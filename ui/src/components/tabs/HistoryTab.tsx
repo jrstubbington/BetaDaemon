@@ -195,8 +195,8 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
                     <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
                     <Line yAxisId="bg" type="monotone" dataKey="pred_mean" stroke="var(--accent-secondary)" strokeWidth={2} dot={false} strokeDasharray="4 4" name="Historical Forecast Mean" isAnimationActive={false} connectNulls={true} />
                     <Line yAxisId="bg" type="monotone" dataKey="bg" stroke="#94a3b8" strokeWidth={3} dot={{ r: 2, fill: '#94a3b8' }} name="Actual Blood Glucose" isAnimationActive={false} connectNulls={true} />
-                    <Scatter yAxisId="events" dataKey="carbs" fill="var(--accent-cyan)" name="Carbs (g)" shape="triangle" />
-                    <Scatter yAxisId="events" dataKey="insulin" fill="var(--accent-secondary)" name="Insulin (U)" shape="circle" />
+                    <Scatter yAxisId="events" dataKey="carbs" fill="var(--accent-cyan)" name="Carbs (g)" shape="triangle" isAnimationActive={false} />
+                    <Scatter yAxisId="events" dataKey="insulin" fill="var(--accent-secondary)" name="Insulin (U)" shape="circle" isAnimationActive={false} />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { TrajectoryState } from '../types';
+import { useDocumentVisible } from '../hooks/useDocumentVisible';
 
 interface PhysiologicalDiagramProps {
   state: TrajectoryState;
@@ -7,9 +8,31 @@ interface PhysiologicalDiagramProps {
   mode?: 'anatomical' | 'technical';
   infusionSite?: string;
   modelType?: string;
+  isAnimating?: boolean;
 }
 
-const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen', modelType = 'stubbington' }) => {
+const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = React.memo(({
+  state,
+  theme,
+  mode = 'anatomical',
+  infusionSite = 'Abdomen',
+  modelType = 'stubbington',
+  isAnimating = true,
+}) => {
+  const isDocumentVisible = useDocumentVisible();
+  const shouldAnimate = isAnimating && isDocumentVisible;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    if (shouldAnimate) {
+      svg.unpauseAnimations?.();
+    } else {
+      svg.pauseAnimations?.();
+    }
+  }, [shouldAnimate, mode]);
+
   if (!state) return null;
   const isDark = theme === 'dark';
   const isHovorka = modelType === 'hovorka';
@@ -66,7 +89,7 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
       </div>
 
       <div className="svg-container">
-        <svg viewBox="0 0 800 350" width="100%" height="100%">
+        <svg ref={svgRef} viewBox="0 0 800 350" width="100%" height="100%">
           <defs>
             <filter id="glow">
               <feGaussianBlur stdDeviation="4" result="coloredBlur" />
@@ -97,10 +120,10 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
               </g>
 
               {/* Animated Particles */}
-              {state.gut_stomach > 1 && <circle cx="150" cy="150" r="4" fill={liquidColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1s" repeatCount="indefinite" /></circle>}
-              {state.gut_intestine > 1 && <circle cx="200" cy="280" r="4" fill={liquidColor} filter="url(#glow)"><animateMotion path="M -50 -20 L -50 0 L 120 0 L 120 -50" dur="2s" repeatCount="indefinite" /></circle>}
-              {state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
-              {state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.gut_stomach > 1 && <circle cx="150" cy="150" r="4" fill={liquidColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.gut_intestine > 1 && <circle cx="200" cy="280" r="4" fill={liquidColor} filter="url(#glow)"><animateMotion path="M -50 -20 L -50 0 L 120 0 L 120 -50" dur="2s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
 
               {/* Tissues (Q2 / Gt) Top Center */}
               <g transform="translate(350, 20)">
@@ -205,13 +228,13 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
                 <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r={3 + (subq2Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
 
                 {/* Flow particles from S1/S2 to Heart */}
-                {state.subq_1 > 0.1 && (
+                {shouldAnimate && state.subq_1 > 0.1 && (
                   <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r="2" fill={insulinColor} filter="url(#glow)">
                     <animate attributeName="cx" values={`${siteCoords.s1.x};400`} dur="1.5s" repeatCount="indefinite" />
                     <animate attributeName="cy" values={`${siteCoords.s1.y};120`} dur="1.5s" repeatCount="indefinite" />
                   </circle>
                 )}
-                {state.subq_2 > 0.1 && (
+                {shouldAnimate && state.subq_2 > 0.1 && (
                   <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r="2" fill={insulinColor} filter="url(#glow)">
                     <animate attributeName="cx" values={`${siteCoords.s2.x};400`} dur="2s" repeatCount="indefinite" />
                     <animate attributeName="cy" values={`${siteCoords.s2.y};120`} dur="2s" repeatCount="indefinite" />
@@ -219,13 +242,13 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
                 )}
 
                 {/* Flow from Stomach to Intestine to Blood */}
-                {state.gut_stomach > 1 && (
+                {shouldAnimate && state.gut_stomach > 1 && (
                   <circle cx="405" cy="145" r="2" fill={liquidColor} filter="url(#glow)">
                     <animate attributeName="cx" values="405;400" dur="1s" repeatCount="indefinite" />
                     <animate attributeName="cy" values="145;185" dur="1s" repeatCount="indefinite" />
                   </circle>
                 )}
-                {state.gut_intestine > 1 && (
+                {shouldAnimate && state.gut_intestine > 1 && (
                   <circle cx="400" cy="185" r="2" fill={liquidColor} filter="url(#glow)">
                     <animate attributeName="cy" values="185;120" dur="2s" repeatCount="indefinite" />
                   </circle>
@@ -269,6 +292,6 @@ const PhysiologicalDiagram: React.FC<PhysiologicalDiagramProps> = ({ state, them
       </div>
     </div>
   );
-};
+});
 
 export default PhysiologicalDiagram;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 
 const loadingPhrases = [
   "Reticulating splines...",
@@ -32,8 +33,10 @@ const loadingPhrases = [
 const SimsLoadingScreen: React.FC = () => {
   const [mainText, setMainText] = React.useState(loadingPhrases[1]);
   const [subText, setSubText] = React.useState(loadingPhrases[3]);
+  const isDocumentVisible = useDocumentVisible();
 
   React.useEffect(() => {
+    if (!isDocumentVisible) return;
     const mainInterval = setInterval(() => {
       setMainText(loadingPhrases[Math.floor(Math.random() * loadingPhrases.length)]);
     }, 2800);
@@ -46,7 +49,7 @@ const SimsLoadingScreen: React.FC = () => {
       clearInterval(mainInterval);
       clearInterval(subInterval);
     };
-  }, []);
+  }, [isDocumentVisible]);
 
   return (
     <div className="loading-screen">

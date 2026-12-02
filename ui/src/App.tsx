@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
@@ -11,6 +11,7 @@ import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState } from
 import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
+import { useDocumentVisible } from './hooks/useDocumentVisible';
 import './index.css';
 
 interface FoodItem {
@@ -140,7 +141,35 @@ interface ResultsData {
 }
 
 // Sub-component for the interactive diagram
-const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite = 'Abdomen', modelType = 'stubbington' }: { state: TrajectoryState, theme: string, mode?: 'anatomical' | 'technical', infusionSite?: string, modelType?: string }) => {
+const PhysiologicalDiagram = React.memo(({
+  state,
+  theme,
+  mode = 'anatomical',
+  infusionSite = 'Abdomen',
+  modelType = 'stubbington',
+  isAnimating = false,
+}: {
+  state: TrajectoryState;
+  theme: string;
+  mode?: 'anatomical' | 'technical';
+  infusionSite?: string;
+  modelType?: string;
+  isAnimating?: boolean;
+}) => {
+  const isDocumentVisible = useDocumentVisible();
+  const shouldAnimate = isAnimating && isDocumentVisible;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    if (shouldAnimate) {
+      svg.unpauseAnimations?.();
+    } else {
+      svg.pauseAnimations?.();
+    }
+  }, [shouldAnimate, mode]);
+
   if (!state) return null;
   const isDark = theme === 'dark';
   const isHovorka = modelType === 'hovorka';
@@ -219,7 +248,7 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
           </div>
         </div>
 
-        <svg viewBox="0 0 800 350" width="100%" height="100%" style={{ display: 'block' }}>
+        <svg ref={svgRef} viewBox="0 0 800 350" width="100%" height="100%" style={{ display: 'block' }}>
           <defs>
             <filter id="glow">
               <feGaussianBlur stdDeviation="4" result="coloredBlur" />
@@ -252,12 +281,12 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 <path d="M 400 150 L 400 80" />
               </g>
 
-              {/* Animated Particles - Only visible if there's significant flow */}
-              {state.gut_stomach > 1 && <circle cx="150" cy="150" r="4" fill={liquidColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1s" repeatCount="indefinite" /></circle>}
-              {state.gut_intestine > 1 && <circle cx="200" cy="280" r="4" fill={liquidColor} filter="url(#glow)"><animateMotion path="M -50 -20 L -50 0 L 120 0 L 120 -50" dur="2s" repeatCount="indefinite" /></circle>}
+              {/* Animated Particles - Only active when playing & visible */}
+              {shouldAnimate && state.gut_stomach > 1 && <circle cx="150" cy="150" r="4" fill={liquidColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.gut_intestine > 1 && <circle cx="200" cy="280" r="4" fill={liquidColor} filter="url(#glow)"><animateMotion path="M -50 -20 L -50 0 L 120 0 L 120 -50" dur="2s" repeatCount="indefinite" /></circle>}
 
-              {state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
-              {state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.subq_1 > 0.1 && <circle cx="650" cy="150" r="4" fill={insulinColor} filter="url(#glow)"><animate attributeName="cy" values="120;180" dur="1.5s" repeatCount="indefinite" /></circle>}
+              {shouldAnimate && state.subq_2 > 0.1 && <circle cx="600" cy="280" r="4" fill={insulinColor} filter="url(#glow)"><animateMotion path="M 50 -20 L 50 0 L -120 0 L -120 -50" dur="2.5s" repeatCount="indefinite" /></circle>}
 
               {/* Tissues (Q2 / Gt) Top Center */}
               <g transform="translate(350, 20)">
@@ -353,13 +382,13 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r={3 + (subq2Fill / 15)} fill={insulinColor} filter="url(#glow)" opacity={0.9} />
 
                 {/* Flow particles from S1/S2 to Heart */}
-                {state.subq_1 > 0.1 && (
+                {shouldAnimate && state.subq_1 > 0.1 && (
                   <circle cx={siteCoords.s1.x} cy={siteCoords.s1.y} r="2" fill={insulinColor} filter="url(#glow)">
                     <animate attributeName="cx" values={`${siteCoords.s1.x};400`} dur="1.5s" repeatCount="indefinite" />
                     <animate attributeName="cy" values={`${siteCoords.s1.y};120`} dur="1.5s" repeatCount="indefinite" />
                   </circle>
                 )}
-                {state.subq_2 > 0.1 && (
+                {shouldAnimate && state.subq_2 > 0.1 && (
                   <circle cx={siteCoords.s2.x} cy={siteCoords.s2.y} r="2" fill={insulinColor} filter="url(#glow)">
                     <animate attributeName="cx" values={`${siteCoords.s2.x};400`} dur="2s" repeatCount="indefinite" />
                     <animate attributeName="cy" values={`${siteCoords.s2.y};120`} dur="2s" repeatCount="indefinite" />
@@ -367,13 +396,13 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
                 )}
 
                 {/* Flow from Stomach to Intestine to Blood */}
-                {state.gut_stomach > 1 && (
+                {shouldAnimate && state.gut_stomach > 1 && (
                   <circle cx="405" cy="145" r="2" fill={liquidColor} filter="url(#glow)">
                     <animate attributeName="cx" values="405;400" dur="1s" repeatCount="indefinite" />
                     <animate attributeName="cy" values="145;185" dur="1s" repeatCount="indefinite" />
                   </circle>
                 )}
-                {state.gut_intestine > 1 && (
+                {shouldAnimate && state.gut_intestine > 1 && (
                   <circle cx="400" cy="185" r="2" fill={liquidColor} filter="url(#glow)">
                     <animate attributeName="cy" values="185;120" dur="2s" repeatCount="indefinite" />
                   </circle>
@@ -400,7 +429,7 @@ const PhysiologicalDiagram = ({ state, theme, mode = 'anatomical', infusionSite 
       </div>
     </div>
   );
-};
+});
 
 const loadingPhrases = [
   "Reticulating splines...",
@@ -434,8 +463,10 @@ const loadingPhrases = [
 const SimsLoadingScreen = () => {
   const [mainText, setMainText] = useState(loadingPhrases[1]);
   const [subText, setSubText] = useState(loadingPhrases[3]);
+  const isDocumentVisible = useDocumentVisible();
 
   useEffect(() => {
+    if (!isDocumentVisible) return;
     const mainInterval = setInterval(() => {
       setMainText(loadingPhrases[Math.floor(Math.random() * loadingPhrases.length)]);
     }, 2800);
@@ -448,18 +479,11 @@ const SimsLoadingScreen = () => {
       clearInterval(mainInterval);
       clearInterval(subInterval);
     };
-  }, []);
+  }, [isDocumentVisible]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)' }}>
+    <div className="loading-screen">
       <div className="loader-spinner"></div>
-      <style>{`
-        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-        @keyframes fade { 0% { opacity: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
-        .loader-spinner { margin-bottom: 2rem; width: 60px; height: 60px; border: 4px solid rgba(255,255,255,0.05); border-top: 4px solid var(--accent-cyan); border-radius: 50%; animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
-        .sims-main-text { fontFamily: var(--font-title); color: var(--text-main); fontSize: 1.75rem; animation: fade 2.8s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
-        .sims-sub-text { marginTop: 0.5rem; animation: fade 1.4s infinite; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90vw; }
-      `}</style>
       <h2 className="sims-main-text">{mainText}</h2>
       <p className="sims-sub-text">{subText}</p>
     </div>
@@ -533,14 +557,18 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
   const [chartData, setChartData] = useState<any[]>([]);
 
   useEffect(() => {
+    const controller = new AbortController();
     // Build prediction data
     const data: any[] = prediction.map((bg, i) => ({ time: i * 5, predicted: bg }));
 
     // Fetch actual CGM
     const dur = prediction.length * 5;
-    fetch(`http://localhost:8080/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`)
+    fetch(`http://localhost:8080/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`, {
+      signal: controller.signal,
+    })
       .then(r => r.json())
       .then((cgm: any[]) => {
+        if (controller.signal.aborted) return;
         // Merge CGM into nearest 5-min slots
         if (cgm && cgm.length > 0) {
           cgm.forEach((pt: any) => {
@@ -553,7 +581,15 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
         }
         setChartData([...data]);
       })
-      .catch(() => setChartData(data));
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setChartData(data);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
   }, [prediction, createdAt]);
 
   if (chartData.length === 0) return null;
@@ -571,8 +607,8 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
         />
         <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="3 3" />
         <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="3 3" />
-        <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={1.5} dot={false} name="predicted" />
-        <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.7)" strokeWidth={1.5} strokeDasharray="4 3" dot={false} name="actual" connectNulls={false} />
+        <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={1.5} dot={false} isAnimationActive={false} name="predicted" />
+        <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.7)" strokeWidth={1.5} strokeDasharray="4 3" dot={false} isAnimationActive={false} name="actual" connectNulls={false} />
       </ComposedChart>
     </ResponsiveContainer>
   );
@@ -608,6 +644,7 @@ function App() {
   const [researchMenuOpen, setResearchMenuOpen] = useState(false);
   const researchMenuRef = useRef<HTMLDivElement>(null);
   const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
+  const [expandedLogbookIds, setExpandedLogbookIds] = useState<Record<number, boolean>>({});
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
   const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
@@ -807,20 +844,44 @@ function App() {
     }
   });
 
-  const loadSyncStatus = async () => {
+  const isDocumentVisible = useDocumentVisible();
+  const lastSyncFetchRef = useRef(0);
+
+  const loadSyncStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const s = await fetchSyncStatus();
-      setSyncStatus(s);
+      const s = await fetchSyncStatus(signal);
+      if (!signal?.aborted) {
+        setSyncStatus(s);
+        lastSyncFetchRef.current = Date.now();
+      }
     } catch {
-      // Ignore transient network errors when backend is restarting
+      // Ignore transient network errors when backend is restarting or request aborted
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadSyncStatus();
-    const timer = setInterval(loadSyncStatus, 60000);
-    return () => clearInterval(timer);
-  }, []);
+    if (!isDocumentVisible) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const runSyncPoll = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        await loadSyncStatus(controller.signal);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    if (lastSyncFetchRef.current === 0 || Date.now() - lastSyncFetchRef.current >= 60000) {
+      runSyncPoll();
+    }
+    const timer = setInterval(runSyncPoll, 60000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [isDocumentVisible, loadSyncStatus]);
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [calibrationStatus, setCalibrationStatus] = useState<string | null>(null);
 
@@ -857,10 +918,25 @@ function App() {
   const [layoutView, setLayoutView] = useState<'split' | 'graph' | 'flow'>('split');
   const [diagramMode, setDiagramMode] = useState<'anatomical' | 'technical'>('anatomical');
 
-  const showNotification = (message: string, type: 'success' | 'error' = 'success') => {
+  const notificationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showNotification = useCallback((message: string, type: 'success' | 'error' = 'success') => {
+    if (notificationTimerRef.current !== null) {
+      clearTimeout(notificationTimerRef.current);
+    }
     setNotification({ message, type });
-    setTimeout(() => setNotification(null), 4000);
-  };
+    notificationTimerRef.current = setTimeout(() => {
+      notificationTimerRef.current = null;
+      setNotification(null);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (notificationTimerRef.current !== null) {
+        clearTimeout(notificationTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -868,21 +944,31 @@ function App() {
 
   const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark');
 
+  const isFlowVisible = isDocumentVisible && activeTab === 'optimize' && (layoutView === 'split' || layoutView === 'flow');
+  const currentTimeIndexRef = useRef(currentTimeIndex);
   useEffect(() => {
-    let interval: any;
-    if (isPlaying && results && results.states && results.states.length > 0) {
-      interval = setInterval(() => {
-        setCurrentTimeIndex((prev) => {
-          if (prev >= results.states.length - 1) {
-            setIsPlaying(false);
-            return prev;
-          }
-          return prev + 1;
-        });
-      }, 200 / playbackSpeed);
-    }
+    currentTimeIndexRef.current = currentTimeIndex;
+  }, [currentTimeIndex]);
+
+  useEffect(() => {
+    const stateCount = results?.states?.length ?? 0;
+    if (!isPlaying || !isFlowVisible || stateCount === 0) return;
+
+    const interval = setInterval(() => {
+      const next = currentTimeIndexRef.current + 1;
+      if (next >= stateCount - 1) {
+        const lastIdx = stateCount - 1;
+        currentTimeIndexRef.current = lastIdx;
+        setCurrentTimeIndex(lastIdx);
+        setIsPlaying(false);
+        return;
+      }
+      currentTimeIndexRef.current = next;
+      setCurrentTimeIndex(next);
+    }, 200 / playbackSpeed);
+
     return () => clearInterval(interval);
-  }, [isPlaying, playbackSpeed, results]);
+  }, [isPlaying, isFlowVisible, playbackSpeed, results]);
 
   const fetchForecastBand = async () => {
     try {
@@ -1033,6 +1119,7 @@ function App() {
   };
 
   useEffect(() => {
+    if (!researchMenuOpen) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (researchMenuRef.current && !researchMenuRef.current.contains(e.target as Node)) {
         setResearchMenuOpen(false);
@@ -1047,7 +1134,7 @@ function App() {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, []);
+  }, [researchMenuOpen]);
 
   useEffect(() => {
     if (activeTab === 'history') {
@@ -1062,6 +1149,7 @@ function App() {
       loadClinicalSettings();
     } else if (activeTab === 'optimize') {
       fetchMeals();
+      loadUpcomingSchedule();
     }
   }, [activeTab, historyHours, historySubTab]);
 
@@ -1252,13 +1340,6 @@ function App() {
     glycemic_index: meal.glycemic_index ?? 0,
   });
 
-  useEffect(() => {
-    if (activeTab === 'optimize') {
-      fetchMeals();
-      loadUpcomingSchedule();
-    }
-  }, [activeTab]);
-
   const handleSimulate = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
@@ -1360,7 +1441,13 @@ function App() {
     }
   };
 
-  const togglePlayback = () => setIsPlaying(!isPlaying);
+  const togglePlayback = () => {
+    if (!isPlaying && results?.states?.length && currentTimeIndex >= results.states.length - 1) {
+      currentTimeIndexRef.current = 0;
+      setCurrentTimeIndex(0);
+    }
+    setIsPlaying(!isPlaying);
+  };
   const currentState = results?.states?.[currentTimeIndex];
 
   const loadLeaderboard = async () => {
@@ -1557,7 +1644,7 @@ function App() {
                 <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>Data Sync Health</span>
                 <div style={{ display: 'flex', gap: '0.4rem' }}>
                   <button
-                    onClick={loadSyncStatus}
+                    onClick={() => loadSyncStatus()}
                     style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
                     title="Refresh sync status"
                   >
@@ -2208,16 +2295,18 @@ function App() {
                                 type="button"
                                 className="btn-ghost"
                                 style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem' }}
-                                onClick={(e) => {
-                                  const wrapper = e.currentTarget.nextElementSibling as HTMLElement;
-                                  wrapper.style.display = wrapper.style.display !== 'none' ? 'none' : 'block';
+                                aria-expanded={Boolean(expandedLogbookIds[entry.id])}
+                                onClick={() => {
+                                  setExpandedLogbookIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }));
                                 }}
                               >
                                 <TrendingUp size={13} /> {entry.predicted_trajectory.length}-pt trajectory vs actual
                               </button>
-                              <div style={{ display: 'none', marginTop: '0.5rem', height: '140px' }}>
-                                <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
-                              </div>
+                              {expandedLogbookIds[entry.id] && (
+                                <div style={{ marginTop: '0.5rem', height: '140px' }}>
+                                  <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -2378,6 +2467,7 @@ function App() {
                             fill="var(--accent-primary)"
                             name="Carbs (g)"
                             shape="triangle"
+                            isAnimationActive={false}
                           />
 
                           <Scatter
@@ -2386,6 +2476,7 @@ function App() {
                             fill="var(--accent-secondary)"
                             name="Insulin (U)"
                             shape="circle"
+                            isAnimationActive={false}
                           />
                         </ComposedChart>
                       </ResponsiveContainer>
@@ -2849,6 +2940,7 @@ function App() {
                   mode={diagramMode}
                   infusionSite={formData.infusion_site}
                   modelType={results.model_type || formData.model_type}
+                  isAnimating={isPlaying && isFlowVisible}
                 />
               )}
               showNotification={showNotification}
