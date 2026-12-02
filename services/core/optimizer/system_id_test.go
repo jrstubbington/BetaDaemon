@@ -1,7 +1,11 @@
 package optimizer
 
 import (
+	"math"
 	"testing"
+	"time"
+
+	"betadaemon/core/mpc"
 )
 
 func TestSystemIdPipeline(t *testing.T) {
@@ -104,5 +108,148 @@ func TestMultiWindowSystemIdPipelineAndMAPFloor(t *testing.T) {
 	}
 	if fitted[0] <= 1.10 || fitted[0] > 2.0 {
 		t.Errorf("expected recovered ISM in (1.10, 2.00], got %.2f", fitted[0])
+	}
+}
+
+func TestMultiWindowSystemIdFiltersOverlappingExclusions(t *testing.T) {
+	// Generate 11 x 12h windows = 132 hours from true ISM=1.40, EGP=0.88.
+	full := generateSyntheticTimeline(132, []float64{1.40, 1.0, 0.88, 1.0}, false, 2.0, 99)
+	var windows []CalibrationWindow
+	for i := 0; i < 11; i++ {
+		start := i * 144
+		if start+144 > len(full) {
+			break
+		}
+		ctx := append([]mpc.TimeStep(nil), full[start:start+72]...)
+		eval := append([]mpc.TimeStep(nil), full[start+72:start+144]...)
+		windows = append(windows, CalibrationWindow{Context: ctx, Eval: eval})
+	}
+	if len(windows) != 11 {
+		t.Fatalf("expected 11 windows, got %d", len(windows))
+	}
+
+	// Corrupt windows 1 and 4 (e.g. severe site leak spikes +250 mg/dL)
+	for _, badIdx := range []int{1, 4} {
+		for j := range windows[badIdx].Eval {
+			if windows[badIdx].Eval[j].HasBG {
+				windows[badIdx].Eval[j].BGError += 250.0
+			}
+		}
+	}
+
+	// Exclusion intervals covering windows[1] (partial overlap on eval) and windows[4] (full overlap).
+	w1Start, w1End, ok1 := CalibrationWindowBounds(windows[1])
+	w4Start, w4End, ok4 := CalibrationWindowBounds(windows[4])
+	if !ok1 || !ok4 {
+		t.Fatalf("expected valid window bounds")
+	}
+	exclusions := []ExclusionInterval{
+		{Start: w1Start.Add(7 * time.Hour), End: w1End.Add(-1 * time.Hour), Reason: "site_leak"},
+		{Start: w4Start, End: w4End, Reason: "occlusion"},
+		// Adjacent boundary touching w0 end must NOT exclude w0 (half-open overlap).
+		{Start: w1Start.Add(-10 * time.Minute), End: w1Start, Reason: "bad_sensor"},
+	}
+
+	// Note: windows[0] ends right at w1Start, so adjacent exclusion [w1Start-10m, w1Start] overlaps w0's last 10m;
+	// test pure adjacent non-overlap directly with an interval starting exactly at w0End.
+	w0Start, w0End, ok0 := CalibrationWindowBounds(windows[0])
+	if !ok0 {
+		t.Fatalf("expected valid bounds for window 0")
+	}
+	if WindowOverlapsExclusions(windows[0], []ExclusionInterval{{Start: w0End, End: w0End.Add(time.Hour), Reason: "site_leak"}}) {
+		t.Errorf("adjacent interval starting at w0End should not overlap w0")
+	}
+	if !WindowOverlapsExclusions(windows[0], []ExclusionInterval{{Start: w0Start.Add(time.Hour), End: w0Start.Add(2 * time.Hour), Reason: "site_leak"}}) {
+		t.Errorf("interior interval should overlap w0")
+	}
+
+	// Filter only the two corrupted windows.
+	cleanExcl := exclusions[:2]
+	filtered := FilterExcludedCalibrationWindows(windows, cleanExcl)
+	if len(filtered) != 9 {
+		t.Fatalf("expected 9 windows after filtering 2 excluded windows, got %d", len(filtered))
+	}
+
+	promoted, fitted, champRMSE, chalRMSE := RunMultiWindowSystemIdPipeline(81.87, windows, DefaultStubbingtonParams(), nil, cleanExcl...)
+	if !promoted {
+		t.Errorf("expected promotion when corrupted windows are excluded (champ=%.2f, chal=%.2f)", champRMSE, chalRMSE)
+	}
+	if chalRMSE >= 25.0 {
+		t.Errorf("expected clean holdout RMSE < 25 mg/dL after excluding corrupted windows, got %.2f", chalRMSE)
+	}
+	if fitted[0] <= 1.10 || fitted[0] > 2.0 {
+		t.Errorf("expected recovered ISM in (1.10, 2.00], got %.2f", fitted[0])
+	}
+
+	// When exclusions leave < 6 windows, pipeline must abort safely without promoting.
+	var manyExcl []ExclusionInterval
+	for i := 0; i < 6; i++ {
+		s, e, _ := CalibrationWindowBounds(windows[i])
+		manyExcl = append(manyExcl, ExclusionInterval{Start: s, End: e, Reason: "site_leak"})
+	}
+	promotedFew, _, _, _ := RunMultiWindowSystemIdPipeline(81.87, windows, DefaultStubbingtonParams(), nil, manyExcl...)
+	if promotedFew {
+		t.Errorf("expected no promotion when fewer than 6 non-excluded windows remain")
+	}
+}
+
+func TestDerivativeLossPenalizesOverDampedFlatTrajectory(t *testing.T) {
+	// 25 steps (2h at 5-min resolution): sharp post-meal peak (110 -> 250 -> 115 mg/dL)
+	actual := []float64{
+		110, 118, 132, 152, 178, 206, 230, 246, 250, 242,
+		226, 206, 186, 168, 152, 140, 131, 125, 121, 118,
+		116, 115, 115, 115, 115,
+	}
+
+	var sum float64
+	for _, v := range actual {
+		sum += v
+	}
+	meanVal := sum / float64(len(actual))
+
+	flatPred := make([]float64, len(actual))
+	for i := range flatPred {
+		flatPred[i] = meanVal
+	}
+
+	flatTotal, flatRMSE, flatRateMAE, flatObs := ComputeMAPObjectiveLoss(flatPred, actual, DerivativeLossWeight)
+	if flatObs != len(actual) {
+		t.Fatalf("expected %d observations, got %d", len(actual), flatObs)
+	}
+	if flatRateMAE <= 1.0 {
+		t.Fatalf("expected over-damped flat prediction to have large 15m rate MAE (>1.0 mg/dL/min), got %.3f", flatRateMAE)
+	}
+
+	// Construct a swing-matched trajectory shifted up by flatRMSE + 1.0 so its point RMSE
+	// is slightly WORSE than flatPred, while its 15-min dG/dt matches actual exactly.
+	swingPred := make([]float64, len(actual))
+	for i, v := range actual {
+		swingPred[i] = v + flatRMSE + 1.0
+	}
+
+	swingTotal, swingRMSE, swingRateMAE, _ := ComputeMAPObjectiveLoss(swingPred, actual, DerivativeLossWeight)
+	if swingRMSE <= flatRMSE {
+		t.Fatalf("expected swingPred RMSE (%.2f) > flatPred RMSE (%.2f) by construction", swingRMSE, flatRMSE)
+	}
+	if swingRateMAE > 1e-9 {
+		t.Fatalf("expected swing-matched rate MAE ~0, got %.6f", swingRateMAE)
+	}
+	if flatTotal <= swingTotal {
+		t.Errorf("expected derivative loss to penalize flat trajectory over swing-matched trajectory: flatTotal=%.2f (RMSE=%.2f, rateMAE=%.3f) <= swingTotal=%.2f (RMSE=%.2f, rateMAE=%.3f)",
+			flatTotal, flatRMSE, flatRateMAE, swingTotal, swingRMSE, swingRateMAE)
+	}
+
+	// Sparse observations (>15 min apart, 0 in between) must yield zero 15-min rate pairs and pure RMSE.
+	sparseActual := make([]float64, len(actual))
+	for i := 0; i < len(actual); i += 6 {
+		sparseActual[i] = actual[i]
+	}
+	rateMAE, pairs := ComputeDerivativeMAE15m(flatPred, sparseActual)
+	if pairs != 0 || rateMAE != 0 {
+		t.Errorf("expected 0 derivative pairs on >15m sparse observations, got pairs=%d rateMAE=%.4f", pairs, rateMAE)
+	}
+	sparseTotal, sparseRMSE, _, sparseObs := ComputeMAPObjectiveLoss(flatPred, sparseActual, DerivativeLossWeight)
+	if sparseObs != 5 || math.Abs(sparseTotal-sparseRMSE) > 1e-9 {
+		t.Errorf("expected sparse totalLoss == RMSE (%.2f == %.2f, obs=%d)", sparseTotal, sparseRMSE, sparseObs)
 	}
 }
