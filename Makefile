@@ -33,7 +33,7 @@ build:
 	cd ui && npm run build
 
 test:
-	cd services/core && $(GO_BIN) test -count=1 ./model/stubbington/... ./optimizer/... ./filter/... . ./mpc/... ./solver/...
+	cd services/core && $(GO_BIN) test -count=1 ./foodlib/... ./model/stubbington/... ./optimizer/... ./filter/... . ./mpc/... ./solver/...
 
 benchmark:
 	cd services/core && $(GO_BIN) run ./cmd/benchmark
