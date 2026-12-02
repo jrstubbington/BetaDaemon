@@ -1,0 +1,1099 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Barcode,
+  Camera,
+  CheckCircle2,
+  Cpu,
+  Crop,
+  Edit3,
+  FileImage,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  ZoomIn,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  createFood,
+  fetchScannerHealth,
+  lookupBarcode,
+  scanNutritionLabel,
+  updateFood,
+} from '../../api';
+import type {
+  FoodItem,
+  FoodUpsertPayload,
+  ScannedFoodPreview,
+  ScannerHealthResponse,
+} from '../../types';
+import { createLiveBarcodeScanner, isNativeBarcodeDetectorSupported } from './barcodeDecoder';
+import {
+  COMMON_FOOD_CATEGORIES,
+  GI_TIERS,
+  formatSourceLabel,
+  getGITierMeta,
+  giTierToIndex,
+} from './giTiers';
+import PerspectiveCropper from './PerspectiveCropper';
+import type { WarpedImageResult } from './perspectiveWarp';
+
+type ScannerTab = 'barcode' | 'photo' | 'manual';
+
+interface ScanAddFoodModalProps {
+  editingFood: FoodItem | null;
+  onClose: () => void;
+  onSaved: (saved: FoodItem) => Promise<void> | void;
+  onSelectExisting?: (existing: FoodItem) => void;
+  showNotification: (msg: string, type: 'success' | 'error') => void;
+}
+
+interface FormState {
+  name: string;
+  brand: string;
+  category: string;
+  barcode: string;
+  serving_desc: string;
+  serving_weight_g: string;
+  carbs_g: number;
+  sugar_g: number;
+  fat_g: number;
+  protein_g: number;
+  fiber_g: number;
+  gi_tier: string;
+  glycemic_index: number;
+  gi_rationale: string;
+  ingredients_text: string;
+  source: string;
+  gi_clamped: boolean;
+}
+
+function emptyFormState(): FormState {
+  return {
+    name: '',
+    brand: '',
+    category: 'Uncategorized',
+    barcode: '',
+    serving_desc: '',
+    serving_weight_g: '',
+    carbs_g: 0,
+    sugar_g: 0,
+    fat_g: 0,
+    protein_g: 0,
+    fiber_g: 0,
+    gi_tier: '',
+    glycemic_index: 0,
+    gi_rationale: '',
+    ingredients_text: '',
+    source: 'manual',
+    gi_clamped: false,
+  };
+}
+
+function formStateFromFood(food: FoodItem): FormState {
+  return {
+    name: food.name || '',
+    brand: food.brand || '',
+    category: food.category || 'Uncategorized',
+    barcode: food.barcode || '',
+    serving_desc: food.serving_desc || '',
+    serving_weight_g:
+      food.serving_weight_g && food.serving_weight_g > 0 ? String(food.serving_weight_g) : '',
+    carbs_g: food.carbs_g || 0,
+    sugar_g: food.sugar_g || 0,
+    fat_g: food.fat_g || 0,
+    protein_g: food.protein_g || 0,
+    fiber_g: food.fiber_g || 0,
+    gi_tier: food.gi_tier || '',
+    glycemic_index: food.glycemic_index || 0,
+    gi_rationale: food.gi_rationale || '',
+    ingredients_text: food.ingredients_text || '',
+    source: food.source || 'manual',
+    gi_clamped: Boolean(food.gi_clamped),
+  };
+}
+
+function formStateFromPreview(p: ScannedFoodPreview): FormState {
+  return {
+    name: p.name || '',
+    brand: p.brand || '',
+    category: p.category || 'Uncategorized',
+    barcode: p.barcode || '',
+    serving_desc: p.serving_desc || p.serving_description || '',
+    serving_weight_g:
+      p.serving_weight_g && p.serving_weight_g > 0 ? String(p.serving_weight_g) : '',
+    carbs_g: p.carbs_g || 0,
+    sugar_g: p.sugar_g || 0,
+    fat_g: p.fat_g || 0,
+    protein_g: p.protein_g || 0,
+    fiber_g: p.fiber_g || 0,
+    gi_tier: p.gi_tier || '',
+    glycemic_index: p.glycemic_index || 0,
+    gi_rationale: p.gi_rationale || '',
+    ingredients_text: p.ingredients_text || '',
+    source: p.source || 'manual',
+    gi_clamped: Boolean(p.gi_clamped),
+  };
+}
+
+const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
+  editingFood,
+  onClose,
+  onSaved,
+  onSelectExisting,
+  showNotification,
+}) => {
+  const isEditing = editingFood !== null;
+  const [activeTab, setActiveTab] = useState<ScannerTab>(isEditing ? 'manual' : 'barcode');
+  const [form, setForm] = useState<FormState>(() =>
+    editingFood ? formStateFromFood(editingFood) : emptyFormState()
+  );
+  const [inReviewMode, setInReviewMode] = useState<boolean>(isEditing);
+  const [scanConfidence, setScanConfidence] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Barcode state
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [barcodeLoading, setBarcodeLoading] = useState(false);
+  const [barcodeError, setBarcodeError] = useState<string | null>(null);
+  const [existingMatch, setExistingMatch] = useState<FoodItem | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const stopScannerRef = useRef<(() => void) | null>(null);
+
+  // VLM Photo state
+  const [vlmHealth, setVlmHealth] = useState<ScannerHealthResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [labelImage, setLabelImage] = useState<WarpedImageResult | null>(null);
+  const [ingredientsImage, setIngredientsImage] = useState<WarpedImageResult | null>(null);
+  const [photoBarcode, setPhotoBarcode] = useState('');
+  const [vlmScanning, setVlmScanning] = useState(false);
+  const [vlmError, setVlmError] = useState<string | null>(null);
+
+  // Perspective cropper state
+  const [cropTarget, setCropTarget] = useState<{
+    slot: 'label' | 'ingredients';
+    url: string;
+  } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
+
+  const labelRawUrlRef = useRef<string | null>(null);
+  const ingRawUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const cameraStartTimerRef = useRef<number | null>(null);
+  const cameraSessionIdRef = useRef(0);
+
+  const stopCamera = () => {
+    cameraSessionIdRef.current++;
+    if (cameraStartTimerRef.current !== null) {
+      window.clearTimeout(cameraStartTimerRef.current);
+      cameraStartTimerRef.current = null;
+    }
+    if (stopScannerRef.current) {
+      stopScannerRef.current();
+      stopScannerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
+    if (mountedRef.current) {
+      setCameraActive(false);
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopCamera();
+      if (labelRawUrlRef.current) {
+        URL.revokeObjectURL(labelRawUrlRef.current);
+        labelRawUrlRef.current = null;
+      }
+      if (ingRawUrlRef.current) {
+        URL.revokeObjectURL(ingRawUrlRef.current);
+        ingRawUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'barcode') {
+      stopCamera();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImage]);
+
+  useEffect(() => {
+    if (!isEditing && activeTab === 'photo') {
+      let cancelled = false;
+      setHealthLoading(true);
+      fetchScannerHealth()
+        .then((res) => {
+          if (!cancelled) setVlmHealth(res);
+        })
+        .catch(() => {
+          if (!cancelled) setVlmHealth(null);
+        })
+        .finally(() => {
+          if (!cancelled) setHealthLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [activeTab, isEditing]);
+
+  const handleLookupBarcode = async (rawCode?: string) => {
+    const code = (rawCode ?? barcodeInput).replace(/[\s-]+/g, '').trim();
+    if (!code) {
+      setBarcodeError('Enter or scan a UPC / EAN barcode.');
+      return;
+    }
+    setBarcodeInput(code);
+    setBarcodeLoading(true);
+    setBarcodeError(null);
+    setExistingMatch(null);
+    try {
+      const preview = await lookupBarcode(code);
+      if (preview.existing_food) {
+        setExistingMatch(preview.existing_food);
+        return;
+      }
+      setForm(formStateFromPreview(preview));
+      setScanConfidence(preview.confidence ?? null);
+      setInReviewMode(true);
+    } catch (err: any) {
+      setBarcodeError(err?.message || 'Barcode lookup failed.');
+    } finally {
+      setBarcodeLoading(false);
+    }
+  };
+
+  const handleToggleCamera = async () => {
+    if (cameraActive) {
+      stopCamera();
+      return;
+    }
+    setCameraError(null);
+    setBarcodeError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera access is unavailable in this browser context. Enter the UPC manually below.');
+      return;
+    }
+    const sessionId = ++cameraSessionIdRef.current;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      if (!mountedRef.current || sessionId !== cameraSessionIdRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      streamRef.current = stream;
+      setCameraActive(true);
+      // Wait a tick for videoRef to mount.
+      if (cameraStartTimerRef.current !== null) {
+        window.clearTimeout(cameraStartTimerRef.current);
+      }
+      cameraStartTimerRef.current = window.setTimeout(() => {
+        cameraStartTimerRef.current = null;
+        if (!mountedRef.current || sessionId !== cameraSessionIdRef.current) return;
+        const videoEl = videoRef.current;
+        if (!videoEl || !streamRef.current) return;
+        if (stopScannerRef.current) {
+          stopScannerRef.current();
+          stopScannerRef.current = null;
+        }
+        videoEl.srcObject = streamRef.current;
+        videoEl.play().catch(() => {});
+        stopScannerRef.current = createLiveBarcodeScanner(videoEl, (detectedCode) => {
+          stopCamera();
+          setBarcodeInput(detectedCode);
+          handleLookupBarcode(detectedCode);
+        });
+      }, 60);
+    } catch (err: any) {
+      if (!mountedRef.current || sessionId !== cameraSessionIdRef.current) return;
+      setCameraError(err?.message || 'Camera permission denied. Enter the barcode manually below.');
+      stopCamera();
+    }
+  };
+
+  const handleFileChosen = (slot: 'label' | 'ingredients', file: File | undefined) => {
+    if (!file) return;
+    const objUrl = URL.createObjectURL(file);
+    if (slot === 'label') {
+      if (labelRawUrlRef.current) URL.revokeObjectURL(labelRawUrlRef.current);
+      labelRawUrlRef.current = objUrl;
+    } else {
+      if (ingRawUrlRef.current) URL.revokeObjectURL(ingRawUrlRef.current);
+      ingRawUrlRef.current = objUrl;
+    }
+    setCropTarget({ slot, url: objUrl });
+  };
+
+  const handleRunVLMScan = async () => {
+    if (!labelImage) {
+      setVlmError('Please capture or upload a Nutrition Facts label photo first.');
+      return;
+    }
+    setVlmScanning(true);
+    setVlmError(null);
+    try {
+      const preview = await scanNutritionLabel({
+        labelBlob: labelImage.blob,
+        ingredientsBlob: ingredientsImage?.blob ?? null,
+        barcode: photoBarcode,
+      });
+      setForm(formStateFromPreview(preview));
+      setScanConfidence(preview.confidence ?? null);
+      if (preview.existing_food) {
+        setExistingMatch(preview.existing_food);
+      }
+      setInReviewMode(true);
+    } catch (err: any) {
+      setVlmError(err?.message || 'Label extraction failed.');
+    } finally {
+      setVlmScanning(false);
+    }
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) {
+      setFormError('Food name is required.');
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+
+    const parsedWeight = parseFloat(form.serving_weight_g);
+    const payload: FoodUpsertPayload = {
+      name: form.name.trim(),
+      brand: form.brand.trim() || undefined,
+      category: form.category.trim() || 'Uncategorized',
+      barcode: form.barcode.trim() || undefined,
+      serving_desc: form.serving_desc.trim() || '1 serving',
+      serving_weight_g: Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : null,
+      carbs_g: Number(form.carbs_g) || 0,
+      sugar_g: Number(form.sugar_g) || 0,
+      fat_g: Number(form.fat_g) || 0,
+      protein_g: Number(form.protein_g) || 0,
+      fiber_g: Number(form.fiber_g) || 0,
+      gi_tier: form.gi_tier,
+      glycemic_index: form.gi_tier ? giTierToIndex(form.gi_tier) : form.glycemic_index || 0,
+      gi_rationale: form.gi_rationale.trim() || undefined,
+      ingredients_text: form.ingredients_text.trim() || undefined,
+      source: form.source || 'manual',
+      gi_clamped: form.gi_clamped,
+    };
+
+    try {
+      const saved = isEditing && editingFood
+        ? await updateFood(editingFood.id, payload)
+        : await createFood(payload);
+      showNotification(
+        isEditing ? `Updated "${saved.name}"` : `Saved "${saved.name}" to Food Library`,
+        'success'
+      );
+      await onSaved(saved);
+      onClose();
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to save food.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const selectedTierMeta = getGITierMeta(form.gi_tier);
+  const srcMeta = formatSourceLabel(form.source);
+  const hasReviewImages = inReviewMode && Boolean(labelImage || ingredientsImage);
+
+  const renderReviewImages = () => (
+    <div className="scanner-review-images">
+      {labelImage && (
+        <div className="scanner-review-img-card">
+          <div className="scanner-review-img-head">
+            <span>Nutrition Facts</span>
+            <span className="scanner-review-img-hint">
+              <ZoomIn size={13} /> Click to zoom
+            </span>
+          </div>
+          <button
+            type="button"
+            className="scanner-review-img-btn"
+            onClick={() => setLightboxImage({ url: labelImage.dataUrl, title: 'Nutrition Facts' })}
+          >
+            <img src={labelImage.dataUrl} alt="Nutrition Facts reference" />
+          </button>
+        </div>
+      )}
+      {ingredientsImage && (
+        <div className="scanner-review-img-card">
+          <div className="scanner-review-img-head">
+            <span>Ingredients</span>
+            <span className="scanner-review-img-hint">
+              <ZoomIn size={13} /> Click to zoom
+            </span>
+          </div>
+          <button
+            type="button"
+            className="scanner-review-img-btn"
+            onClick={() => setLightboxImage({ url: ingredientsImage.dataUrl, title: 'Ingredients' })}
+          >
+            <img src={ingredientsImage.dataUrl} alt="Ingredients reference" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderReviewForm = () => (
+    <form onSubmit={handleSubmitForm} className="scanner-review-form">
+      {(form.source !== 'manual' || form.gi_clamped || scanConfidence !== null) && (
+        <div className="scanner-review-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span className={`source-pill source-pill-${srcMeta.tone}`}>{srcMeta.full}</span>
+            {scanConfidence !== null && (
+              <span className="gi-pill tabular-nums">
+                Confidence {Math.round(scanConfidence * 100)}%
+              </span>
+            )}
+            {form.gi_clamped && (
+              <span className="gi-pill" style={{ color: 'var(--status-warn)', borderColor: 'var(--status-warn-border)' }}>
+                Clamped for fat/macro load
+              </span>
+            )}
+          </div>
+          {!isEditing && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                setInReviewMode(false);
+                setScanConfidence(null);
+                setLightboxImage(null);
+              }}
+            >
+              ← Back to Scanner
+            </button>
+          )}
+        </div>
+      )}
+
+      {existingMatch && (
+        <div className="foodlib-existing-card" style={{ marginBottom: '0.85rem' }}>
+          <div>
+            <strong>Barcode matches "{existingMatch.name}"</strong>
+            <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Already saved in your Food Library.
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem' }}>
+            {onSelectExisting && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  onSelectExisting(existingMatch);
+                  onClose();
+                }}
+              >
+                Open in Library
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {formError && (
+        <div className="foodlib-alert-error">
+          <AlertTriangle size={15} />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      <div className="scanner-form-grid-2">
+        <div className="input-group">
+          <label>Food Name *</label>
+          <input
+            type="text"
+            required
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="e.g. Organic Rolled Oats"
+          />
+        </div>
+        <div className="input-group">
+          <label>Brand</label>
+          <input
+            type="text"
+            value={form.brand}
+            onChange={(e) => setForm({ ...form, brand: e.target.value })}
+            placeholder="e.g. H-E-B"
+          />
+        </div>
+
+        <div className="input-group">
+          <label>Category</label>
+          <input
+            type="text"
+            list="foodlib-categories"
+            value={form.category}
+            onChange={(e) => setForm({ ...form, category: e.target.value })}
+            placeholder="e.g. Breakfast"
+          />
+          <datalist id="foodlib-categories">
+            {COMMON_FOOD_CATEGORIES.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </div>
+        <div className="input-group">
+          <label>Barcode (UPC / EAN)</label>
+          <input
+            type="text"
+            value={form.barcode}
+            onChange={(e) => setForm({ ...form, barcode: e.target.value })}
+            placeholder="Optional barcode"
+          />
+        </div>
+
+        <div className="input-group">
+          <label>Serving Description *</label>
+          <input
+            type="text"
+            required
+            value={form.serving_desc}
+            onChange={(e) => setForm({ ...form, serving_desc: e.target.value })}
+            placeholder="e.g. 1 cup (40g)"
+          />
+        </div>
+        <div className="input-group">
+          <label>Serving Weight (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.serving_weight_g}
+            onChange={(e) => setForm({ ...form, serving_weight_g: e.target.value })}
+            placeholder="e.g. 40"
+          />
+        </div>
+      </div>
+
+      <div className="scanner-macros-grid">
+        <div className="input-group">
+          <label>Carbs (g) *</label>
+          <input
+            type="number"
+            required
+            min="0"
+            step="0.1"
+            value={form.carbs_g}
+            onChange={(e) => setForm({ ...form, carbs_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+        <div className="input-group">
+          <label>Sugar (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.sugar_g}
+            onChange={(e) => setForm({ ...form, sugar_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+        <div className="input-group">
+          <label>Fat (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.fat_g}
+            onChange={(e) => setForm({ ...form, fat_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+        <div className="input-group">
+          <label>Protein (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.protein_g}
+            onChange={(e) => setForm({ ...form, protein_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+        <div className="input-group">
+          <label>Fiber (g)</label>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.fiber_g}
+            onChange={(e) => setForm({ ...form, fiber_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+      </div>
+
+      <div className="input-group">
+        <label>Glycemic Speed</label>
+        <select
+          value={form.gi_tier}
+          onChange={(e) => {
+            const tier = e.target.value;
+            setForm({
+              ...form,
+              gi_tier: tier,
+              glycemic_index: tier ? giTierToIndex(tier) : 0,
+            });
+          }}
+        >
+          {GI_TIERS.map((tier) => (
+            <option key={tier.value} value={tier.value}>
+              {tier.label}
+            </option>
+          ))}
+        </select>
+        {selectedTierMeta.examples && (
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.25rem', lineHeight: 1.4 }}>
+            <strong>Examples:</strong> {selectedTierMeta.examples}
+          </div>
+        )}
+      </div>
+
+      <div className="scanner-form-grid-2">
+        <div className="input-group">
+          <label>GI Rationale</label>
+          <input
+            type="text"
+            value={form.gi_rationale}
+            onChange={(e) => setForm({ ...form, gi_rationale: e.target.value })}
+            placeholder="Why this glycemic speed applies"
+          />
+        </div>
+        <div className="input-group">
+          <label>Ingredients</label>
+          <textarea
+            rows={2}
+            value={form.ingredients_text}
+            onChange={(e) => setForm({ ...form, ingredients_text: e.target.value })}
+            placeholder="Optional ingredients list"
+          />
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.65rem', marginTop: '0.5rem' }}>
+        <button type="button" className="btn-secondary" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className="primary" disabled={saving}>
+          {saving ? 'Saving…' : isEditing ? 'Update Food' : 'Save to Library'}
+        </button>
+      </div>
+    </form>
+  );
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-content" style={{ width: '95%', maxWidth: hasReviewImages ? '1120px' : '820px' }}>
+        <div className="modal-header" style={{ borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.85rem' }}>
+          <div>
+            <h2 style={{ margin: 0 }}>{isEditing ? `Edit Food · ${editingFood?.name}` : 'Scan & Add Food'}</h2>
+            <p style={{ margin: '0.18rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              {isEditing
+                ? 'Update macros, serving metadata, or glycemic speed classification.'
+                : 'Scan a barcode, photograph a nutrition label, or enter manually — review before saving.'}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="modal-close" aria-label="Close">
+            <X size={18} />
+          </button>
+        </div>
+
+        {!isEditing && !inReviewMode && (
+          <div className="tab-nav" role="tablist" style={{ marginTop: '0.25rem' }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'barcode'}
+              className={`tab-btn ${activeTab === 'barcode' ? 'active' : ''}`}
+              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
+              onClick={() => setActiveTab('barcode')}
+            >
+              <Barcode size={16} />
+              <span>Barcode Lookup</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'photo'}
+              className={`tab-btn ${activeTab === 'photo' ? 'active' : ''}`}
+              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
+              onClick={() => setActiveTab('photo')}
+            >
+              <Camera size={16} />
+              <span>Label Photo (VLM)</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'manual'}
+              className={`tab-btn ${activeTab === 'manual' ? 'active' : ''}`}
+              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
+              onClick={() => {
+                setForm((prev) => ({ ...prev, source: 'manual' }));
+                setActiveTab('manual');
+              }}
+            >
+              <Edit3 size={16} />
+              <span>Manual Entry</span>
+            </button>
+          </div>
+        )}
+
+        {inReviewMode || activeTab === 'manual' ? (
+          hasReviewImages ? (
+            <div className="scanner-review-split">
+              {renderReviewImages()}
+              {renderReviewForm()}
+            </div>
+          ) : (
+            renderReviewForm()
+          )
+        ) : activeTab === 'barcode' ? (
+          <div className="scanner-tab-body">
+            <div className="scanner-barcode-bar">
+              <div className="input-group" style={{ flex: 1 }}>
+                <label>UPC / EAN Barcode</label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input
+                    type="text"
+                    value={barcodeInput}
+                    onChange={(e) => setBarcodeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleLookupBarcode();
+                      }
+                    }}
+                    placeholder="e.g. 004122069123 or scan with camera"
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={barcodeLoading}
+                    onClick={() => handleLookupBarcode()}
+                  >
+                    <Search size={15} /> {barcodeLoading ? 'Looking up…' : 'Lookup'}
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={handleToggleCamera}>
+                    <Camera size={15} /> {cameraActive ? 'Stop Camera' : 'Camera'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {cameraError && (
+              <div className="foodlib-alert-warn">
+                <AlertTriangle size={15} />
+                <span>{cameraError}</span>
+              </div>
+            )}
+
+            {cameraActive && (
+              <div className="scanner-camera-box">
+                <video ref={videoRef} playsInline muted className="scanner-video" />
+                <div className="scanner-reticle" aria-hidden="true" />
+                <div className="scanner-camera-hint">
+                  {isNativeBarcodeDetectorSupported()
+                    ? 'Native BarcodeDetector active — center UPC/EAN inside the frame'
+                    : 'Scanline fallback decoder active — hold EAN-13/UPC-A horizontally in frame'}
+                </div>
+              </div>
+            )}
+
+            {barcodeError && (
+              <div className="foodlib-alert-error">
+                <AlertTriangle size={15} />
+                <span>{barcodeError}</span>
+              </div>
+            )}
+
+            {existingMatch && (
+              <div className="foodlib-existing-card">
+                <div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{existingMatch.name}</div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                    Already in your Food Library ({existingMatch.serving_desc} · C {existingMatch.carbs_g}g / F {existingMatch.fat_g}g / P {existingMatch.protein_g}g)
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {onSelectExisting && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        onSelectExisting(existingMatch);
+                        onClose();
+                      }}
+                    >
+                      View in Library
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      setForm(formStateFromFood(existingMatch));
+                      setInReviewMode(true);
+                    }}
+                  >
+                    <Edit3 size={14} /> Open &amp; Edit
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="scanner-helper-note">
+              Queries Open Food Facts v3 (cached locally for 30 days) and passes macros through BetaDaemon&apos;s GI safety clamp before review.
+            </div>
+          </div>
+        ) : (
+          <div className="scanner-tab-body">
+            <div className="scanner-vlm-status-row">
+              {healthLoading ? (
+                <span className="scanner-status-pill">
+                  <RefreshCw size={13} className="spin" /> Checking local VLM…
+                </span>
+              ) : vlmHealth?.vlm_reachable && vlmHealth?.vlm_model_available ? (
+                <span className="scanner-status-pill scanner-status-ok">
+                  <CheckCircle2 size={13} /> Local VLM Ready: {vlmHealth.vlm_model}
+                </span>
+              ) : vlmHealth?.vlm_reachable ? (
+                <span className="scanner-status-pill scanner-status-warn">
+                  <Cpu size={13} /> VLM online at {vlmHealth.vlm_url} — run `ollama pull {vlmHealth.vlm_model}`
+                </span>
+              ) : (
+                <span className="scanner-status-pill scanner-status-warn">
+                  <AlertTriangle size={13} /> Local VLM offline ({vlmHealth?.vlm_url || 'http://localhost:11434/v1'}) — ensure Ollama is running with {vlmHealth?.vlm_model || 'qwen3-vl:8b'}
+                </span>
+              )}
+            </div>
+
+            <div className="scanner-photo-grid">
+              <div className="scanner-dropzone">
+                <div className="scanner-dropzone-head">
+                  <strong>1. Nutrition Facts Label *</strong>
+                  <span>Required · Full-color crop</span>
+                </div>
+                {labelImage ? (
+                  <div className="scanner-preview-box">
+                    <img src={labelImage.dataUrl} alt="Cropped nutrition facts label" />
+                    <div className="scanner-preview-actions">
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() =>
+                          labelRawUrlRef.current &&
+                          setCropTarget({ slot: 'label', url: labelRawUrlRef.current })
+                        }
+                      >
+                        <Crop size={13} /> Re-crop
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger-subtle"
+                        onClick={() => {
+                          setLabelImage(null);
+                          if (labelRawUrlRef.current) {
+                            URL.revokeObjectURL(labelRawUrlRef.current);
+                            labelRawUrlRef.current = null;
+                          }
+                        }}
+                      >
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <label className="scanner-upload-btn">
+                    <Upload size={22} />
+                    <span>Take Photo or Choose Image</span>
+                    <small>JPEG / PNG — straightened in full color</small>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={(e) => {
+                        handleFileChosen('label', e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div className="scanner-dropzone">
+                <div className="scanner-dropzone-head">
+                  <strong>2. Ingredients Panel</strong>
+                  <span>Optional · Improves GI classification</span>
+                </div>
+                {ingredientsImage ? (
+                  <div className="scanner-preview-box">
+                    <img src={ingredientsImage.dataUrl} alt="Cropped ingredients panel" />
+                    <div className="scanner-preview-actions">
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() =>
+                          ingRawUrlRef.current &&
+                          setCropTarget({ slot: 'ingredients', url: ingRawUrlRef.current })
+                        }
+                      >
+                        <Crop size={13} /> Re-crop
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger-subtle"
+                        onClick={() => {
+                          setIngredientsImage(null);
+                          if (ingRawUrlRef.current) {
+                            URL.revokeObjectURL(ingRawUrlRef.current);
+                            ingRawUrlRef.current = null;
+                          }
+                        }}
+                      >
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <label className="scanner-upload-btn">
+                    <FileImage size={22} />
+                    <span>Add Ingredients Photo (Optional)</span>
+                    <small>Helps detect oils, starches &amp; sweeteners</small>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={(e) => {
+                        handleFileChosen('ingredients', e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div className="input-group" style={{ maxWidth: '320px' }}>
+              <label>Barcode (Optional)</label>
+              <input
+                type="text"
+                value={photoBarcode}
+                onChange={(e) => setPhotoBarcode(e.target.value)}
+                placeholder="Associate UPC/EAN with this scan"
+              />
+            </div>
+
+            {vlmError && (
+              <div className="foodlib-alert-error">
+                <AlertTriangle size={15} />
+                <span>{vlmError}</span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.65rem' }}>
+              <button type="button" className="btn-secondary" onClick={onClose}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!labelImage || vlmScanning}
+                onClick={handleRunVLMScan}
+              >
+                <Sparkles size={15} />
+                {vlmScanning ? 'Extracting Nutrition Facts…' : 'Extract with Local VLM'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {cropTarget && (
+          <PerspectiveCropper
+            imageUrl={cropTarget.url}
+            title={
+              cropTarget.slot === 'label'
+                ? 'Crop Nutrition Facts Label'
+                : 'Crop Ingredients Panel'
+            }
+            onCancel={() => setCropTarget(null)}
+            onConfirm={(res) => {
+              if (cropTarget.slot === 'label') {
+                setLabelImage(res);
+              } else {
+                setIngredientsImage(res);
+              }
+              setCropTarget(null);
+            }}
+          />
+        )}
+
+        {lightboxImage && (
+          <div
+            className="scanner-lightbox-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={lightboxImage.title}
+            onClick={(e) => e.target === e.currentTarget && setLightboxImage(null)}
+          >
+            <div className="scanner-lightbox-header">
+              <span>{lightboxImage.title}</span>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="Close zoomed image"
+                onClick={() => setLightboxImage(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.title}
+              className="scanner-lightbox-img"
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ScanAddFoodModal;
