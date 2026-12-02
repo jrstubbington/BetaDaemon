@@ -8,6 +8,87 @@ export interface FoodItem {
   protein_g: number;
   sugar_g: number;
   fiber_g: number;
+  gi_tier: string;
+  glycemic_index: number;
+  barcode?: string;
+  brand?: string;
+  ingredients_text?: string;
+  serving_weight_g?: number | null;
+  gi_rationale?: string;
+  source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  gi_clamped?: boolean;
+  updated_at?: string;
+}
+
+export interface FoodUpsertPayload {
+  name: string;
+  category: string;
+  serving_desc: string;
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  sugar_g: number;
+  fiber_g: number;
+  gi_tier: string;
+  glycemic_index: number;
+  barcode?: string;
+  brand?: string;
+  ingredients_text?: string;
+  serving_weight_g?: number | null;
+  gi_rationale?: string;
+  source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  gi_clamped?: boolean;
+}
+
+export interface ScannerHealthResponse {
+  vlm_reachable: boolean;
+  vlm_url: string;
+  vlm_model: string;
+  vlm_model_available: boolean;
+  off_enabled: boolean;
+}
+
+export interface ScannedFoodPreview {
+  name: string;
+  brand: string;
+  category: string;
+  serving_desc: string;
+  serving_description: string;
+  serving_weight_g?: number | null;
+  carbs_g: number;
+  sugar_g: number;
+  fiber_g: number;
+  fat_g: number;
+  protein_g: number;
+  ingredients_text: string;
+  barcode?: string;
+  gi_tier: string;
+  glycemic_index: number;
+  gi_rationale: string;
+  gi_clamped: boolean;
+  is_liquid_rescue: boolean;
+  confidence: number;
+  source: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  cached?: boolean;
+  existing_food?: FoodItem | null;
+}
+
+export interface GIAuditDiff {
+  id: number;
+  name: string;
+  old_tier: string;
+  old_gi: number;
+  new_tier: string;
+  new_gi: number;
+  rationale: string;
+}
+
+export interface GIAuditResponse {
+  dry_run: boolean;
+  total_scanned: number;
+  flagged_count: number;
+  updated_count: number;
+  diffs: GIAuditDiff[];
 }
 
 export interface MealComponent {
@@ -257,7 +338,7 @@ export interface ResultsData {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report';
+export type TabId = 'dashboard' | 'optimize' | 'foods' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report';
 
 export interface EndoReportPeriod {
   start_date: string;

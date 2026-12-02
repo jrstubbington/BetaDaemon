@@ -27,6 +27,7 @@ import {
   Pause,
 } from 'lucide-react';
 import type { DoseSchedule, SyncStatusResponse } from '../../types';
+import { giTierToIndex } from '../FoodLibrary/giTiers';
 
 export interface OptimizeFoodItem {
   id: number;
@@ -36,6 +37,8 @@ export interface OptimizeFoodItem {
   protein_g: number;
   sugar_g: number;
   fiber_g: number;
+  glycemic_index?: number;
+  gi_tier?: string;
 }
 
 export interface OptimizeMealComponent {
@@ -376,6 +379,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
     let logProtein = formData.protein_g;
     let logSugar = formData.sugar_g;
     let logFiber = formData.fiber_g;
+    let logGlycemicIndex = formData.glycemic_index;
     let logName = formData.name || 'Optimized Meal';
 
     if (optimizeMealComponents.length > 0) {
@@ -384,6 +388,8 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       logProtein = 0;
       logSugar = 0;
       logFiber = 0;
+      let giWeightedSum = 0;
+      let carbsForGI = 0;
       const names: string[] = [];
       optimizeMealComponents.forEach((mc) => {
         const f = foods.find((x) => x.id === mc.foodId);
@@ -393,12 +399,18 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           logProtein += f.protein_g * mc.servings;
           logSugar += f.sugar_g * mc.servings;
           logFiber += f.fiber_g * mc.servings;
+          const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
+          if (foodGI > 0 && f.carbs_g > 0) {
+            giWeightedSum += foodGI * f.carbs_g * mc.servings;
+            carbsForGI += f.carbs_g * mc.servings;
+          }
           names.push(`${mc.servings}x ${f.name}`);
         }
       });
+      logGlycemicIndex = carbsForGI > 0 ? Math.round(giWeightedSum / carbsForGI) : 0;
       logName = names.join(' + ');
     }
-    return { logCarbs, logFat, logProtein, logSugar, logFiber, logName };
+    return { logCarbs, logFat, logProtein, logSugar, logFiber, logGlycemicIndex, logName };
   };
 
   const handleSaveOnly = async () => {
@@ -443,7 +455,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
 
   const handleExecuteAndLog = async () => {
     setLogbookSaving(true);
-    const { logCarbs, logFat, logProtein, logSugar, logFiber, logName } = resolveMealMacros();
+    const { logCarbs, logFat, logProtein, logSugar, logFiber, logGlycemicIndex, logName } = resolveMealMacros();
     const note = executeNote.trim() || null;
     const logbookEntry = {
       starting_bg: results.bg_curve[0],
@@ -466,7 +478,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       protein_g: logProtein,
       sugar_g: logSugar,
       fiber_g: logFiber,
-      glycemic_index: formData.glycemic_index,
+      glycemic_index: logGlycemicIndex,
       delivery_mode: results.delivery_mode || formData.delivery_mode,
       immediate_units: executeOverride.immediate,
       delayed_units: executeOverride.delayed,

@@ -2,23 +2,25 @@ const API_BASE = 'http://localhost:8080';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, options);
+  const text = await res.text();
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
-    try {
-      const text = await res.text();
-      if (text) {
-        try {
-          const parsed = JSON.parse(text);
-          if (parsed?.error) msg = parsed.error;
-          else msg = text;
-        } catch {
-          msg = text;
-        }
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed?.message) msg = parsed.message;
+        else if (parsed?.error) msg = parsed.error;
+        else msg = text;
+      } catch {
+        msg = text;
       }
-    } catch { /* ignore */ }
+    }
     throw new Error(msg);
   }
-  return res.json();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 function post<T>(path: string, body: unknown): Promise<T> {
@@ -108,18 +110,46 @@ export const logSiteChange = (location = 'Abdomen', notes = '') =>
 export const runOptimizer = (data: unknown) =>
   post<any>('/api/optimize', data);
 
-// ── Foods ───────────────────────────────────────────────
+// ── Foods & Scanner ─────────────────────────────────────
 export const fetchFoods = () =>
-  request<any[]>('/api/foods').catch(() => []);
+  request<import('./types').FoodItem[]>('/api/foods').catch(() => []);
 
-export const createFood = (food: unknown) =>
-  post<any>('/api/foods', food);
+export const createFood = (food: import('./types').FoodUpsertPayload) =>
+  post<import('./types').FoodItem>('/api/foods', food);
 
-export const updateFood = (id: number, food: unknown) =>
-  put<any>(`/api/foods?id=${id}`, food);
+export const updateFood = (id: number, food: import('./types').FoodUpsertPayload) =>
+  put<import('./types').FoodItem>(`/api/foods?id=${id}`, food);
 
 export const deleteFood = (id: number) =>
-  del<any>(`/api/foods?id=${id}`);
+  del<void>(`/api/foods?id=${id}`);
+
+export const auditFoodsGI = (dryRun: boolean) =>
+  post<import('./types').GIAuditResponse>('/api/foods/audit-gi', { dry_run: dryRun });
+
+export const fetchScannerHealth = () =>
+  request<import('./types').ScannerHealthResponse>('/api/scanner/health');
+
+export const lookupBarcode = (code: string) =>
+  request<import('./types').ScannedFoodPreview>(`/api/scanner/barcode/${encodeURIComponent(code)}`);
+
+export const scanNutritionLabel = async (params: {
+  labelBlob: Blob;
+  ingredientsBlob?: Blob | null;
+  barcode?: string;
+}): Promise<import('./types').ScannedFoodPreview> => {
+  const form = new FormData();
+  form.append('label_image', params.labelBlob, 'label.jpg');
+  if (params.ingredientsBlob) {
+    form.append('ingredients_image', params.ingredientsBlob, 'ingredients.jpg');
+  }
+  if (params.barcode && params.barcode.trim()) {
+    form.append('barcode', params.barcode.trim());
+  }
+  return request<import('./types').ScannedFoodPreview>('/api/scanner/label', {
+    method: 'POST',
+    body: form,
+  });
+};
 
 // ── Meals, Boluses & Fingersticks CRUD ──────────────────
 export const fetchMeals = () =>

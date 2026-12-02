@@ -1,52 +1,20 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
 import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
+import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
+import { GI_TIERS, giTierToIndex } from './components/FoodLibrary/giTiers';
 import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState } from './api';
-import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule } from './types';
+import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule, FoodItem } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
 import './index.css';
-
-interface FoodItem {
-  id: number;
-  name: string;
-  category: string;
-  serving_desc: string;
-  carbs_g: number;
-  fat_g: number;
-  protein_g: number;
-  sugar_g: number;
-  fiber_g: number;
-  gi_tier: string;
-  glycemic_index: number;
-}
-
-const GI_TIERS = [
-  { value: '', label: 'Auto (from macros)', badge: '🔄', color: 'var(--text-muted)' },
-  { value: 'rapid', label: '⚡ Rapid (GI 85+)', badge: '⚡', color: '#ef4444', examples: 'Glucose tabs, juice, white bread, instant rice, Gatorade, candy, jelly beans' },
-  { value: 'fast', label: '🔥 Fast (GI 65-84)', badge: '🔥', color: '#f59e0b', examples: 'White rice, potato, cornflakes, crackers, pizza dough, bagels, waffles, pretzels' },
-  { value: 'medium', label: '⚖️ Medium (GI 45-64)', badge: '⚖️', color: '#10b981', examples: 'Pasta, oatmeal, banana, whole wheat bread, sweet potato, ice cream, mango, pineapple' },
-  { value: 'slow', label: '🐢 Slow (GI 30-44)', badge: '🐢', color: '#0ea5e9', examples: 'Lentils, black beans, chickpeas, apples, oranges, pears, milk, yogurt, carrots' },
-  { value: 'very_slow', label: '🪨 Very Slow (GI <30)', badge: '🪨', color: '#8b5cf6', examples: 'Nuts, seeds, hummus, broccoli, avocado, cheese, eggs, meat, leafy greens' },
-];
-
-const giTierToIndex = (tier: string): number => {
-  switch (tier) {
-    case 'rapid': return 90;
-    case 'fast': return 75;
-    case 'medium': return 55;
-    case 'slow': return 37;
-    case 'very_slow': return 22;
-    default: return 0;
-  }
-};
 
 interface MealComponent {
   foodId: number;
@@ -639,7 +607,7 @@ function App() {
   const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
   const [chartData, setChartData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report'>('dashboard');
   const [historySubTab, setHistorySubTab] = useState<'events' | 'logbook'>('events');
   const [researchMenuOpen, setResearchMenuOpen] = useState(false);
   const researchMenuRef = useRef<HTMLDivElement>(null);
@@ -669,7 +637,7 @@ function App() {
   const [optimizeMealComponents, setOptimizeMealComponents] = useState<MealComponent[]>([]);
   const [manualMacrosOpen, setManualMacrosOpen] = useState(true);
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
-  const [isFoodLibraryModalOpen, setIsFoodLibraryModalOpen] = useState(false);
+  const [foodLibFromOptimize, setFoodLibFromOptimize] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
 
@@ -813,12 +781,7 @@ function App() {
       });
     }
   }, [results, parsedSchedule]);
-  const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
-  const [foodSearchQuery, setFoodSearchQuery] = useState('');
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
-  const [newFoodForm, setNewFoodForm] = useState({
-    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0
-  });
 
   // Leaderboard State
   const [leaderboardData, setLeaderboardData] = useState<any[] | null>(null);
@@ -843,7 +806,6 @@ function App() {
       return '';
     }
   });
-
   const isDocumentVisible = useDocumentVisible();
   const lastSyncFetchRef = useRef(0);
 
@@ -1065,47 +1027,6 @@ function App() {
     }
   };
 
-  const handleCreateFood = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const url = editingFoodId ? `http://localhost:8080/api/foods?id=${editingFoodId}` : 'http://localhost:8080/api/foods';
-      const method = editingFoodId ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...newFoodForm,
-          carbs_g: parseFloat(newFoodForm.carbs_g.toString()) || 0,
-          fat_g: parseFloat(newFoodForm.fat_g.toString()) || 0,
-          protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
-          sugar_g: parseFloat(newFoodForm.sugar_g.toString()) || 0,
-          fiber_g: parseFloat(newFoodForm.fiber_g.toString()) || 0,
-          glycemic_index: newFoodForm.gi_tier ? giTierToIndex(newFoodForm.gi_tier) : (newFoodForm.glycemic_index || 0),
-        })
-      });
-      if (res.ok) {
-        showNotification(editingFoodId ? "Food updated" : "Food added to library", "success");
-        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0 });
-        setEditingFoodId(null);
-        loadFoods();
-      }
-    } catch (e) {
-      showNotification(editingFoodId ? "Failed to update food" : "Failed to add food", "error");
-    }
-  };
-
-  const handleDeleteFood = async (id: number) => {
-    try {
-      const res = await fetch(`http://localhost:8080/api/foods?id=${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        showNotification("Food deleted", "success");
-        loadFoods();
-      }
-    } catch (e) {
-      showNotification("Failed to delete food", "error");
-    }
-  };
-
   const loadLogbookEntries = async () => {
     try {
       const r = await fetch('http://localhost:8080/api/logbook');
@@ -1150,6 +1071,8 @@ function App() {
     } else if (activeTab === 'optimize') {
       fetchMeals();
       loadUpcomingSchedule();
+    } else if (activeTab === 'foods') {
+      loadFoods();
     }
   }, [activeTab, historyHours, historySubTab]);
 
@@ -1527,6 +1450,7 @@ function App() {
   const isResearchTab = Boolean(activeResearchItem);
   const hideSidebar =
     activeTab === 'dashboard' ||
+    activeTab === 'foods' ||
     activeTab === 'physiology' ||
     activeTab === 'casestudies' ||
     activeTab === 'ablation' ||
@@ -1711,8 +1635,11 @@ function App() {
         <button type="button" className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => { setActiveTab('dashboard'); setResearchMenuOpen(false); }}>
           <LayoutDashboard size={17} /> <span>Dashboard</span>
         </button>
-        <button type="button" className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => { setActiveTab('optimize'); setResearchMenuOpen(false); }}>
+        <button type="button" className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => { setActiveTab('optimize'); setFoodLibFromOptimize(false); setResearchMenuOpen(false); }}>
           <Zap size={17} /> <span>Log &amp; Optimize</span>
+        </button>
+        <button type="button" className={`tab-btn ${activeTab === 'foods' ? 'active' : ''}`} onClick={() => { setActiveTab('foods'); setFoodLibFromOptimize(false); setResearchMenuOpen(false); }}>
+          <UtensilsCrossed size={17} /> <span>Food Library</span>
         </button>
         <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => { setActiveTab('history'); setResearchMenuOpen(false); }}>
           <Clock size={17} /> <span>History</span>
@@ -1937,7 +1864,7 @@ function App() {
                         <button type="button" className="btn-ghost" onClick={() => setIsSimulationSettingsOpen(true)} title="Simulation Settings">
                           <Settings size={14} />
                         </button>
-                        <button type="button" className="btn-ghost" onClick={() => { setModalContext('optimize'); setIsFoodLibraryModalOpen(true); }}>
+                        <button type="button" className="btn-ghost" onClick={() => { setModalContext('optimize'); setFoodLibFromOptimize(true); setActiveTab('foods'); }}>
                           <Plus size={13} /> Food Library
                         </button>
                       </div>
@@ -2191,6 +2118,21 @@ function App() {
               odeBaseline={results?.ode_baseline_mgdl}
               lstmMaxAbsDelta={results?.lstm_max_abs_delta}
               odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
+            />
+          ) : activeTab === 'foods' ? (
+            <FoodLibraryWorkspace
+              foods={foods}
+              onFoodsChanged={loadFoods}
+              onAddToMealBuilder={(food) => {
+                setOptimizeMealComponents(prev => [...prev, { foodId: food.id, servings: 1 }]);
+                showNotification(`Added ${food.name} to Meal Builder`, 'success');
+              }}
+              cameFromOptimize={foodLibFromOptimize}
+              onBackToOptimize={() => {
+                setFoodLibFromOptimize(false);
+                setActiveTab('optimize');
+              }}
+              showNotification={showNotification}
             />
           ) : activeTab === 'history' ? (
             historySubTab === 'logbook' ? (
@@ -3012,90 +2954,6 @@ function App() {
             <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'flex-end' }}>
               <button type="button" className="primary" onClick={() => setIsSimulationSettingsOpen(false)}>Done</button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {isFoodLibraryModalOpen && (
-        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsFoodLibraryModalOpen(false)}>
-          <div className="modal-content" style={{ maxWidth: '620px' }}>
-            <div className="modal-header">
-              <h2>Food Library</h2>
-              <button type="button" onClick={() => setIsFoodLibraryModalOpen(false)} className="modal-close"><X size={18} /></button>
-            </div>
-
-            <div style={{ marginBottom: '1.5rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem', gap: '0.75rem' }}>
-                <h3 style={{ color: 'var(--text-main)', margin: 0, fontSize: '1rem', fontFamily: 'var(--font-title)' }}>Saved Foods</h3>
-                <input
-                  type="text"
-                  placeholder="Search foods..."
-                  value={foodSearchQuery}
-                  onChange={e => setFoodSearchQuery(e.target.value)}
-                  style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.85rem' }}
-                />
-              </div>
-              {foods.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>No foods saved yet.</p>
-              ) : (
-                <div style={{ display: 'grid', gap: '0.45rem' }}>
-                  {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).map(f => (
-                    <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)', padding: '0.65rem 0.8rem', borderRadius: '8px' }}>
-                      <div>
-                        <strong style={{ fontSize: '0.9rem' }}>{f.name}</strong> <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>({f.serving_desc})</span>{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.5rem', fontSize: '0.76rem', color: tier.color }}>{tier.badge} {f.gi_tier.replace('_', ' ')}</span> : null; })()}<br />
-                        <span className="tabular-nums" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{f.category} · C: {f.carbs_g}g · F: {f.fat_g}g · P: {f.protein_g}g · Fib: {f.fiber_g}g</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: '0.4rem' }}>
-                        <button type="button" className="btn-ghost" onClick={() => {
-                          setEditingFoodId(f.id);
-                          setNewFoodForm({
-                            name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g, gi_tier: f.gi_tier || '', glycemic_index: f.glycemic_index || 0
-                          });
-                        }}>Edit</button>
-                        <button type="button" className="btn-danger-subtle" onClick={() => { if (window.confirm(`Are you sure you want to delete ${f.name}?`)) handleDeleteFood(f.id); }}>Delete</button>
-                      </div>
-                    </div>
-                  ))}
-                  {foods.filter(f => f.name.toLowerCase().includes(foodSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(foodSearchQuery.toLowerCase())).length === 0 && (
-                    <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No matching foods found.</p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <h3 style={{ color: 'var(--text-main)', marginBottom: '0.85rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '1.15rem', fontSize: '1rem', fontFamily: 'var(--font-title)' }}>{editingFoodId ? 'Edit Food' : 'Add New Food'}</h3>
-            <form onSubmit={handleCreateFood} style={{ display: 'grid', gap: '0.85rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.85rem' }}>
-                <div className="input-group"><label>Food Name</label><input type="text" required value={newFoodForm.name} onChange={e => setNewFoodForm({ ...newFoodForm, name: e.target.value })} placeholder="e.g. Medium Apple" /></div>
-                <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({ ...newFoodForm, category: e.target.value })} placeholder="e.g. Breakfast" /></div>
-              </div>
-              <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({ ...newFoodForm, serving_desc: e.target.value })} placeholder="e.g. 1 apple (182g)" /></div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
-                <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({ ...newFoodForm, carbs_g: parseFloat(e.target.value) || 0 })} /></div>
-                <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({ ...newFoodForm, sugar_g: parseFloat(e.target.value) || 0 })} /></div>
-                <div className="input-group"><label>Fat (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fat_g} onChange={e => setNewFoodForm({ ...newFoodForm, fat_g: parseFloat(e.target.value) || 0 })} /></div>
-                <div className="input-group"><label>Protein (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.protein_g} onChange={e => setNewFoodForm({ ...newFoodForm, protein_g: parseFloat(e.target.value) || 0 })} /></div>
-                <div className="input-group"><label>Fiber (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.fiber_g} onChange={e => setNewFoodForm({ ...newFoodForm, fiber_g: parseFloat(e.target.value) || 0 })} /></div>
-              </div>
-              <div className="input-group">
-                <label>Glycemic Speed</label>
-                <select value={newFoodForm.gi_tier} onChange={e => setNewFoodForm({ ...newFoodForm, gi_tier: e.target.value })}>
-                  {GI_TIERS.map(tier => (
-                    <option key={tier.value} value={tier.value}>{tier.label}</option>
-                  ))}
-                </select>
-                {newFoodForm.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === newFoodForm.gi_tier); return tier && 'examples' in tier ? <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Examples: {tier.examples}</div> : null; })()}
-              </div>
-              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.35rem' }}>
-                <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
-                {editingFoodId && (
-                  <button type="button" className="btn-secondary" onClick={() => {
-                    setEditingFoodId(null);
-                    setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, gi_tier: '', glycemic_index: 0 });
-                  }}>Cancel</button>
-                )}
-              </div>
-            </form>
           </div>
         </div>
       )}
