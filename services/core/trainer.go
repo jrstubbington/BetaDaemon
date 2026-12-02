@@ -59,14 +59,7 @@ func loadTrainerMedDoses(hours int) ([]optimizer.MedicationDose, []time.Time) {
 }
 
 func loadTrainerWeight() float64 {
-	weight := 81.87
-	if conn := getDB(); conn != nil {
-		var w float64
-		if err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w); err == nil && w > 30 && w < 250 {
-			weight = w
-		}
-	}
-	return weight
+	return GetPatientWeightKg()
 }
 
 func applyTrainerStimulantDoses(sm *stubbington.StubbingtonModel, stepTime time.Time, optMeds []optimizer.MedicationDose, medIdx *int) {

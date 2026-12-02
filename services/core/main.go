@@ -1637,7 +1637,7 @@ type CalibrationResponse struct {
 // and computes emergent CF and ICR from the calibrated physiological ODEs.
 func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error) {
 	if weight <= 0 {
-		weight = 81.87
+		weight = GetPatientWeightKg()
 	}
 	calibrationMu.Lock()
 	defer calibrationMu.Unlock()
@@ -1670,7 +1670,7 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 			Promoted:     false,
 			IsCalibrated: true,
 			WindowLabel:  windowLabel,
-			Ratios:       optimizer.DiscoverEmergentClinicalRatios(weight, currentChampion),
+			Ratios:       optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), currentChampion),
 		}, nil
 	}
 
@@ -1686,7 +1686,7 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 				Promoted:     false,
 				IsCalibrated: alreadyCalibrated,
 				WindowLabel:  windowLabel,
-				Ratios:       optimizer.DiscoverEmergentClinicalRatios(weight, currentChampion),
+				Ratios:       optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), currentChampion),
 			}, nil
 		}
 	}
@@ -1797,7 +1797,7 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		chalRMSE = 0
 	}
 
-	ratios := optimizer.DiscoverEmergentClinicalRatios(weight, activeParams)
+	ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), activeParams)
 	return &CalibrationResponse{
 		Promoted:       promoted,
 		IsCalibrated:   HasCalibratedChampion(),
@@ -1815,7 +1815,7 @@ func StartDailySystemIdPipeline() {
 	// Run on startup and every 24 hours.
 	for {
 		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
-		res, err := RunAutoCalibration(81.87, false)
+		res, err := RunAutoCalibration(GetPatientWeightKg(), false)
 		if err != nil {
 			log.Printf("[SystemID] Calibration skipped/error: %v", err)
 		} else {
@@ -1847,7 +1847,7 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 
 	params := FetchChampionParameters()
 	coherence := optimizer.ComputeCoherenceScore(params)
-	ratios := optimizer.DiscoverEmergentClinicalRatios(81.87, params)
+	ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(GetPatientWeightKg(), GetCurrentBasalRateUHr(), params)
 
 	ktrMult := 1.0
 	if len(params) > 16 && params[16] > 0 {
@@ -1914,7 +1914,7 @@ func handleCalibratePhysiology(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := RunAutoCalibration(81.87, true)
+	res, err := RunAutoCalibration(GetPatientWeightKg(), true)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

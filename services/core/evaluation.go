@@ -72,6 +72,8 @@ type CaseStudyWindow struct {
 	TruncatedByObs       bool    `json:"truncatedByObs,omitempty"`
 	Excluded             bool    `json:"excluded,omitempty"`
 	ExclusionReason      string  `json:"exclusionReason,omitempty"`
+	Incoherent           bool    `json:"incoherent,omitempty"`
+	IncoherentReason     string  `json:"incoherentReason,omitempty"`
 }
 
 type CaseStudyMealEvent struct {
@@ -670,9 +672,7 @@ func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For weight, we should ideally fetch from DB or config.
-	// We'll use the default 81.87 as used in the UI for now.
-	weight := 81.87
+	weight := GetPatientWeightKg()
 
 	evalHoursStr := r.URL.Query().Get("hours")
 	evalHours := 6
@@ -708,7 +708,8 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
-	weight := 81.87
+	weight := GetPatientWeightKg()
+	clinicalICR := GetUserSettings().ICR
 	autoBasal := r.URL.Query().Get("auto_basal") == "true"
 	windowMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window_mode")))
 
@@ -761,6 +762,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		if err != nil || eventTime.IsZero() {
 			continue
 		}
+		coherent, incoherentReason, _, _ := CheckDayDataCoherence(eventTime.UTC(), clinicalICR)
 
 		// Position the event at t+5 (1 eval step in) and fetch enough span for dynamic bounds.
 		evalStartTime := eventTime.UTC().Add(-5 * time.Minute).Truncate(5 * time.Minute)
@@ -875,6 +877,8 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			TruncatedByObs:       bounds.TruncatedByObs,
 			Excluded:             bounds.Excluded,
 			ExclusionReason:      bounds.ExclusionReason,
+			Incoherent:           !coherent,
+			IncoherentReason:     incoherentReason,
 		})
 	}
 

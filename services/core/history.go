@@ -409,6 +409,36 @@ func GetUserSettings() UserSettings {
 	return settings
 }
 
+// GetPatientWeightKg returns the user's configured weight (kg) from patient_profile,
+// falling back to 81.87 kg if the profile table/row is unavailable or out of range.
+func GetPatientWeightKg() float64 {
+	const fallbackWeight = 81.87
+	conn := getDB()
+	if conn == nil {
+		return fallbackWeight
+	}
+	var w float64
+	if err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w); err == nil && w > 30.0 && w < 250.0 {
+		return w
+	}
+	return fallbackWeight
+}
+
+// GetCurrentBasalRateUHr returns the most recently recorded basal rate (U/hr),
+// falling back to 1.0 U/hr if no valid basal history is available.
+func GetCurrentBasalRateUHr() float64 {
+	const fallbackBasal = 1.0
+	conn := getDB()
+	if conn == nil {
+		return fallbackBasal
+	}
+	var r float64
+	if err := conn.QueryRow(`SELECT rate_u_hr FROM basal_rates ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&r); err == nil && r > 0.1 && r < 10.0 {
+		return r
+	}
+	return fallbackBasal
+}
+
 func SaveUserSettings(s UserSettings) error {
 	conn := getDB()
 	if conn == nil {
