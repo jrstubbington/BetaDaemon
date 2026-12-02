@@ -667,10 +667,12 @@ type UpdateFingerstickRequest struct {
 }
 
 type UpdateDeviceChangeRequest struct {
-	ID        int     `json:"id"`
-	Timestamp *string `json:"timestamp"`
-	Location  *string `json:"location"`
-	Notes     *string `json:"notes"`
+	ID                   int      `json:"id"`
+	Timestamp            *string  `json:"timestamp"`
+	Location             *string  `json:"location"`
+	Notes                *string  `json:"notes"`
+	PreviousSiteFailed   *bool    `json:"previous_site_failed"`
+	FailureLookbackHours *float64 `json:"failure_lookback_hours"`
 }
 
 // ── Meal Handlers ────────────────────────────────────────────────────
@@ -1204,11 +1206,38 @@ func handleDeviceChangeByID(w http.ResponseWriter, r *http.Request, table, prefi
 			notes = strings.TrimSpace(*req.Notes)
 		}
 
+		lookbackHours := 8.0
+		if table == "site_changes" && req.PreviousSiteFailed != nil && *req.PreviousSiteFailed {
+			if req.FailureLookbackHours != nil {
+				if math.IsNaN(*req.FailureLookbackHours) || math.IsInf(*req.FailureLookbackHours, 0) || *req.FailureLookbackHours < 0 {
+					writeJSONError(w, http.StatusBadRequest, "failure_lookback_hours must be >= 0")
+					return
+				}
+				if *req.FailureLookbackHours > 0 {
+					lookbackHours = *req.FailureLookbackHours
+				}
+			}
+		}
+
 		updated, earliestTS, err := updateDeviceChangeByID(table, id, ts, location, notes)
 		if err != nil {
 			writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
 			return
 		}
+
+		var updatedExcl *ExclusionWindow
+		if table == "site_changes" && req.PreviousSiteFailed != nil {
+			excl, exclEarliest, exclErr := UpsertSiteLeakExclusion(existing.Timestamp, ts, *req.PreviousSiteFailed, lookbackHours, location, notes)
+			if exclErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "site change updated but exclusion update failed: "+exclErr.Error())
+				return
+			}
+			updatedExcl = excl
+			if !exclEarliest.IsZero() {
+				earliestTS = earliestTime(earliestTS, exclEarliest)
+			}
+		}
+
 		state, err := ReplayFromAffectedTimestamp(earliestTS)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, label+" updated but replay failed: "+err.Error())
@@ -1221,13 +1250,17 @@ func handleDeviceChangeByID(w http.ResponseWriter, r *http.Request, table, prefi
 		} else {
 			rec = SensorChangeRecord{ID: updated.ID, Timestamp: updated.Timestamp, Location: updated.Location, Notes: updated.Notes}
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{
+		respPayload := map[string]interface{}{
 			"status":        "updated",
 			"id":            id,
 			respKey:         rec,
 			"replayed_from": earliestTS.Format(time.RFC3339),
 			"state":         state,
-		})
+		}
+		if updatedExcl != nil {
+			respPayload["exclusion_window"] = updatedExcl
+		}
+		writeJSON(w, http.StatusOK, respPayload)
 	case http.MethodDelete:
 		oldTS, err := deleteDeviceChangeByID(table, id)
 		if err != nil {

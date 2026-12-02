@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { TrendingUp } from 'lucide-react';
-import { fetchHistory } from '../../api';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
+import { TrendingUp, AlertTriangle } from 'lucide-react';
+import { fetchHistory, deleteExclusion } from '../../api';
 import type { EditableEvent, HistoricalData } from '../../types';
 import { EventLogTable } from '../shared/EventLogTable';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
@@ -141,6 +141,30 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
     return Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs);
   }, [historyData]);
 
+  const exclusionOverlays = useMemo(() => {
+    const wins = historyData?.exclusion_windows || [];
+    if (wins.length === 0 || preparedData.length === 0) return [];
+    const firstMs = preparedData[0].timestampMs;
+    const lastMs = preparedData[preparedData.length - 1].timestampMs;
+    return wins
+      .map((w) => {
+        const startMs = new Date(w.start_ts).getTime();
+        const endMs = new Date(w.end_ts).getTime();
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+        if (endMs < firstMs || startMs > lastMs) return null;
+        const startRow = preparedData.find((d) => d.timestampMs >= startMs) || preparedData[0];
+        let endRow = preparedData[preparedData.length - 1];
+        for (let i = preparedData.length - 1; i >= 0; i--) {
+          if (preparedData[i].timestampMs <= endMs) {
+            endRow = preparedData[i];
+            break;
+          }
+        }
+        return { ...w, x1: startRow.time, x2: endRow.time };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [historyData, preparedData]);
+
   return (
     <>
       {/* Sidebar content */}
@@ -168,6 +192,43 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
                 {historyHours}-hour retrospective of blood glucose, meals, and insulin dosing
               </span>
+              {exclusionOverlays.length > 0 && (
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                  {exclusionOverlays.map((w) => (
+                    <span
+                      key={`histtab-excl-badge-${w.id}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem',
+                        padding: '0.2rem 0.5rem',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                        background: 'rgba(245, 158, 11, 0.12)',
+                        color: '#fbbf24',
+                        fontSize: '0.7rem',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <AlertTriangle size={11} />
+                      <span>Excluded: {w.reason.replace('_', ' ')}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteExclusion(w.id);
+                          showNotification('Exclusion window removed', 'success');
+                          await handleMutated();
+                        }}
+                        title="Remove exclusion window"
+                        aria-label="Remove exclusion window"
+                        style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -190,6 +251,17 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
                     <Tooltip contentStyle={{ backgroundColor: theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.9)', borderRadius: '12px', border: '1px solid var(--border-color)' }} />
                     <ReferenceLine yAxisId="bg" y={120} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
                     <ReferenceLine yAxisId="bg" y={90} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />
+                    {exclusionOverlays.map((w) => (
+                      <ReferenceArea
+                        key={`histtab-excl-${w.id}`}
+                        yAxisId="bg"
+                        x1={w.x1}
+                        x2={w.x2}
+                        fill="rgba(245, 158, 11, 0.11)"
+                        stroke="rgba(245, 158, 11, 0.35)"
+                        strokeDasharray="3 3"
+                      />
+                    ))}
                     {/* Activity step bars — rendered first so they sit beneath everything */}
                     <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
                     <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />

@@ -100,11 +100,46 @@ export const logBG = (value_mgdl: number, source = 'fingerstick', censored_high 
     censored_high,
   });
 
-export const logSiteChange = (location = 'Abdomen', notes = '') =>
-  post<{ status: string }>('/api/log/site_change', {
+export const logSiteChange = (
+  location = 'Abdomen',
+  notes = '',
+  options?: {
+    timestamp?: string;
+    previous_site_failed?: boolean;
+    failure_lookback_hours?: number;
+  }
+) =>
+  post<{ status: string; exclusion_window?: import('./types').ExclusionWindow }>('/api/log/site_change', {
     location,
     notes,
+    ...(options?.timestamp ? { timestamp: options.timestamp } : {}),
+    ...(options?.previous_site_failed
+      ? {
+          previous_site_failed: true,
+          failure_lookback_hours: options.failure_lookback_hours ?? 8,
+        }
+      : {}),
   });
+
+// ── Exclusion Windows ───────────────────────────────────
+export const fetchExclusions = (hours?: number, signal?: AbortSignal) =>
+  request<import('./types').ExclusionWindow[]>(
+    hours != null ? `/api/exclusions?hours=${hours}` : '/api/exclusions',
+    { signal }
+  ).catch((err: any) => {
+    if (err?.name === 'AbortError') throw err;
+    return [] as import('./types').ExclusionWindow[];
+  });
+
+export const createExclusion = (payload: {
+  start_ts: string;
+  end_ts: string;
+  reason?: import('./types').ExclusionReason | string;
+  notes?: string;
+}) => post<import('./types').ExclusionWindow>('/api/exclusions', payload);
+
+export const deleteExclusion = (id: number) =>
+  del<{ status: string; id: number }>(`/api/exclusions/${id}`);
 
 // ── Optimize ────────────────────────────────────────────
 export const runOptimizer = (data: unknown) =>
@@ -223,7 +258,13 @@ export const deleteFingerstick = (id: number) =>
 
 export const updateSiteChange = (
   id: number,
-  payload: { timestamp?: string; location?: string; notes?: string }
+  payload: {
+    timestamp?: string;
+    location?: string;
+    notes?: string;
+    previous_site_failed?: boolean;
+    failure_lookback_hours?: number;
+  }
 ) => put<import('./types').EventMutationResponse>(`/api/site_changes/${id}`, payload);
 
 export const deleteSiteChange = (id: number) =>

@@ -421,6 +421,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		lstmHistory        []mpc.TimeStep
 		simulatedBGs       []float64
 		actualBGs          []float64
+		residualTimestamps []time.Time
 		trajectoryStates   []TrajectoryState
 		latestBG           float64
 		latestSource       string
@@ -454,6 +455,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		lstmHistory = snap.LstmHistory
 		simulatedBGs = snap.SimulatedBGs
 		actualBGs = snap.ActualBGs
+		residualTimestamps = snap.ResidualTimestamps
 		trajectoryStates = append(trajectoryStates, snap.EvalStates...)
 		latestBG = snap.EstMean
 		latestSource = snap.LastReading.Source
@@ -735,20 +737,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if step.HasBG && step.BGError > 0 {
 				simulatedBGs = append(simulatedBGs, physModel.GetBG())
 				actualBGs = append(actualBGs, step.BGError)
+				residualTimestamps = append(residualTimestamps, stepTime)
 			}
 		}
 	}
 
-	// Calculate RMSE to determine if model is coherent
-	var sumSE float64
-	for i := range simulatedBGs {
-		err := simulatedBGs[i] - actualBGs[i]
-		sumSE += err * err
-	}
-	rmse := 0.0
-	if len(simulatedBGs) > 0 {
-		rmse = math.Sqrt(sumSE / float64(len(simulatedBGs)))
-	}
+	// Calculate RMSE to determine if model is coherent (ignoring excluded timestamps)
+	coherenceExcl, _ := GetExclusionWindowsInRange(snapNow.Add(-6*time.Hour), snapNow.Add(5*time.Minute))
+	rmse, _ := ComputeCoherenceRMSE(simulatedBGs, actualBGs, residualTimestamps, coherenceExcl)
 
 	isCoherent := true
 	coherenceReason := ""
@@ -1647,6 +1643,9 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		return nil, err
 	}
 
+	exclusions, _ := GetExclusionWindows(nil, nil)
+	optExclusions := toOptimizerExclusions(exclusions)
+
 	useCaseStudies := false
 	var csWindows []optimizer.CalibrationWindow
 	if !isRecent {
@@ -1735,9 +1734,21 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 	var newParams []float64
 	var champRMSE, chalRMSE float64
 	if useCaseStudies {
-		promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses)
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses, optExclusions...)
 	} else {
-		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, history, currentChampion, medDoses)
+		filteredHistory := history
+		if len(exclusions) > 0 && len(history) > 0 {
+			filteredHistory = make([]mpc.TimeStep, len(history))
+			copy(filteredHistory, history)
+			for i := range filteredHistory {
+				if ts, err := parseFlexibleTimestamp(filteredHistory[i].Timestamp); err == nil {
+					if IsTimestampExcluded(ts, exclusions) {
+						filteredHistory[i].HasBG = false
+					}
+				}
+			}
+		}
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, filteredHistory, currentChampion, medDoses)
 	}
 	bootstrapped := false
 	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {
@@ -2147,6 +2158,8 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/site_changes/{id}", handleSiteChangeByID)
 	mux.HandleFunc("/api/sensor_changes", handleSensorChangesCollection)
 	mux.HandleFunc("/api/sensor_changes/{id}", handleSensorChangeByID)
+	mux.HandleFunc("/api/exclusions", handleExclusionsCollection)
+	mux.HandleFunc("/api/exclusions/{id}", handleExclusionByID)
 
 	// Recommendation Logbook API
 	mux.HandleFunc("/api/logbook", func(w http.ResponseWriter, r *http.Request) {
@@ -2440,9 +2453,11 @@ func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Timestamp string `json:"timestamp"`
-		Location  string `json:"location"`
-		Notes     string `json:"notes"`
+		Timestamp            string  `json:"timestamp"`
+		Location             string  `json:"location"`
+		Notes                string  `json:"notes"`
+		PreviousSiteFailed   bool    `json:"previous_site_failed"`
+		FailureLookbackHours float64 `json:"failure_lookback_hours"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -2450,7 +2465,17 @@ func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ts := time.Now().UTC()
+	if req.PreviousSiteFailed {
+		if math.IsNaN(req.FailureLookbackHours) || math.IsInf(req.FailureLookbackHours, 0) || req.FailureLookbackHours < 0 {
+			http.Error(w, "failure_lookback_hours must be >= 0", http.StatusBadRequest)
+			return
+		}
+		if req.FailureLookbackHours == 0 {
+			req.FailureLookbackHours = 8.0
+		}
+	}
+
+	ts := nowUTC()
 	if strings.TrimSpace(req.Timestamp) != "" {
 		parsed, err := parseFlexibleTimestamp(req.Timestamp)
 		if err != nil {
@@ -2465,9 +2490,39 @@ func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to log site change", http.StatusInternalServerError)
 		return
 	}
-	invalidateOptCache()
 
+	var createdExcl *ExclusionWindow
+	if req.PreviousSiteFailed {
+		startTS := ts.Add(-time.Duration(req.FailureLookbackHours * float64(time.Hour)))
+		exclNotes := strings.TrimSpace(req.Notes)
+		if loc := strings.TrimSpace(req.Location); loc != "" {
+			if exclNotes != "" {
+				exclNotes = fmt.Sprintf("Previous site failed before change to %s: %s", loc, exclNotes)
+			} else {
+				exclNotes = fmt.Sprintf("Previous site failed before change to %s", loc)
+			}
+		} else if exclNotes == "" {
+			exclNotes = "Previous site failed"
+		}
+		created, exclErr := CreateExclusionWindow(startTS, ts, "site_leak", exclNotes)
+		if exclErr != nil {
+			http.Error(w, "Site change logged, but failed to record exclusion window: "+exclErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		createdExcl = created
+		invalidateOptCache()
+		_, _ = ReplayFromAffectedTimestamp(startTS)
+	} else {
+		invalidateOptCache()
+	}
+
+	resp := map[string]interface{}{"status": "ok"}
+	if createdExcl != nil {
+		resp["exclusion_window"] = createdExcl
+	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func handleGetLatestSiteChange(w http.ResponseWriter, r *http.Request) {

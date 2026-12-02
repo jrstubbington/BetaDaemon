@@ -343,6 +343,21 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create sensor_changes table: %v", err)
 	}
+
+	// Exclusion Windows - tracks site leaks, occlusions, bad sensor windows, and illness
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS exclusion_windows (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		start_ts DATETIME NOT NULL,
+		end_ts DATETIME NOT NULL,
+		reason TEXT NOT NULL DEFAULT 'site_leak',
+		notes TEXT NOT NULL DEFAULT '',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		log.Printf("Failed to create exclusion_windows table: %v", err)
+	}
+	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_exclusion_windows_range ON exclusion_windows(start_ts, end_ts)`)
+
 }
 
 // UserSettings holds the user's clinical ratios
@@ -2190,10 +2205,12 @@ type ActivityEvent struct {
 }
 
 type SiteChangeEvent struct {
-	ID        int    `json:"id"`
-	Timestamp string `json:"timestamp"`
-	Location  string `json:"location"`
-	Notes     string `json:"notes"`
+	ID                   int     `json:"id"`
+	Timestamp            string  `json:"timestamp"`
+	Location             string  `json:"location"`
+	Notes                string  `json:"notes"`
+	PreviousSiteFailed   bool    `json:"previous_site_failed,omitempty"`
+	FailureLookbackHours float64 `json:"failure_lookback_hours,omitempty"`
 }
 
 type SensorChangeEvent struct {
@@ -2204,14 +2221,15 @@ type SensorChangeEvent struct {
 }
 
 type HistoricalData struct {
-	StartTime     string              `json:"start_time"`
-	BGReadings    []BGReading         `json:"bg_readings"`
-	Meals         []MealEvent         `json:"meals"`
-	Insulin       []InsulinEvent      `json:"insulin"`
-	Activity      []ActivityEvent     `json:"activity"`
-	SiteChanges   []SiteChangeEvent   `json:"site_changes"`
-	SensorChanges []SensorChangeEvent `json:"sensor_changes"`
-	ForecastBand  []ForecastBucket    `json:"forecast_band"`
+	StartTime        string              `json:"start_time"`
+	BGReadings       []BGReading         `json:"bg_readings"`
+	Meals            []MealEvent         `json:"meals"`
+	Insulin          []InsulinEvent      `json:"insulin"`
+	Activity         []ActivityEvent     `json:"activity"`
+	SiteChanges      []SiteChangeEvent   `json:"site_changes"`
+	SensorChanges    []SensorChangeEvent `json:"sensor_changes"`
+	ExclusionWindows []ExclusionWindow   `json:"exclusion_windows"`
+	ForecastBand     []ForecastBucket    `json:"forecast_band"`
 }
 
 func GetHistoricalData(hours int) (*HistoricalData, error) {
@@ -2222,13 +2240,14 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	startTime := time.Now().UTC().Add(time.Duration(-hours) * time.Hour)
 
 	data := &HistoricalData{
-		StartTime:     startTime.Format(time.RFC3339),
-		BGReadings:    []BGReading{},
-		Meals:         []MealEvent{},
-		Insulin:       []InsulinEvent{},
-		Activity:      []ActivityEvent{},
-		SiteChanges:   []SiteChangeEvent{},
-		SensorChanges: []SensorChangeEvent{},
+		StartTime:        startTime.Format(time.RFC3339),
+		BGReadings:       []BGReading{},
+		Meals:            []MealEvent{},
+		Insulin:          []InsulinEvent{},
+		Activity:         []ActivityEvent{},
+		SiteChanges:      []SiteChangeEvent{},
+		SensorChanges:    []SensorChangeEvent{},
+		ExclusionWindows: []ExclusionWindow{},
 	}
 
 	// Fetch BG Readings
@@ -2346,6 +2365,27 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 					Location:  loc,
 					Notes:     notes,
 				})
+			}
+		}
+	}
+
+	// Fetch Exclusion Windows overlapping [startTime, now+5m]
+	if exclWins, exclErr := GetExclusionWindowsInRange(startTime, time.Now().UTC().Add(5*time.Minute)); exclErr == nil && exclWins != nil {
+		data.ExclusionWindows = exclWins
+	}
+	for i := range data.SiteChanges {
+		scTS, parseErr := parseFlexibleTimestamp(data.SiteChanges[i].Timestamp)
+		if parseErr != nil {
+			continue
+		}
+		for _, w := range data.ExclusionWindows {
+			if w.Reason != "site_leak" {
+				continue
+			}
+			if math.Abs(w.EndTS.UTC().Sub(scTS.UTC()).Seconds()) <= 90.0 {
+				data.SiteChanges[i].PreviousSiteFailed = true
+				data.SiteChanges[i].FailureLookbackHours = math.Round(w.EndTS.Sub(w.StartTS).Hours()*10.0) / 10.0
+				break
 			}
 		}
 	}
