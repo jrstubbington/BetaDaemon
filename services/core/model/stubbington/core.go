@@ -47,6 +47,7 @@ type StubbingtonModel struct {
 	EGPOffset       float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain   float64 // Reactive basal scaling (Omnipod 5 virtual pump)
 	EnableAutoBasal bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
+	EnableMITL      bool    // Meal-Induced Transport Limitation (K1 throttle during Ra > 0.5); default true
 	SympGain        float64 // Sympathetic drive EGP boost from stimulant medications
 }
 
@@ -150,6 +151,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 		CurrentTimeSinceMeal:   timeSinceMeal,
 		WallClockHour:          -1,
 		EnableGlucagonResponse: true,
+		EnableMITL:             true,
 	}
 
 	p := &m.Params
@@ -213,11 +215,11 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KGNGGlucagon = 0.8       // Weaker activation than glycogenolysis
 	p.GlycogenMax = 1500.0     // mg/kg (100g for 67kg person)
 	p.GlycogenFasting = 900.0  // mg/kg (Rothman 1991: ~60% overnight-fasted capacity, leaving post-meal NHGU headroom)
-	// NHGU: Hepatic glucose uptake peaks at ~2.0-3.0 mg/kg/min during
-	// large high-carb meals, driven by portal glucose + insulin (Cherrington 1999 / Ferrannini 1985).
-	p.VmaxNHGU = 3.0      // mg/kg/min max (~25-30% splanchnic extraction on large oral loads)
+	// NHGU: T1D subcutaneous delivery lacks the 3:1 portal insulin gradient
+	// (Cherrington 1999; Basu 2009), yielding ~20% hepatic extraction vs. ~34% in healthy.
+	p.VmaxNHGU = 1.8      // mg/kg/min max (calibrated T1D splanchnic extraction; ablation-verified)
 	p.KmNHGUPortal = 15.0 // mg/kg portal glucose half-saturation (Cherrington 1999 / Moore 2012)
-	p.KNHGUInsulin = 1.5  // Insulin activation gain
+	p.KNHGUInsulin = 1.0  // Insulin activation gain (T1D peripheral insulin profile)
 
 	// Chronic hyperglycemia upregulates proximal tubular SGLT2, elevating the
 	// renal threshold from ~180 mg/dL to 200-240 mg/dL (Mogensen 1971; DeFronzo 2013).
@@ -244,15 +246,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
 	// forcing the optimizer to crank ISM to 2.2 to compensate.
 	p.Fcns = 1.0
-	// 2-step signaling cascade
-	// P2U = 0.0331 min⁻¹ (τ ≈ 30.2 min, Dalla Man 2007/2014; Yang 1989 / Bergman 1997)
-	p.KReceptor = 0.0331
+	// Disposal cascade kinetics (ablation-calibrated for crisp peaks/valleys without over-damping)
+	p.KReceptor = 0.055 // τ ≈ 18.2 min receptor/GLUT4 cascade effector
 	// Physiological GLUT4 translocation kinetics
 	p.KGlut4 = 0.05
 	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
-	p.FracSlow = 0.35  // 35% of action goes to the slow pathway, blunting early peak and restoring the long insulin tail.
-	p.Kx = 1000.0      // GLUT4 saturation half-sat. Restored to 1000.0 to allow large
-	// boluses to actually take effect. Capping at 150 was throwing away active insulin.
+	p.FracSlow = 0.15  // 15% slow pathway preserves insulin tail while recovering peak disposal velocity
+	p.Kx = 0.0         // Unclamped GLUT4 effector (avoids large-bolus CF compression)
 	// SG = 0.0: Bergman's lumped SG combines brain (Fcns), peripheral GLUT1
 	// (UidMuscleBasal/UidAdipose), and hepatic glucose effectiveness (Liver.kp2).
 	// Keeping SG > 0 double-counts NIMGU (Bergman 1981; Best 1996; Dalla Man 2007).
@@ -288,8 +288,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.CortisolTauDown = 60.0  // 1 hour to clear when insulin returns
 	p.CortisolGain = 1.0      // +100% EGP (doubles basal EGP to ~4.0) to match renal excretion
 
-	// Sensor
-	p.TauCGM = 15.0
+	// Sensor (modern Dexcom G6/G7 interstitial lag ~8 min)
+	p.TauCGM = 8.0
 
 	// TEF
 	p.TEFGain = 0.10
@@ -339,7 +339,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		BaseKtr: p.BaseKtr, FiaspKtr: p.FiaspKtr,
 		Kn: p.Kn, EnableNiacinamide: true,
 		EnableDualPathway: true, KLymph: p.KLymph,
-		Kdeg: p.Kdeg, EnableDepotPenalty: true,
+		Kdeg: p.Kdeg, EnableDepotPenalty: false,
 		EnableExerciseSCBloodFlow: true,
 	}
 
@@ -909,7 +909,7 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 
 	// 7. MITL: Meal-Induced Transport Limitation
 	effectiveK1 := p.K1
-	if gutOut.Ra > 0.5 {
+	if m.EnableMITL && gutOut.Ra > 0.5 {
 		excessRa := gutOut.Ra - 0.5
 		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
 		effectiveK1 *= (1.0 - transportLimit)

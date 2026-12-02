@@ -300,6 +300,7 @@ func TestCorrectionBolusTimeCourse(t *testing.T) {
 func TestLargeBolusBinderSlowing(t *testing.T) {
 	runNetDrop := func(units float64) (bg1h, bg5h float64) {
 		m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+		m.Insulin.EnableDepotPenalty = true
 		m.InjectBG(420.0)
 		if units > 0 {
 			m.AddInsulin(units)
