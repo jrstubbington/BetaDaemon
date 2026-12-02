@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Layers } from 'lucide-react';
 import { fetchTrends } from '../../api';
@@ -59,26 +59,75 @@ const DAY_COLORS = [
   '#2dd4bf', '#e879f9', '#38bdf8', '#4ade80', '#facc15', '#f472b6', '#818cf8',
 ];
 
+const TrendsTooltip: React.FC<any> = ({ active, payload, theme }) => {
+  if (!active || !payload?.length) return null;
+  const d = payload[0]?.payload;
+  if (!d) return null;
+
+  return (
+    <div style={{
+      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+      borderRadius: '10px',
+      border: '1px solid var(--border-color)',
+      padding: '10px 14px',
+      fontSize: '0.8rem',
+      lineHeight: '1.6',
+    }}>
+      <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--text-main)' }}>{d.label}</div>
+      {d.p50 !== undefined && (
+        <>
+          <div style={{ color: '#10b981' }}>Median: <b>{d.p50?.toFixed(0)}</b> mg/dL</div>
+          <div style={{ color: 'var(--text-muted)' }}>P25–P75: {d.p25?.toFixed(0)}–{d.p75?.toFixed(0)}</div>
+          <div style={{ color: 'var(--text-muted)' }}>P10–P90: {d.p10?.toFixed(0)}–{d.p90?.toFixed(0)}</div>
+        </>
+      )}
+      {d.pred_p50 !== undefined && (
+        <div style={{ color: '#f59e0b', marginTop: 4 }}>Model Prediction: <b>{d.pred_p50?.toFixed(0)}</b></div>
+      )}
+    </div>
+  );
+};
+
 const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
   const [trendData, setTrendData] = useState<TrendOverlayData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [days, setDays] = useState(7);
   const [showDayTraces, setShowDayTraces] = useState(true);
   const [showPredictions, setShowPredictions] = useState(true);
+  const trendsAbortRef = useRef<AbortController | null>(null);
 
-  const loadTrends = async () => {
+  const loadTrends = useCallback(async (signal?: AbortSignal) => {
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      trendsAbortRef.current?.abort();
+      trendsAbortRef.current = controller;
+    }
+    const activeSignal = signal ?? controller!.signal;
     setIsLoading(true);
     try {
-      const data = await fetchTrends(days);
-      setTrendData(data);
-    } catch {
-      showNotification('Failed to load trend data', 'error');
+      const data = await fetchTrends(days, activeSignal);
+      if (!activeSignal.aborted) {
+        setTrendData(data);
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !activeSignal.aborted) {
+        showNotification('Failed to load trend data', 'error');
+      }
     } finally {
-      setIsLoading(false);
+      if (!activeSignal.aborted) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, [days, showNotification]);
 
-  useEffect(() => { loadTrends(); }, [days]);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadTrends(controller.signal);
+    return () => {
+      controller.abort();
+      trendsAbortRef.current?.abort();
+    };
+  }, [loadTrends]);
 
   // Detect whether observations are sparse/gapped (e.g., fingersticks with multi-hour voids)
   // and build linear chart series without cubic/monotone spline overshoot or cross-void bridges.
@@ -190,35 +239,6 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
     } : null;
   }, [trendData]);
 
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (!active || !payload?.length) return null;
-    const d = payload[0]?.payload;
-    if (!d) return null;
-
-    return (
-      <div style={{
-        background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-        borderRadius: '10px',
-        border: '1px solid var(--border-color)',
-        padding: '10px 14px',
-        fontSize: '0.8rem',
-        lineHeight: '1.6',
-      }}>
-        <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--text-main)' }}>{d.label}</div>
-        {d.p50 !== undefined && (
-          <>
-            <div style={{ color: '#10b981' }}>Median: <b>{d.p50?.toFixed(0)}</b> mg/dL</div>
-            <div style={{ color: 'var(--text-muted)' }}>P25–P75: {d.p25?.toFixed(0)}–{d.p75?.toFixed(0)}</div>
-            <div style={{ color: 'var(--text-muted)' }}>P10–P90: {d.p10?.toFixed(0)}–{d.p90?.toFixed(0)}</div>
-          </>
-        )}
-        {d.pred_p50 !== undefined && (
-          <div style={{ color: '#f59e0b', marginTop: 4 }}>Model Prediction: <b>{d.pred_p50?.toFixed(0)}</b></div>
-        )}
-      </div>
-    );
-  };
-
   return (
     <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', height: '100%', overflowY: 'auto', paddingRight: '4px' }}>
       {/* Header */}
@@ -258,7 +278,7 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
             <input type="checkbox" checked={showPredictions} onChange={(e) => setShowPredictions(e.target.checked)} />
             Model overlay
           </label>
-          <button type="button" className="btn-primary" onClick={loadTrends} disabled={isLoading} style={{ fontSize: '0.8rem', padding: '0.45rem 0.95rem' }}>
+          <button type="button" className="btn-primary" onClick={() => loadTrends()} disabled={isLoading} style={{ fontSize: '0.8rem', padding: '0.45rem 0.95rem' }}>
             {isLoading ? 'Loading...' : 'Refresh'}
           </button>
         </div>
@@ -307,7 +327,7 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
                   fontSize={11}
                   ticks={[40, 70, 100, 130, 180, 250, 300]}
                 />
-                <Tooltip content={<CustomTooltip />} />
+                <Tooltip content={<TrendsTooltip theme={theme} />} />
 
                 {/* Target range */}
                 <ReferenceLine y={180} stroke="#ef4444" strokeOpacity={0.3} strokeDasharray="8 8" />

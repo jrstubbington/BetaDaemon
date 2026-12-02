@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, ComposedChart, Line, ReferenceLine } from 'recharts';
+import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 
 interface AblationResult {
   id: number;
@@ -79,6 +80,14 @@ function getCGEGADeltaColor(configName: string, delta: number): string {
   return COLORS.neutral;
 }
 
+// Helper: take both tails from a sorted-descending array (most positive first, most negative last)
+function bothTails<T>(arr: T[], tailSize: number, showingAll: boolean): { data: T[]; truncated: boolean; total: number } {
+  if (showingAll || arr.length <= tailSize * 2) return { data: arr, truncated: false, total: arr.length };
+  const top = arr.slice(0, tailSize);
+  const bottom = arr.slice(-tailSize);
+  return { data: [...top, ...bottom], truncated: true, total: arr.length };
+}
+
 const AblationTab: React.FC = () => {
   const [results, setResults] = useState<AblationResult[]>([]);
   const [progress, setProgress] = useState<AblationProgress | null>(null);
@@ -89,10 +98,20 @@ const AblationTab: React.FC = () => {
   const [chartMetric, setChartMetric] = useState<'rmse' | 'cgega' | 'deltaCgega'>('deltaCgega');
   const [depthFilter, setDepthFilter] = useState<'singles' | 'pairs' | 'triples' | 'all'>('singles');
   const [elapsedSec, setElapsedSec] = useState(0);
+  const isDocumentVisible = useDocumentVisible();
+  const mountedRef = useRef(true);
+  const startRequestDoneRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Compute elapsed time from server's startedAt timestamp (survives tab navigation)
   useEffect(() => {
-    if (!progress?.startedAt || (!isRunning && !isStarting)) {
+    if (!isDocumentVisible || !progress?.startedAt || (!isRunning && !isStarting)) {
       return;
     }
     const startTime = new Date(progress.startedAt).getTime();
@@ -103,23 +122,28 @@ const AblationTab: React.FC = () => {
     tick(); // immediate update
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [progress?.startedAt, isRunning, isStarting]);
+  }, [progress?.startedAt, isRunning, isStarting, isDocumentVisible]);
 
-  const loadResults = useCallback(async () => {
+  const loadResults = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API}/api/ablation/results`);
+      const res = await fetch(`${API}/api/ablation/results`, { signal });
+      if (signal?.aborted || !mountedRef.current) return;
       if (res.ok) {
         const data = await res.json();
-        setResults(data || []);
+        if (!signal?.aborted && mountedRef.current) {
+          setResults(data || []);
+        }
       }
     } catch { /* silent */ }
   }, []);
 
-  const pollProgress = useCallback(async () => {
+  const pollProgress = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API}/api/ablation/progress`);
+      const res = await fetch(`${API}/api/ablation/progress`, { signal });
+      if (signal?.aborted || !mountedRef.current) return false;
       if (res.ok) {
         const data: AblationProgress = await res.json();
+        if (signal?.aborted || !mountedRef.current) return false;
         setProgress(data);
         setIsRunning(data.running);
         return data.running;
@@ -129,32 +153,45 @@ const AblationTab: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadResults();
-    pollProgress();
-  }, []);
+    const controller = new AbortController();
+    loadResults(controller.signal);
+    pollProgress(controller.signal);
+    return () => controller.abort();
+  }, [loadResults, pollProgress]);
 
-  // Poll while running — 1.5s for fast feedback
+  // Poll while running — sequential 1.5s setTimeout chain (no overlapping fetches or infinite loops)
   useEffect(() => {
-    if (!isRunning && !isStarting) return;
-    const interval = setInterval(async () => {
-      const stillRunning = await pollProgress();
+    if ((!isRunning && !isStarting) || !isDocumentVisible) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const controller = new AbortController();
+
+    const step = async () => {
+      const stillRunning = await pollProgress(controller.signal);
+      if (cancelled || controller.signal.aborted || !mountedRef.current) return;
       if (stillRunning) {
         setIsStarting(false); // backend confirmed it's running
+        timerId = setTimeout(step, 1500);
+      } else if (startRequestDoneRef.current) {
+        setIsStarting(false);
+        setIsRunning(false);
+        loadResults(controller.signal);
+      } else {
+        // Initial POST /api/ablation/run is still in flight
+        timerId = setTimeout(step, 1500);
       }
-      if (!stillRunning && !isStarting) {
-        clearInterval(interval);
-        loadResults();
-      }
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [isRunning, isStarting, pollProgress, loadResults]);
+    };
 
-  // Reset elapsed when study finishes
-  useEffect(() => {
-    if (!isRunning && !isStarting) return;
-  }, [isRunning, isStarting]);
+    timerId = setTimeout(step, 1500);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [isRunning, isStarting, isDocumentVisible, pollProgress, loadResults]);
 
   const startStudy = async (fresh = false) => {
+    startRequestDoneRef.current = false;
     setIsStarting(true);
     setIsRunning(true);
     setElapsedSec(0);
@@ -169,27 +206,43 @@ const AblationTab: React.FC = () => {
     });
     try {
       const url = fresh ? `${API}/api/ablation/run?fresh=true` : `${API}/api/ablation/run`;
-      await fetch(url, { method: 'POST' });
+      const res = await fetch(url, { method: 'POST' });
+      startRequestDoneRef.current = true;
+      if (!res.ok) {
+        if (mountedRef.current) {
+          setIsStarting(false);
+          setIsRunning(false);
+        }
+        return;
+      }
       // Immediately poll to get real data
-      pollProgress();
+      const stillRunning = await pollProgress();
+      if (!stillRunning && mountedRef.current) {
+        setIsStarting(false);
+        setIsRunning(false);
+        loadResults();
+      }
     } catch {
-      setIsStarting(false);
-      setIsRunning(false);
+      startRequestDoneRef.current = true;
+      if (mountedRef.current) {
+        setIsStarting(false);
+        setIsRunning(false);
+      }
     }
   };
 
   // Derive depth from config name if not set (for DB-loaded results without depth field)
-  const inferDepth = (r: AblationResult): number => {
+  const inferDepth = useCallback((r: AblationResult): number => {
     if (r.depth && r.depth > 0) return r.depth;
     const name = r.configName;
     if (name === 'All Features (Production)' || name === 'Baseline Dalla Man' || name === 'Original Dalla Man 2014') return 0;
     if (!name.startsWith('No ')) return 0;
     const plusCount = (name.match(/ \+ /g) || []).length;
     return plusCount + 1; // "No A" = 1, "No A + B" = 2, "No A + B + C" = 3
-  };
+  }, []);
 
   // Filter results by selected depth (always include reference configs at depth 0)
-  const filteredResults = results.filter(r => {
+  const filteredResults = useMemo(() => results.filter(r => {
     const d = inferDepth(r);
     if (d === 0) return true; // Always show reference configs
     if (depthFilter === 'all') return true;
@@ -197,13 +250,13 @@ const AblationTab: React.FC = () => {
     if (depthFilter === 'pairs') return d === 2;
     if (depthFilter === 'triples') return d === 3;
     return true;
-  });
+  }), [results, depthFilter, inferDepth]);
 
-  const depthCounts = {
+  const depthCounts = useMemo(() => ({
     singles: results.filter(r => inferDepth(r) === 1).length,
     pairs: results.filter(r => inferDepth(r) === 2).length,
     triples: results.filter(r => inferDepth(r) === 3).length,
-  };
+  }), [results, inferDepth]);
 
   // Top-N limiting: for pairs/triples, only show the most impactful configs (both tails)
   const showingAll = depthFilter === 'singles' || (depthFilter === 'all' && depthCounts.pairs === 0);
@@ -212,71 +265,83 @@ const AblationTab: React.FC = () => {
   const yAxisMaxChars = depthFilter === 'triples' ? 36 : depthFilter === 'pairs' ? 30 : 24;
   const truncLabel = (label: string) => label.length > yAxisMaxChars ? label.slice(0, yAxisMaxChars - 1) + '…' : label;
 
-  // Helper: take both tails from a sorted-descending array (most positive first, most negative last)
-  function bothTails<T>(arr: T[], tailSize: number): { data: T[]; truncated: boolean; total: number } {
-    if (showingAll || arr.length <= tailSize * 2) return { data: arr, truncated: false, total: arr.length };
-    const top = arr.slice(0, tailSize);
-    const bottom = arr.slice(-tailSize);
-    return { data: [...top, ...bottom], truncated: true, total: arr.length };
-  }
-
-  // Derived data
-  const productionRMSE = results.find(r => r.configName === 'All Features (Production)')?.evalRmse || 0;
-  const chartDataFull = filteredResults
-    .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
-      fullName: r.configName,
-      rmse: r.evalRmse,
-      delta: r.evalRmse - productionRMSE,
-      deltaPct: productionRMSE > 0 ? ((r.evalRmse - productionRMSE) / productionRMSE * 100) : 0,
-      description: r.description,
-      extRef: r.extRef,
-    }))
-    .sort((a, b) => b.delta - a.delta);
-  const chartDataSlice = bothTails(chartDataFull, TAIL_SIZE);
-  const chartData = chartDataSlice.data;
-  const chartDataTruncated = chartDataSlice.truncated;
+  // Derived data (memoized so 1s elapsedSec timer doesn't trigger Recharts re-renders)
+  const productionRMSE = useMemo(
+    () => results.find(r => r.configName === 'All Features (Production)')?.evalRmse || 0,
+    [results]
+  );
+  const { chartDataFull, chartData, chartDataTruncated } = useMemo(() => {
+    const full = filteredResults
+      .map(r => ({
+        name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
+        fullName: r.configName,
+        rmse: r.evalRmse,
+        delta: r.evalRmse - productionRMSE,
+        deltaPct: productionRMSE > 0 ? ((r.evalRmse - productionRMSE) / productionRMSE * 100) : 0,
+        description: r.description,
+        extRef: r.extRef,
+      }))
+      .sort((a, b) => b.delta - a.delta);
+    const slice = bothTails(full, TAIL_SIZE, showingAll);
+    return { chartDataFull: full, chartData: slice.data, chartDataTruncated: slice.truncated };
+  }, [filteredResults, productionRMSE, showingAll]);
 
   // CG-EGA chart data: sorted by overall clinical accuracy
-
-  const cgegaChartDataFull = filteredResults
-    .filter(r => r.cgegaOverall > 0)
-    .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
-      fullName: r.configName,
-      overall: r.cgegaOverall,
-      benign: r.cgegaBenign,
-      hypo: r.cgegaHypo,
-      eu: r.cgegaEu,
-      hyper: r.cgegaHyper,
-      rmse: r.evalRmse,
-      description: r.description,
-    }))
-    .sort((a, b) => a.overall - b.overall);
-  const cgegaChartData = bothTails(cgegaChartDataFull, TAIL_SIZE).data;
+  const { cgegaChartDataFull, cgegaChartData } = useMemo(() => {
+    const full = filteredResults
+      .filter(r => r.cgegaOverall > 0)
+      .map(r => ({
+        name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
+        fullName: r.configName,
+        overall: r.cgegaOverall,
+        benign: r.cgegaBenign,
+        hypo: r.cgegaHypo,
+        eu: r.cgegaEu,
+        hyper: r.cgegaHyper,
+        rmse: r.evalRmse,
+        description: r.description,
+      }))
+      .sort((a, b) => a.overall - b.overall);
+    return { cgegaChartDataFull: full, cgegaChartData: bothTails(full, TAIL_SIZE, showingAll).data };
+  }, [filteredResults, showingAll]);
 
   // ΔCG-EGA chart data: delta from production CG-EGA (spread/impact view)
-  const productionCGEGA = results.find(r => r.configName === 'All Features (Production)')?.cgegaOverall ?? 0;
-  const deltaCgegaChartDataFull = filteredResults
-    .filter(r => r.cgegaOverall > 0)
-    .map(r => ({
-      name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
-      fullName: r.configName,
-      overall: r.cgegaOverall,
-      delta: productionCGEGA - r.cgegaOverall, // positive = removing feature hurts (matches ΔRMSE direction)
-      benign: r.cgegaBenign,
-      hypo: r.cgegaHypo,
-      eu: r.cgegaEu,
-      hyper: r.cgegaHyper,
-      rmse: r.evalRmse,
-      description: r.description,
-    }))
-    .sort((a, b) => b.delta - a.delta); // most impactful first
-  const deltaCgegaChartData = bothTails(deltaCgegaChartDataFull, TAIL_SIZE).data;
+  const productionCGEGA = useMemo(
+    () => results.find(r => r.configName === 'All Features (Production)')?.cgegaOverall ?? 0,
+    [results]
+  );
+  const { deltaCgegaChartDataFull, deltaCgegaChartData } = useMemo(() => {
+    const full = filteredResults
+      .filter(r => r.cgegaOverall > 0)
+      .map(r => ({
+        name: r.configName.replace('w/o ', '').replace('All Features (Production)', 'Production').replace('Baseline Dalla Man', 'Baseline').replace('Original Dalla Man 2014', 'Dalla Man 2014'),
+        fullName: r.configName,
+        overall: r.cgegaOverall,
+        delta: productionCGEGA - r.cgegaOverall, // positive = removing feature hurts (matches ΔRMSE direction)
+        benign: r.cgegaBenign,
+        hypo: r.cgegaHypo,
+        eu: r.cgegaEu,
+        hyper: r.cgegaHyper,
+        rmse: r.evalRmse,
+        description: r.description,
+      }))
+      .sort((a, b) => b.delta - a.delta); // most impactful first
+    return { deltaCgegaChartDataFull: full, deltaCgegaChartData: bothTails(full, TAIL_SIZE, showingAll).data };
+  }, [filteredResults, productionCGEGA, showingAll]);
 
   // Heatmap data: divergence for each config
-  const heatmapConfigs = filteredResults.filter(r => r.divergence && Object.keys(r.divergence).length > 0);
-  const paramNames = heatmapConfigs.length > 0 ? Object.keys(heatmapConfigs[0].divergence) : [];
+  const heatmapConfigs = useMemo(
+    () => filteredResults.filter(r => r.divergence && Object.keys(r.divergence).length > 0),
+    [filteredResults]
+  );
+  const paramNames = useMemo(
+    () => (heatmapConfigs.length > 0 ? Object.keys(heatmapConfigs[0].divergence) : []),
+    [heatmapConfigs]
+  );
+  const sortedTableResults = useMemo(
+    () => [...filteredResults].sort((a, b) => a.evalRmse - b.evalRmse),
+    [filteredResults]
+  );
 
   // Feature Scorecard: aggregate per-feature stats across ALL depths
   interface FeatureScore {
@@ -358,7 +423,21 @@ const AblationTab: React.FC = () => {
     return scores.sort((a, b) => b.avgDeltaRmse - a.avgDeltaRmse);
   }, [results, productionRMSE, productionCGEGA]);
 
-  const selectedResult = results.find(r => r.configName === selectedConfig);
+  const selectedResult = useMemo(
+    () => results.find(r => r.configName === selectedConfig),
+    [results, selectedConfig]
+  );
+
+  const selectedOverlay = useMemo(() => {
+    if (!selectedResult?.predictions?.length) return null;
+    const hasActuals = Boolean(selectedResult.actuals && selectedResult.actuals.length > 0);
+    const data = selectedResult.predictions.map((bg, i) => ({
+      time: i * 5,
+      predicted: bg,
+      actual: hasActuals && selectedResult.actuals[i] > 0 ? selectedResult.actuals[i] : undefined,
+    }));
+    return { hasActuals, data };
+  }, [selectedResult]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%', overflow: 'auto' }} className="custom-scroll">
@@ -531,7 +610,7 @@ const AblationTab: React.FC = () => {
                       labelFormatter={(label) => label}
                     />
                     <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
-                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer"
+                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
                       onClick={(data: any) => setSelectedConfig(data.fullName)}>
                       {deltaCgegaChartData.map((entry, index) => (
                         <Cell key={index} fill={getCGEGADeltaColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
@@ -598,7 +677,7 @@ const AblationTab: React.FC = () => {
                       labelFormatter={(label) => label}
                     />
                     <ReferenceLine x={80} stroke="rgba(52, 211, 153, 0.4)" strokeWidth={2} strokeDasharray="6 3" label={{ value: '80%', fill: 'rgba(52,211,153,0.6)', fontSize: 10, position: 'top' }} />
-                    <Bar dataKey="overall" radius={[0, 4, 4, 0]} cursor="pointer"
+                    <Bar dataKey="overall" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
                       onClick={(data: any) => setSelectedConfig(data.fullName)}>
                       {cgegaChartData.map((entry, index) => (
                         <Cell key={index} fill={getCGEGAColor(entry.fullName, entry.overall)} fillOpacity={0.85} />
@@ -664,7 +743,7 @@ const AblationTab: React.FC = () => {
                       labelFormatter={(label) => label}
                     />
                     <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
-                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer"
+                    <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
                       onClick={(data: any) => setSelectedConfig(data.fullName)}>
                       {chartData.map((entry, index) => (
                         <Cell key={index} fill={getBarColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
@@ -705,7 +784,7 @@ const AblationTab: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {filteredResults.sort((a, b) => a.evalRmse - b.evalRmse).map((r, i) => {
+              {sortedTableResults.map((r, i) => {
                 const delta = r.evalRmse - productionRMSE;
                 const deltaPct = productionRMSE > 0 ? (delta / productionRMSE * 100) : 0;
                 const isProduction = r.configName === 'All Features (Production)';
@@ -1034,14 +1113,7 @@ const AblationTab: React.FC = () => {
           )}
 
           {/* Prediction overlay with actual CGM */}
-          {selectedResult.predictions && selectedResult.predictions.length > 0 && (() => {
-            const hasActuals = selectedResult.actuals && selectedResult.actuals.length > 0;
-            const overlayData = selectedResult.predictions.map((bg, i) => ({
-              time: i * 5,
-              predicted: bg,
-              actual: hasActuals && selectedResult.actuals[i] > 0 ? selectedResult.actuals[i] : undefined,
-            }));
-            return (
+          {selectedOverlay && (
               <div style={{ height: '220px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                   <p style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, margin: 0 }}>
@@ -1049,11 +1121,11 @@ const AblationTab: React.FC = () => {
                   </p>
                   <div style={{ display: 'flex', gap: '1rem', fontSize: '0.7rem' }}>
                     <span style={{ color: 'var(--accent-cyan)' }}>— Predicted</span>
-                    {hasActuals && <span style={{ color: 'rgba(255,255,255,0.6)' }}>╌╌ Actual CGM</span>}
+                    {selectedOverlay.hasActuals && <span style={{ color: 'rgba(255,255,255,0.6)' }}>╌╌ Actual CGM</span>}
                   </div>
                 </div>
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={overlayData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
+                  <ComposedChart data={selectedOverlay.data} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
                     <XAxis dataKey="time" stroke="var(--text-muted)" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `${v}m`} />
                     <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
@@ -1066,13 +1138,12 @@ const AblationTab: React.FC = () => {
                     />
                     <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="3 3" />
                     <ReferenceLine y={180} stroke="rgba(250,204,21,0.2)" strokeDasharray="3 3" />
-                    {hasActuals && <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeWidth={1.5} strokeDasharray="6 3" dot={false} connectNulls />}
-                    <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={2} dot={false} />
+                    {selectedOverlay.hasActuals && <Line type="monotone" dataKey="actual" stroke="rgba(255,255,255,0.5)" strokeWidth={1.5} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />}
+                    <Line type="monotone" dataKey="predicted" stroke="var(--accent-cyan)" strokeWidth={2} dot={false} isAnimationActive={false} />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
-            );
-          })()}
+          )}
         </div>
       )}
 

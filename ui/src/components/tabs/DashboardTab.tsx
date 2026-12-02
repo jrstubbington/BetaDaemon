@@ -1,12 +1,108 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, logSiteChange } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
+import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
 const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
+
+// Unified trajectory tooltip: ONE shared-timestamp popover covering the model
+// curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
+// fingerstick near that timestamp (with live Δ = Actual − Model).
+const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, theme }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const hoveredRow = payload[0]?.payload;
+  const ts = Number(hoveredRow?.timestampMs ?? label);
+  if (!Number.isFinite(ts)) return null;
+
+  // Model/EnKF/forecast rows live on a 5-min grid; only match within half a step.
+  const HALF_STEP_MS = 2.5 * 60000;
+  let modelRow: any = null;
+  let modelGap = Infinity;
+  let cgmRow: any = null;
+  let cgmGap = Infinity;
+  let predRow: any = null;
+  let predGap = Infinity;
+  let odeRow: any = null;
+  let odeGap = Infinity;
+  let actualRow: any = null;
+  let actualGap = Infinity;
+
+  for (let i = 0; i < chartData.length; i++) {
+    const d = chartData[i];
+    const gap = Math.abs(d.timestampMs - ts);
+    if (gap > HALF_STEP_MS) continue;
+    if (d.hist_est_mean != null && gap < modelGap) { modelGap = gap; modelRow = d; }
+    if (d.cgm_bg != null && gap < cgmGap) { cgmGap = gap; cgmRow = d; }
+    if (d.pred_mean != null && gap < predGap) { predGap = gap; predRow = d; }
+    if (d.ode_baseline != null && gap < odeGap) { odeGap = gap; odeRow = d; }
+    if (d.fingerstick_bg != null && gap < actualGap) { actualGap = gap; actualRow = d; }
+  }
+
+  const fmt = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
+
+  const rows: { label: string; value: string; color?: string }[] = [
+    {
+      label: 'Model',
+      value: modelRow ? `${fmt(modelRow.hist_est_mean)} mg/dL` : '—',
+      color: 'var(--accent-cyan)',
+    },
+    {
+      label: 'EnKF Range',
+      value: modelRow && Array.isArray(modelRow.hist_est_band)
+        ? `${fmt(modelRow.hist_est_band[0])}–${fmt(modelRow.hist_est_band[1])} mg/dL`
+        : '—',
+      color: 'var(--accent-cyan)',
+    },
+  ];
+  if (cgmRow) rows.push({ label: 'CGM', value: `${fmt(cgmRow.cgm_bg)} mg/dL`, color: 'var(--accent-cyan)' });
+  if (predRow) {
+    rows.push({
+      label: 'Forecast',
+      value: Array.isArray(predRow.pred_band)
+        ? `${fmt(predRow.pred_mean)} mg/dL (${fmt(predRow.pred_band[0])}–${fmt(predRow.pred_band[1])})`
+        : `${fmt(predRow.pred_mean)} mg/dL`,
+      color: 'var(--accent-secondary)',
+    });
+  }
+  if (odeRow) rows.push({ label: 'Pure ODE', value: `${fmt(odeRow.ode_baseline)} mg/dL`, color: 'var(--accent-primary)' });
+  if (actualRow) {
+    rows.push({ label: 'Actual', value: `${fmt(actualRow.fingerstick_bg)} mg/dL`, color: '#f472b6' });
+    const delta = modelRow ? actualRow.fingerstick_bg - modelRow.hist_est_mean : null;
+    if (delta != null && Number.isFinite(delta)) {
+      rows.push({
+        label: 'Δ (Actual − Model)',
+        value: `${delta >= 0 ? '+' : ''}${Math.round(delta)} mg/dL`,
+        color: delta > 0 ? '#f59e0b' : delta < 0 ? '#34d399' : 'var(--text-muted)',
+      });
+    }
+  }
+
+  return (
+    <div style={{
+      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+      borderRadius: '12px',
+      border: '1px solid var(--border-color)',
+      backdropFilter: 'blur(8px)',
+      padding: '0.55rem 0.75rem',
+      fontSize: '0.75rem',
+      color: 'var(--text-main)',
+    }}>
+      <div style={{ fontWeight: 700, marginBottom: '0.3rem' }}>
+        {new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      </div>
+      {rows.map((r) => (
+        <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.9rem', padding: '0.12rem 0' }}>
+          <span style={{ color: 'var(--text-muted)' }}>{r.label}</span>
+          <span style={{ color: r.color, fontWeight: 600 }}>{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 const DashboardTab: React.FC<{
   theme: string;
@@ -73,12 +169,25 @@ const DashboardTab: React.FC<{
     });
   }, []);
 
-  const loadDashboard = useCallback(async () => {
+  const isDocumentVisible = useDocumentVisible();
+  const mountedRef = useRef(true);
+  const lastLoadRef = useRef<{ time: number; refreshKey: number | undefined }>({ time: 0, refreshKey: undefined });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadDashboard = useCallback(async (signal?: AbortSignal) => {
+    const isStale = () => Boolean(signal?.aborted || !mountedRef.current);
     try {
       const [hist, stateResp] = await Promise.all([
-        fetchHistory(6),
-        fetchCurrentState(),
+        fetchHistory(6, signal),
+        fetchCurrentState(signal),
       ]);
+      if (isStale()) return;
 
       if (stateResp) {
         setCurrentState(stateResp);
@@ -163,7 +272,8 @@ const DashboardTab: React.FC<{
             entry.pred_band = [pt.low, pt.high];
           });
         } else {
-          const latestPred = await fetchLatestPrediction();
+          const latestPred = await fetchLatestPrediction(signal);
+          if (isStale()) return;
           if (latestPred && latestPred.curve) {
             const startMs = new Date(latestPred.start_time).getTime();
             latestPred.curve.forEach((val: number, idx: number) => {
@@ -200,9 +310,11 @@ const DashboardTab: React.FC<{
       }
 
       try {
-        const siteRes = await fetch('http://localhost:8080/api/site_change/latest');
+        const siteRes = await fetch('http://localhost:8080/api/site_change/latest', { signal });
+        if (isStale()) return;
         if (siteRes.ok) {
           const siteData = await siteRes.json();
+          if (isStale()) return;
           if (siteData && siteData.timestamp) {
             const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
             setSiteAgeHours(ageMs / (1000 * 60 * 60));
@@ -210,14 +322,20 @@ const DashboardTab: React.FC<{
             setSiteAgeHours(null);
           }
         }
-      } catch (e) {
-        console.error('[Dashboard] Failed to fetch site age:', e);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') {
+          console.error('[Dashboard] Failed to fetch site age:', e);
+        }
       }
 
+      if (isStale()) return;
+
       try {
-        const sensorRes = await fetch('http://localhost:8080/api/sensor_change/latest');
+        const sensorRes = await fetch('http://localhost:8080/api/sensor_change/latest', { signal });
+        if (isStale()) return;
         if (sensorRes.ok) {
           const sensorData = await sensorRes.json();
+          if (isStale()) return;
           if (sensorData && sensorData.timestamp) {
             const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
             setSensorAgeHours(ageMs / (1000 * 60 * 60));
@@ -225,18 +343,49 @@ const DashboardTab: React.FC<{
             setSensorAgeHours(null);
           }
         }
-      } catch (e) {
-        console.error('[Dashboard] Failed to fetch sensor age:', e);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') {
+          console.error('[Dashboard] Failed to fetch sensor age:', e);
+        }
       }
-    } catch (e) {
-      console.error('[Dashboard] Failed to load:', e);
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') {
+        console.error('[Dashboard] Failed to load:', e);
+      }
     }
   }, []);
+
 useEffect(() => {
-  loadDashboard();
-  const interval = setInterval(loadDashboard, 60000); // Refresh every 60s
-  return () => clearInterval(interval);
-}, [loadDashboard, refreshKey]);
+  if (!isDocumentVisible) return;
+  const controller = new AbortController();
+  let inFlight = false;
+  const runPoll = async () => {
+    if (inFlight || controller.signal.aborted) return;
+    inFlight = true;
+    try {
+      await loadDashboard(controller.signal);
+      if (!controller.signal.aborted && mountedRef.current) {
+        lastLoadRef.current = { time: Date.now(), refreshKey };
+      }
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  if (
+    lastLoadRef.current.time === 0 ||
+    lastLoadRef.current.refreshKey !== refreshKey ||
+    Date.now() - lastLoadRef.current.time >= 60000
+  ) {
+    runPoll();
+  }
+
+  const interval = setInterval(runPoll, 60000); // Refresh every 60s while visible
+  return () => {
+    clearInterval(interval);
+    controller.abort();
+  };
+}, [loadDashboard, refreshKey, isDocumentVisible]);
 
 const handleEventMutated = useCallback(async (updatedState?: CurrentStateResponse) => {
   if (updatedState) {
@@ -276,95 +425,10 @@ const chartData = useMemo(() => {
   return Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs);
 }, [baseChartData, liveOdeCurve, showOdeBaseline]);
 
-// Unified trajectory tooltip: ONE shared-timestamp popover covering the model
-// curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
-// fingerstick near that timestamp (with live Δ = Actual − Model).
-const renderTrajectoryTooltip = (props: any) => {
-  const { active, payload, label } = props ?? {};
-  if (!active || !payload || payload.length === 0) return null;
-  const hoveredRow = payload[0]?.payload;
-  const ts = Number(hoveredRow?.timestampMs ?? label);
-  if (!Number.isFinite(ts)) return null;
-
-  // Model/EnKF/forecast rows live on a 5-min grid; only match within half a step.
-  const HALF_STEP_MS = 2.5 * 60000;
-  const nearestRow = (rows: any[]): any => {
-    let best: any = null;
-    let bestGap = Infinity;
-    rows.forEach((d) => {
-      const gap = Math.abs(d.timestampMs - ts);
-      if (gap < bestGap) { bestGap = gap; best = d; }
-    });
-    return bestGap <= HALF_STEP_MS ? best : null;
-  };
-
-  const modelRow = nearestRow(chartData.filter((d) => d.hist_est_mean != null));
-  const cgmRow = nearestRow(chartData.filter((d) => d.cgm_bg != null));
-  const predRow = nearestRow(chartData.filter((d) => d.pred_mean != null));
-  const odeRow = nearestRow(chartData.filter((d) => d.ode_baseline != null));
-  const actualRow = nearestRow(chartData.filter((d) => d.fingerstick_bg != null));
-
-  const fmt = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
-
-  const rows: { label: string; value: string; color?: string }[] = [
-    {
-      label: 'Model',
-      value: modelRow ? `${fmt(modelRow.hist_est_mean)} mg/dL` : '—',
-      color: 'var(--accent-cyan)',
-    },
-    {
-      label: 'EnKF Range',
-      value: modelRow && Array.isArray(modelRow.hist_est_band)
-        ? `${fmt(modelRow.hist_est_band[0])}–${fmt(modelRow.hist_est_band[1])} mg/dL`
-        : '—',
-      color: 'var(--accent-cyan)',
-    },
-  ];
-  if (cgmRow) rows.push({ label: 'CGM', value: `${fmt(cgmRow.cgm_bg)} mg/dL`, color: 'var(--accent-cyan)' });
-  if (predRow) {
-    rows.push({
-      label: 'Forecast',
-      value: Array.isArray(predRow.pred_band)
-        ? `${fmt(predRow.pred_mean)} mg/dL (${fmt(predRow.pred_band[0])}–${fmt(predRow.pred_band[1])})`
-        : `${fmt(predRow.pred_mean)} mg/dL`,
-      color: 'var(--accent-secondary)',
-    });
-  }
-  if (odeRow) rows.push({ label: 'Pure ODE', value: `${fmt(odeRow.ode_baseline)} mg/dL`, color: 'var(--accent-primary)' });
-  if (actualRow) {
-    rows.push({ label: 'Actual', value: `${fmt(actualRow.fingerstick_bg)} mg/dL`, color: '#f472b6' });
-    const delta = modelRow ? actualRow.fingerstick_bg - modelRow.hist_est_mean : null;
-    if (delta != null && Number.isFinite(delta)) {
-      rows.push({
-        label: 'Δ (Actual − Model)',
-        value: `${delta >= 0 ? '+' : ''}${Math.round(delta)} mg/dL`,
-        color: delta > 0 ? '#f59e0b' : delta < 0 ? '#34d399' : 'var(--text-muted)',
-      });
-    }
-  }
-
-  return (
-    <div style={{
-      background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-      borderRadius: '12px',
-      border: '1px solid var(--border-color)',
-      backdropFilter: 'blur(8px)',
-      padding: '0.55rem 0.75rem',
-      fontSize: '0.75rem',
-      color: 'var(--text-main)',
-    }}>
-      <div style={{ fontWeight: 700, marginBottom: '0.3rem' }}>
-        {new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-      </div>
-      {rows.map((r) => (
-        <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.9rem', padding: '0.12rem 0' }}>
-          <span style={{ color: 'var(--text-muted)' }}>{r.label}</span>
-          <span style={{ color: r.color, fontWeight: 600 }}>{r.value}</span>
-        </div>
-      ))}
-    </div>
-  );
-};
+const renderTrajectoryTooltip = useCallback(
+  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} theme={theme} />,
+  [chartData, theme]
+);
 
 const getBGColor = (bg: number | null) => {
     if (!bg) return 'var(--text-muted)';
@@ -953,7 +1017,7 @@ const getBGColor = (bg: number | null) => {
                     minTickGap={45}
                   />
                   <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
-                  <Tooltip content={(props: any) => renderTrajectoryTooltip(props)} />
+                  <Tooltip content={renderTrajectoryTooltip} />
                   <ReferenceLine y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 4" />
                   <ReferenceLine y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 4" />
                   <ReferenceLine y={120} stroke="rgba(16, 185, 129, 0.22)" strokeDasharray="3 6" />
