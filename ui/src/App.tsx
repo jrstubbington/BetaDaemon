@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
 import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
@@ -9,7 +9,7 @@ import EndoReportTab from './components/tabs/EndoReportTab';
 import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import { GI_TIERS, giTierToIndex } from './components/FoodLibrary/giTiers';
-import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState } from './api';
+import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion } from './api';
 import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule, FoodItem } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
@@ -619,7 +619,8 @@ function App() {
   const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
-    units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: ''
+    units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '',
+    previous_site_failed: false, failure_lookback_hours: 8
   });
   const [notification, setNotification] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
 
@@ -1128,6 +1129,30 @@ function App() {
     return sorted;
   }, [historyData]);
 
+  const historyExclusionOverlays = React.useMemo(() => {
+    const wins = historyData?.exclusion_windows || [];
+    if (wins.length === 0 || preparedHistoryData.length === 0) return [];
+    const firstMs = preparedHistoryData[0].timestampMs;
+    const lastMs = preparedHistoryData[preparedHistoryData.length - 1].timestampMs;
+    return wins
+      .map((w) => {
+        const startMs = new Date(w.start_ts).getTime();
+        const endMs = new Date(w.end_ts).getTime();
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+        if (endMs < firstMs || startMs > lastMs) return null;
+        const startRow = preparedHistoryData.find((d) => d.timestampMs >= startMs) || preparedHistoryData[0];
+        let endRow = preparedHistoryData[preparedHistoryData.length - 1];
+        for (let i = preparedHistoryData.length - 1; i >= 0; i--) {
+          if (preparedHistoryData[i].timestampMs <= endMs) {
+            endRow = preparedHistoryData[i];
+            break;
+          }
+        }
+        return { ...w, x1: startRow.time, x2: endRow.time };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [historyData, preparedHistoryData]);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
     if (type === 'checkbox') {
@@ -1143,8 +1168,11 @@ function App() {
   }, []);
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    if (name === 'type' || name === 'name' || name === 'location' || name === 'notes' || name === 'timestamp') {
+    const { name, value, type } = e.target;
+    if (type === 'checkbox') {
+      const checked = (e.target as HTMLInputElement).checked;
+      setLogFormData({ ...logFormData, [name]: checked });
+    } else if (name === 'type' || name === 'name' || name === 'location' || name === 'notes' || name === 'timestamp') {
       setLogFormData({ ...logFormData, [name]: value });
     } else {
       setLogFormData({ ...logFormData, [name]: parseFloat(value) || 0 });
@@ -1198,6 +1226,12 @@ function App() {
           location: logFormData.location || 'Abdomen',
           notes: logFormData.notes || '',
           ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
+          ...(logFormData.previous_site_failed
+            ? {
+                previous_site_failed: true,
+                failure_lookback_hours: logFormData.failure_lookback_hours > 0 ? logFormData.failure_lookback_hours : 8,
+              }
+            : {}),
         };
       } else if (logType === 'sensor_change') {
         endpoint = '/api/log/sensor_change';
@@ -1220,7 +1254,7 @@ function App() {
       if (res.ok) {
         showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
         if (logType !== 'meal') {
-          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '' });
+          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
         } else {
           setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
           setOptimizeMealComponents([]);
@@ -2053,6 +2087,60 @@ function App() {
                         <label>Notes (Optional)</label>
                         <input type="text" name="notes" value={logFormData.notes} onChange={handleLogInputChange} placeholder="e.g. Left side, slightly bruised" />
                       </div>
+                      <div
+                        className="inset-panel"
+                        style={{
+                          padding: '0.8rem 0.9rem',
+                          borderRadius: '10px',
+                          border: logFormData.previous_site_failed
+                            ? '1px solid rgba(245, 158, 11, 0.5)'
+                            : '1px solid var(--border-subtle)',
+                          background: logFormData.previous_site_failed
+                            ? 'rgba(245, 158, 11, 0.09)'
+                            : 'var(--bg-inset)',
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.55rem',
+                            cursor: 'pointer',
+                            fontWeight: 600,
+                            fontSize: '0.88rem',
+                            color: 'var(--text-main)',
+                            margin: 0,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            name="previous_site_failed"
+                            checked={logFormData.previous_site_failed}
+                            onChange={handleLogInputChange}
+                            style={{ width: '16px', height: '16px', accentColor: '#f59e0b', cursor: 'pointer' }}
+                          />
+                          <span>Previous site leaked / failed</span>
+                        </label>
+                        {logFormData.previous_site_failed && (
+                          <div style={{ marginTop: '0.7rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                            <div className="input-group" style={{ marginBottom: 0 }}>
+                              <label>Lookback (hours)</label>
+                              <input
+                                type="number"
+                                name="failure_lookback_hours"
+                                min="0.5"
+                                max="72"
+                                step="0.5"
+                                value={logFormData.failure_lookback_hours}
+                                onChange={handleLogInputChange}
+                              />
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: '#fbbf24', lineHeight: 1.45 }}>
+                              Excludes this lookback window from SystemID and 6h coherence checks, and resets the live EnKF subcutaneous insulin depot (<code>Isc1</code>/<code>Isc2</code>).
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </>
                   ) : logType === 'sensor_change' ? (
                     <>
@@ -2303,6 +2391,44 @@ function App() {
                     <span className="tabular-nums" style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.1rem' }}>
                       {historyHours}-hour retrospective of blood glucose, meals, and insulin dosing
                     </span>
+                    {historyExclusionOverlays.length > 0 && (
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                        {historyExclusionOverlays.map((w) => (
+                          <span
+                            key={`hist-excl-badge-${w.id}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.3rem',
+                              padding: '0.2rem 0.5rem',
+                              borderRadius: '999px',
+                              border: '1px solid rgba(245, 158, 11, 0.45)',
+                              background: 'rgba(245, 158, 11, 0.12)',
+                              color: '#fbbf24',
+                              fontSize: '0.7rem',
+                              fontWeight: 600,
+                            }}
+                            title={`${w.reason}: ${new Date(w.start_ts).toLocaleString()}–${new Date(w.end_ts).toLocaleString()}${w.notes ? ` · ${w.notes}` : ''}`}
+                          >
+                            <AlertTriangle size={11} />
+                            <span>Excluded: {w.reason.replace('_', ' ')}</span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteExclusion(w.id);
+                                showNotification('Exclusion window removed', 'success');
+                                await handleEventsMutated();
+                              }}
+                              title="Remove exclusion window"
+                              aria-label="Remove exclusion window"
+                              style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="segmented-control">
                     <button type="button" className="segmented-btn active" onClick={() => setHistorySubTab('events')}>
@@ -2361,6 +2487,17 @@ function App() {
                           {/* Target ranges */}
                           <ReferenceLine yAxisId="bg" y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 6" />
                           <ReferenceLine yAxisId="bg" y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 6" />
+                          {historyExclusionOverlays.map((w) => (
+                            <ReferenceArea
+                              key={`hist-excl-${w.id}`}
+                              yAxisId="bg"
+                              x1={w.x1}
+                              x2={w.x2}
+                              fill="rgba(245, 158, 11, 0.11)"
+                              stroke="rgba(245, 158, 11, 0.35)"
+                              strokeDasharray="3 3"
+                            />
+                          ))}
 
                           {/* Activity step bars — rendered first so they sit beneath everything */}
                           <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />

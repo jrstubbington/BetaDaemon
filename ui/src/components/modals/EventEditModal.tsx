@@ -84,6 +84,12 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
   const [notes, setNotes] = useState(
     event.kind === 'site_change' || event.kind === 'sensor_change' ? event.notes || '' : ''
   );
+  const [previousSiteFailed, setPreviousSiteFailed] = useState(
+    event.kind === 'site_change' ? Boolean(event.previous_site_failed) : false
+  );
+  const [failureLookbackHours, setFailureLookbackHours] = useState(
+    event.kind === 'site_change' && event.failure_lookback_hours ? String(event.failure_lookback_hours) : '8'
+  );
 
   useEffect(() => {
     setLocalTime(toLocalDateTimeInput(event.timestamp));
@@ -103,6 +109,13 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
     } else if (event.kind === 'site_change' || event.kind === 'sensor_change') {
       setLocation(event.location || 'Abdomen');
       setNotes(event.notes || '');
+      if (event.kind === 'site_change') {
+        setPreviousSiteFailed(Boolean(event.previous_site_failed));
+        setFailureLookbackHours(event.failure_lookback_hours ? String(event.failure_lookback_hours) : '8');
+      } else {
+        setPreviousSiteFailed(false);
+        setFailureLookbackHours('8');
+      }
     } else {
       setBgValue(String(event.value_mgdl));
       setCensoredHigh(event.source === 'fingerstick_hi');
@@ -173,12 +186,28 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
         await onSaved(resp.state);
         onClose();
       } else if (event.kind === 'site_change') {
+        let lookback = 8;
+        if (previousSiteFailed) {
+          lookback = parseFloat(failureLookbackHours);
+          if (Number.isNaN(lookback) || lookback < 0.5 || lookback > 72) {
+            setError('Lookback (hours) must be between 0.5 and 72 hours.');
+            setSaving(false);
+            return;
+          }
+        }
         const resp = await updateSiteChange(event.id, {
           timestamp: tsISO,
           location: location.trim() || 'Abdomen',
           notes: notes.trim(),
+          previous_site_failed: previousSiteFailed,
+          failure_lookback_hours: previousSiteFailed ? lookback : 0,
         });
-        showNotification('Site change updated and metabolic state replayed', 'success');
+        showNotification(
+          previousSiteFailed
+            ? `Site change updated & ${lookback}h leak exclusion replayed`
+            : 'Site change updated and metabolic state replayed',
+          'success'
+        );
         await onSaved(resp.state);
         onClose();
       } else if (event.kind === 'sensor_change') {
@@ -417,6 +446,73 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   style={{ padding: '0.65rem 0.85rem', fontSize: '0.95rem' }}
                 />
               </div>
+              {event.kind === 'site_change' && (
+                <div
+                  className="inset-panel"
+                  style={{
+                    padding: '0.8rem 0.9rem',
+                    borderRadius: '10px',
+                    border: previousSiteFailed
+                      ? '1px solid rgba(245, 158, 11, 0.5)'
+                      : '1px solid var(--border-subtle)',
+                    background: previousSiteFailed
+                      ? 'rgba(245, 158, 11, 0.09)'
+                      : 'var(--bg-inset)',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.55rem',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                      fontSize: '0.88rem',
+                      color: 'var(--text-main)',
+                      margin: 0,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={previousSiteFailed}
+                      onChange={(e) => setPreviousSiteFailed(e.target.checked)}
+                      style={{ width: '16px', height: '16px', accentColor: '#f59e0b', cursor: 'pointer' }}
+                    />
+                    <span>Previous site leaked / failed</span>
+                  </label>
+                  {previousSiteFailed && (
+                    <div style={{ marginTop: '0.7rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                      <div className="input-group" style={{ marginBottom: 0 }}>
+                        <label>Lookback (hours)</label>
+                        <input
+                          type="number"
+                          min="0.5"
+                          max="72"
+                          step="0.5"
+                          value={failureLookbackHours}
+                          onChange={(e) => setFailureLookbackHours(e.target.value)}
+                          style={{ padding: '0.55rem 0.75rem', fontSize: '0.92rem' }}
+                        />
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: '0.45rem',
+                          fontSize: '0.78rem',
+                          lineHeight: 1.45,
+                          color: '#fbbf24',
+                        }}
+                      >
+                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <span>
+                          Excludes this {failureLookbackHours || '8'}h window from SystemID and 6h coherence checks, and resets the live EnKF subcutaneous insulin depot (<code>Isc1</code>/<code>Isc2</code>).
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
 

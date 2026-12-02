@@ -216,6 +216,19 @@ export interface HistoricalDeviceChangeEvent {
   timestamp: string;
   location: string;
   notes?: string;
+  previous_site_failed?: boolean;
+  failure_lookback_hours?: number;
+}
+
+export type ExclusionReason = 'site_leak' | 'occlusion' | 'bad_sensor' | 'illness';
+
+export interface ExclusionWindow {
+  id: number;
+  start_ts: string;
+  end_ts: string;
+  reason: ExclusionReason | string;
+  notes?: string;
+  created_at?: string;
 }
 
 export interface HistoricalData {
@@ -226,6 +239,7 @@ export interface HistoricalData {
   activity?: { timestamp: string; steps: number }[];
   site_changes?: HistoricalDeviceChangeEvent[];
   sensor_changes?: HistoricalDeviceChangeEvent[];
+  exclusion_windows?: ExclusionWindow[];
   forecast_band?: { min: number; max: number; mean: number }[];
 }
 
@@ -264,6 +278,8 @@ export type EditableEvent =
       timestamp: string;
       location: string;
       notes: string;
+      previous_site_failed?: boolean;
+      failure_lookback_hours?: number;
     }
   | {
       kind: 'sensor_change';

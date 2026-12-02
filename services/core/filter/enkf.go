@@ -112,6 +112,132 @@ func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
 	}
 }
 
+// ResetSubcutaneousDepot zeros the subcutaneous insulin depot states (T1..T5,
+// TLymph, and Nia) across all ensemble members, resets site age to 0, and
+// modestly inflates ensemble covariance on glucose and plasma/hepatic insulin
+// so the filter stops expecting phantom absorption from a leaked/occluded site.
+func (f *EnKF) ResetSubcutaneousDepot() {
+	if f == nil || len(f.Models) == 0 {
+		return
+	}
+
+	for _, sm := range f.Models {
+		if sm == nil || len(sm.State) <= stubbington.StateNia {
+			continue
+		}
+		sm.State[stubbington.StateT1] = 0.0
+		sm.State[stubbington.StateT2] = 0.0
+		sm.State[stubbington.StateT3] = 0.0
+		sm.State[stubbington.StateT4] = 0.0
+		sm.State[stubbington.StateT5] = 0.0
+		sm.State[stubbington.StateTLymph] = 0.0
+		sm.State[stubbington.StateNia] = 0.0
+		sm.SiteAgeHours = 0.0
+	}
+
+	n := len(f.Models)
+	if n >= 2 {
+		// Deterministic zero-mean symmetric template derived from member specs
+		// so degenerate zero-spread states (e.g. Ip/Il in fingerstick mode) gain
+		// physical ensemble covariance without shifting ensemble means.
+		template := make([]float64, n)
+		var tMean float64
+		for i := range f.Models {
+			if i < len(f.Specs) {
+				template[i] = f.Specs[i].InitBGOffset
+			}
+			tMean += template[i]
+		}
+		tMean /= float64(n)
+		var tVar float64
+		for i := range template {
+			template[i] -= tMean
+			tVar += template[i] * template[i]
+		}
+		tStd := math.Sqrt(tVar / float64(n-1))
+		if tStd > 1e-9 {
+			for i := range template {
+				template[i] /= tStd
+			}
+		} else {
+			for i := range template {
+				if i%2 == 0 {
+					template[i] = 1.0
+				} else {
+					template[i] = -1.0
+				}
+			}
+		}
+
+		const inflateFactor = 1.35
+		inflateWithFloor := func(stateIdx int, minVal, minStd, templateSign float64) {
+			var mean float64
+			for _, sm := range f.Models {
+				mean += sm.State[stateIdx]
+			}
+			mean /= float64(n)
+
+			var variance float64
+			for _, sm := range f.Models {
+				d := sm.State[stateIdx] - mean
+				variance += d * d
+			}
+			std := math.Sqrt(variance / float64(n-1))
+
+			if std > 1e-9 {
+				targetStd := std * inflateFactor
+				if targetStd < minStd {
+					targetStd = minStd
+				}
+				scale := targetStd / std
+				for _, sm := range f.Models {
+					v := mean + scale*(sm.State[stateIdx]-mean)
+					if v < minVal {
+						v = minVal
+					}
+					sm.State[stateIdx] = v
+				}
+			} else if minStd > 0 {
+				for i, sm := range f.Models {
+					v := mean + templateSign*minStd*template[i]
+					if v < minVal {
+						v = minVal
+					}
+					sm.State[stateIdx] = v
+				}
+			}
+		}
+
+		vg := f.Models[0].Params.VG
+		if vg <= 0 {
+			vg = 1.88
+		}
+		var meanIp, meanIl float64
+		for _, sm := range f.Models {
+			meanIp += sm.State[stubbington.StateIp]
+			meanIl += sm.State[stubbington.StateIl]
+		}
+		meanIp /= float64(n)
+		meanIl /= float64(n)
+
+		ipFloor := math.Max(0.15*meanIp, 0.5)
+		ilFloor := math.Max(0.15*meanIl, 0.25)
+
+		inflateWithFloor(stubbington.StateGp, 30.0*vg, 12.0*vg, +1.0)
+		inflateWithFloor(stubbington.StateGt, 0.0, 10.0*vg, +1.0)
+		inflateWithFloor(stubbington.StateGcgm, 30.0, 12.0, +1.0)
+		inflateWithFloor(stubbington.StateIp, 0.0, ipFloor, -1.0)
+		inflateWithFloor(stubbington.StateIl, 0.0, ilFloor, -1.0)
+	}
+
+	f.RecentInnovations = nil
+	for _, sm := range f.Models {
+		if sm != nil {
+			sm.PrevBG = sm.GetBG()
+		}
+	}
+}
+
 // AddStimulantDose injects a sympathomimetic dose into all ensemble members.
 func (f *EnKF) AddStimulantDose(doseMg float64, isXR bool) {
 	for _, sm := range f.Models {

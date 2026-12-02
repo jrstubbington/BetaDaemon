@@ -220,6 +220,7 @@ type LiveEnKFSnapshot struct {
 	EvalStates            []TrajectoryState
 	SimulatedBGs          []float64
 	ActualBGs             []float64
+	ResidualTimestamps    []time.Time
 	HistoryTrajectory     []ForecastPoint
 	LastSite              *SiteChangeRecord
 	LastSensor            *SensorChangeRecord
@@ -280,6 +281,7 @@ func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) stri
 		{"med", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(dose_mg), 0) FROM medication_doses`},
 		{"site", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM site_changes`},
 		{"sens", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM sensor_changes`},
+		{"excl", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(end_ts), ''), 0.0 FROM exclusion_windows`},
 		{"param", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), ''), COALESCE(SUM(p_is + p_ger + p_egp + p_ktr_mult), 0) FROM patient_parameters WHERE is_champion = 1`},
 	}
 
@@ -428,6 +430,26 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		recentBoluses = deduplicateBoluses(queryReportBoluses(conn, startBolusStr, endBolusStr, time.UTC))
 	}
 
+	simStart := now.Add(-time.Duration(fetchHours) * time.Hour)
+	if len(simHistory) > 0 {
+		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {
+			simStart = t0
+		}
+	}
+	exclusions, _ := GetExclusionWindowsInRange(simStart, now.Add(5*time.Minute))
+	siteResetApplied := make([]bool, len(exclusions))
+
+	if len(recentBoluses) > 0 && len(exclusions) > 0 {
+		filtered := make([]rawBolusEvent, 0, len(recentBoluses))
+		for _, b := range recentBoluses {
+			if IsTimestampExcludedByReasons(b.ts, exclusions, "site_leak", "occlusion") {
+				continue
+			}
+			filtered = append(filtered, b)
+		}
+		recentBoluses = filtered
+	}
+
 	champParams := FetchChampionParameters()
 	hasCalibrated := HasCalibratedChampion()
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, mode == "cgm")
@@ -457,6 +479,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	lstmHistory := make([]mpc.TimeStep, 0, len(evalHistory))
 	evalStates := make([]TrajectoryState, 0, len(evalHistory))
 	var simulatedBGs, actualBGs []float64
+	var residualTimestamps []time.Time
 
 	historyTrajectory := make([]ForecastPoint, 0, 75)
 	sixHoursAgo := now.Add(-6 * time.Hour)
@@ -542,8 +565,24 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				predMean, _, _, _, _ := enkf.Summary(src)
 				simulatedBGs = append(simulatedBGs, predMean)
 				actualBGs = append(actualBGs, step.BGError)
+				residualTimestamps = append(residualTimestamps, stepTime)
 			}
-			enkf.AssimilateObservation(step.BGError, src)
+			if !(src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
+				enkf.AssimilateObservation(step.BGError, src)
+			}
+		}
+
+		if !stepTime.IsZero() && len(exclusions) > 0 {
+			bucketEnd := stepTime.Add(5 * time.Minute)
+			for j, w := range exclusions {
+				if siteResetApplied[j] || (w.Reason != "site_leak" && w.Reason != "occlusion") {
+					continue
+				}
+				if !w.EndTS.Before(simStart) && !w.EndTS.After(now) && !w.EndTS.After(bucketEnd) {
+					enkf.ResetSubcutaneousDepot()
+					siteResetApplied[j] = true
+				}
+			}
 		}
 
 		if !stepTime.IsZero() && !stepTime.Before(sixHoursAgo) && !stepTime.Before(firstObsTime) && stepTime.Before(now) {
@@ -554,6 +593,17 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				Low:       hLow,
 				High:      hHigh,
 			})
+		}
+	}
+
+	// Apply any trailing site failure reset whose EndTS fell between the last bucket start and now.
+	for j, w := range exclusions {
+		if siteResetApplied[j] || (w.Reason != "site_leak" && w.Reason != "occlusion") {
+			continue
+		}
+		if !w.EndTS.Before(simStart) && !w.EndTS.After(now) {
+			enkf.ResetSubcutaneousDepot()
+			siteResetApplied[j] = true
 		}
 	}
 
@@ -607,6 +657,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		EvalStates:            evalStates,
 		SimulatedBGs:          simulatedBGs,
 		ActualBGs:             actualBGs,
+		ResidualTimestamps:    residualTimestamps,
 		HistoryTrajectory:     historyTrajectory,
 		LastSite:              lastSite,
 		LastSensor:            lastSensor,
@@ -800,6 +851,7 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 		ismRatio := nowISMRatio
 
 		// Empirical occlusion / severe resistance check using actual measured boluses & BG deltas
+		occlusionExcl, _ := GetExclusionWindowsInRange(now.Add(-4*time.Hour), now.Add(5*time.Minute))
 		var priorBolusU, earlierBG float64
 		hasEarlierBG := false
 		bolusWindowStart := now.Add(-4 * time.Hour)
@@ -810,7 +862,8 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 			if err != nil {
 				continue
 			}
-			if step.ActiveInsulin > 0 && !ts.Before(bolusWindowStart) && !ts.After(bolusWindowEnd) {
+			if step.ActiveInsulin > 0 && !ts.Before(bolusWindowStart) && !ts.After(bolusWindowEnd) &&
+				!IsTimestampExcludedByReasons(ts, occlusionExcl, "site_leak", "occlusion") {
 				priorBolusU += step.ActiveInsulin
 			}
 			if !hasEarlierBG && step.HasBG && step.BGError > 0 && !ts.Before(bolusWindowStart) && !ts.After(earlierBGEnd) {

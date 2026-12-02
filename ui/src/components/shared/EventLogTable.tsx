@@ -77,6 +77,8 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
           timestamp: sc.timestamp,
           location: sc.location || 'Abdomen',
           notes: sc.notes || '',
+          previous_site_failed: sc.previous_site_failed,
+          failure_lookback_hours: sc.failure_lookback_hours,
         },
       });
     });

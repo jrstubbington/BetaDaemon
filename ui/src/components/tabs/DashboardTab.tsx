@@ -1,18 +1,34 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
+import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ReferenceArea, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
-import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, logSiteChange } from '../../api';
-import type { HistoricalData, CurrentStateResponse, EditableEvent } from '../../types';
+import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion } from '../../api';
+import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWindow } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
+import { SiteChangeModal } from '../modals/SiteChangeModal';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
 const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
 
+const formatExclusionReason = (reason: string) => {
+  switch (reason) {
+    case 'site_leak':
+      return 'Site Leak';
+    case 'occlusion':
+      return 'Occlusion';
+    case 'bad_sensor':
+      return 'Bad Sensor';
+    case 'illness':
+      return 'Illness';
+    default:
+      return reason || 'Excluded';
+  }
+};
+
 // Unified trajectory tooltip: ONE shared-timestamp popover covering the model
 // curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
 // fingerstick near that timestamp (with live Δ = Actual − Model).
-const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, theme }) => {
+const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, exclusions, theme }) => {
   if (!active || !payload || payload.length === 0) return null;
   const hoveredRow = payload[0]?.payload;
   const ts = Number(hoveredRow?.timestampMs ?? label);
@@ -80,6 +96,16 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, t
       });
     }
   }
+  const activeExcl = Array.isArray(exclusions)
+    ? exclusions.find((w: any) => ts >= w.startMs && ts <= w.endMs)
+    : null;
+  if (activeExcl) {
+    rows.push({
+      label: 'Exclusion',
+      value: `${formatExclusionReason(activeExcl.reason)} (ignored)`,
+      color: '#fbbf24',
+    });
+  }
 
   return (
     <div style={{
@@ -139,6 +165,8 @@ const DashboardTab: React.FC<{
   const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
   const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
+  const [siteChangeModalOpen, setSiteChangeModalOpen] = useState<boolean>(false);
+  const [exclusions, setExclusions] = useState<ExclusionWindow[]>([]);
   const [expandedTiles, setExpandedTiles] = useState<Record<string, boolean>>({});
 
   const notify = useCallback(
@@ -183,12 +211,14 @@ const DashboardTab: React.FC<{
   const loadDashboard = useCallback(async (signal?: AbortSignal) => {
     const isStale = () => Boolean(signal?.aborted || !mountedRef.current);
     try {
-      const [hist, stateResp] = await Promise.all([
+      const [hist, stateResp, exclList] = await Promise.all([
         fetchHistory(6, signal),
         fetchCurrentState(signal),
+        fetchExclusions(24, signal),
       ]);
       if (isStale()) return;
 
+      setExclusions(Array.isArray(exclList) ? exclList : []);
       if (stateResp) {
         setCurrentState(stateResp);
       }
@@ -425,9 +455,28 @@ const chartData = useMemo(() => {
   return Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs);
 }, [baseChartData, liveOdeCurve, showOdeBaseline]);
 
+const visibleExclusions = useMemo(() => {
+  const [domStart, domEnd] = chartDomain;
+  return exclusions
+    .map((w) => {
+      const startMs = new Date(w.start_ts).getTime();
+      const endMs = new Date(w.end_ts).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+      if (endMs < domStart || startMs > domEnd) return null;
+      return {
+        ...w,
+        startMs,
+        endMs,
+        clampedStartMs: Math.max(startMs, domStart),
+        clampedEndMs: Math.min(endMs, domEnd),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null && x.clampedEndMs > x.clampedStartMs);
+}, [exclusions, chartDomain]);
+
 const renderTrajectoryTooltip = useCallback(
-  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} theme={theme} />,
-  [chartData, theme]
+  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} exclusions={visibleExclusions} theme={theme} />,
+  [chartData, visibleExclusions, theme]
 );
 
 const getBGColor = (bg: number | null) => {
@@ -500,16 +549,13 @@ const getBGColor = (bg: number | null) => {
     }
   };
 
-  const handleQuickSiteChange = async () => {
-    setLogBGError(null);
-    setLoggingBG(true);
+  const handleDeleteExclusion = async (id: number) => {
     try {
-      await logSiteChange('Abdomen', 'Logged from dashboard');
-      await loadDashboard();
+      await deleteExclusion(id);
+      notify('Exclusion window removed', 'success');
+      await handleEventMutated();
     } catch (err: any) {
-      setLogBGError(err?.message || 'Failed to log site change');
-    } finally {
-      setLoggingBG(false);
+      notify(err?.message || 'Failed to delete exclusion window', 'error');
     }
   };
 
@@ -576,6 +622,8 @@ const getBGColor = (bg: number | null) => {
           timestamp: sc.timestamp,
           location: sc.location || 'Abdomen',
           notes: sc.notes || '',
+          previous_site_failed: sc.previous_site_failed,
+          failure_lookback_hours: sc.failure_lookback_hours,
         },
       });
     });
@@ -760,7 +808,7 @@ const getBGColor = (bg: number | null) => {
             <button
               type="button"
               disabled={loggingBG}
-              onClick={handleQuickSiteChange}
+              onClick={() => setSiteChangeModalOpen(true)}
               className="btn-secondary"
               style={{ flex: 1, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
             >
@@ -930,6 +978,46 @@ const getBGColor = (bg: number | null) => {
                 <span className="text-muted">Last 6 hours with projected trajectory</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {visibleExclusions.map((w) => (
+                  <span
+                    key={`excl-badge-${w.id}`}
+                    className="tabular-nums"
+                    title={`${formatExclusionReason(w.reason)}: ${new Date(w.start_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}–${new Date(w.end_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${w.notes ? ` · ${w.notes}` : ''}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.35rem',
+                      padding: '0.26rem 0.55rem',
+                      borderRadius: '999px',
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      color: '#fbbf24',
+                      fontSize: '0.71rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <AlertTriangle size={12} />
+                    <span>Excluded: {formatExclusionReason(w.reason)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteExclusion(w.id)}
+                      title="Remove exclusion window"
+                      aria-label="Remove exclusion window"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        padding: 0,
+                        lineHeight: 1,
+                        fontSize: '0.82rem',
+                        opacity: 0.85,
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
                 {liveOdeCurve && liveOdeCurve.curve.length > 0 && (
                   <button
                     type="button"
@@ -1027,6 +1115,17 @@ const getBGColor = (bg: number | null) => {
                     strokeDasharray="3 3"
                     label={{ value: 'NOW', position: 'insideTopRight', fill: '#94a3b8', fontSize: 10 }}
                   />
+                  {visibleExclusions.map((w) => (
+                    <ReferenceArea
+                      key={`excl-area-${w.id}`}
+                      x1={w.clampedStartMs}
+                      x2={w.clampedEndMs}
+                      fill="rgba(245, 158, 11, 0.11)"
+                      stroke="rgba(245, 158, 11, 0.35)"
+                      strokeDasharray="3 3"
+                      ifOverflow="extendDomain"
+                    />
+                  ))}
 
                   {/* Pure-ODE baseline: subtle dashed line behind the hybrid forecast */}
                   {showOdeBaseline && (
@@ -1236,6 +1335,13 @@ const getBGColor = (bg: number | null) => {
         )}
       </div>
 
+      {siteChangeModalOpen && (
+        <SiteChangeModal
+          onClose={() => setSiteChangeModalOpen(false)}
+          onSaved={handleEventMutated}
+          showNotification={notify}
+        />
+      )}
       {editingEvent && (
         <EventEditModal
           event={editingEvent}
