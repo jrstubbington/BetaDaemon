@@ -135,7 +135,12 @@ func TestPreBolusParityAcrossTicks(t *testing.T) {
 		t.Cleanup(invalidateOptCache)
 		seedChampionParamsForSyncTest(t)
 
-		now := time.Now().UTC().Truncate(time.Second)
+		fixedNow := time.Date(2026, 12, 1, 18, 39, 0, 0, time.UTC)
+		origNowUTC := nowUTC
+		nowUTC = func() time.Time { return fixedNow }
+		t.Cleanup(func() { nowUTC = origNowUTC })
+
+		now := fixedNow
 		if err := LogBGReading(now.Add(-2*time.Minute), 122.0, "fingerstick", "Manual"); err != nil {
 			t.Fatalf("LogBGReading: %v", err)
 		}
@@ -170,7 +175,9 @@ func TestPreBolusParityAcrossTicks(t *testing.T) {
 				min2h = resp.BgCurve[i]
 			}
 		}
-		if peak < 130.0 || min2h < 70.0 {
+		// Starting BG is 122 mg/dL with 5.5U pre-bolused 20m ahead of an 18g F meal;
+		// without the +17m meal BG crashes < 70, whereas with the meal 2h peak reaches ~129 mg/dL.
+		if peak < 126.0 || min2h < 70.0 {
 			t.Fatalf("RunOptimization missed scheduled +17m meal: peak=%.1f min2h=%.1f", peak, min2h)
 		}
 	})

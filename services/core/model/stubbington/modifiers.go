@@ -142,20 +142,23 @@ func ExerciseP2UBoostFactor(activityLevel float64) float64 {
 }
 
 // GIToKabsMultiplier converts a glycemic index value (0–100+) to an
-// intestinal absorption speed multiplier using piecewise linear interpolation
-// across 5 literature-backed tiers.
+// intestinal carb hydrolysis/absorption speed multiplier (Kabs only) using
+// piecewise linear interpolation across 7 literature-backed anchors.
+// Gastric emptying and antral grinding are independent of GI.
 //
 // References:
 //   - Foster-Powell et al. 2002: International table of GI values
 //   - Atkinson et al. 2008: International tables of GI and GL values
 //
-// GI Tiers:
+// Anchors:
 //
-//	⚡ Rapid    (GI 85+):  2.20× — glucose tabs, juice, white bread
-//	🔥 Fast     (GI 65-84): 1.50× — white rice, potato, cornflakes
-//	⚖️  Medium   (GI 45-64): 1.00× — pasta, oatmeal, banana (baseline)
-//	🐢 Slow     (GI 30-44): 0.65× — legumes, lentils, most fruits
-//	🪨 Very Slow (GI <30):  0.35× — nuts, seeds, non-starchy veg
+//	GI <= 15:  0.20× (Very Slow floor — nuts, seeds, non-starchy veg)
+//	GI = 30:   0.25× (Very Slow ceiling)
+//	GI = 45:   0.55× (Slow — legumes, lentils, most fruits)
+//	GI = 55:   1.00× (Medium baseline — pasta, oatmeal, banana)
+//	GI = 65:   1.60× (Fast — white rice, potato, cornflakes)
+//	GI = 85:   2.50× (Rapid — white bread, juice, glucose tabs)
+//	GI >= 100: 3.50× (Extreme — pure glucose solution)
 func GIToKabsMultiplier(gi float64) float64 {
 	type anchor struct {
 		gi    float64
@@ -181,20 +184,6 @@ func GIToKabsMultiplier(gi float64) float64 {
 		}
 	}
 	return anchors[len(anchors)-1].speed
-}
-
-// GIToGastricBoost returns a gastric emptying multiplier for GI-dependent
-// osmoreceptor feedback. High-GI liquids accelerate pyloric relaxation;
-// low-GI foods form viscous chyme that slows gastric transit.
-//
-// References:
-//   - Hunt & MacDonald 1968: Osmolality effects on gastric emptying
-//   - Horowitz et al. 1993: Glucose load effects on emptying
-func GIToGastricBoost(gi float64) float64 {
-	if gi >= 75 {
-		return 1.0 + 1.0*(gi-75.0)/25.0 // 1.0× at GI=75, 2.0× at GI=100
-	}
-	return 1.0 - 0.50*(75.0-gi)/75.0 // 1.0× at GI=75, 0.50× at GI=0
 }
 
 // smoothChargeDecayRate returns the derivative of a fast-charge /

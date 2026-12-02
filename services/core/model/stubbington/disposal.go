@@ -324,13 +324,13 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Split into basal (GLUT1-driven, saturates at high BG) and
 	// insulin-dependent (GLUT4-driven, higher capacity).
 	// Also explicitly applying the Randle Cycle brake directly to Muscle capacity.
-	// Randle Cycle / MIIR: normalized to 1.0 at fasting baseline (FFA = 450 mg/dL).
+	// Randle Cycle / MIIR: normalized to 1.0 at fasting baseline (FFA <= 450 mg/dL).
 	// Postprandial FFA surges from high-fat meals induce physiological insulin resistance
-	// up to -35% (0.65x floor, Wolpert 2013), without paralyzing bolus action.
+	// up to -40% (half-sat 450 above fasting, Wolpert 2013) without affecting fasting equilibrium.
 	randleBrake := 1.0
 	if d.EnableMIIR && ffa > 450.0 {
 		excessFFA := ffa - 450.0
-		reduction := 0.35 * (excessFFA / (excessFFA + 600.0))
+		reduction := 0.40 * (excessFFA / (excessFFA + 450.0))
 		randleBrake = 1.0 - reduction
 	}
 	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake
