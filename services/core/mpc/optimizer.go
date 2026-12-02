@@ -86,6 +86,24 @@ func OptimizeBolus(
 	currentBG := physModel.GetBG()
 	maxPreBolus := MaxSafePreBolusMin(currentBG)
 
+	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, nil)
+	var (
+		zeroMergedTraj []float64
+		zeroCost       float64
+	)
+	if fasting {
+		zeroScratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
+		zeroPhysTraj := PredictTrajectoryFast(
+			physModel.Clone(), BolusPlan{}, horizonMin,
+			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, zeroScratch,
+		)
+		zeroMergedTraj = MergePredictions(zeroPhysTraj, residuals)
+		zeroCost = EvaluateCost(zeroPhysTraj, zeroMergedTraj, 0.0)
+		if shouldSkipFastingBolus(currentBG, zeroMergedTraj) {
+			return BolusPlan{}, zeroMergedTraj, ConfidenceMetrics{}
+		}
+	}
+
 	// ─── Adaptive Grid Narrowing ─────────────────────────────────────────────
 	// Narrow the coarse bolus range using ICR/CF estimates when available.
 	// This eliminates physiologically absurd candidates (e.g. 25U for a 30g meal).
@@ -184,6 +202,9 @@ func OptimizeBolus(
 	}
 
 	var fineCandidates []BolusPlan
+	if fasting && minB > 0.0 {
+		fineCandidates = append(fineCandidates, BolusPlan{})
+	}
 	for bIdx := int(math.Round(minB * 10)); bIdx <= int(math.Round(maxB * 10)); bIdx++ {
 		totalBolus := float64(bIdx) / 10.0
 
@@ -237,8 +258,12 @@ func OptimizeBolus(
 		}
 	}
 
-	// Re-run the best plan to get the full trajectory for UI display
-	if minCost < math.MaxFloat64 {
+	if fasting && zeroCost <= minCost {
+		bestPlan = BolusPlan{}
+		minCost = zeroCost
+		bestTrajectory = zeroMergedTraj
+	} else if minCost < math.MaxFloat64 {
+		// Re-run the best plan to get the full trajectory for UI display
 		modelCopy := physModel.Clone()
 		physicsTrajectory, _ := PredictTrajectory(modelCopy, bestPlan, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex)
 		bestTrajectory = MergePredictions(physicsTrajectory, residuals)
@@ -291,6 +316,9 @@ func OptimizeBolus(
 		MaxImmediateDose: maxImmediate,
 		MinDelayedDose:   minDelayed,
 		MaxDelayedDose:   maxDelayed,
+	}
+	if fasting {
+		clearFastingMinDoseFloor(&metrics)
 	}
 
 	return bestPlan, bestTrajectory, metrics

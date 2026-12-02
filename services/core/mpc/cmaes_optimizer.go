@@ -420,6 +420,31 @@ func OptimizeBolusMultiWaveCMAESWithBackground(
 		maxPre = 30
 	}
 
+	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, background)
+	var (
+		zeroSched      DoseSchedule
+		zeroMergedTraj []float64
+		zeroCost       float64
+	)
+	evals := 0
+	var evalRecords []evaluatedCandidate
+	if fasting {
+		zeroSched, zeroMergedTraj, zeroCost = evaluateZeroScheduleBaseline(
+			physModel, horizonMin, residuals,
+			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, background,
+		)
+		evals = 1
+		if shouldSkipFastingBolus(currentBG, zeroMergedTraj) {
+			return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+		}
+		evalRecords = append(evalRecords, evaluatedCandidate{
+			imm:   0,
+			del:   0,
+			total: 0,
+			cost:  zeroCost,
+		})
+	}
+
 	bounds := make([][2]float64, 7)
 	for i := range bounds {
 		bounds[i] = [2]float64{0.0, 1.0}
@@ -455,8 +480,6 @@ func OptimizeBolusMultiWaveCMAESWithBackground(
 		Seed:           42,
 	}
 
-	evals := 0
-	var evalRecords []evaluatedCandidate
 	bestU, bestSearchCost := cmaes.OptimizeBatch(func(candidates [][]float64) []float64 {
 		schedules := make([]DoseSchedule, len(candidates))
 		plans := make([]BolusPlan, len(candidates))
@@ -493,7 +516,13 @@ func OptimizeBolusMultiWaveCMAESWithBackground(
 	mergedTraj := MergePredictions(physTraj, residuals)
 	totalDose := bestSched.TotalUnits()
 	rawCost := EvaluateCost(physTraj, mergedTraj, totalDose)
+	if fasting && zeroCost <= rawCost {
+		return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+	}
 	metrics := computeScheduleConfidenceMetrics(evalRecords, rawCost, bestPlan)
+	if fasting {
+		clearFastingMinDoseFloor(&metrics)
+	}
 
 	return CMAESBolusResult{
 		Schedule:    bestSched,
@@ -623,6 +652,31 @@ func OptimizeBolusSplitCMAESWithBackground(
 	currentBG := physModel.GetBG()
 	maxPre := MaxSafePreBolusMin(currentBG)
 
+	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, background)
+	var (
+		zeroSched      DoseSchedule
+		zeroMergedTraj []float64
+		zeroCost       float64
+	)
+	evals := 0
+	var evalRecords []evaluatedCandidate
+	if fasting {
+		zeroSched, zeroMergedTraj, zeroCost = evaluateZeroScheduleBaseline(
+			physModel, horizonMin, residuals,
+			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, background,
+		)
+		evals = 1
+		if shouldSkipFastingBolus(currentBG, zeroMergedTraj) {
+			return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+		}
+		evalRecords = append(evalRecords, evaluatedCandidate{
+			imm:   0,
+			del:   0,
+			total: 0,
+			cost:  zeroCost,
+		})
+	}
+
 	bounds := make([][2]float64, 4)
 	for i := range bounds {
 		bounds[i] = [2]float64{0.0, 1.0}
@@ -685,8 +739,6 @@ func OptimizeBolusSplitCMAESWithBackground(
 		},
 	}
 
-	evals := 0
-	var evalRecords []evaluatedCandidate
 	var bestU []float64
 	bestSearchCost := math.Inf(1)
 
@@ -733,7 +785,13 @@ func OptimizeBolusSplitCMAESWithBackground(
 	mergedTraj := MergePredictions(physTraj, residuals)
 	totalDose := bestSched.TotalUnits()
 	rawCost := EvaluateCost(physTraj, mergedTraj, totalDose)
+	if fasting && zeroCost <= rawCost {
+		return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+	}
 	metrics := computeScheduleConfidenceMetrics(evalRecords, rawCost, bestPlan)
+	if fasting {
+		clearFastingMinDoseFloor(&metrics)
+	}
 
 	return CMAESBolusResult{
 		Schedule:    bestSched,
@@ -828,6 +886,24 @@ func OptimizeBolusBucketsCMAES(
 	currentBG := physModel.GetBG()
 	maxPre := MaxSafePreBolusMin(currentBG)
 
+	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, nil)
+	var (
+		zeroSched      DoseSchedule
+		zeroMergedTraj []float64
+		zeroCost       float64
+	)
+	evals := 0
+	if fasting {
+		zeroSched, zeroMergedTraj, zeroCost = evaluateZeroScheduleBaseline(
+			physModel, horizonMin, residuals,
+			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, nil,
+		)
+		evals = 1
+		if shouldSkipFastingBolus(currentBG, zeroMergedTraj) {
+			return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+		}
+	}
+
 	n := len(BucketTimes)
 	bounds := make([][2]float64, n)
 	for i := range bounds {
@@ -865,7 +941,6 @@ func OptimizeBolusBucketsCMAES(
 		Seed:           42,
 	}
 
-	evals := 0
 	bestU, bestSearchCost := cmaes.OptimizeBatch(func(candidates [][]float64) []float64 {
 		schedules := make([]DoseSchedule, len(candidates))
 		penalties := make([]float64, len(candidates))
@@ -888,6 +963,9 @@ func OptimizeBolusBucketsCMAES(
 	mergedTraj := MergePredictions(physTraj, residuals)
 	totalDose := bestSched.TotalUnits()
 	rawCost := EvaluateCost(physTraj, mergedTraj, totalDose)
+	if fasting && zeroCost <= rawCost {
+		return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
+	}
 
 	return CMAESBolusResult{
 		Schedule:    bestSched,

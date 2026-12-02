@@ -947,8 +947,27 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 			if throttled {
 				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
+				throttledTotal := bestSchedule.TotalUnits()
+				if metrics.MaxTotalDose > throttledTotal {
+					metrics.MaxTotalDose = throttledTotal
+				}
+				if metrics.MinTotalDose > throttledTotal {
+					metrics.MinTotalDose = throttledTotal
+				}
+				if metrics.MaxImmediateDose > bestPlan.ImmediateUnits {
+					metrics.MaxImmediateDose = bestPlan.ImmediateUnits
+				}
+				if metrics.MinImmediateDose > bestPlan.ImmediateUnits {
+					metrics.MinImmediateDose = bestPlan.ImmediateUnits
+				}
+				if metrics.MaxDelayedDose > bestPlan.DelayedUnits {
+					metrics.MaxDelayedDose = bestPlan.DelayedUnits
+				}
+				if metrics.MinDelayedDose > bestPlan.DelayedUnits {
+					metrics.MinDelayedDose = bestPlan.DelayedUnits
+				}
 				log.Printf("[EnKF-Guard] Throttled %s schedule to %.1fU (Imm=%.1fU Del/Ext=%.1fU) to protect p10 lower bound (p10Min=%.1f)",
-					effectiveDeliveryMode, bestSchedule.TotalUnits(), bestPlan.ImmediateUnits, bestPlan.DelayedUnits, p10Min)
+					effectiveDeliveryMode, throttledTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits, p10Min)
 				physTraj, _ := mpc.PredictScheduleTrajectory(physModel.Clone(), bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
 				if req.EnableLSTM {
 					odeBaselineMgdl = physTraj
@@ -963,6 +982,12 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 					trajectory = physTraj
 				}
 			}
+		}
+
+		if totalCarbs <= 0 && startCOB+bgSched.TotalScheduledCarbsG() <= mpc.FastingCOBThresholdG {
+			metrics.MinTotalDose = 0
+			metrics.MinImmediateDose = 0
+			metrics.MinDelayedDose = 0
 		}
 
 		log.Printf("[MPC Result] (%s) Total=%.1fU [%s] Immediate=%.1fU Delayed=%.1fU PreBolus=%dmin Delay=%dmin",
@@ -1261,11 +1286,18 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 
 			maxSafe := resp.ConfidenceMetrics.MaxTotalDose
 			minSafe := resp.ConfidenceMetrics.MinTotalDose
-			if maxSafe > 0 && smoothedDose > maxSafe {
-				smoothedDose = maxSafe
+			if req.CarbsG <= 0 && req.SugarG <= 0 && resp.StartingState.COB <= mpc.FastingCOBThresholdG {
+				minSafe = 0
 			}
-			if minSafe > 0 && smoothedDose < minSafe {
-				smoothedDose = minSafe
+			if rawDose == 0 && maxSafe == 0 {
+				smoothedDose = 0
+			} else {
+				if maxSafe > 0 && smoothedDose > maxSafe {
+					smoothedDose = maxSafe
+				}
+				if minSafe > 0 && smoothedDose < minSafe {
+					smoothedDose = minSafe
+				}
 			}
 
 			if rawDose > 0 {
