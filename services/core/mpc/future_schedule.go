@@ -39,6 +39,25 @@ func (s *FutureSchedule) IsEmpty() bool {
 	return s == nil || (len(s.Meals) == 0 && len(s.Boluses) == 0)
 }
 
+// TotalScheduledCarbsG returns total scheduled meal carbohydrates (grams)
+// across all upcoming meals in the background schedule.
+func (s *FutureSchedule) TotalScheduledCarbsG() float64 {
+	if s == nil {
+		return 0
+	}
+	total := 0.0
+	for _, m := range s.Meals {
+		carbs := m.CarbsG
+		if m.SugarsG > carbs {
+			carbs = m.SugarsG
+		}
+		if carbs > 0 {
+			total += carbs
+		}
+	}
+	return total
+}
+
 // HasExtendedWaves reports whether any scheduled bolus is a continuous extended wave.
 func (s *FutureSchedule) HasExtendedWaves() bool {
 	if s == nil {
