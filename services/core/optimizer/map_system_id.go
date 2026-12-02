@@ -4,6 +4,7 @@ import (
 	"log"
 	"math"
 	"sort"
+	"sync"
 	"time"
 
 	"betadaemon/core/model/stubbington"
@@ -381,9 +382,68 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 	return medIdx
 }
 
-func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, outResiduals *[]float64) (float64, int) {
-	if len(history) < 2 {
+// DerivativeLossWeight weights the 15-minute smoothed rate-of-change (dG/dt) MAE penalty
+// (mg/dL per mg/dL/min) in the MAP SystemID objective so CMA-ES penalizes over-damped flat-lining.
+const DerivativeLossWeight = 35.0
+
+// ComputeDerivativeMAE15m computes the mean absolute error of the 15-minute (3 x 5-min steps)
+// smoothed glucose rate of change |dG/dt_pred - dG/dt_actual| (mg/dL/min) over valid observed pairs.
+func ComputeDerivativeMAE15m(preds, actuals []float64) (mae float64, pairs int) {
+	n := len(preds)
+	if len(actuals) < n {
+		n = len(actuals)
+	}
+	if n <= 3 {
 		return 0, 0
+	}
+	var sumAE float64
+	for k := 3; k < n; k++ {
+		if actuals[k] <= 0 || actuals[k-3] <= 0 {
+			continue
+		}
+		rPred := (preds[k] - preds[k-3]) / 15.0
+		rAct := (actuals[k] - actuals[k-3]) / 15.0
+		sumAE += math.Abs(rPred - rAct)
+		pairs++
+	}
+	if pairs == 0 {
+		return 0, 0
+	}
+	return sumAE / float64(pairs), pairs
+}
+
+// ComputeMAPObjectiveLoss computes the composite data loss RMSE + derivWeight * rateMAE15m
+// over observed points (actuals[k] > 0), along with the component RMSE and 15m rate MAE.
+func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (totalLoss, rmse, rateMAE float64, obsCount int) {
+	n := len(preds)
+	if len(actuals) < n {
+		n = len(actuals)
+	}
+	var sumSE float64
+	for k := 0; k < n; k++ {
+		if actuals[k] <= 0 {
+			continue
+		}
+		diff := preds[k] - actuals[k]
+		if math.IsNaN(diff) || math.IsInf(diff, 0) {
+			return math.MaxFloat64, math.MaxFloat64, 0, 0
+		}
+		sumSE += diff * diff
+		obsCount++
+	}
+	if obsCount == 0 {
+		return math.MaxFloat64, math.MaxFloat64, 0, 0
+	}
+	rmse = math.Sqrt(sumSE / float64(obsCount))
+	if derivWeight > 0 {
+		rateMAE, _ = ComputeDerivativeMAE15m(preds[:n], actuals[:n])
+	}
+	return rmse + derivWeight*rateMAE, rmse, rateMAE, obsCount
+}
+
+func evaluateStubbingtonSpanMetrics(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, trackDeriv bool, outResiduals *[]float64) (sumSE float64, obsCount int, sumRateAE float64, ratePairs int) {
+	if len(history) < 2 {
+		return 0, 0, 0, 0
 	}
 
 	useHasBG := false
@@ -402,7 +462,7 @@ func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []m
 		}
 	}
 	if startIdx < 0 || startIdx >= len(history)-1 {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
 
 	basalRate := history[startIdx].BasalRateUHr
@@ -425,31 +485,58 @@ func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []m
 	m.InjectBG(history[startIdx].BGError)
 
 	stepsSinceAnchor := 0
-	var sumSE float64
-	obsCount := 0
+	var segPreds, segActs []float64
+	if trackDeriv {
+		segPreds = make([]float64, 0, 72)
+		segActs = make([]float64, 0, 72)
+	}
+	flushDerivSegment := func() {
+		if !trackDeriv || len(segPreds) <= 3 {
+			segPreds = segPreds[:0]
+			segActs = segActs[:0]
+			return
+		}
+		mae, pairs := ComputeDerivativeMAE15m(segPreds, segActs)
+		if pairs > 0 {
+			sumRateAE += mae * float64(pairs)
+			ratePairs += pairs
+		}
+		segPreds = segPreds[:0]
+		segActs = segActs[:0]
+	}
 
 	for i := startIdx; i < len(history); i++ {
 		step := history[i]
 		applyReplayStep(m, step, medicationDoses, &medDoseIdx)
 
-		if i > startIdx && hasObservation(step, useHasBG) {
-			var pred float64
-			if step.BGSource == "fingerstick" {
-				pred = m.GetPlasmaBG()
-			} else {
-				pred = m.GetBG()
-			}
-			diff := pred - step.BGError
-			if outResiduals != nil {
-				*outResiduals = append(*outResiduals, diff)
-			}
-			sumSE += diff * diff
-			obsCount++
+		if i > startIdx {
+			if hasObservation(step, useHasBG) {
+				var pred float64
+				if step.BGSource == "fingerstick" {
+					pred = m.GetPlasmaBG()
+				} else {
+					pred = m.GetBG()
+				}
+				diff := pred - step.BGError
+				if outResiduals != nil {
+					*outResiduals = append(*outResiduals, diff)
+				}
+				sumSE += diff * diff
+				obsCount++
+				if trackDeriv {
+					segPreds = append(segPreds, pred)
+					segActs = append(segActs, step.BGError)
+				}
 
-			elapsedMin := stepsSinceAnchor * 5
-			if elapsedMin >= 360 || (step.BGSource == "fingerstick" && elapsedMin >= 120) {
-				m.InjectBG(step.BGError)
-				stepsSinceAnchor = 0
+				elapsedMin := stepsSinceAnchor * 5
+				if elapsedMin >= 360 || (step.BGSource == "fingerstick" && elapsedMin >= 120) {
+					flushDerivSegment()
+					m.InjectBG(step.BGError)
+					stepsSinceAnchor = 0
+				}
+			} else if trackDeriv {
+				segPreds = append(segPreds, 0)
+				segActs = append(segActs, 0)
 			}
 		}
 
@@ -459,8 +546,52 @@ func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []m
 		}
 		stepsSinceAnchor++
 	}
+	flushDerivSegment()
 
+	return sumSE, obsCount, sumRateAE, ratePairs
+}
+
+func evaluateStubbingtonSpanSE(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, outResiduals *[]float64) (float64, int) {
+	sumSE, obsCount, _, _ := evaluateStubbingtonSpanMetrics(weight, fullParams, history, medicationDoses, autoBasal, preseedPK, false, outResiduals)
 	return sumSE, obsCount
+}
+
+// EvaluateStubbingtonReplayLoss evaluates composite open-loop replay loss RMSE + derivWeight * rateMAE15m.
+func EvaluateStubbingtonReplayLoss(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, derivWeight float64) (float64, int) {
+	sumSE, obsCount, sumRateAE, ratePairs := evaluateStubbingtonSpanMetrics(weight, fullParams, history, medicationDoses, autoBasal, true, derivWeight > 0, nil)
+	if obsCount == 0 {
+		return math.MaxFloat64, 0
+	}
+	rmse := math.Sqrt(sumSE / float64(obsCount))
+	if derivWeight > 0 && ratePairs > 0 {
+		return rmse + derivWeight*(sumRateAE/float64(ratePairs)), obsCount
+	}
+	return rmse, obsCount
+}
+
+// EvaluateStubbingtonSpansLoss evaluates composite pooled open-loop replay loss RMSE + derivWeight * rateMAE15m across spans.
+func EvaluateStubbingtonSpansLoss(weight float64, fullParams []float64, spans [][]mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, derivWeight float64) (float64, int) {
+	var totalSE, totalRateAE float64
+	totalObs, totalRatePairs := 0, 0
+	for _, span := range spans {
+		sumSE, obs, sumRateAE, pairs := evaluateStubbingtonSpanMetrics(weight, fullParams, span, medicationDoses, autoBasal, true, derivWeight > 0, nil)
+		if obs > 0 {
+			totalSE += sumSE
+			totalObs += obs
+		}
+		if pairs > 0 {
+			totalRateAE += sumRateAE
+			totalRatePairs += pairs
+		}
+	}
+	if totalObs == 0 {
+		return math.MaxFloat64, 0
+	}
+	rmse := math.Sqrt(totalSE / float64(totalObs))
+	if derivWeight > 0 && totalRatePairs > 0 {
+		return rmse + derivWeight*(totalRateAE/float64(totalRatePairs)), totalObs
+	}
+	return rmse, totalObs
 }
 
 // EvaluateStubbingtonReplayRMSE evaluates open-loop physiological replay RMSE across
@@ -512,23 +643,38 @@ type CalibrationWindow struct {
 // EvaluateStubbingtonWindowsRMSE evaluates open-loop physiological prediction RMSE across
 // multiple curated context+eval windows (such as pinned Case Studies) using pure ODE physics.
 func EvaluateStubbingtonWindowsRMSE(weight float64, fullParams []float64, windows []CalibrationWindow, medicationDoses []MedicationDose, autoBasal bool) (float64, int) {
+	return EvaluateStubbingtonWindowsRMSEWithExclusions(weight, fullParams, windows, medicationDoses, autoBasal, nil)
+}
+
+// EvaluateStubbingtonWindowsRMSEWithExclusions evaluates open-loop physiological prediction RMSE
+// across multiple curated context+eval windows while skipping any eval observation overlapping exclusions.
+func EvaluateStubbingtonWindowsRMSEWithExclusions(weight float64, fullParams []float64, windows []CalibrationWindow, medicationDoses []MedicationDose, autoBasal bool, exclusions []ExclusionInterval) (float64, int) {
+	_, rmse, _, obsCount := EvaluateStubbingtonWindowsLossWithExclusions(weight, fullParams, windows, medicationDoses, autoBasal, exclusions, 0.0)
+	return rmse, obsCount
+}
+
+// EvaluateStubbingtonWindowsLossWithExclusions evaluates open-loop physiological prediction RMSE
+// plus derivWeight * 15-minute smoothed dG/dt MAE across curated context+eval windows.
+func EvaluateStubbingtonWindowsLossWithExclusions(weight float64, fullParams []float64, windows []CalibrationWindow, medicationDoses []MedicationDose, autoBasal bool, exclusions []ExclusionInterval, derivWeight float64) (loss, rmse, rateMAE float64, obsCount int) {
 	if len(windows) == 0 {
-		return math.MaxFloat64, 0
+		return math.MaxFloat64, math.MaxFloat64, 0, 0
 	}
 
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
-	var sumSE float64
-	obsCount := 0
+	var sumSE, sumRateAE float64
+	totalRatePairs := 0
 
 	for _, win := range windows {
 		if len(win.Context) == 0 || len(win.Eval) == 0 {
 			continue
 		}
 
+		useHasBG := detectUseHasBG(win.Context) || detectUseHasBG(win.Eval)
+
 		startingBG := 0.0
 		startIdx := 0
 		for i, step := range win.Context {
-			if step.BGError > 0 {
+			if hasObservation(step, useHasBG) {
 				startingBG = step.BGError
 				startIdx = i
 				break
@@ -556,7 +702,7 @@ func EvaluateStubbingtonWindowsRMSE(weight float64, fullParams []float64, window
 		for i := startIdx; i < len(win.Context); i++ {
 			step := win.Context[i]
 			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
-			if step.BGError > 0 {
+			if hasObservation(step, useHasBG) {
 				recentContextBGs = append(recentContextBGs, step.BGError)
 				if len(recentContextBGs) > 3 {
 					recentContextBGs = recentContextBGs[1:]
@@ -580,24 +726,54 @@ func EvaluateStubbingtonWindowsRMSE(weight float64, fullParams []float64, window
 			m.InjectBGWithRate(latestBG, rate)
 		}
 
-		for _, step := range win.Eval {
+		var preds, acts []float64
+		if derivWeight > 0 {
+			preds = make([]float64, len(win.Eval))
+			acts = make([]float64, len(win.Eval))
+		}
+		for i, step := range win.Eval {
 			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
 			for t := 0.0; t < 5.0; t += 1.0 {
 				next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 				m.SetStateVector(next)
 			}
-			if step.BGError > 0 {
-				diff := m.GetBG() - step.BGError
-				sumSE += diff * diff
-				obsCount++
+			pred := m.GetBG()
+			if derivWeight > 0 {
+				preds[i] = pred
+			}
+			if !hasObservation(step, useHasBG) {
+				continue
+			}
+			if len(exclusions) > 0 {
+				if ts, ok := parseStepTimestamp(step.Timestamp); ok && stepOverlapsExclusions(ts, exclusions) {
+					continue
+				}
+			}
+			if derivWeight > 0 {
+				acts[i] = step.BGError
+			}
+			diff := pred - step.BGError
+			sumSE += diff * diff
+			obsCount++
+		}
+		if derivWeight > 0 {
+			wRateMAE, wPairs := ComputeDerivativeMAE15m(preds, acts)
+			if wPairs > 0 {
+				sumRateAE += wRateMAE * float64(wPairs)
+				totalRatePairs += wPairs
 			}
 		}
 	}
 
 	if obsCount == 0 {
-		return math.MaxFloat64, 0
+		return math.MaxFloat64, math.MaxFloat64, 0, 0
 	}
-	return math.Sqrt(sumSE / float64(obsCount)), obsCount
+	rmse = math.Sqrt(sumSE / float64(obsCount))
+	if totalRatePairs > 0 {
+		rateMAE = sumRateAE / float64(totalRatePairs)
+	}
+	loss = rmse + derivWeight*rateMAE
+	return loss, rmse, rateMAE, obsCount
 }
 
 func toNormalizedCoords(active []float64, specs []MAPParamSpec) []float64 {
@@ -703,14 +879,14 @@ func optimizeMAP4DWithEval(baseParams []float64, opts MAPOptimizeOptions, evalFn
 // OptimizeMAP4D fits the 4 orthogonal personal parameters using CMA-ES under Gaussian MAP priors.
 func OptimizeMAP4D(weight float64, trainHistory []mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions) ([]float64, float64) {
 	return optimizeMAP4DWithEval(baseParams, opts, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonReplayRMSE(weight, full, trainHistory, medicationDoses, autoBasal)
+		return EvaluateStubbingtonReplayLoss(weight, full, trainHistory, medicationDoses, autoBasal, DerivativeLossWeight)
 	})
 }
 
 // OptimizeMAP4DSpans fits the 4 orthogonal personal parameters across multiple non-contiguous spans.
 func OptimizeMAP4DSpans(weight float64, trainSpans [][]mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions) ([]float64, float64) {
 	return optimizeMAPWithSpecsAndEval(baseParams, MAPParamSpecs[:], opts, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonSpansRMSE(weight, full, trainSpans, medicationDoses, autoBasal)
+		return EvaluateStubbingtonSpansLoss(weight, full, trainSpans, medicationDoses, autoBasal, DerivativeLossWeight)
 	})
 }
 
@@ -725,7 +901,7 @@ func OptimizeMAP5DSpans(weight float64, trainSpans [][]mpc.TimeStep, baseParams 
 		}
 	}
 	return optimizeMAPWithSpecsAndEval(baseParams, MAPParamSpecs5D, opts, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonSpansRMSE(weight, full, trainSpans, medicationDoses, autoBasal)
+		return EvaluateStubbingtonSpansLoss(weight, full, trainSpans, medicationDoses, autoBasal, DerivativeLossWeight)
 	})
 }
 
@@ -740,7 +916,7 @@ func OptimizeMAP6DSpans(weight float64, trainSpans [][]mpc.TimeStep, baseParams 
 		}
 	}
 	return optimizeMAPWithSpecsAndEval(baseParams, MAPParamSpecs6D, opts, func(full []float64) (float64, int) {
-		return EvaluateStubbingtonSpansRMSE(weight, full, trainSpans, medicationDoses, autoBasal)
+		return EvaluateStubbingtonSpansLoss(weight, full, trainSpans, medicationDoses, autoBasal, DerivativeLossWeight)
 	})
 }
 
@@ -1000,23 +1176,106 @@ func ComputeMAPIdentifiability(fullParams []float64, specs []MAPParamSpec, resid
 	return report
 }
 
-// RunMultiWindowSystemIdPipeline fits the 4-parameter MAP subspace across curated multi-window
-// events (e.g. pinned Case Studies) using a deterministic 2/3 train, 1/3 interleaved holdout split.
+// ExclusionInterval represents a time span excluded from SystemID window fitting.
+type ExclusionInterval struct {
+	Start  time.Time
+	End    time.Time
+	Reason string
+}
+
+// CalibrationWindowBounds returns the inclusive-start, exclusive-end UTC bounds
+// spanned by a CalibrationWindow's Context and Eval slices.
+func CalibrationWindowBounds(win CalibrationWindow) (start, end time.Time, ok bool) {
+	update := func(step mpc.TimeStep) {
+		if step.Timestamp == "" {
+			return
+		}
+		ts, err := time.Parse(time.RFC3339, step.Timestamp)
+		if err != nil {
+			return
+		}
+		ts = ts.UTC()
+		if start.IsZero() || ts.Before(start) {
+			start = ts
+		}
+		stepEnd := ts.Add(5 * time.Minute)
+		if end.IsZero() || stepEnd.After(end) {
+			end = stepEnd
+		}
+		ok = true
+	}
+	for _, s := range win.Context {
+		update(s)
+	}
+	for _, s := range win.Eval {
+		update(s)
+	}
+	return start, end, ok
+}
+
+// WindowOverlapsExclusions reports whether any step in win overlaps any ExclusionInterval.
+func WindowOverlapsExclusions(win CalibrationWindow, exclusions []ExclusionInterval) bool {
+	if len(exclusions) == 0 {
+		return false
+	}
+	winStart, winEnd, ok := CalibrationWindowBounds(win)
+	if !ok {
+		return false
+	}
+	for _, ex := range exclusions {
+		if ex.Start.IsZero() || ex.End.IsZero() {
+			continue
+		}
+		exStart := ex.Start.UTC()
+		exEnd := ex.End.UTC()
+		if !exEnd.After(exStart) {
+			continue
+		}
+		if winStart.Before(exEnd) && winEnd.After(exStart) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterExcludedCalibrationWindows returns windows that do not overlap any ExclusionInterval.
+func FilterExcludedCalibrationWindows(windows []CalibrationWindow, exclusions []ExclusionInterval) []CalibrationWindow {
+	if len(exclusions) == 0 || len(windows) == 0 {
+		return windows
+	}
+	filtered := make([]CalibrationWindow, 0, len(windows))
+	for _, win := range windows {
+		if !WindowOverlapsExclusions(win, exclusions) {
+			filtered = append(filtered, win)
+		}
+	}
+	return filtered
+}
+
+// RunMultiWindowSystemIdPipeline fits the MAP subspace across curated multi-window
+// events (e.g. pinned Case Studies) using parallel 3-fold interleaved out-of-sample CV.
 func RunMultiWindowSystemIdPipeline(
 	weight float64,
 	windows []CalibrationWindow,
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
+	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
 	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
+	if len(exclusions) > 0 {
+		before := len(windows)
+		windows = FilterExcludedCalibrationWindows(windows, exclusions)
+		if skipped := before - len(windows); skipped > 0 {
+			log.Printf("[SystemID-MAP] Skipped %d calibration window(s) overlapping exclusion windows (%d remaining)", skipped, len(windows))
+		}
+	}
 	if len(windows) < 6 {
 		return false, clampedChampion, 0, 0
 	}
 
-	var trainWindows, evalWindows []CalibrationWindow
-	var combinedTrain []mpc.TimeStep
+	var combinedAll []mpc.TimeStep
 	var earliestStart, latestEnd time.Time
-	for i, win := range windows {
+	for _, win := range windows {
 		if len(win.Context) > 0 {
 			if ts, err := time.Parse(time.RFC3339, win.Context[0].Timestamp); err == nil {
 				if earliestStart.IsZero() || ts.Before(earliestStart) {
@@ -1031,16 +1290,8 @@ func RunMultiWindowSystemIdPipeline(
 					latestEnd = endTs
 				}
 			}
+			combinedAll = append(combinedAll, win.Eval...)
 		}
-		if i%3 == 1 {
-			evalWindows = append(evalWindows, win)
-		} else {
-			trainWindows = append(trainWindows, win)
-			combinedTrain = append(combinedTrain, win.Eval...)
-		}
-	}
-	if len(trainWindows) < 4 || len(evalWindows) < 2 {
-		return false, clampedChampion, 0, 0
 	}
 
 	hasRelevantStim := false
@@ -1056,45 +1307,103 @@ func RunMultiWindowSystemIdPipeline(
 		}
 	}
 
-	autoBasal := InferAutoBasalFromHistory(combinedTrain)
-	var challengerParams []float64
-	var trainMapObj float64
-	evalFn := func(full []float64) (float64, int) {
-		return EvaluateStubbingtonWindowsRMSE(weight, full, trainWindows, medicationDoses, autoBasal)
+	autoBasal := InferAutoBasalFromHistory(combinedAll)
+	fitWindows := func(trainW []CalibrationWindow) ([]float64, float64) {
+		evalFn := func(full []float64) (float64, int) {
+			loss, _, _, obs := EvaluateStubbingtonWindowsLossWithExclusions(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight)
+			return loss, obs
+		}
+		if hasRelevantStim {
+			opts6D := MAPOptimizeOptions{
+				MaxGenerations: 55,
+				PopulationSize: 12,
+				Sigma0:         0.25,
+				Seed:           42,
+			}
+			fitted, obj := optimizeMAPWithSpecsAndEval(clampedChampion, MAPParamSpecs6D, opts6D, evalFn)
+			if len(fitted) > 19 {
+				fitted[19] = 0.0 // locked NHGU_inh = 0.0
+			}
+			return fitted, obj
+		}
+		return optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
 	}
+
 	if hasRelevantStim {
-		opts6D := MAPOptimizeOptions{
-			MaxGenerations: 55,
-			PopulationSize: 12,
-			Sigma0:         0.25,
-			Seed:           42,
-		}
-		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES multi-window fit (train=%d, eval=%d windows, autoBasal=%v)",
-			len(trainWindows), len(evalWindows), autoBasal)
-		challengerParams, trainMapObj = optimizeMAPWithSpecsAndEval(clampedChampion, MAPParamSpecs6D, opts6D, evalFn)
-		if len(challengerParams) > 19 {
-			challengerParams[19] = 0.0 // locked NHGU_inh = 0.0
-		}
+		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, autoBasal=%v)", len(windows), autoBasal)
 	} else {
-		log.Printf("[SystemID-MAP] Starting 4D CMA-ES multi-window fit (train=%d, eval=%d windows, autoBasal=%v)",
-			len(trainWindows), len(evalWindows), autoBasal)
-		challengerParams, trainMapObj = optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
+		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, autoBasal=%v)", len(windows), autoBasal)
 	}
 
-	champRMSE, champObs := EvaluateStubbingtonWindowsRMSE(weight, clampedChampion, evalWindows, medicationDoses, autoBasal)
-	chalRMSE, chalObs := EvaluateStubbingtonWindowsRMSE(weight, challengerParams, evalWindows, medicationDoses, autoBasal)
+	type cvFoldResult struct {
+		champSE, chalSE   float64
+		champObs, chalObs int
+		champR, chalR     float64
+	}
+	foldResults := make([]cvFoldResult, 3)
+	var wg sync.WaitGroup
+	for fold := 0; fold < 3; fold++ {
+		wg.Add(1)
+		go func(f int) {
+			defer wg.Done()
+			var trainW, evalW []CalibrationWindow
+			for i, win := range windows {
+				if i%3 == f {
+					evalW = append(evalW, win)
+				} else {
+					trainW = append(trainW, win)
+				}
+			}
+			if len(trainW) < 4 || len(evalW) < 1 {
+				return
+			}
+			foldParams, _ := fitWindows(trainW)
+			cR, cObs := EvaluateStubbingtonWindowsRMSEWithExclusions(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions)
+			xR, xObs := EvaluateStubbingtonWindowsRMSEWithExclusions(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions)
+			res := cvFoldResult{champObs: cObs, chalObs: xObs, champR: cR, chalR: xR}
+			if cObs > 0 && !math.IsNaN(cR) && !math.IsInf(cR, 0) {
+				res.champSE = cR * cR * float64(cObs)
+			}
+			if xObs > 0 && !math.IsNaN(xR) && !math.IsInf(xR, 0) {
+				res.chalSE = xR * xR * float64(xObs)
+			}
+			foldResults[f] = res
+		}(fold)
+	}
+	wg.Wait()
 
-	log.Printf("[SystemID-MAP] Multi-window Holdout (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f GSymp=%.3f GWithdraw=%.3f",
-		chalObs, champRMSE, chalRMSE, trainMapObj,
-		challengerParams[0], challengerParams[1], challengerParams[2], challengerParams[16], challengerParams[14], challengerParams[18])
+	var totalChampSE, totalChalSE float64
+	var totalChampObs, totalChalObs int
+	for f, r := range foldResults {
+		if r.champObs > 0 && r.chalObs > 0 {
+			log.Printf("[SystemID-MAP] CV Fold %d (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f", f, r.chalObs, r.champR, r.chalR)
+			totalChampSE += r.champSE
+			totalChalSE += r.chalSE
+			totalChampObs += r.champObs
+			totalChalObs += r.chalObs
+		}
+	}
+	if totalChampObs == 0 || totalChalObs == 0 {
+		return false, clampedChampion, 0, 0
+	}
 
-	if chalObs > 0 && champObs > 0 && chalRMSE < champRMSE*0.98 && (champRMSE-chalRMSE) > 1.0 {
-		log.Printf("[SystemID-MAP] PROMOTION! Challenger improved multi-window holdout RMSE %.2f -> %.2f", champRMSE, chalRMSE)
-		return true, challengerParams, champRMSE, chalRMSE
+	champCVRMSE := math.Sqrt(totalChampSE / float64(totalChampObs))
+	chalCVRMSE := math.Sqrt(totalChalSE / float64(totalChalObs))
+
+	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f",
+		totalChalObs, champCVRMSE, chalCVRMSE)
+
+	if chalCVRMSE < champCVRMSE*0.98 && (champCVRMSE-chalCVRMSE) > 1.0 {
+		finalParams, finalObj := fitWindows(windows)
+		_, pooledFitRMSE, pooledRateMAE, _ := EvaluateStubbingtonWindowsLossWithExclusions(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight)
+		log.Printf("[SystemID-MAP] PROMOTION! 3-Fold CV RMSE %.2f -> %.2f | All-Window Fit RMSE=%.2f RateMAE=%.3f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f GSymp=%.3f GWithdraw=%.3f",
+			champCVRMSE, chalCVRMSE, pooledFitRMSE, pooledRateMAE, finalObj,
+			finalParams[0], finalParams[1], finalParams[2], finalParams[16], finalParams[14], finalParams[18])
+		return true, finalParams, champCVRMSE, chalCVRMSE
 	}
 
 	log.Printf("[SystemID-MAP] Champion retained.")
-	return false, clampedChampion, champRMSE, chalRMSE
+	return false, clampedChampion, champCVRMSE, chalCVRMSE
 }
 
 // EmergentClinicalRatios translates calibrated Stubbington physiology multipliers
