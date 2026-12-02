@@ -148,46 +148,36 @@ func TestSetActivityLevelClamped(t *testing.T) {
 	}
 }
 
-// TestPyloricBrakeTargetClampedNonNegative verifies the pyloric brake target
-// B_* = 1 - c_* is clamped to [0, 1]: a GI gastric boost of up to 2.0× on a
-// wide-open constraint must not drive the target brake strength negative.
-// We test the clamp directly through the gut derivative at an extreme GI.
+// TestPyloricBrakeTargetClampedNonNegative verifies the pyloric brake state
+// remains bounded in [0, 0.82]: it never goes negative (open sphincter cannot
+// be more than fully open) and respects the 0.82 physiological brake cap under
+// heavy fat/protein loads.
 func TestPyloricBrakeTargetClampedNonNegative(t *testing.T) {
 	m := NewStubbingtonModel(80.0, 110.0, 1.0, 240.0)
 
-	// GI=100 → GIToGastricBoost = 2.0. Empty stomach + fully-fed ghrelin=0
-	// (no fasting override) gives targetPhysicalConstraint = 1.0 * 2.0 = 2.0
-	// without the clamp → targetBrakeStrength = -1.0 (negative). With the
-	// clamp it must be 0.
-	m.AddMeal(60.0, 10.0, 10.0, 5.0, 2.0, 100.0) // GI=100 → boost 2.0
-	// Force fed state: eating reset CurrentTimeSinceMeal; ghrelin decays from 1.
-	// Run long enough for ghrelin → ~0 so fasting override vanishes.
+	// Phase 1: light carb meal after fasting — sphincter stays open/near-open, never negative.
+	m.AddMeal(60.0, 10.0, 2.0, 5.0, 2.0, 95.0)
 	for min := 0; min < 240; min++ {
-		next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
+		next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
 		m.SetStateVector(next)
-	}
-	// Stomach now empty (meal fully emptied), ghrelin ≈ 1 again... use a mid-fed
-	// state instead: re-feed so stomach has contents and ghrelin is suppressed.
-	m.AddMeal(60.0, 10.0, 10.0, 5.0, 2.0, 100.0)
-	for min := 0; min < 60; min++ {
-		next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
-		m.SetStateVector(next)
+		if m.State[StatePyloricBrake] < -1e-9 {
+			t.Fatalf("StatePyloricBrake went negative (%.6f)", m.State[StatePyloricBrake])
+		}
+		if m.State[StatePyloricBrake] > 0.82+1e-9 {
+			t.Fatalf("StatePyloricBrake exceeded 0.82 (%.6f)", m.State[StatePyloricBrake])
+		}
 	}
 
-	if m.Gut.GIGastricBoost <= 0 {
-		t.Fatalf("expected GIGastricBoost > 0 for GI=100, got %.3f", m.Gut.GIGastricBoost)
-	}
-
-	// Integrate one more minute: the pyloric brake ODE must never push
-	// StatePyloricBrake negative regardless of the target.
-	for min := 0; min < 120; min++ {
-		next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
+	// Phase 2: heavy fat/protein load drives strong brake bounded by 0.82.
+	m.AddMeal(150.0, 10.0, 80.0, 50.0, 5.0, 65.0)
+	for min := 0; min < 180; min++ {
+		next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
 		m.SetStateVector(next)
 		if m.State[StatePyloricBrake] < -1e-9 {
 			t.Fatalf("StatePyloricBrake went negative (%.6f) — brake target not clamped", m.State[StatePyloricBrake])
 		}
-		if m.State[StatePyloricBrake] > 1+1e-9 {
-			t.Fatalf("StatePyloricBrake exceeded 1 (%.6f) — brake target not clamped", m.State[StatePyloricBrake])
+		if m.State[StatePyloricBrake] > 0.82+1e-9 {
+			t.Fatalf("StatePyloricBrake exceeded 0.82 cap (%.6f)", m.State[StatePyloricBrake])
 		}
 	}
 }

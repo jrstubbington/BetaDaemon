@@ -227,6 +227,17 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		glucagonGlycFactor = 1.0 + l.KGlycGlucagon*srGlucagon/(srGlucagon+l.KmGlucagonGlyc)
 	}
 
+	// Hepatic FFA insulin resistance: elevated post-prandial FFA blunts hepatic
+	// insulin suppression of both glycogenolysis and gluconeogenesis (neutral at FFA <= 450).
+	hepaticFFAFactor := 1.0
+	if gutOutput.FFA > 450.0 {
+		excessFFA := gutOutput.FFA - 450.0
+		hepaticFFAFactor = 1.0 - 0.25*(excessFFA/(excessFFA+500.0))
+		if hepaticFFAFactor < 0.75 {
+			hepaticFFAFactor = 0.75
+		}
+	}
+
 	// Fast insulin suppression: Akt→GSK3→phosphorylase pathway (minutes)
 	// Uses Id (delayed insulin) with a Hill (squared) function to ignore small
 	// basal fluctuations while providing massive suppression during meals.
@@ -236,7 +247,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 	// Changed to linear Michaelis-Menten curve instead of squared Hill equation
 	// to prevent binary "Bang-Bang" switching of liver glucose production.
-	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*idDeviation)
+	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*hepaticFFAFactor*idDeviation)
 
 	// Sympathetic drive modulation (medications, stress, biphasic withdrawal)
 	sympBoost := 1.0
@@ -266,7 +277,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// PEPCK/G6Pase gene expression responds slowly to insulin.
 	// Uses the slow insulin action Xs which has τ≈67 min.
 	// Much weaker than glycogenolysis suppression (0.5× the coefficient).
-	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*math.Max(0, Xs))
+	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*hepaticFFAFactor*math.Max(0, Xs))
 
 	// Glucagon activation of GNG (cAMP→CREB→PEPCK transcription)
 	// Weaker than glycogenolysis activation (different pathway kinetics).

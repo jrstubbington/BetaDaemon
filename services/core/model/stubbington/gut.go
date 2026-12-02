@@ -1,5 +1,7 @@
 package stubbington
 
+import "math"
+
 // =============================================================================
 // Gut Subsystem: Multi-Stream Digestion Model
 // =============================================================================
@@ -74,24 +76,23 @@ type GutSubsystem struct {
 	FBaseExtract    float64 // Baseline hepatic extraction fraction (0.10)
 	FInsulinExtract float64 // Additional extraction at high insulin (0.20)
 
-	// GI modulation
+	// GI modulation (intestinal Kabs only; gastric emptying and grinding are GI-independent)
 	EnableDynamicGI bool
-	GIGastricBoost  float64 // Current GI-based gastric emptying multiplier
 
 	// ─── Fat Stream Parameters ──────────────────────────────────────────
 
-	// Fat gastric emptying is much slower than carbs
-	KemptFat float64 // Fat gastric emptying rate (1/min), ~0.008 (t½ ≈ 87 min)
-	KabsFat  float64 // Fat intestinal absorption rate (1/min), ~0.010
+	// Unbraked base gastric fat emptying rate (modulated by pyloric gate, glycemia, circadian, and GER)
+	KemptFat float64 // Unbraked fat gastric emptying base rate (1/min), ~0.016
+	KabsFat  float64 // Lymphatic chylomicron transit / fat absorption rate (1/min), ~0.008
 
 	// CCK brake parameters
-	CCKHalfSat  float64 // Duodenal fat mass for 50% brake (mg), default 5000
-	CCKMaxBrake float64 // Maximum emptying reduction from CCK (fraction, 0.6 = 60% reduction)
+	CCKHalfSat  float64 // Duodenal fat mass for 50% CCK brake (mg), default 9000
+	CCKMaxBrake float64 // Maximum emptying reduction from CCK (fraction, 0.65 = 65% reduction)
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
-	// Protein empties at intermediate rate between carb and fat
-	KemptProt float64 // Protein gastric emptying rate (1/min), ~0.015
+	// Unbraked base gastric protein emptying rate (modulated by pyloric gate, glycemia, circadian, and GER)
+	KemptProt float64 // Unbraked protein gastric emptying base rate (1/min), ~0.025
 	KabsProt  float64 // Protein intestinal absorption rate (1/min), ~0.010
 
 	// Gluconeogenesis (GNG) transit chain
@@ -144,6 +145,11 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 // a single unchunked meal call. When totalMealFatG == 0 (legacy 6-arg callers), it falls back
 // to cumulative stomach fat (StateQstoFat/1000 + fat) and re-equilibrates existing fundus carbs.
 func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG float64) float64 {
+	// Capture active remaining carb mass BEFORE adding the new chunk so modifier
+	// resets and cross-meal blending reflect true pre-meal gut/stomach state.
+	existingCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQgutCarb]) / 1000.0
+	existingGutG := state[StateQgutCarb] / 1000.0
+
 	// Partition carbs and apply bioavailability F (fraction that passes gut barrier)
 	complexCarbs := totalCarbs - sugars
 	if complexCarbs < 0 {
@@ -156,20 +162,45 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		effectiveFatG = totalMealFatG
 	}
 
-	// Calculate how much of the carbohydrate mass is physically trapped by high dietary fat
+	// Distinguish free-liquid meals (e.g. soda/juice: low solid mass & low fat) from
+	// solid/mixed meals where sugars are physically entrained in the food matrix.
+	solidG := totalMealSolidG
+	if solidG <= 0 {
+		solidG = math.Max(0.0, complexCarbs+fat+protein+fiber)
+	}
+	mealFatG := totalMealFatG
+	if mealFatG <= 0 {
+		mealFatG = fat
+	}
+
+	entrainFrac := 0.0
+	if sugars > 0 && !(solidG <= 5.0 && mealFatG <= 2.0) {
+		entrainFrac = 0.65 * (solidG / (solidG + 25.0)) * (0.40 + 0.60*(effectiveFatG/(effectiveFatG+15.0)))
+		if entrainFrac < 0.0 {
+			entrainFrac = 0.0
+		} else if entrainFrac > 0.65 {
+			entrainFrac = 0.65
+		}
+	}
+	entrainedSugar := sugars * entrainFrac
+	liquidSugar := sugars - entrainedSugar
+	solidCarbs := complexCarbs + entrainedSugar
+
+	// Smooth Hill-type lipid trapping (no hard 20g cliff): ~7.7% at 18g fat, ~34.4% at 81g fat.
 	lipidBoundFraction := 0.0
-	if effectiveFatG > 20.0 {
-		lipidBoundFraction = (effectiveFatG - 20.0) / 140.0
-		if lipidBoundFraction > 0.40 {
-			lipidBoundFraction = 0.40 // Max 40% of complex carbs trapped in lipid phase
+	if solidCarbs > 0 && effectiveFatG >= 5.0 {
+		f2 := effectiveFatG * effectiveFatG
+		lipidBoundFraction = 0.42 * f2 / (f2 + 38.0*38.0)
+		if lipidBoundFraction > 0.45 {
+			lipidBoundFraction = 0.45
 		}
 	}
 
-	freeCarbs := complexCarbs * (1.0 - lipidBoundFraction)
-	boundCarbs := complexCarbs * lipidBoundFraction
+	freeCarbs := solidCarbs * (1.0 - lipidBoundFraction)
+	boundCarbs := solidCarbs * lipidBoundFraction
 
-	// For 6-arg chunked callers (where earlier chunks saw <20g stomach fat before later chunks pushed
-	// cumulative stomach fat >20g), shift fundus carbs into LipidBound so chunking stays mass-consistent.
+	// For 6-arg chunked callers (where earlier chunks saw lower cumulative stomach fat before later chunks
+	// raised it), shift fundus carbs into LipidBound so chunking stays mass-consistent.
 	if totalMealFatG <= 0 && lipidBoundFraction > 0 && state[StateQsto1Carb] > 0 {
 		totalFundusPool := state[StateQsto1Carb] + state[StateQsto_LipidBound]
 		desiredBound := totalFundusPool * lipidBoundFraction
@@ -186,7 +217,7 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
 	state[StateQsto1Carb] += freeCarbs * 1000.0
-	state[StateQsto2Carb] += sugars * 1000.0
+	state[StateQsto2Carb] += liquidSugar * 1000.0
 
 	// Route the trapped dough to a new Lipid-Bound state (Peak 2)
 	state[StateQsto_LipidBound] += boundCarbs * 1000.0
@@ -213,27 +244,41 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		g.CurrentMealDose += newCarbsMg
 	}
 
-	// Apply GI modulation (carb-specific — fat and protein are unaffected)
-	if g.EnableDynamicGI && totalCarbs > 0 && glycemicIndex > 0 {
-		glycemicSpeed := GIToKabsMultiplier(glycemicIndex)
-		newKabs := g.BaseKabs * glycemicSpeed
+	// Apply GI and fiber modulation (GI governs intestinal Kabs only; zero-carb meals leave existing carb modifiers untouched)
+	if totalCarbs > 0 {
+		if g.EnableDynamicGI {
+			targetKabs := g.BaseKabs
+			if glycemicIndex > 0 {
+				targetKabs = g.BaseKabs * GIToKabsMultiplier(glycemicIndex)
+			}
 
-		// Mass-weighted average with existing gut contents
-		existingGut := state[StateQgutCarb] / 1000.0
-		if existingGut > 1.0 {
-			g.Kabs = (g.Kabs*existingGut + newKabs*totalCarbs) / (existingGut + totalCarbs)
-		} else {
-			g.Kabs = newKabs
+			if existingCarbG <= 1.0 {
+				g.Kabs = targetKabs
+			} else {
+				curKabs := g.Kabs
+				if curKabs <= 0 {
+					curKabs = g.BaseKabs
+				}
+				kabsWeight := existingGutG
+				if kabsWeight <= 1.0 {
+					kabsWeight = existingCarbG
+				}
+				g.Kabs = (curKabs*kabsWeight + targetKabs*totalCarbs) / (kabsWeight + totalCarbs)
+			}
 		}
 
-		g.GIGastricBoost = GIToGastricBoost(glycemicIndex)
-	}
-
-	// Fiber: modifies carb absorption rate (viscosity slowing)
-	if fiber > 0 && totalCarbs > 0 {
-		fiberRatio := fiber / totalCarbs
-		// Max 35% reduction at very high fiber (>0.5 g fiber per g carb)
-		g.FiberSlowing = 0.35 * fiberRatio / (fiberRatio + 0.3)
+		// Fiber: modifies carb absorption rate (viscosity slowing)
+		targetFiberSlowing := 0.0
+		if fiber > 0 {
+			fiberRatio := fiber / totalCarbs
+			// Max 35% reduction at very high fiber (>0.5 g fiber per g carb)
+			targetFiberSlowing = 0.35 * fiberRatio / (fiberRatio + 0.3)
+		}
+		if existingCarbG <= 1.0 {
+			g.FiberSlowing = targetFiberSlowing
+		} else {
+			g.FiberSlowing = (g.FiberSlowing*existingCarbG + targetFiberSlowing*totalCarbs) / (existingCarbG + totalCarbs)
+		}
 	}
 
 	// Gastric flush: liquid sugars wash down delayed solid chyme.
@@ -308,8 +353,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.20, 20.0)
 	}
 
-	if totalBrake > 0.65 {
-		totalBrake = 0.65
+	if totalBrake > 0.75 {
+		totalBrake = 0.75
 	}
 
 	intestinalBrake := 1.0 - totalBrake
@@ -352,52 +397,33 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	fastingBrakeOverride := Ghrelin * 0.20     // Ignore up to 20% of brakes when starving (was 80%)
 
 	// ─── LOW PASS FILTER (Stomach & Pyloric Brake Inertia) ──────────────
-	// Find the strongest physical brake target
-	targetPhysicalConstraint := intestinalBrake
-	if gastricFatBrake < targetPhysicalConstraint {
-		targetPhysicalConstraint = gastricFatBrake
-	}
-	if gastricProteinBrake < targetPhysicalConstraint {
-		targetPhysicalConstraint = gastricProteinBrake
-	}
+	// Multiplicatively compound gastric composition brakes (fat + protein load) with
+	// duodenal CCK/GLP-1 feedback so gastric and intestinal brakes reinforce each other.
+	gastricConstraint := gastricFatBrake * gastricProteinBrake
+	cRaw := gastricConstraint * intestinalBrake
 
-	// Apply Fasting Override: When starving, the stomach ignores most brakes
-	targetPhysicalConstraint = targetPhysicalConstraint + (1.0-targetPhysicalConstraint)*fastingBrakeOverride
+	// Apply Fasting Override: When starving, the stomach ignores up to 20% of brakes.
+	targetPhysicalConstraint := cRaw + (1.0-cRaw)*fastingBrakeOverride
 
-	// Apply GI Boost as a smooth scalar multiplier (removes the binary cliff)
-	if g.GIGastricBoost > 0 {
-		targetPhysicalConstraint *= g.GIGastricBoost
-	}
-
-	// targetPhysicalConstraint is ~1.0 (wide open) to ~0.25 (clamped)
-	// We define the ODE state StatePyloricBrake as the "Brake Strength" (0.0 to 0.75)
-	// so that when the state is initialized to 0.0, the stomach is wide open.
-	//
-	// CLAMP: the brake target B = 1 - c is bounded to [0, 1]. The GI gastric
-	// boost (GIGastricBoost, up to 2.0× at GI=100) multiplies c and can push
-	// targetPhysicalConstraint above 1.0, driving the target brake strength
-	// NEGATIVE — which would reverse-integrate the pyloric brake state below
-	// zero (an open sphincter cannot be "more than fully open").
+	// targetBrakeStrength = 1 - c is clamped to [0, 0.82] (up to 82% active pyloric brake
+	// above the honest Kmin floor).
 	targetBrakeStrength := 1.0 - targetPhysicalConstraint
 	if targetBrakeStrength < 0 {
 		targetBrakeStrength = 0
-	} else if targetBrakeStrength > 1 {
-		targetBrakeStrength = 1
+	} else if targetBrakeStrength > 0.82 {
+		targetBrakeStrength = 0.82
 	}
 	actualBrakeStrength := state[StatePyloricBrake]
-	
+
 	tauBrake := 12.0 // roughly 10-15 minute physiological latency
 	derivs[StatePyloricBrake] = (targetBrakeStrength - actualBrakeStrength) / tauBrake
-	
+
 	actualPhysicalConstraint := 1.0 - actualBrakeStrength
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
 	envGrindModifier := ghrelinGrindBoost * glycemicMotility
 
 	effectiveKGri := g.KGri * envGrindModifier * circadianSlowing
-	if g.GIGastricBoost > 0 {
-		effectiveKGri *= g.GIGastricBoost
-	}
 
 	// ─── Emergent Lag Phase: The Peristaltic Erlang Chain ───────────────
 	// StateQsto1Carb (Fundus) -> StateQsto1_Antrum -> StateQsto2 (Liquid)
@@ -413,15 +439,26 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		activeGrindingMass = 60000.0
 	}
 	grindingRate := effectiveKGri * activeGrindingMass
-	
-	// ─── Emergent Biphasic Emptying: Lipid-Bound Pool Release ───────────
-	// Release the trapped carbs proportionally as the fat empties from the stomach
-	fatEmptyingRate := g.KemptFat * QstoFat
-	boundCarbRelease := 0.0
-	if QstoFat > 0 {
-		releaseFraction := fatEmptyingRate / QstoFat
-		boundCarbRelease = releaseFraction * Qsto_LipidBound
+
+	// ─── Shared Pyloric Gate for Fat & Protein Chyme ────────────────────
+	pyloricFactor := 0.20 + 0.80*actualPhysicalConstraint
+	kEmptFatEff := g.KemptFat * pyloricFactor * glycemicMotility * circadianSlowing
+	kEmptProtEff := g.KemptProt * pyloricFactor * glycemicMotility * circadianSlowing
+
+	// ─── Emergent Biphasic Emptying: Delayed Lipid-Bound Pool Release ───
+	// Cubic Hill fat occlusion keeps release suppressed while bulk gastric fat is high
+	// and accelerates emulsification/release after gastric fat clears, with a 0.005/min
+	// drain floor so trapped carbs never strand.
+	fatGramsSto := QstoFat / 1000.0
+	f3 := fatGramsSto * fatGramsSto * fatGramsSto
+	fatOcclusion := f3 / (f3 + 36.0*36.0*36.0)
+	lbPyloric := 0.20 + 0.80*math.Min(actualPhysicalConstraint, gastricFatBrake)
+	kLbBase := g.KemptFat * lbPyloric * glycemicMotility * circadianSlowing
+	if kLbBase < 0.010 {
+		kLbBase = 0.010
 	}
+	kLbEff := kLbBase * (0.02 + 0.98*(1.0-fatOcclusion))
+	boundCarbRelease := kLbEff * Qsto_LipidBound
 
 	dQsto_LipidBound_dt := -boundCarbRelease
 	dQsto1_Fundus_dt := boundCarbRelease - fundusToAntrum
@@ -513,12 +550,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// FAT STREAM: Stomach → Duodenum → CCK signal → Eliminated
 	// =====================================================================
 	//
-	// Fat does NOT produce glucose. Its sole role is producing the CCK/GLP-1
-	// brake signal that modulates carb emptying. Fat in the duodenum also
-	// contributes to FFA substrate competition (modeled in disposal via
-	// the meal resistance factor in Phase 3).
-	dQstoFatdt := -g.KemptFat * QstoFat
-	dQgutFatdt := g.KemptFat*QstoFat - g.KabsFat*QgutFat // KabsFat = fat absorption/removal
+	// Fat does NOT produce glucose. Its emptying is coupled to the shared
+	// pyloric gate and drives the duodenal CCK/GLP-1 brake plus plasma FFA
+	// substrate competition (Randle cycle in disposal).
+	dQstoFatdt := -kEmptFatEff * QstoFat
+	dQgutFatdt := kEmptFatEff*QstoFat - g.KabsFat*QgutFat // KabsFat = fat absorption/removal
 
 	// =====================================================================
 	// PROTEIN STREAM: Stomach → Gut → Hepatic GNG → Glucose Release
@@ -526,11 +562,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	//
 	// Amino acids from dietary protein undergo hepatic gluconeogenesis,
 	// producing glucose that appears in plasma 3-5 hours after ingestion.
-	// ~50% of ingested protein is converted to glucose (Conn & Newburgh 1936).
-	// The 3-compartment transit chain produces the characteristic slow,
-	// sustained glucose appearance from protein-heavy meals.
-	dQstoProtdt := -g.KemptProt * QstoProt
-	dQgutProtdt := g.KemptProt*QstoProt - g.KabsProt*QgutProt
+	// ~25% net protein is converted to glucose (Fromentin 2013; Nuttall & Gannon 2013).
+	// Gastric protein emptying shares the pyloric gate with carb and fat chyme.
+	dQstoProtdt := -kEmptProtEff * QstoProt
+	dQgutProtdt := kEmptProtEff*QstoProt - g.KabsProt*QgutProt
 
 	// Only the GNG fraction enters the hepatic processing chain
 	gngInput := g.ProteinGNGFraction * g.KabsProt * QgutProt
@@ -569,7 +604,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Plasma FFA ODE (Randle Cycle / MIIR) ───────────────────────────
 	// 1. Exogenous: Fat absorption increases FFA pool.
 	// 2. Endogenous (Lipolysis): Fasting / low insulin drives fat breakdown.
-	// Pool decays with tau ~4 hours.
+	// Pool decays with tau ~2 hours.
 
 	lipolysis := 0.0
 	// 1. Low Insulin Drive (absolute drop below basal)
@@ -579,14 +614,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	
 	// 2. Fasting/Starvation Drive (Ghrelin)
 	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
-	// Calibrated so fasting steady-state FFA ≈ 450 mg (lipolysis=1.5, tau=300 → 1.5*300=450).
-	lipolysis += 1.5 * Ghrelin
+	// Calibrated so fasting steady-state FFA ≈ 450 mg (lipolysis=3.75, tau=120 → 3.75*120=450).
+	lipolysis += 3.75 * Ghrelin
 	
-	// 3. Active Clearance: Insulin accelerates FFA clearance (momentum shift from fat to carb oxidation).
-	// Basal clearance tau is ~5 hours (300.0). High insulin can drop this to < 30 mins.
-	// We allow high insulin to rapidly clear FFA. Because `insulinDelayed` naturally lags by 40-60 mins,
-	// this creates a perfect physiological delay: the resistance holds strong for the first hour,
-	// then rapidly collapses as insulin peaks, preventing the optimizer from panic-overdosing.
+	// 3. Active Clearance: Acute insulin accelerates plasma FFA clearance modestly (up to 2.0×,
+	//    keeping clearanceTau in [60, 120] min) because post-prandial LPL activity simultaneously liberates
+	//    chylomicron spillover FFA rather than flushing exogenous lipid away at 15× basal speed.
 	insulinRatio := 1.0
 	if g.Ipb > 0 {
 		insulinRatio = insulinDelayed / g.Ipb
@@ -594,16 +627,15 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if insulinRatio < 1.0 {
 		insulinRatio = 1.0
 	}
-	// Cap removed: a large bolus (e.g. 10x basal) will drop tau to 30 mins, sweeping FFA away.
-	if insulinRatio > 15.0 {
-		insulinRatio = 15.0 // Absolute safety floor (tau = 20 mins)
+	if insulinRatio > 2.0 {
+		insulinRatio = 2.0
 	}
-	
-	clearanceTau := 300.0 / insulinRatio
 
-	// Exogenous fat entering plasma must be scaled from raw milligrams to relative FFA pool units.
-	// 0.015 calibration: 30g fat adds ~216 to the FFA pool (dropping sensitivity from ~52% to ~42%).
-	dFFAdt := (g.KabsFat * QgutFat * 0.015) + lipolysis - (FFA / clearanceTau)
+	clearanceTau := 120.0 / insulinRatio
+
+	// Exogenous chylomicron spillover scaled from mg to FFA pool units (0.135 calibration:
+	// ~18g fat adds modest ~5-10% IR with clear decay by 6h; ~81g fat drives strong ~20-32% IR with meaningful decay by 6h).
+	dFFAdt := (g.KabsFat * QgutFat * 0.135) + lipolysis - (FFA / clearanceTau)
 	derivs[StatePlasmaFFA] = dFFAdt
 
 	// =====================================================================

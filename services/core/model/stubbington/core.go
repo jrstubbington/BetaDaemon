@@ -174,27 +174,23 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Gut
 	p.Kmax = 0.0558
-	p.Kmin = 0.008 // Restored from 0.028. Artificially raising this caused a "leaky" lag phase.
-	// To stop early glucose spikes, the optimizer floored GEM (0.50x),
-	// which forced Kmax down to 0.0279. This made (Kmax - Kmin) approach 0,
-	// destroying the sigmoid amplitude and trapping gastric emptying at a
-	// constant, glacial pace.
+	p.Kmin = 0.003 // Honest pyloric floor (prevents 44% unbraked leakage under heavy lipid loads)
 	p.KGri = 0.0558
 	p.B = 0.80
 	p.C = 0.13
 	p.F = 0.90 // Hepatic first-pass extraction: ~10% of ingested glucose is extracted by the liver
 	p.BaseKabs = 0.057
 
-	// Fat/protein stream defaults
-	p.KemptFat = 0.008
-	p.KabsFat = 0.010
-	p.KemptProt = 0.015
+	// Fat/protein stream defaults (unbraked base rates; coupled to pyloric gate in ComputeDerivatives)
+	p.KemptFat = 0.016
+	p.KabsFat = 0.008 // Lymphatic chylomicron transit delay (crisper post-peak intestinal fat clearance)
+	p.KemptProt = 0.025
 	p.KabsProt = 0.010
 	p.ProteinGNGFraction = 0.25 // Fromentin et al. 2013 / Nuttall & Gannon 2013: ~15-25% net protein-to-glucose appearance
-	p.KProtGNG1 = 0.005
-	p.KProtGNG2 = 0.004
-	p.CCKHalfSat = 3500.0
-	p.CCKMaxBrake = 0.55 // Max 55% CCK duodenal emptying brake
+	p.KProtGNG1 = 0.012         // Amino acid → hepatic GNG processing rate (~2.5-4.5h Ra_prot peak)
+	p.KProtGNG2 = 0.010         // Hepatic GNG → glucose release rate
+	p.CCKHalfSat = 9000.0
+	p.CCKMaxBrake = 0.65 // Max 65% CCK duodenal fat brake component (total duodenal cap 75%)
 	p.FBaseExtract = 0.10
 	p.FInsulinExtract = 0.20
 	p.KPortal = 0.30
@@ -712,7 +708,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = effectiveIpb // Adaptive zero-point starts at peripheral basal I
 	m.State[StateGhrelin] = 1.0           // Assume starting in fully fasted/hungry state
-	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting (lipolysis=1.5, clearanceTau=300)
+	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting (lipolysis=3.75, clearanceTau=120)
 	m.PrevBG = p.Gpb
 }
 
@@ -1191,12 +1187,14 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	p.ISM = params[0]
 
 	// p[1] = GER (Gastric Emptying Rate)
-	// Scales Kmax, Kmin, and KGri (grinding and emptying speeds) — always
+	// Scales Kmax, Kmin, KGri, and coupled KemptFat/KemptProt — always
 	// relative to the untuned base (idempotent).
 	p.GER = params[1]
 	p.Kmax = b.Kmax * params[1]
 	p.Kmin = b.Kmin * params[1]
 	p.KGri = b.KGri * params[1]
+	p.KemptFat = b.KemptFat * params[1]
+	p.KemptProt = b.KemptProt * params[1]
 
 	// p[2] = EGP Multiplier
 	p.EGP = params[2]
