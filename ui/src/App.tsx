@@ -1195,11 +1195,17 @@ function App() {
         let finalSugar = formData.sugar_g;
         let finalFiber = formData.fiber_g;
         let finalGI = 0;
+        let finalName = formData.name.trim();
+        let foodLinks: { food_id: number; servings: number }[] | undefined;
+        let foodIds: number[] | undefined;
 
         if (optimizeMealComponents.length > 0) {
           finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
           let giWeightedSum = 0;
           let carbsForGI = 0;
+          const names: string[] = [];
+          foodLinks = optimizeMealComponents.map(mc => ({ food_id: mc.foodId, servings: mc.servings }));
+          foodIds = optimizeMealComponents.map(mc => mc.foodId);
           optimizeMealComponents.forEach(mc => {
             const f = foods.find(x => x.id === mc.foodId);
             if (f) {
@@ -1208,6 +1214,7 @@ function App() {
               finalProtein += f.protein_g * mc.servings;
               finalSugar += f.sugar_g * mc.servings;
               finalFiber += f.fiber_g * mc.servings;
+              names.push(`${mc.servings}x ${f.name}`);
               const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
               if (foodGI > 0 && f.carbs_g > 0) {
                 giWeightedSum += foodGI * f.carbs_g * mc.servings;
@@ -1218,8 +1225,20 @@ function App() {
           if (carbsForGI > 0) {
             finalGI = Math.round(giWeightedSum / carbsForGI);
           }
+          if (!finalName && names.length > 0) {
+            finalName = names.join(' + ');
+          }
         }
-        body = { name: formData.name || 'Unnamed Meal', carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGI };
+        body = {
+          name: finalName || 'Unnamed Meal',
+          carbs_g: finalCarbs,
+          fat_g: finalFat,
+          protein_g: finalProtein,
+          sugar_g: finalSugar,
+          fiber_g: finalFiber,
+          glycemic_index: finalGI,
+          ...(foodLinks ? { food_links: foodLinks, food_ids: foodIds } : {}),
+        };
       } else if (logType === 'site_change') {
         endpoint = '/api/log/site_change';
         body = {

@@ -127,6 +127,7 @@ func DeleteMealByID(id int) (time.Time, error) {
 	if rows, _ := res.RowsAffected(); rows == 0 {
 		return time.Time{}, ErrEventNotFound
 	}
+	_, _ = conn.Exec(`DELETE FROM meal_food_links WHERE meal_id = ?`, id)
 	return existing.Timestamp.UTC(), nil
 }
 

@@ -579,3 +579,91 @@ export interface AutoDetectCaseStudiesResponse {
   skipped: number;
   skipped_reasons?: string[];
 }
+
+export interface FoodSurpriseEntry {
+  food_id: number;
+  food_name: string;
+  brand?: string;
+  sample_count: number;
+  observation_count: number;
+  mean_surprise_mgdl: number;
+  rmse_mgdl: number;
+  direction: 'harder' | 'lighter' | 'aligned' | string;
+  low_sample: boolean;
+  nova_group?: number | null;
+  nutriscore_grade?: string;
+  saturated_fat_g?: number | null;
+  fat_g: number;
+  additives_count?: number | null;
+}
+
+export interface NovaMatrixBucket {
+  nova_group: number;
+  label: string;
+  meal_count: number;
+  observation_count: number;
+  mean_residual_mgdl: number;
+  mae_mgdl: number;
+  low_sample: boolean;
+}
+
+export interface SaturatedFatBucket {
+  bucket: 'low' | 'moderate' | 'high' | string;
+  label: string;
+  meal_count: number;
+  observation_count: number;
+  mean_late_residual_mgdl: number;
+  mae_late_mgdl: number;
+  avg_sat_fat_g: number;
+  avg_sat_fat_ratio: number;
+  low_sample: boolean;
+}
+
+export interface SaturatedFatCorrelation {
+  buckets: SaturatedFatBucket[];
+  sat_fat_grams_r: number | null;
+  sat_fat_ratio_r: number | null;
+  sample_meals: number;
+  low_sample: boolean;
+}
+
+export interface WeeklyDietQualityPoint {
+  week_start: string;
+  total_meals: number;
+  nova_1_to_3_meals: number;
+  nova_4_meals: number;
+  nova_4_meal_pct: number;
+  nova_1_to_3_kcal: number;
+  nova_4_kcal: number;
+  nova_4_kcal_pct: number;
+  avg_additives: number | null;
+}
+
+export interface NutriscoreBucket {
+  grade: string;
+  count: number;
+  pct: number;
+}
+
+export interface DietQualityDriftSummary {
+  weekly: WeeklyDietQualityPoint[];
+  total_tagged_meals: number;
+  overall_nova_4_meal_pct: number;
+  overall_nova_4_kcal_pct: number;
+  avg_additives_per_meal: number | null;
+  nutriscore_distribution: NutriscoreBucket[];
+  sparse_data: boolean;
+}
+
+export interface FoodCorrelationsResponse {
+  days: number;
+  total_meals_in_window: number;
+  excluded_meals_count: number;
+  linked_meals_count: number;
+  evaluated_meals_count: number;
+  sparse_data: boolean;
+  surprise_leaderboard: FoodSurpriseEntry[];
+  nova_matrix: NovaMatrixBucket[];
+  saturated_fat_impact: SaturatedFatCorrelation;
+  diet_quality_drift: DietQualityDriftSummary;
+}

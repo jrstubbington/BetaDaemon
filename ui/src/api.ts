@@ -289,9 +289,12 @@ export const logInsulin = (data: unknown) =>
 export const fetchLeaderboard = (hours: number) =>
   request<any>(`/api/leaderboard?hours=${hours}`);
 
-// ── Trends ──────────────────────────────────────────────
+// ── Trends & Food Insights ──────────────────────────────
 export const fetchTrends = (days: number = 7, signal?: AbortSignal) =>
   request<any>(`/api/trends?days=${days}`, { signal });
+
+export const fetchFoodCorrelations = (days: number = 90, signal?: AbortSignal) =>
+  request<import('./types').FoodCorrelationsResponse>(`/api/insights/food-correlations?days=${days}`, { signal });
 
 // ── Physiology ──────────────────────────────────────────
 export const fetchPhysiology = () =>

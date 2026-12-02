@@ -358,6 +358,20 @@ func configureDB(conn *sql.DB) {
 	}
 	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_exclusion_windows_range ON exclusion_windows(start_ts, end_ts)`)
 
+	// Meal-to-Food join table for attributing post-meal metabolic insights back to Food Library items
+	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS meal_food_links (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		meal_id INTEGER NOT NULL,
+		food_id INTEGER NOT NULL,
+		servings REAL NOT NULL DEFAULT 1.0,
+		FOREIGN KEY (meal_id) REFERENCES meals(id) ON DELETE CASCADE,
+		FOREIGN KEY (food_id) REFERENCES foods(id) ON DELETE CASCADE
+	)`)
+	if err != nil {
+		log.Printf("Failed to create meal_food_links table: %v", err)
+	}
+	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_meal_id ON meal_food_links(meal_id)`)
+	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_food_id ON meal_food_links(food_id)`)
 }
 
 // UserSettings holds the user's clinical ratios
@@ -1090,6 +1104,11 @@ func getDB() *sql.DB {
 	return db
 }
 
+type MealFoodLink struct {
+	FoodID   int     `json:"food_id"`
+	Servings float64 `json:"servings"`
+}
+
 type Meal struct {
 	ID            int       `json:"id"`
 	Timestamp     time.Time `json:"timestamp"`
@@ -1100,6 +1119,7 @@ type Meal struct {
 	SugarG        float64   `json:"sugar_g"`
 	FiberG        float64   `json:"fiber_g"`
 	GlycemicIndex int       `json:"glycemic_index"`
+	FoodIDs       []int     `json:"food_ids,omitempty"`
 }
 
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
@@ -1791,10 +1811,37 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 	return sched, summary
 }
 
-func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
+func normalizeMealFoodLinks(links []MealFoodLink, foodIDs []int) []MealFoodLink {
+	if len(links) > 0 {
+		out := make([]MealFoodLink, 0, len(links))
+		for _, l := range links {
+			if l.FoodID <= 0 {
+				continue
+			}
+			srv := l.Servings
+			if srv <= 0 || math.IsNaN(srv) || math.IsInf(srv, 0) {
+				srv = 1.0
+			}
+			out = append(out, MealFoodLink{FoodID: l.FoodID, Servings: srv})
+		}
+		return out
+	}
+	if len(foodIDs) == 0 {
+		return nil
+	}
+	out := make([]MealFoodLink, 0, len(foodIDs))
+	for _, id := range foodIDs {
+		if id > 0 {
+			out = append(out, MealFoodLink{FoodID: id, Servings: 1.0})
+		}
+	}
+	return out
+}
+
+func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, links []MealFoodLink) (int64, error) {
 	conn := getDB()
 	if conn == nil {
-		return fmt.Errorf("database unavailable")
+		return 0, fmt.Errorf("database unavailable")
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1810,12 +1857,12 @@ func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fibe
 				dbMu.Unlock()
 				continue
 			}
-			return err
+			return 0, err
 		}
 
 		// Verify the write actually persisted
 		insertedID, _ := result.LastInsertId()
-		var verifyID int
+		var verifyID int64
 		verifyErr := conn.QueryRow(`SELECT id FROM meals WHERE id = ?`, insertedID).Scan(&verifyID)
 		if verifyErr != nil {
 			log.Printf("[LogMeal] CRITICAL: Write appeared to succeed (id=%d) but verification read failed: %v", insertedID, verifyErr)
@@ -1827,13 +1874,31 @@ func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fibe
 				dbMu.Unlock()
 				continue
 			}
-			return fmt.Errorf("meal write verification failed: %w", verifyErr)
+			return 0, fmt.Errorf("meal write verification failed: %w", verifyErr)
+		}
+
+		for _, link := range links {
+			if link.FoodID <= 0 {
+				continue
+			}
+			servings := link.Servings
+			if servings <= 0 || math.IsNaN(servings) || math.IsInf(servings, 0) {
+				servings = 1.0
+			}
+			if _, linkErr := conn.Exec(`INSERT INTO meal_food_links (meal_id, food_id, servings) VALUES (?, ?, ?)`, verifyID, link.FoodID, servings); linkErr != nil {
+				log.Printf("[LogMeal] Warning: failed inserting meal_food_links (meal=%d, food=%d): %v", verifyID, link.FoodID, linkErr)
+			}
 		}
 
 		log.Printf("[LogMeal] Recorded %s (%.0fg carbs, %.0fg fat, %.0fg protein) [verified id=%d] at %s", name, carbs, fat, protein, verifyID, ts.Format(time.RFC3339))
-		return nil
+		return verifyID, nil
 	}
-	return fmt.Errorf("meal write failed after retry")
+	return 0, fmt.Errorf("meal write failed after retry")
+}
+
+func LogMealWithTime(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
+	_, err := LogMealWithFoods(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, nil)
+	return err
 }
 
 func LogMeal(name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int) error {
