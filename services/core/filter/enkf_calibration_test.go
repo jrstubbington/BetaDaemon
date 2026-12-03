@@ -175,12 +175,16 @@ func TestStratifiedMPCMembers(t *testing.T) {
 	if len(members) != 5 {
 		t.Fatalf("expected 5 stratified MPC members, got %d", len(members))
 	}
+	expectedJitters := []int{10, 5, 0, 0, -5}
 	for i, mem := range members {
 		if mem.Model == nil {
 			t.Fatalf("member %d has nil model", i)
 		}
 		if mem.CarbScale < 0.80 || mem.CarbScale > 1.20 {
 			t.Errorf("member %d CarbScale = %.3f out of expected [0.80, 1.20]", i, mem.CarbScale)
+		}
+		if mem.MealDelayJitterMin != expectedJitters[i] {
+			t.Errorf("member %d MealDelayJitterMin = %d, want %d", i, mem.MealDelayJitterMin, expectedJitters[i])
 		}
 	}
 

@@ -13,10 +13,12 @@ import (
 )
 
 // EnsembleMember pairs a cloned metabolic model from the EnKF posterior with its
-// meal carbohydrate scaling factor for stochastic MPC rollout.
+// meal carbohydrate scaling factor and optional meal-start timing jitter (minutes;
+// positive = meal arrives late) for stochastic MPC rollout.
 type EnsembleMember struct {
-	Model     solver.Model
-	CarbScale float64
+	Model              solver.Model
+	CarbScale          float64
+	MealDelayJitterMin int
 }
 
 // OptimizationContext supplies posterior ensemble uncertainty, IOB, BG trend,
@@ -264,6 +266,9 @@ func parallelEvaluateSchedulesWithContext(
 						memberSched := sched
 						if sched.Background != nil && !sched.Background.IsEmpty() {
 							memberSched.Background = sched.Background.CloneWithCarbScale(cScale)
+						}
+						if hasMeal && mem.MealDelayJitterMin != 0 {
+							memberSched = memberSched.WithMealDelay(mem.MealDelayJitterMin)
 						}
 						bgTraj := rollout(
 							mem.Model.Clone(), memberSched,

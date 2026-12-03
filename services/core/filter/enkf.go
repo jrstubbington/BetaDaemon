@@ -1040,7 +1040,8 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 
 // StratifiedMPCMembers returns a 5-member stratified subset of cloned ensemble models
 // spanning p10..p90 hypoglycemia vulnerability (accounting for current plasma BG and
-// online ISM) for fast risk-aware stochastic MPC evaluation.
+// online ISM) with deterministic meal-start timing jitter (+10, +5, 0, 0, -5 min across
+// p10..p90) for execution-delay robustness inside CVaR-MPC.
 func (f *EnKF) StratifiedMPCMembers() []mpc.EnsembleMember {
 	if f == nil || len(f.Models) == 0 {
 		return nil
@@ -1078,15 +1079,25 @@ func (f *EnKF) StratifiedMPCMembers() []mpc.EnsembleMember {
 		}
 	}
 
+	var jitterProfile []int
+	if len(pick) == 5 {
+		jitterProfile = []int{10, 5, 0, 0, -5}
+	}
+
 	out := make([]mpc.EnsembleMember, len(pick))
 	for k, idx := range pick {
 		cScale := 1.0
 		if idx < len(f.Specs) && f.Specs[idx].CarbScale > 0 {
 			cScale = f.Specs[idx].CarbScale
 		}
+		jitterMin := 0
+		if k < len(jitterProfile) {
+			jitterMin = jitterProfile[k]
+		}
 		out[k] = mpc.EnsembleMember{
-			Model:     f.Models[idx].Clone(),
-			CarbScale: cScale,
+			Model:              f.Models[idx].Clone(),
+			CarbScale:          cScale,
+			MealDelayJitterMin: jitterMin,
 		}
 	}
 	return out

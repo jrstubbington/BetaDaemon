@@ -137,3 +137,177 @@ func TestStochasticCVaRMPCReducesRiskUnderUncertainty(t *testing.T) {
 		t.Errorf("expected positive bolus recommendation, got %.2fU", stochRes.TotalDose)
 	}
 }
+
+func TestDoseScheduleWithMealDelayPreservesInsulinTiming(t *testing.T) {
+	base := DoseSchedule{
+		MealStartMin: 15,
+		Boluses: []DiscreteBolus{
+			{AtMin: -15, Units: 3.0},
+			{AtMin: 30, Units: 1.0},
+		},
+		ExtendedWaves: []ExtendedWave{
+			{StartMin: 0, DurationMin: 120, TotalUnits: 1.5},
+		},
+	}
+
+	// Delaying meal onset by +10m preserves absolute simulation delivery clocks.
+	late := base.WithMealDelay(10)
+	if got := late.EffectiveMealStartMin(); got != 25 {
+		t.Fatalf("late.EffectiveMealStartMin() = %d, want 25", got)
+	}
+	if b0 := late.Boluses[0].AtMin + late.EffectiveMealStartMin(); b0 != 0 {
+		t.Errorf("late bolus 0 sim-time = %d, want 0", b0)
+	}
+	if b1 := late.Boluses[1].AtMin + late.EffectiveMealStartMin(); b1 != 45 {
+		t.Errorf("late bolus 1 sim-time = %d, want 45", b1)
+	}
+	if w0 := late.ExtendedWaves[0].StartMin + late.EffectiveMealStartMin(); w0 != 15 {
+		t.Errorf("late wave 0 sim-time = %d, want 15", w0)
+	}
+	// Original slices must not be mutated.
+	if base.Boluses[0].AtMin != -15 || base.ExtendedWaves[0].StartMin != 0 {
+		t.Fatalf("WithMealDelay mutated base schedule slices: boluses=%+v waves=%+v", base.Boluses, base.ExtendedWaves)
+	}
+
+	// Earlier meal (-5m) reduces meal start cleanly while preserving insulin sim-times.
+	early := base.WithMealDelay(-5)
+	if got := early.EffectiveMealStartMin(); got != 10 {
+		t.Fatalf("early.EffectiveMealStartMin() = %d, want 10", got)
+	}
+	if b0 := early.Boluses[0].AtMin + early.EffectiveMealStartMin(); b0 != 0 {
+		t.Errorf("early bolus 0 sim-time = %d, want 0", b0)
+	}
+	if b1 := early.Boluses[1].AtMin + early.EffectiveMealStartMin(); b1 != 45 {
+		t.Errorf("early bolus 1 sim-time = %d, want 45", b1)
+	}
+	if w0 := early.ExtendedWaves[0].StartMin + early.EffectiveMealStartMin(); w0 != 15 {
+		t.Errorf("early wave 0 sim-time = %d, want 15", w0)
+	}
+
+	// Negative jitter exceeding MealStartMin clamps EffectiveMealStartMin to 0.
+	base10 := DoseSchedule{
+		MealStartMin: 10,
+		Boluses:      []DiscreteBolus{{AtMin: -10, Units: 2.0}},
+	}
+	clamped := base10.WithMealDelay(-20)
+	if got := clamped.EffectiveMealStartMin(); got != 0 {
+		t.Fatalf("clamped.EffectiveMealStartMin() = %d, want 0", got)
+	}
+	if clamped.Boluses[0].AtMin != 0 {
+		t.Errorf("clamped bolus AtMin = %d, want 0", clamped.Boluses[0].AtMin)
+	}
+
+	// Zero pre-bolus delayed by +10m pushes bolus offset to -10 (sim-time 0).
+	zeroPB := DoseSchedule{
+		MealStartMin: 0,
+		Boluses:      []DiscreteBolus{{AtMin: 0, Units: 2.0}},
+	}
+	delayedZero := zeroPB.WithMealDelay(10)
+	if got := delayedZero.EffectiveMealStartMin(); got != 10 {
+		t.Fatalf("delayedZero.EffectiveMealStartMin() = %d, want 10", got)
+	}
+	if delayedZero.Boluses[0].AtMin != -10 {
+		t.Errorf("delayedZero bolus AtMin = %d, want -10", delayedZero.Boluses[0].AtMin)
+	}
+	if simT := delayedZero.Boluses[0].AtMin + delayedZero.EffectiveMealStartMin(); simT != 0 {
+		t.Errorf("delayedZero bolus sim-time = %d, want 0", simT)
+	}
+}
+
+func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
+	history := make([]TimeStep, 24)
+	for i := range history {
+		history[i] = TimeStep{Timestamp: "2026-12-02T22:00:00Z", BGError: 135.0}
+	}
+
+	specs := []struct {
+		bgOffset  float64
+		ismScale  float64
+		carbScale float64
+		jitter    int
+	}{
+		{-15.0, 1.15, 0.88, 10},
+		{-7.0, 1.08, 0.94, 5},
+		{0.0, 1.00, 1.00, 0},
+		{+7.0, 0.92, 1.06, 0},
+		{+15.0, 0.85, 1.12, -5},
+	}
+
+	buildEnsemble := func(withJitter bool) []EnsembleMember {
+		ens := make([]EnsembleMember, len(specs))
+		for i, sp := range specs {
+			m := tunedChampionModel(81.87, 1.05, 360.0, 135.0+sp.bgOffset)
+			m.SetOnlineISM(m.Params.ISM * sp.ismScale)
+			j := 0
+			if withJitter {
+				j = sp.jitter
+			}
+			ens[i] = EnsembleMember{
+				Model:              m,
+				CarbScale:          sp.carbScale,
+				MealDelayJitterMin: j,
+			}
+		}
+		return ens
+	}
+
+	noJitterEns := buildEnsemble(false)
+	jitterEns := buildEnsemble(true)
+
+	nominal := tunedChampionModel(81.87, 1.05, 360.0, 135.0)
+	residuals := make([]float64, 121)
+
+	aggressiveSched := DoseSchedule{
+		MealStartMin: 25,
+		Boluses:      []DiscreteBolus{{AtMin: -25, Units: 3.5}},
+	}
+
+	noJitterCtx := &OptimizationContext{
+		Ensemble:           noJitterEns,
+		EstLowBG:           130.0,
+		ActiveIOB:          0.0,
+		BGSlopeMgDlMin:     0.0,
+		MinutesSinceLastBG: 5.0,
+		UsePlasmaBG:        true,
+		CVaRLambda:         0.65,
+	}
+	jitterCtx := &OptimizationContext{
+		Ensemble:           jitterEns,
+		EstLowBG:           130.0,
+		ActiveIOB:          0.0,
+		BGSlopeMgDlMin:     0.0,
+		MinutesSinceLastBG: 5.0,
+		UsePlasmaBG:        true,
+		CVaRLambda:         0.65,
+	}
+
+	costNoJitter := parallelEvaluateSchedulesWithContext(
+		[]DoseSchedule{aggressiveSched}, nil, nominal.Clone(), 600, residuals,
+		29.0, 4.0, 21.0, 16.0, 3.0, 55.0, noJitterCtx,
+	)[0]
+	costWithJitter := parallelEvaluateSchedulesWithContext(
+		[]DoseSchedule{aggressiveSched}, nil, nominal.Clone(), 600, residuals,
+		29.0, 4.0, 21.0, 16.0, 3.0, 55.0, jitterCtx,
+	)[0]
+
+	if costWithJitter <= costNoJitter {
+		t.Errorf("expected meal-delay jitter to strictly raise cost of aggressive 25m pre-bolus: withJitter=%.1f <= noJitter=%.1f",
+			costWithJitter, costNoJitter)
+	}
+
+	noJitterRes := OptimizeBolusMultiWaveCMAESWithContext(
+		nominal.Clone(), history, 600, 30.0, 29.0, 4.0, 21.0, 16.0, 3.0, 55.0, false, nil, noJitterCtx,
+	)
+	jitterRes := OptimizeBolusMultiWaveCMAESWithContext(
+		nominal.Clone(), history, 600, 30.0, 29.0, 4.0, 21.0, 16.0, 3.0, 55.0, false, nil, jitterCtx,
+	)
+
+	if jitterRes.TotalDose <= 0 {
+		t.Errorf("expected positive bolus dose with jitter, got %.2fU", jitterRes.TotalDose)
+	}
+	if jitterRes.Plan.PreBolusMin > noJitterRes.Plan.PreBolusMin ||
+		(jitterRes.Plan.PreBolusMin == noJitterRes.Plan.PreBolusMin && jitterRes.Plan.ImmediateUnits > noJitterRes.Plan.ImmediateUnits+0.1) {
+		t.Errorf("expected jittered CVaR-MPC to pick <= pre-bolus or <= immediate dose: jitter=%+v vs noJitter=%+v",
+			jitterRes.Plan, noJitterRes.Plan)
+	}
+}
