@@ -15,6 +15,12 @@
 
 [Why BetaDaemon?](#why-betadaemon) · [Architecture](#architecture) · [Under the Hood](#under-the-hood) · [Benchmarks](#verified-calibration--replay-benchmarks) · [Quick Start](#quick-start) · [Research](#research--documentation)
 
+<br />
+
+<img src="docs/assets/dashboard.png" alt="BetaDaemon Command Center — Fingerstick-Anchored EnKF Dashboard" width="100%" />
+<br />
+<sub><b>Command Center UI (Fingerstick-Anchored Mode):</b> Live EnKF uncertainty cone (<code>[p10, p90]</code>), <b>VOI Active Fingerstick Scheduler</b> flagging rising overnight hypo risk (<code>Next Check in 3h 0m · 4% chance &lt;75</code>), and <b>Live Metabolic Telemetry</b> driven by the 47-state ODE.</sub>
+
 </div>
 
 ---
@@ -97,6 +103,14 @@ Evaluated with BetaDaemon's strictly causal read-only replay harness ([`services
 | **72h Continuous CGM Audit** (`n = 863`, out-of-sample) | `RMSE = 34.4 mg/dL` · `MAE = 24.1` · `MeanNIS = 1.69` · `Pred80 = 71.3%` · `CRPS = 17.7` |
 | **Closed-Loop Meal Replay — Deterministic CMA-ES** (`n = 8` meals $\ge 15\text{g}$ C) | Avg `3.79U @ 18.1m` pre-bolus · Mean `p10MinBG = 66.8 mg/dL` · **`7/8` violated `p10 < 70`** |
 | **Closed-Loop Meal Replay — Stochastic CVaR-MPC + Delay Jitter + EnKF-Guard** (`n = 8`) | Avg `2.87U @ 8.8m` pre-bolus · Mean `p10MinBG = 75.3 mg/dL` · **`1/8` `<70`** (an unbolused `0.0U` snack) |
+
+<div align="center">
+
+<img src="docs/assets/case_studies.jpg" alt="12-Hour Open-Loop Mixed-Meal Case Study Fits" width="100%" />
+<br />
+<sub><b>12-Hour Open-Loop Mixed-Meal Case Studies (Pure ODE Trajectory vs. Actual CGM):</b> Heavy mixed meals such as <code>204g carbs + 81g fat + 10.1U</code> (<code>RMSE = 16.4 mg/dL</code> · <code>Clarke A = 100%</code> · <code>CG-EGA Benign = 100%</code>) and <code>116g carbs + 63g fat</code> (<code>RMSE = 30.2</code> · <code>Clarke A = 86%</code> · <code>Benign = 90%</code>) shown alongside harder stress-test windows (full 72h continuous CGM average: <code>RMSE = 34.4 mg/dL</code>).</sub>
+
+</div>
 
 ---
 
