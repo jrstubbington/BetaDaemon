@@ -72,7 +72,7 @@ flowchart LR
 ### 3. Stochastic CVaR-MPC & Meal-Delay Robustness (`services/core/mpc`)
 CMA-ES optimizes multi-wave or split boluses plus pre-bolus lead times over a **5-member hypo-stratified EnKF subset** (`p10`, `p25`, `p50`, `p75`, `p90`) with deterministic **meal-arrival timing jitter** (`+10`, `+5`, `0`, `0`, `-5 min` via clock-invariant `DoseSchedule.WithMealDelay`):
 
-$$\mathcal{J}(\mathbf{u}) = \overline{R}_{\text{BGRI}} + 0.65 \cdot \operatorname{CVaR}_{0.20}(R_{\text{hypo}}) + 1000\,U^2 + 15\,t_{\text{pb}}^2$$
+$$\mathcal{J}(\mathbf{u}) = \overline{R}_{\text{BGRI}} + 0.65 \cdot \mathrm{CVaR}_{0.20}(R_{\text{hypo}}) + 1000\,U^2 + 15\,t_{\text{pb}}^2$$
 
 - **Smooth Asymmetric Kovatchev BGRI:** $C^1$-continuous log-risk anchored to `[90, 120] mg/dL` with steep quartic tail escalation below `70 mg/dL`.
 - **Layered Safety Backstops:** Context-aware `MaxSafePreBolusForContext` (accounting for `p10`, BG slope, active IOB, reading staleness, and fat/GI), a 15-member full-ensemble plasma-BG `EnKF-Guard` (`p10 >= 70 mg/dL`), and hard lockouts when BG is `>60 min` stale or meter reads `HI`.
