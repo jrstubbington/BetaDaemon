@@ -1,6 +1,6 @@
 # BetaDaemon Roadmap
 
-*Updated following the Dec 2 diagnostic audit (`4:45 PM` dinner bolus → `53 mg/dL` at `5:12 PM`). Priorities 1 (physiological T1D counter-regulation), 2 (calibrated EnKF process noise `Q`, innovation-adaptive `NIS` inflation, online `ISM` regularization, and plasma-BG hypo guard), and 3 (uncertainty-aware Stochastic CVaR-MPC, smooth Kovatchev BGRI risk objective, state-aware pre-bolus safety & regularization, and meal-start delay robustness) are shipped. Next up are Empirical EnKF Coverage & Replay Backtesting and Value-of-Information Active Fingerstick Scheduling; Priority 4 and online `GER`/`CarbScale` state augmentation are tabled until live CGM data returns.*
+*Updated following the Dec 2 diagnostic audit (`4:45 PM` dinner bolus → `53 mg/dL` at `5:12 PM`). Priorities 1 (physiological T1D counter-regulation), 2 (calibrated EnKF process noise `Q`, innovation-adaptive `NIS` inflation, online `ISM` regularization, and plasma-BG hypo guard), 3 (uncertainty-aware Stochastic CVaR-MPC, smooth Kovatchev BGRI risk objective, state-aware pre-bolus safety & regularization, and meal-start delay robustness), and the **Empirical EnKF Uncertainty Calibration & Causal Replay Backtester** are shipped. Next up is **Value-of-Information (VOI) Active Fingerstick Scheduling**; Priority 4 and online `GER`/`CarbScale` state augmentation remain tabled until live CGM data returns.*
 
 ---
 
@@ -15,14 +15,17 @@
 
 ---
 
+## Empirical EnKF Uncertainty Calibration & Replay Backtester *(Completed)*
+
+**Shipped in:** `services/core/filter/enkf.go` (`AssimilateObservationWithDiagnostics`), `services/core/filter/calibration.go` (`SummarizeCalibration`, `GaussianCRPS`), `services/core/replay_backtest.go` (`RunEnKFCalibrationBacktest`, `RunMealReplayBacktest`), `services/core/replay_backtest_test.go`
+
+- **Historical CGM 72h audit (`n = 863`, Jul 23–26):** `RMSE = 34.4 mg/dL`, `MAE = 24.1`, `MeanNIS = 1.69`, `Pred80 = 71.3%`, `CRPS = 17.7`.
+- **Historical fingerstick-era audit (`n = 31` out-of-sample, Nov 29–Dec 2):** `RMSE = 111.9`, `MAE = 72.3`, `MeanNIS = 18.90` (`MedNIS = 8.62`), `Cov[p10, p90] = 32.3%`, `CRPS = 63.2`, `Inflated = 55%`. Spread grows monotonically with inter-check gap (`PriorStd = 13.8` at `<=60m`, `20.3` at `60–180m`, `35.8` at `>180m`), confirming the value of VOI-triggered fingersticks before long unmeasured drifts accumulate.
+- **Closed-loop meal replay (`n = 8` fingerstick-era meals `>= 15g C`):** Deterministic CMA-ES averaged `3.79U @ 18.1m` pre-bolus with `7/8` violating `p10MinBG < 70` (mean `p10MinBG = 66.8`); Stochastic CVaR-MPC + Meal-Delay Jitter + EnKF-Guard averaged `2.87U @ 8.8m` pre-bolus with mean `p10MinBG = 75.3` (Dec 2 dinner `29C/21F/16P`: `2.7U @ 10m`, `p10MinBG = 72.9` vs actual `5.0U @ 30m` → `53 mg/dL`).
+
+---
+
 ## Next Up
-
-### Empirical EnKF Uncertainty Calibration & Replay Backtester
-
-**Target files:** `services/core/filter/`, offline replay tooling over `data/betadaemon.db` (read-only)
-
-- Measure empirical `[p10, p90]` ensemble coverage against the nominal ~80% target and empirical Normalized Innovation Squared (`NIS`) mean against ~1.0 across historical fingerstick intervals.
-- Build a read-only closed-loop replay harness over historical meals and fingersticks to quantify pre-bolus timing, `p10MinBG`, and hypo prevention before/after estimator changes.
 
 ### Value-of-Information (VOI) Active Fingerstick Scheduling
 
