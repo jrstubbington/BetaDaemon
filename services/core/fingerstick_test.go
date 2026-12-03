@@ -710,3 +710,117 @@ func TestNextCheckHyperglycemiaTrigger(t *testing.T) {
 		t.Errorf("fresh-check coasting fallback minutes = %d, want 150", nc.MinutesFromNow)
 	}
 }
+
+func TestNextCheckVOIActiveFluxAndHypoRisk(t *testing.T) {
+	now := time.Date(2026, 12, 2, 22, 45, 0, 0, time.UTC)
+
+	// 1. Calm fasting state with recent check -> coasts patiently with low VOI.
+	lastCalm := now.Add(-40 * time.Minute)
+	calmNC := ComputeNextCheckVOI(now, flatForecast(36, 140.0), &lastCalm, &VOICheckContext{
+		IOB: 0.0, COB: 0.0,
+	})
+	if calmNC.MinutesFromNow != 140 || calmNC.Urgency != "low" || calmNC.TriggerKind != "coasting" {
+		t.Errorf("calm fasting expected 140m low coasting, got %+v", calmNC)
+	}
+	if calmNC.VOIScore <= 0 || calmNC.InfoGainBits <= 0 {
+		t.Errorf("expected positive VOI metadata on coasting response, got %+v", calmNC)
+	}
+
+	// 2. Borderline uncertain low (Mean=102, Low=82 > 80 so legacy rule 1 does not trigger),
+	// with 2.5U IOB -> VOI Gauss-Hermite hypo EVPI triggers early active check.
+	borderlineFC := make([]ForecastPoint, 37)
+	for i := range borderlineFC {
+		mean := 102.0 - float64(i)*0.4
+		borderlineFC[i] = ForecastPoint{
+			Timestamp: now.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			Mean:      mean,
+			Low:       mean - 20.0, // p10 = 82 at t=0
+			High:      mean + 20.0,
+		}
+	}
+	lastRecent := now.Add(-20 * time.Minute)
+	hypoVOI := ComputeNextCheckVOI(now, borderlineFC, &lastRecent, &VOICheckContext{IOB: 2.5})
+	if hypoVOI.TriggerKind != "voi_hypo" && hypoVOI.TriggerKind != "hypo_floor" {
+		t.Errorf("expected voi_hypo/hypo_floor on borderline uncertain low, got %+v", hypoVOI)
+	}
+	if hypoVOI.MinutesFromNow > 30 || hypoVOI.HypoProbPct < 5.0 || hypoVOI.VOIScore <= 25.0 {
+		t.Errorf("expected early high-VOI check on borderline low, got %+v", hypoVOI)
+	}
+
+	// 3. Dec 2 4:45 PM-like high active bolus + upcoming meal: Mean falls 144 -> 115
+	// while p10 stays > 80, last check 32m ago -> schedules early peak-insulin check
+	// instead of 148m blind coasting.
+	activeFC := make([]ForecastPoint, 37)
+	for i := range activeFC {
+		mean := 144.0 - float64(i)*0.8
+		if mean < 115.0 {
+			mean = 115.0
+		}
+		activeFC[i] = ForecastPoint{
+			Timestamp: now.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			Mean:      mean,
+			Low:       mean - 14.0,
+			High:      mean + 14.0,
+		}
+	}
+	last32 := now.Add(-32 * time.Minute)
+	activeNC := ComputeNextCheckVOI(now, activeFC, &last32, &VOICheckContext{
+		IOB:            5.0,
+		UpcomingCarbsG: 29.0,
+		NextMealInMin:  30,
+	})
+	if activeNC.TriggerKind != "voi_high_leverage" && activeNC.TriggerKind != "voi_hypo" {
+		t.Errorf("expected voi_high_leverage or voi_hypo under 5U IOB, got %+v", activeNC)
+	}
+	if activeNC.MinutesFromNow > 45 || activeNC.Urgency == "low" {
+		t.Errorf("expected check within <=45m with medium/high urgency under 5U IOB, got %+v", activeNC)
+	}
+
+	// 4. Fresh verified high (230 +/- 8, 25m ago, 0 IOB) is respected and does not nag.
+	freshHigh := now.Add(-25 * time.Minute)
+	highNC := ComputeNextCheckVOI(now, flatForecast(36, 230.0), &freshHigh, &VOICheckContext{IOB: 0.0})
+	if highNC.TriggerKind != "coasting" || highNC.MinutesFromNow != 155 {
+		t.Errorf("fresh high 25m ago should coast at 155m, got %+v", highNC)
+	}
+
+	// 5. Site occlusion alert escalates cleanly based on elapsed time since last check.
+	last35 := now.Add(-35 * time.Minute)
+	occNow := ComputeNextCheckVOI(now, flatForecast(36, 180.0), &last35, &VOICheckContext{SiteOcclusionAlert: true})
+	if occNow.TriggerKind != "voi_occlusion" || occNow.MinutesFromNow != 0 || occNow.Urgency != "high" {
+		t.Errorf("expected immediate voi_occlusion when >=30m old, got %+v", occNow)
+	}
+	last10 := now.Add(-10 * time.Minute)
+	occSoon := ComputeNextCheckVOI(now, flatForecast(36, 180.0), &last10, &VOICheckContext{SiteOcclusionAlert: true})
+	if occSoon.TriggerKind != "voi_occlusion" || occSoon.MinutesFromNow != 20 || occSoon.Urgency != "high" {
+		t.Errorf("expected voi_occlusion at +20m when 10m old, got %+v", occSoon)
+	}
+}
+
+func TestComputeCurrentStatePopulatesVOIFields(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	origNowUTC := nowUTC
+	nowUTC = func() time.Time { return now }
+	t.Cleanup(func() { nowUTC = origNowUTC })
+
+	if err := LogBGReading(now.Add(-35*time.Minute), 145.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading: %v", err)
+	}
+	if err := LogInsulinWithDuration(now.Add(-20*time.Minute), 4.0, "rapid", 0); err != nil {
+		t.Fatalf("LogInsulinWithDuration: %v", err)
+	}
+	invalidateOptCache()
+
+	state, err := ComputeCurrentStateAt(81.87, nil, now)
+	if err != nil {
+		t.Fatalf("ComputeCurrentStateAt: %v", err)
+	}
+	if state.NextCheck.TriggerKind == "" || state.NextCheck.VOIScore <= 0 || state.NextCheck.InfoGainBits <= 0 {
+		t.Errorf("expected populated VOI telemetry in CurrentStateResponse.NextCheck, got %+v", state.NextCheck)
+	}
+	if state.NextCheck.MinutesFromNow >= 100 {
+		t.Errorf("expected active 4.0U IOB to pull next check well inside 100m, got %+v", state.NextCheck)
+	}
+}
