@@ -120,6 +120,7 @@ type StubbingtonParameters struct {
 	// Counter-regulatory
 	Kg1, Kg2, Kg3, Kg4      float64
 	BGThresholdGlucagon     float64
+	BGThresholdEpi          float64
 	KEpi1, KEpi2, KEpiDecay float64
 	KEpiEGP, EpiIR          float64
 	CortisolTauUp           float64
@@ -206,13 +207,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KmGlycogen = 400.0        // mg/kg — half-saturation for glycogen dependence
 	p.KGlycInsulin = 0.02       // Fast suppression (Hill): Calibrated for T1D SubQ delivery (no portal gradient).
 	// Used in a squared function to ignore small basal bumps but crush EGP during meals.
-	p.KGlycGlucagon = 2.0  // Up to 3× glycogenolysis at max glucagon
+	p.KGlycGlucagon = 0.35 // Attenuated T1D residual hepatic glucagon activation (was 2.0)
 	p.KmGlucagonGlyc = 1.0 // Half-saturation for glucagon activation
 	// Gluconeogenesis: Rothman 1991 — GNG provides ~40-50% of fasting EGP,
 	// rising to ~90% after 24+ hours as glycogen depletes.
 	p.VmaxGNG = 0.433          // mg/kg/min baseline (0.810 + 0.433 = 1.243 mg/kg/min matches basal disposal)
 	p.KGNGInsulin = 0.001      // Slow suppression: weaker than fast suppression (transcriptional)
-	p.KGNGGlucagon = 0.8       // Weaker activation than glycogenolysis
+	p.KGNGGlucagon = 0.15      // Attenuated T1D residual GNG glucagon activation (was 0.8)
 	p.GlycogenMax = 1500.0     // mg/kg (100g for 67kg person)
 	p.GlycogenFasting = 900.0  // mg/kg (Rothman 1991: ~60% overnight-fasted capacity, leaving post-meal NHGU headroom)
 	// NHGU: T1D subcutaneous delivery lacks the 3:1 portal insulin gradient
@@ -270,18 +271,18 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Counter-regulatory (T1D Profile)
 	// In established T1D, the alpha-cell glucagon response to hypoglycemia is
-	// typically blunted or entirely absent (Cryer 2002). We reduce Kg1/Kg2 heavily
-	// so you don't "rocket back up" unrealistically. Defense relies on Epinephrine.
-	p.Kg1 = 0.01 // Blunted static glucagon sensitivity (was 0.10)
-	p.Kg2 = 0.05 // Blunted rate glucagon sensitivity (was 0.44)
+	// blunted/absent (Cryer 2002). Defense relies on Epinephrine below ~68 mg/dL.
+	p.Kg1 = 0.002 // Heavily blunted T1D static glucagon sensitivity (was 0.01)
+	p.Kg2 = 0.005 // Heavily blunted T1D rate glucagon sensitivity (was 0.05)
 	p.Kg3 = 0.10
 	p.Kg4 = 0.05 // Keep paradoxical meal response
-	p.BGThresholdGlucagon = 80.0
-	// Epinephrine kicks in slightly lower, providing the actual IR/EGP defense
+	p.BGThresholdGlucagon = 70.0
+	p.BGThresholdEpi = 68.0
+	// Epinephrine kicks in below ~68 mg/dL; realistic T1D EGP boost under hyperinsulinemia
 	p.KEpi1 = 0.005
 	p.KEpi2 = 0.01
 	p.KEpiDecay = 0.015
-	p.KEpiEGP = 1.5
+	p.KEpiEGP = 0.50
 	p.EpiIR = 0.25
 
 	p.CortisolTauUp = 180.0   // 3 hours to peak stress response
@@ -395,7 +396,8 @@ func (m *StubbingtonModel) wireSubsystems() {
 		// Glucagon response gate (default true) — honored consistently in both
 		// the endocrine (secretion) and liver (hepatic response) subsystems.
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
-		KEpi1:                 p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
+		BGThresholdEpi:         p.BGThresholdEpi,
+		KEpi1:                  p.KEpi1, KEpi2: p.KEpi2, KEpiDecay: p.KEpiDecay,
 		KEpiEGP: p.KEpiEGP, EpiIR: p.EpiIR,
 		CortisolTauUp:       p.CortisolTauUp,
 		CortisolTauDown:     p.CortisolTauDown,

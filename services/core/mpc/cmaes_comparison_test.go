@@ -102,24 +102,43 @@ func TestPredictScheduleFastExtendedWaveDeliversInsulinSmoothly(t *testing.T) {
 	instantSched := DoseSchedule{Boluses: []DiscreteBolus{{AtMin: 0, Units: 10.0}}}
 	instantTraj := PredictScheduleFast(base.Clone(), instantSched, 360, 0, 0, 0, 0, 0, 0, scratch)
 
-	// Wave must lower BG relative to 0U and have a higher (gentler) nadir than 10U all at once.
+	// Wave must lower BG relative to 0U, remain substantially higher in the early 60-min window,
+	// reach its nadir strictly later (>30m), and have a gentler peak 5-min drop rate.
 	minZero, minWave, minInstant := 999.0, 999.0, 999.0
+	nadirIdxWave, nadirIdxInstant := 0, 0
 	for i := range zeroTraj {
 		if zeroTraj[i] < minZero {
 			minZero = zeroTraj[i]
 		}
 		if waveTraj[i] < minWave {
 			minWave = waveTraj[i]
+			nadirIdxWave = i
 		}
 		if instantTraj[i] < minInstant {
 			minInstant = instantTraj[i]
+			nadirIdxInstant = i
+		}
+	}
+	maxDropWave, maxDropInstant := 0.0, 0.0
+	for i := 1; i < len(waveTraj); i++ {
+		if d := waveTraj[i-1] - waveTraj[i]; d > maxDropWave {
+			maxDropWave = d
+		}
+		if d := instantTraj[i-1] - instantTraj[i]; d > maxDropInstant {
+			maxDropInstant = d
 		}
 	}
 	if minWave >= minZero-20.0 {
 		t.Fatalf("expected 10U extended wave to lower BG substantially vs 0U (minWave=%.1f, minZero=%.1f)", minWave, minZero)
 	}
-	if minWave <= minInstant {
-		t.Fatalf("expected 180m extended wave nadir (%.1f) to be gentler than 10U instant bolus nadir (%.1f)", minWave, minInstant)
+	if waveTraj[12] <= instantTraj[12]+30.0 {
+		t.Fatalf("expected 180m extended wave at t=60m (%.1f) to stay >30 mg/dL above 10U instant bolus (%.1f)", waveTraj[12], instantTraj[12])
+	}
+	if nadirIdxWave <= nadirIdxInstant+6 {
+		t.Fatalf("expected 180m extended wave nadir (%dm) >30m later than 10U instant bolus nadir (%dm)", nadirIdxWave*5, nadirIdxInstant*5)
+	}
+	if maxDropWave >= maxDropInstant {
+		t.Fatalf("expected 180m extended wave peak 5-min drop (%.2f) to be gentler than 10U instant bolus (%.2f)", maxDropWave, maxDropInstant)
 	}
 }
 

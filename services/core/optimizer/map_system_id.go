@@ -87,8 +87,8 @@ func DefaultStubbingtonParams() []float64 {
 		1.0,  // 7: Protein Delay
 		1.5,  // 8: Auto-Basal Gain
 		1.0,  // 9: VG Multiplier
-		0.01, // 10: Glucagon Sensitivity (Kg1)
-		0.02, // 11: Glucagon Rate Response (Kg2)
+		0.002, // 10: Glucagon Sensitivity (Kg1)
+		0.005, // 11: Glucagon Rate Response (Kg2)
 		0.0,  // 12: T1D Paradoxical Glucagon (Kg4)
 		1.0,  // 13: Sensor Lag (TauCGM)
 		0.15, // 14: Sympathetic EGP Gain

@@ -42,6 +42,39 @@ func MaxSafePreBolusMin(currentBG float64) int {
 	return 45
 }
 
+// MaxSafePreBolusForContext adjusts the pre-bolus limit using posterior p10 lower bound,
+// BG downward velocity, active IOB, reading staleness, and high-fat/low-GI gastric delay.
+func MaxSafePreBolusForContext(currentBG float64, ctx *OptimizationContext, mealCarbsG, mealFatG, mealGI float64) int {
+	if ctx == nil {
+		return MaxSafePreBolusMin(currentBG)
+	}
+	anchorBG := currentBG
+	if ctx.EstLowBG > 0 && ctx.EstLowBG < anchorBG {
+		anchorBG = ctx.EstLowBG
+	}
+	effectiveBG := anchorBG + math.Min(0.0, ctx.BGSlopeMgDlMin)*15.0 - math.Max(0.0, ctx.ActiveIOB)*8.0
+	maxPre := MaxSafePreBolusMin(effectiveBG)
+
+	if mealCarbsG > 0 && mealFatG >= 15.0 {
+		fatRatio := mealFatG / mealCarbsG
+		if fatRatio >= 0.80 {
+			maxPre -= 10
+		} else if fatRatio >= 0.45 {
+			maxPre -= 5
+		}
+	}
+	if mealGI > 0 && mealGI <= 45.0 {
+		maxPre -= 5
+	}
+	if ctx.MinutesSinceLastBG > 20.0 {
+		maxPre -= 5
+	}
+	if maxPre < 0 {
+		return 0
+	}
+	return (maxPre / 5) * 5
+}
+
 // OptimizeBolus runs a parallelized 2-pass grid search to find the optimal split bolus plan
 // that minimizes the clinical cost function over the prediction horizon.
 //
@@ -368,7 +401,8 @@ func parallelEvaluate(
 
 				// Evaluate clinical cost
 				totalDose := plan.ImmediateUnits + plan.DelayedUnits
-				cost := EvaluateCost(bgTrajectory, predictedTrajectory, totalDose)
+				hasMeal := mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0
+				cost := EvaluateCost(bgTrajectory, predictedTrajectory, totalDose) + EvaluatePreBolusPenalty(plan.PreBolusMin, hasMeal)
 
 				results[idx] = EvaluatedPlan{Plan: plan, Cost: cost}
 			}
@@ -397,63 +431,58 @@ func evaluatePlan(plan BolusPlan, physModel solver.Model, horizonMin int, residu
 
 	// Evaluate the clinical safety and target accuracy cost
 	totalDose := plan.ImmediateUnits + plan.DelayedUnits
-	cost := EvaluateCost(physicsTrajectory, predictedTrajectory, totalDose)
+	hasMeal := mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0
+	cost := EvaluateCost(physicsTrajectory, predictedTrajectory, totalDose) + EvaluatePreBolusPenalty(plan.PreBolusMin, hasMeal)
 	return cost, predictedTrajectory
 }
 
-// EvaluateCost computes a penalty for a given glucose trajectory and insulin dose.
-// Cost parameters:
-// - Target range: 90-120 mg/dL
-// - Lows (< 90) are heavily penalized (multiplier: 100-500x).
-// - Highs (> 120) are moderately penalized (multiplier: 3x).
-// - Insulin dose is penalized quadratically (R-term) to prefer minimum effective dosing.
-// Safety rule: Hypoglycemia is penalized if it occurs in EITHER the physics or merged trajectory.
-func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, totalDoseUnits float64) float64 {
-	cost := 0.0
-	for i := 0; i < len(mergedTrajectory); i++ {
-		bg := mergedTrajectory[i]
+func kovatchevSym(bg float64) float64 {
+	if bg < 20.0 {
+		bg = 20.0
+	}
+	return 1.509 * (math.Pow(math.Log(bg), 1.084) - 5.381)
+}
 
-		// Use the merged trajectory (physics + ML residual) as the ground truth for safety.
-		// The previous logic took min(bg, physBg), which caused the "Hypo-Safety Paradox"
-		// where the physics model would veto boluses during hyperglycemic spikes simply
-		// because its base prediction lacked the ML's residual context.
-		lowestBg := bg
+var (
+	fLowAnchor  = kovatchevSym(90.0)
+	fHighAnchor = kovatchevSym(120.0)
+)
 
-		if lowestBg < 70.0 {
-			// Severe Hypoglycemia penalty: Relaxed from 500 to 200 to allow hyper-correction
-			diff := 90.0 - lowestBg
-			cost += (diff * diff) * 200.0
-		} else if lowestBg < 90.0 {
-			// Hypoglycemia penalty: Scales quadratically, heavily weighted
-			diff := 90.0 - lowestBg
-			cost += (diff * diff) * 50.0
+// EvaluateRiskComponents computes smooth, C1-continuous asymmetric Kovatchev BGRI
+// hypoglycemia and hyperglycemia risk components over a glucose trajectory.
+// Target range [90, 120] mg/dL incurs zero glycemic risk.
+func EvaluateRiskComponents(trajectory []float64) (hypoCost, hyperCost float64) {
+	for _, bg := range trajectory {
+		if bg < 90.0 {
+			lowExcess := fLowAnchor - kovatchevSym(bg)
+			rl := 10.0 * lowExcess * lowExcess
+			hypoCost += 4500.0*rl + 1500.0*rl*rl
 		} else if bg > 120.0 {
-			// Hyperglycemia penalty: moderate weight to discourage over-correction.
-			// The 3x multiplier balances against the 100-500x hypo penalties
-			// so the optimizer doesn't recommend dangerously large boluses.
-			diff := bg - 120.0
-			cost += (diff * diff) * 3.0
+			highExcess := kovatchevSym(bg) - fHighAnchor
+			rh := 10.0 * highExcess * highExcess
+			hyperCost += 900.0 * rh
 		}
 	}
+	return hypoCost, hyperCost
+}
 
-	// R-term: Insulin dose penalty (control effort regularization).
-	// Without this, the optimizer has no cost for using insulin — it will always
-	// prefer more insulin to shave marginal time above 120, even when BG is
-	// already heading toward target.
-	//
-	// QUADRATIC penalty: creates diminishing returns for each additional unit.
-	// Combined with the depot penalty fix (threshold 30,000 pmol, exponent -0.15),
-	// this produces clinically correct bolus recommendations:
-	//   - 45g carbs at BG=117 → 6.1U (validated 2026-05-22)
-	//   - Marginal cost doubles with each unit, preventing dose piling
-	//
-	// History: Linear (500×dose) was tried but allowed the optimizer to pile
-	// 13U for a 44g-carb cake because the per-unit cost was trivial compared
-	// to the hyper penalty reduction from shaving the BG curve.
+// EvaluatePreBolusPenalty regularizes long pre-bolus wait durations on meal runs
+// so the optimizer does not corner at max pre-bolus for marginal postprandial gains.
+func EvaluatePreBolusPenalty(preBolusMin int, hasMeal bool) float64 {
+	if !hasMeal || preBolusMin <= 0 {
+		return 0.0
+	}
+	pb := float64(preBolusMin)
+	return 15.0 * pb * pb
+}
+
+// EvaluateCost computes the asymmetric Kovatchev BGRI glycemic risk plus quadratic
+// insulin effort regularization (R-term) for a glucose trajectory and total dose.
+func EvaluateCost(physicsTrajectory []float64, mergedTrajectory []float64, totalDoseUnits float64) float64 {
+	_ = physicsTrajectory
+	hypoCost, hyperCost := EvaluateRiskComponents(mergedTrajectory)
 	rTerm := 1000.0 * totalDoseUnits * totalDoseUnits
-	cost += rTerm
-
-	return cost
+	return hypoCost + hyperCost + rTerm
 }
 
 

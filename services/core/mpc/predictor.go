@@ -390,6 +390,17 @@ func PredictTrajectoryFast(physModel solver.Model, plan BolusPlan, horizonMin in
 // (supporting arbitrary discrete boluses and continuous extended/square waves) over horizonMin.
 // When given ScheduleFromBolusPlan(plan), it reproduces PredictTrajectoryFast bit-for-bit.
 func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, scratch *solver.ScratchBuffer) []float64 {
+	return predictScheduleFast(physModel, schedule, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch, false)
+}
+
+// PredictScheduleFastPlasma is identical to PredictScheduleFast except it samples
+// plasma BG (GetPlasmaBG) on StubbingtonModel rather than lagged interstitial CGM (GetBG),
+// preventing TauCGM lag from masking acute nadirs in the EnKF safety guard.
+func PredictScheduleFastPlasma(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, scratch *solver.ScratchBuffer) []float64 {
+	return predictScheduleFast(physModel, schedule, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch, true)
+}
+
+func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, scratch *solver.ScratchBuffer, usePlasma bool) []float64 {
 	bgPredictions := make([]float64, 0, horizonMin/5+1)
 
 	mealStartMin := schedule.EffectiveMealStartMin()
@@ -440,7 +451,11 @@ func PredictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 	for t := 0.0; t <= float64(horizonMin); t += dt {
 		tInt := int(t)
 		if tInt%5 == 0 {
-			bgPredictions = append(bgPredictions, physModel.GetBG())
+			if usePlasma && isStub {
+				bgPredictions = append(bgPredictions, sm.GetPlasmaBG())
+			} else {
+				bgPredictions = append(bgPredictions, physModel.GetBG())
+			}
 		}
 
 		if tInt >= mealStartMin && tInt < mealEndMin && (mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0) {

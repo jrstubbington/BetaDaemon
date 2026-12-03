@@ -435,6 +435,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		paramSrc           = "default"
 		rawCGMBG           float64
 		histCoveredUntil   time.Time
+		estLowBG           float64
+		historyTraj        []ForecastPoint
 	)
 
 	if isStubbingtonEnKF {
@@ -468,6 +470,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		startIOB = snap.IOB
 		startCOB = snap.COB
 		rawODEIOB = snap.RawIOB
+		estLowBG = snap.EstLow
+		historyTraj = snap.HistoryTrajectory
 		if snap.HasCalibratedChampion {
 			paramSrc = "champion"
 		}
@@ -907,11 +911,29 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		log.Printf("[MPC Input] Mode=%s BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			effectiveDeliveryMode, physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
 
+		var optCtx *mpc.OptimizationContext
+		if isStubbingtonEnKF && enkf != nil {
+			bgSlopeMgDlMin := 0.0
+			if len(historyTraj) >= 4 {
+				nHist := len(historyTraj)
+				bgSlopeMgDlMin = (historyTraj[nHist-1].Mean - historyTraj[nHist-4].Mean) / 15.0
+			}
+			optCtx = &mpc.OptimizationContext{
+				Ensemble:           enkf.StratifiedMPCMembers(),
+				EstLowBG:           estLowBG,
+				ActiveIOB:          startIOB,
+				BGSlopeMgDlMin:     bgSlopeMgDlMin,
+				MinutesSinceLastBG: minutesSinceLastBG,
+				UsePlasmaBG:        startMode == "fingerstick",
+				CVaRLambda:         0.65,
+			}
+		}
+
 		var cmaesRes mpc.CMAESBolusResult
 		if effectiveDeliveryMode == "extended_wave" {
-			cmaesRes = mpc.OptimizeBolusMultiWaveCMAESWithBackground(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched)
+			cmaesRes = mpc.OptimizeBolusMultiWaveCMAESWithContext(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched, optCtx)
 		} else {
-			cmaesRes = mpc.OptimizeBolusSplitCMAESWithBackground(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched)
+			cmaesRes = mpc.OptimizeBolusSplitCMAESWithContext(physModel, lstmHistory, horizonMin, maxBolus, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.EnableLSTM, bgSched, optCtx)
 		}
 		bestSchedule = cmaesRes.Schedule
 		bestPlan = cmaesRes.Plan
@@ -944,6 +966,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if throttled {
 				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
 				throttledTotal := bestSchedule.TotalUnits()
+				scheduleBreakdown = fmt.Sprintf("Guarded %.1fU (Imm %.1fU + Del/Ext %.1fU)", throttledTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits)
 				if metrics.MaxTotalDose > throttledTotal {
 					metrics.MaxTotalDose = throttledTotal
 				}
