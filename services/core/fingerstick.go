@@ -62,38 +62,133 @@ type CurrentStateResponse struct {
 }
 
 // NextCheck recommends when the user should take their next high-value
-// fingerstick check (active sensing), derived from the EnKF forecast cone.
+// fingerstick check (active sensing), derived from the EnKF forecast cone and VOI.
 type NextCheck struct {
-	MinutesFromNow int    `json:"minutes_from_now"`
-	SuggestedTime  string `json:"suggested_time"`
-	Reason         string `json:"reason"`
-	Urgency        string `json:"urgency"` // "high" | "medium" | "low"
+	MinutesFromNow int     `json:"minutes_from_now"`
+	SuggestedTime  string  `json:"suggested_time"`
+	Reason         string  `json:"reason"`
+	Urgency        string  `json:"urgency"` // "high" | "medium" | "low"
+	VOIScore       float64 `json:"voi_score,omitempty"`      // Normalized VOI [0..100] at suggested check time
+	HypoProbPct    float64 `json:"hypo_prob_pct,omitempty"`  // P(BG < 75 mg/dL) at suggested check time [0..100]
+	InfoGainBits   float64 `json:"info_gain_bits,omitempty"` // Expected Shannon entropy reduction (bits)
+	TriggerKind    string  `json:"trigger_kind,omitempty"`   // "hypo_floor" | "rapid_drop" | "voi_hypo" | "voi_occlusion" | "cone_widening" | "voi_high_leverage" | "hyperglycemia" | "voi_uncertainty" | "coasting"
+}
+
+// VOICheckContext supplies live metabolic flux and posterior diagnostics for
+// Value-of-Information (VOI) active fingerstick scheduling.
+type VOICheckContext struct {
+	IOB                float64 // Active insulin on board (Units)
+	COB                float64 // Active carbs on board (grams)
+	UpcomingCarbsG     float64 // Scheduled upcoming carbs (e.g. pre-bolus meal)
+	NextMealInMin      int     // Minutes until next scheduled meal
+	OnlineISMRatio     float64 // Current EnKF MeanISM / BaseISM
+	RecentMeanInnov    float64 // Recent EnKF mean innovation (mg/dL)
+	SiteOcclusionAlert bool    // True when empirical occlusion suspicion is active
+}
+
+type stepVOI struct {
+	sigmaEns     float64
+	sigmaEff     float64
+	infoGainBits float64
+	hypoProbPct  float64
+	evpiHypo     float64
+	evpiHyper    float64
+	voiScore     float64
+}
+
+var (
+	ghNodes5   = [5]float64{-2.8569700138728056, -1.3556261799742659, 0.0, 1.3556261799742659, 2.8569700138728056}
+	ghWeights5 = [5]float64{0.011257411327720689, 0.22207592200561264, 0.5333333333333333, 0.22207592200561264, 0.011257411327720689}
+)
+
+func evaluateStepVOI(pt ForecastPoint, stepIdx int, ctx *VOICheckContext) stepVOI {
+	sigmaEns := math.Max(0.0, (pt.High-pt.Low)/(2.0*1.2815515655446004))
+	sigmaEff := sigmaEns
+	if ctx != nil && stepIdx > 0 {
+		fluxRate := 6.0 + 2.5*math.Min(math.Max(ctx.IOB, 0.0), 6.0) + 0.08*math.Min(math.Max(ctx.COB+ctx.UpcomingCarbsG, 0.0), 80.0)
+		sigmaRW := math.Sqrt(float64(stepIdx*5)/60.0) * fluxRate
+		sigmaEff = math.Min(45.0, math.Hypot(sigmaEns, sigmaRW))
+	}
+
+	obsSigma := math.Max(4.0, 0.025*math.Max(pt.Mean, 50.0))
+	infoGainBits := 0.5 * math.Log2(1.0+(sigmaEff*sigmaEff)/(obsSigma*obsSigma))
+
+	hypoProbPct := 0.0
+	if sigmaEff > 1e-6 {
+		hypoProbPct = 100.0 * 0.5 * (1.0 + math.Erf(((75.0-pt.Mean)/sigmaEff)/math.Sqrt2))
+	} else if pt.Mean < 75.0 {
+		hypoProbPct = 100.0
+	}
+
+	r0Hypo, r0Hyper := mpc.EvaluateRiskComponents([]float64{pt.Mean})
+	var expectedHypo, expectedHyper float64
+	if sigmaEff > 1e-6 {
+		var sample [1]float64
+		for k := 0; k < 5; k++ {
+			sample[0] = pt.Mean + sigmaEff*ghNodes5[k]
+			hLow, hHigh := mpc.EvaluateRiskComponents(sample[:])
+			expectedHypo += ghWeights5[k] * hLow
+			expectedHyper += ghWeights5[k] * hHigh
+		}
+	} else {
+		expectedHypo, expectedHyper = r0Hypo, r0Hyper
+	}
+	evpiHypo := math.Max(0.0, expectedHypo-r0Hypo)
+	evpiHyper := math.Max(0.0, expectedHyper-r0Hyper)
+
+	evpiScore := 100.0 * (1.0 - math.Exp(-evpiHypo/4000.0-evpiHyper/3000.0))
+	igScore := math.Min(100.0, infoGainBits*25.0)
+	voiScore := math.Min(100.0, 0.70*evpiScore+0.30*igScore)
+
+	return stepVOI{
+		sigmaEns:     sigmaEns,
+		sigmaEff:     sigmaEff,
+		infoGainBits: math.Round(infoGainBits*100.0) / 100.0,
+		hypoProbPct:  math.Round(hypoProbPct*10.0) / 10.0,
+		evpiHypo:     evpiHypo,
+		evpiHyper:    evpiHyper,
+		voiScore:     math.Round(voiScore*10.0) / 10.0,
+	}
+}
+
+func withVOIMetadata(nc NextCheck, v stepVOI, kind string) NextCheck {
+	nc.VOIScore = v.voiScore
+	nc.HypoProbPct = v.hypoProbPct
+	nc.InfoGainBits = v.infoGainBits
+	nc.TriggerKind = kind
+	return nc
 }
 
 // ComputeNextCheck scans the forward 5-minute forecast horizon (up to +180 min)
 // using per-step EnKF ensemble percentiles (p10 = Low, p50 = Mean, p90 = High)
-// and returns the earliest step matching, in priority order:
-//  1. Hypo floor: p10 <= 80 → urgency "high"
-//  2. Rapid drop: (p50[t]-p50[t-3])/15 <= -1.5 while p50 < 180 → urgency "high"
-//  3. Uncertainty widening: p90-p10 >= 75 → urgency "medium"
-//  4. Hyperglycemia / rising: p50 >= 220, or p50 >= 200 with a positive 15-min
-//     slope (p50[t] > p50[t-3]), gated on the last check being >= 60 min old
-//     → urgency "medium"
-// falling back to a coasting check anchored to the last fingerstick check:
-// remaining = max(0, 180 - minutes_since_last_check), or a plain +180 min
-// when no last check is known (urgency "low").
-// minutes_from_now is clamped to at least 15 — except when p10[0] <= 80,
-// which demands an immediate check (reason "Check now"), a Rule 4 trigger
-// at t == 0 (p50 already >= 220 now), which also demands an immediate
-// check, and the coasting fallback, which may be 0 (the frontend renders
-// 0 as "Check now").
+// and returns the earliest step matching threshold or coasting fallback rules.
 func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.Time) NextCheck {
-	if len(forecast) > 0 && forecast[0].Low <= 80.0 {
-		return NextCheck{
-			MinutesFromNow: 0,
-			SuggestedTime:  now.Format(time.RFC3339),
-			Reason:         "Check now",
-			Urgency:        "high",
+	return ComputeNextCheckVOI(now, forecast, lastCheck, nil)
+}
+
+// ComputeNextCheckVOI scans the forward 5-minute forecast horizon (up to +180 min)
+// combining clinical threshold rules with Bayes Value-of-Information (EVPI on Kovatchev
+// BGRI risk via 5-point Gauss-Hermite quadrature, Shannon information gain, and
+// metabolic flux uncertainty) to schedule active fingerstick checks.
+func ComputeNextCheckVOI(now time.Time, forecast []ForecastPoint, lastCheck *time.Time, ctx *VOICheckContext) NextCheck {
+	var v0 stepVOI
+	if len(forecast) > 0 {
+		v0 = evaluateStepVOI(forecast[0], 0, ctx)
+		if forecast[0].Low <= 80.0 {
+			return withVOIMetadata(NextCheck{
+				MinutesFromNow: 0,
+				SuggestedTime:  now.Format(time.RFC3339),
+				Reason:         "Check now",
+				Urgency:        "high",
+			}, v0, "hypo_floor")
+		}
+		if ctx != nil && (v0.evpiHypo >= 4500.0 || v0.hypoProbPct >= 10.0) {
+			return withVOIMetadata(NextCheck{
+				MinutesFromNow: 0,
+				SuggestedTime:  now.Format(time.RFC3339),
+				Reason:         fmt.Sprintf("High hypo risk (%.0f%% chance <75) — check now", v0.hypoProbPct),
+				Urgency:        "high",
+			}, v0, "voi_hypo")
 		}
 	}
 
@@ -106,20 +201,23 @@ func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.T
 		}
 	}
 
-	// Rule 4 (hyperglycemia) can trigger at t == 0 when p50 is already
-	// >= 220 now: demand an immediate check instead of clamping t*5 to a
-	// 15-minute minimum, which would otherwise slide the suggested check
-	// forward forever on an unchanged elevated forecast (the frontend
-	// renders minutes_from_now == 0 as "Check now"). The rising-slope
-	// branch needs t >= 3, so only the flat >= 220 arm applies here.
+	if ctx != nil && ctx.SiteOcclusionAlert && (minutesSinceLastCheck < 0 || minutesSinceLastCheck >= 30) {
+		return withVOIMetadata(NextCheck{
+			MinutesFromNow: 0,
+			SuggestedTime:  now.Format(time.RFC3339),
+			Reason:         "Possible site issue — verify BG & ketones now",
+			Urgency:        "high",
+		}, v0, "voi_occlusion")
+	}
+
 	if len(forecast) > 0 && forecast[0].Mean >= 220.0 &&
 		(minutesSinceLastCheck < 0 || minutesSinceLastCheck >= 60) {
-		return NextCheck{
+		return withVOIMetadata(NextCheck{
 			MinutesFromNow: 0,
 			SuggestedTime:  now.Format(time.RFC3339),
 			Reason:         "Elevated / rising — verify before correcting",
 			Urgency:        "medium",
-		}
+		}, v0, "hyperglycemia")
 	}
 
 	const maxSteps = 36 // +180 min at 5-minute resolution
@@ -129,27 +227,47 @@ func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.T
 	}
 
 	for t := 1; t < len(scan); t++ {
-		// 15-min slope term for the rising branch of the hyperglycemia rule.
 		rising := t >= 3 && scan[t].Mean > scan[t-3].Mean
+		vt := evaluateStepVOI(scan[t], t, ctx)
+		elapsedAtT := t * 5
+		if minutesSinceLastCheck >= 0 {
+			elapsedAtT = minutesSinceLastCheck + t*5
+		}
+
 		switch {
 		case scan[t].Low <= 80.0:
-			return nextCheckAt(now, t*5, "Approaching low risk (p10 ≤ 80)", "high")
+			return withVOIMetadata(nextCheckAt(now, t*5, "Approaching low risk (p10 ≤ 80)", "high"), vt, "hypo_floor")
 		case t >= 3 && (scan[t].Mean-scan[t-3].Mean)/15.0 <= -1.5 && scan[t].Mean < 180.0:
-			return nextCheckAt(now, t*5, "Rapid drop (≥ 1.5 mg/dL/min)", "high")
+			return withVOIMetadata(nextCheckAt(now, t*5, "Rapid drop (≥ 1.5 mg/dL/min)", "high"), vt, "rapid_drop")
+		case ctx != nil && ctx.SiteOcclusionAlert && elapsedAtT >= 30:
+			return withVOIMetadata(nextCheckAt(now, t*5, "Possible site issue — re-check BG & ketones", "high"), vt, "voi_occlusion")
+		case ctx != nil && (vt.evpiHypo >= 2500.0 || vt.hypoProbPct >= 5.0):
+			urg := "medium"
+			if vt.hypoProbPct >= 10.0 || vt.evpiHypo >= 5000.0 {
+				urg = "high"
+			}
+			return withVOIMetadata(nextCheckAt(now, t*5, fmt.Sprintf("Rising hypo uncertainty (%.0f%% chance <75)", vt.hypoProbPct), urg), vt, "voi_hypo")
 		case scan[t].High-scan[t].Low >= 75.0:
-			return nextCheckAt(now, t*5, "Uncertainty cone widening", "medium")
+			return withVOIMetadata(nextCheckAt(now, t*5, "Uncertainty cone widening", "medium"), vt, "cone_widening")
+		case ctx != nil && (ctx.IOB >= 2.0 || ctx.COB >= 30.0 || ctx.UpcomingCarbsG >= 25.0) &&
+			vt.infoGainBits >= 2.25 && vt.sigmaEff >= 20.0 &&
+			(minutesSinceLastCheck < 0 || elapsedAtT >= 45):
+			reason := "Post-meal check — high information value"
+			if ctx.IOB >= 2.0 {
+				reason = "Peak insulin check — high information value"
+			}
+			return withVOIMetadata(nextCheckAt(now, t*5, reason, "medium"), vt, "voi_high_leverage")
 		case (scan[t].Mean >= 220.0 || (scan[t].Mean >= 200.0 && rising)) &&
-			// 60-min staleness gate so a freshly verified high is not nagged.
-			// When the last check is unknown, we skip the gate and let the
-			// elevated / rising trajectory speak for itself.
 			(minutesSinceLastCheck < 0 || minutesSinceLastCheck >= 60):
-			return nextCheckAt(now, t*5, "Elevated / rising — verify before correcting", "medium")
+			return withVOIMetadata(nextCheckAt(now, t*5, "Elevated / rising — verify before correcting", "medium"), vt, "hyperglycemia")
+		case ctx != nil && vt.infoGainBits >= 2.65 && vt.sigmaEff >= 28.0 &&
+			(minutesSinceLastCheck < 0 || elapsedAtT >= 90):
+			return withVOIMetadata(nextCheckAt(now, t*5, "Forecast uncertainty growing — verify to re-anchor", "medium"), vt, "voi_uncertainty")
 		}
 	}
 
 	// Coasting fallback anchored to the last fingerstick check: whatever
-	// remains of the 180-min re-check window, floored at 0 (never clamped
-	// to 15 — the frontend renders 0 as "Check now").
+	// remains of the 180-min re-check window, floored at 0.
 	coastRemaining := 180
 	if minutesSinceLastCheck >= 0 {
 		coastRemaining = 180 - minutesSinceLastCheck
@@ -157,22 +275,31 @@ func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.T
 			coastRemaining = 0
 		}
 	}
-	// A gently descending current trajectory (15-min slope < -0.3 mg/dL/min)
-	// while safely above the hypo floor (p10 > 80, the same threshold the
-	// scan rules use) is "Descending safely" rather than "Stable", so the
-	// copy does not clash with the Falling / Falling Fast trend messaging.
 	reason := "Stable trajectory — coasting"
 	if len(forecast) >= 4 && forecast[0].Low > 80.0 {
 		if slope := (forecast[3].Mean - forecast[0].Mean) / 15.0; slope < -0.3 {
 			reason = "Descending safely — coasting"
 		}
 	}
-	return NextCheck{
+	nc := NextCheck{
 		MinutesFromNow: coastRemaining,
 		SuggestedTime:  now.Add(time.Duration(coastRemaining) * time.Minute).Format(time.RFC3339),
 		Reason:         reason,
 		Urgency:        "low",
 	}
+	if len(forecast) > 0 {
+		coastIdx := coastRemaining / 5
+		if coastIdx >= len(forecast) {
+			coastIdx = len(forecast) - 1
+		}
+		if coastIdx < 0 {
+			coastIdx = 0
+		}
+		vCoast := evaluateStepVOI(forecast[coastIdx], coastIdx, ctx)
+		return withVOIMetadata(nc, vCoast, "coasting")
+	}
+	nc.TriggerKind = "coasting"
+	return nc
 }
 
 // nextCheckAt builds a NextCheck at +minutes from now, clamped to a minimum
@@ -796,13 +923,6 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 		})
 	}
 
-	// Next high-value fingerstick check (active sensing): scan the forward
-	// 5-minute EnKF percentile horizon for hypo risk, rapid drops, a widening
-	// uncertainty cone, or an elevated / rising hyperglycemia trajectory and
-	// recommend the earliest useful check time, anchoring the coasting
-	// fallback to the last logged BG check.
-	nextCheck := ComputeNextCheck(now, forecast, &last.Timestamp)
-
 	trend := "flat"
 	if len(forecast) > 6 {
 		delta30 := forecast[6].Mean - forecast[0].Mean
@@ -895,6 +1015,19 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 			)
 		}
 	}
+
+	// Active Value-of-Information (VOI) fingerstick check scheduling combining
+	// threshold scan rules, Gauss-Hermite BGRI EVPI, Shannon info gain, and
+	// metabolic flux / occlusion signals.
+	nextCheck := ComputeNextCheckVOI(now, forecast, &last.Timestamp, &VOICheckContext{
+		IOB:                iob,
+		COB:                cobGrams,
+		UpcomingCarbsG:     upcoming.UpcomingCarbsG,
+		NextMealInMin:      upcoming.NextMealInMin,
+		OnlineISMRatio:     nowISMRatio,
+		RecentMeanInnov:    nowMeanInnov,
+		SiteOcclusionAlert: siteOcclusionSuspected,
+	})
 
 	bioStats := ComputeBioStats(BioStatsInput{
 		Now:                    now,

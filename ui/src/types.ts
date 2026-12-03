@@ -153,6 +153,10 @@ export interface NextCheck {
   suggested_time: string;
   reason: string;
   urgency: 'high' | 'medium' | 'low';
+  voi_score?: number;
+  hypo_prob_pct?: number;
+  info_gain_bits?: number;
+  trigger_kind?: string;
 }
 
 export interface CurrentStateResponse {

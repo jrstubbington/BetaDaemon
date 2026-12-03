@@ -1,6 +1,6 @@
 # BetaDaemon Roadmap
 
-*Updated following the Dec 2 diagnostic audit (`4:45 PM` dinner bolus → `53 mg/dL` at `5:12 PM`). Priorities 1 (physiological T1D counter-regulation), 2 (calibrated EnKF process noise `Q`, innovation-adaptive `NIS` inflation, online `ISM` regularization, and plasma-BG hypo guard), 3 (uncertainty-aware Stochastic CVaR-MPC, smooth Kovatchev BGRI risk objective, state-aware pre-bolus safety & regularization, and meal-start delay robustness), and the **Empirical EnKF Uncertainty Calibration & Causal Replay Backtester** are shipped. Next up is **Value-of-Information (VOI) Active Fingerstick Scheduling**; Priority 4 and online `GER`/`CarbScale` state augmentation remain tabled until live CGM data returns.*
+*Updated following the Dec 2 diagnostic audit (`4:45 PM` dinner bolus → `5:12 PM` at `53 mg/dL`). Priorities 1 (physiological T1D counter-regulation), 2 (calibrated EnKF process noise `Q`, innovation-adaptive `NIS` inflation, online `ISM` regularization, and plasma-BG hypo guard), 3 (uncertainty-aware Stochastic CVaR-MPC, smooth Kovatchev BGRI risk objective, state-aware pre-bolus safety & regularization, and meal-start delay robustness), the Empirical EnKF Uncertainty Calibration & Causal Replay Backtester, and Value-of-Information (VOI) Active Fingerstick Scheduling are all shipped. Priority 4 and online `GER`/`CarbScale` state augmentation remain tabled until live CGM data returns.*
 
 ---
 
@@ -25,13 +25,12 @@
 
 ---
 
-## Next Up
+### Value-of-Information (VOI) Active Fingerstick Scheduling *(Completed)*
 
-### Value-of-Information (VOI) Active Fingerstick Scheduling
+**Shipped in:** `services/core/fingerstick.go` (`ComputeNextCheckVOI`, `evaluateStepVOI`, `VOICheckContext`), `services/core/fingerstick_test.go`, `ui/src/types.ts`
 
-**Target files:** `services/core/fingerstick.go` (`ComputeNextCheck`), `services/core/filter/`
-
-- Upgrade `ComputeNextCheck` so check timing responds directly to posterior ensemble spread, projected `p10` hypoglycemia hazard, and post-correction/post-meal uncertainty rather than fixed timers alone.
+- Computes per-step Value of Information over the +180m forward forecast cone using **5-point Gauss-Hermite quadrature** on asymmetric Kovatchev BGRI risk (`EVPI`), Shannon **information gain** (bits) combining EnKF ensemble spread with metabolic flux uncertainty (`IOB` + `COB`), and `P(BG < 75)` tail probability.
+- Preserves all legacy threshold/staleness triggers and attaches optional `voi_score`, `hypo_prob_pct`, `info_gain_bits`, and `trigger_kind` telemetry while gating high-leverage insulin/meal checks, VOI hypo uncertainty, and occlusion re-checks cleanly.
 
 ---
 
