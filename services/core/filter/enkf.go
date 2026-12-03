@@ -488,11 +488,43 @@ func (f *EnKF) applyProcessNoiseAndInflation() {
 	}
 }
 
+// ObservationDiagnostics records pre-update forecast statistics and post-update
+// assimilation metrics for a single BG observation.
+type ObservationDiagnostics struct {
+	ObsBG      float64 // Measured BG (mg/dL)
+	Source     string  // "fingerstick" or "cgm"
+	PriorMean  float64 // Pre-update ensemble mean h(x)
+	PriorStd   float64 // Pre-update ensemble std sqrt(P_yy)
+	PriorP10   float64 // Pre-update 10th-percentile BG (matching Summary)
+	PriorP90   float64 // Pre-update 90th-percentile BG (matching Summary)
+	ObsSigma   float64 // Measurement noise std sqrt(R)
+	TotalStd   float64 // Predictive innovation std sqrt(P_yy + R)
+	Innovation float64 // ObsBG - PriorMean
+	NIS        float64 // Normalized Innovation Squared = Innovation^2 / (P_yy + R)
+	Inflated   bool    // True if NIS-adaptive glucose covariance inflation fired
+	PostMean   float64 // Post-update ensemble mean h(x)
+	PostStd    float64 // Post-update ensemble std
+	InP10P90   bool    // PriorP10 <= ObsBG <= PriorP90
+	InPred80   bool    // |Innovation| <= 1.2815515655446004 * TotalStd
+	BelowP10   bool    // ObsBG < PriorP10
+	AboveP90   bool    // ObsBG > PriorP90
+}
+
 // AssimilateObservation performs a deterministic Whitaker-Hamill scalar EnSRF update
 // using distinct observation operators and measurement error variances for fingerstick BGM vs CGM.
 func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
+	_ = f.AssimilateObservationWithDiagnostics(obsBG, source)
+}
+
+// AssimilateObservationWithDiagnostics performs a deterministic Whitaker-Hamill scalar EnSRF
+// update and returns pre-update forecast calibration and post-update state diagnostics.
+func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string) ObservationDiagnostics {
+	diag := ObservationDiagnostics{
+		ObsBG:  obsBG,
+		Source: source,
+	}
 	if obsBG <= 0 || len(f.Models) < 2 {
-		return
+		return diag
 	}
 	n := len(f.Models)
 	isFingerstick := source == "fingerstick"
@@ -528,12 +560,46 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 	}
 	R := sigmaObs * sigmaObs
 	S := pyy + R
-	if S <= 1e-9 {
-		return
+
+	sortedH := make([]float64, n)
+	for i := 0; i < n; i++ {
+		v := h[i]
+		if v < 30.0 {
+			v = 30.0
+		}
+		sortedH[i] = v
 	}
+	sort.Float64s(sortedH)
+	lowIdx := 1
+	highIdx := n - 2
+	if n < 4 {
+		lowIdx = 0
+		highIdx = n - 1
+	}
+	priorP10 := sortedH[lowIdx]
+	priorP90 := sortedH[highIdx]
 
 	innov := obsBG - hMean
+	diag.PriorMean = hMean
+	diag.PriorStd = math.Sqrt(math.Max(0.0, pyy))
+	diag.PriorP10 = priorP10
+	diag.PriorP90 = priorP90
+	diag.ObsSigma = sigmaObs
+	diag.TotalStd = math.Sqrt(math.Max(0.0, S))
+	diag.Innovation = innov
+	diag.InP10P90 = obsBG >= priorP10 && obsBG <= priorP90
+	diag.BelowP10 = obsBG < priorP10
+	diag.AboveP90 = obsBG > priorP90
+
+	if S <= 1e-9 {
+		diag.PostMean = hMean
+		diag.PostStd = diag.PriorStd
+		return diag
+	}
+
 	nis := (innov * innov) / S
+	diag.NIS = nis
+	diag.InPred80 = math.Abs(innov) <= 1.2815515655446004*diag.TotalStd
 
 	// Preserve pre-inflation observation anomalies & innovation stats for parameter updates
 	// (EGPOffset, ISM) so glucose-only NIS inflation does not suppress insulin-resistance learning.
@@ -553,6 +619,7 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 			gamma = maxGamma
 		}
 		if gamma > 1.0 {
+			diag.Inflated = true
 			f.scaleGlucoseAnomalies(math.Sqrt(gamma))
 			hMean, pyy = computeObsStats()
 			S = pyy + R
@@ -770,6 +837,11 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 	for _, sm := range f.Models {
 		sm.PrevBG = sm.GetBG()
 	}
+
+	postMean, postPyy := computeObsStats()
+	diag.PostMean = postMean
+	diag.PostStd = math.Sqrt(math.Max(0.0, postPyy))
+	return diag
 }
 
 // ForecastStep integrates all ensemble members forward open-loop by minutes.
