@@ -140,34 +140,7 @@ func (f *EnKF) ResetSubcutaneousDepot() {
 		// Deterministic zero-mean symmetric template derived from member specs
 		// so degenerate zero-spread states (e.g. Ip/Il in fingerstick mode) gain
 		// physical ensemble covariance without shifting ensemble means.
-		template := make([]float64, n)
-		var tMean float64
-		for i := range f.Models {
-			if i < len(f.Specs) {
-				template[i] = f.Specs[i].InitBGOffset
-			}
-			tMean += template[i]
-		}
-		tMean /= float64(n)
-		var tVar float64
-		for i := range template {
-			template[i] -= tMean
-			tVar += template[i] * template[i]
-		}
-		tStd := math.Sqrt(tVar / float64(n-1))
-		if tStd > 1e-9 {
-			for i := range template {
-				template[i] /= tStd
-			}
-		} else {
-			for i := range template {
-				if i%2 == 0 {
-					template[i] = 1.0
-				} else {
-					template[i] = -1.0
-				}
-			}
-		}
+		template := unitSymmetricTemplate(f.Specs, n)
 
 		const inflateFactor = 1.35
 		inflateWithFloor := func(stateIdx int, minVal, minStd, templateSign float64) {
@@ -267,6 +240,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		sm.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+			// Preserve and damp ensemble EGPOffset anomalies across meals instead of
+			// wiping all 15 members to 0.0 simultaneously (AddMeal resets EGPOffset).
+			prevEGP := sm.EGPOffset
 			sm.AddMeal(
 				step.CarbsG*spec.CarbScale,
 				step.SugarsG*spec.CarbScale,
@@ -275,6 +251,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 				step.FiberG*spec.CarbScale,
 				step.GlycemicIndex,
 			)
+			sm.EGPOffset = prevEGP * 0.5
 		}
 		if step.ActiveInsulin > 0 {
 			sm.AddInsulin(step.ActiveInsulin)
@@ -299,21 +276,134 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		}
 	}
 
-	f.applyGentleInflation()
+	f.revertOnlineISM(5.0)
+	f.applyProcessNoiseAndInflation()
 }
 
-func (f *EnKF) applyGentleInflation() {
+// unitSymmetricTemplate returns a zero-mean, unit-std deterministic perturbation vector
+// derived from member specs so covariance injection preserves ensemble means.
+func unitSymmetricTemplate(specs []MemberSpec, n int) []float64 {
+	template := make([]float64, n)
+	var tMean float64
+	for i := 0; i < n; i++ {
+		if i < len(specs) {
+			template[i] = specs[i].InitBGOffset
+		}
+		tMean += template[i]
+	}
+	tMean /= float64(n)
+	var tVar float64
+	for i := range template {
+		template[i] -= tMean
+		tVar += template[i] * template[i]
+	}
+	tStd := math.Sqrt(tVar / float64(n-1))
+	if tStd > 1e-9 {
+		for i := range template {
+			template[i] /= tStd
+		}
+		return template
+	}
+	for i := range template {
+		if i%2 == 0 {
+			template[i] = 1.0
+		} else {
+			template[i] = -1.0
+		}
+	}
+	return template
+}
+
+// revertOnlineISM applies Ornstein-Uhlenbeck mean reversion (tau = 360 min) on
+// the ensemble mean ISM toward BaseISM while preserving per-member spread.
+func (f *EnKF) revertOnlineISM(dtMin float64) {
+	if len(f.Models) == 0 || dtMin <= 0 {
+		return
+	}
+	baseISM := f.BaseISM
+	if baseISM <= 0 {
+		baseISM = 1.0
+	}
+	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+	meanISM := f.MeanISM()
+	const tauISM = 360.0
+	decay := math.Exp(-dtMin / tauISM)
+	targetMean := baseISM + (meanISM-baseISM)*decay
+	shift := targetMean - meanISM
+	if math.Abs(shift) < 1e-9 {
+		return
+	}
+	for _, sm := range f.Models {
+		v := sm.Params.ISM + shift
+		if v < minISM {
+			v = minISM
+		} else if v > maxISM {
+			v = maxISM
+		}
+		sm.SetOnlineISM(v)
+	}
+}
+
+// scaleGlucoseAnomalies scales ensemble plasma and sensor glucose spread by factor
+// around their ensemble means while shifting tissue glucose Gt to preserve dGt/dt.
+func (f *EnKF) scaleGlucoseAnomalies(scale float64) {
 	n := len(f.Models)
 	if n < 2 {
 		return
 	}
-	var meanBG float64
+	var meanGp, meanGcgm float64
+	for _, sm := range f.Models {
+		meanGp += sm.State[stubbington.StateGp]
+		meanGcgm += sm.State[stubbington.StateGcgm]
+	}
+	meanGp /= float64(n)
+	meanGcgm /= float64(n)
+
+	for _, sm := range f.Models {
+		vg := sm.Params.VG
+		if vg <= 0 {
+			vg = 1.88
+		}
+		oldGp := sm.State[stubbington.StateGp]
+		nextGp := meanGp + scale*(oldGp-meanGp)
+		if nextGp < 30.0*vg {
+			nextGp = 30.0 * vg
+		}
+		deltaGp := nextGp - oldGp
+		sm.State[stubbington.StateGp] = nextGp
+
+		if sm.Params.K2 > 0 {
+			nextGt := sm.State[stubbington.StateGt] + deltaGp*sm.Params.K1/sm.Params.K2
+			if nextGt < 0 {
+				nextGt = 0
+			}
+			sm.State[stubbington.StateGt] = nextGt
+		}
+
+		nextGcgm := meanGcgm + scale*(sm.State[stubbington.StateGcgm]-meanGcgm)
+		if nextGcgm < 30.0 {
+			nextGcgm = 30.0
+		}
+		sm.State[stubbington.StateGcgm] = nextGcgm
+	}
+}
+
+func (f *EnKF) applyProcessNoiseAndInflation() {
+	n := len(f.Models)
+	if n < 2 {
+		return
+	}
+	var meanBG, meanIOB, meanCOB float64
 	bgs := make([]float64, n)
 	for i, sm := range f.Models {
 		bgs[i] = sm.GetPlasmaBG()
 		meanBG += bgs[i]
+		meanIOB += sm.ComputeIOB()
+		meanCOB += ComputeStubbingtonCOB(sm.State)
 	}
 	meanBG /= float64(n)
+	meanIOB /= float64(n)
+	meanCOB /= float64(n)
 
 	var varBG float64
 	for _, bg := range bgs {
@@ -321,29 +411,51 @@ func (f *EnKF) applyGentleInflation() {
 		varBG += d * d
 	}
 	stdBG := math.Sqrt(varBG / float64(n-1))
-	if stdBG >= 30.0 {
+	const maxSpreadStd = 35.0
+	if stdBG >= maxSpreadStd {
 		return
 	}
 
-	const inflate = 1.02
-	inflateState := func(idx int, minVal float64) {
-		var mean float64
-		for _, sm := range f.Models {
-			mean += sm.State[idx]
-		}
-		mean /= float64(n)
-		for _, sm := range f.Models {
-			v := mean + inflate*(sm.State[idx]-mean)
-			if v < minVal {
-				v = minVal
+	// Structured additive process noise Q per 5-min step (scales with active IOB/COB)
+	sigmaQ := 2.5 + 0.35*math.Min(meanIOB, 8.0) + 0.03*math.Min(meanCOB, 80.0)
+	if sigmaQ > 5.0 {
+		sigmaQ = 5.0
+	}
+	targetStd := math.Min(maxSpreadStd, math.Sqrt(stdBG*stdBG+sigmaQ*sigmaQ))
+
+	if stdBG > 1e-6 {
+		f.scaleGlucoseAnomalies(targetStd / stdBG)
+	} else {
+		template := unitSymmetricTemplate(f.Specs, n)
+		for i, sm := range f.Models {
+			vg := sm.Params.VG
+			if vg <= 0 {
+				vg = 1.88
 			}
-			sm.State[idx] = v
+			deltaBG := targetStd * template[i]
+			oldGp := sm.State[stubbington.StateGp]
+			nextGp := oldGp + deltaBG*vg
+			if nextGp < 30.0*vg {
+				nextGp = 30.0 * vg
+			}
+			deltaGp := nextGp - oldGp
+			sm.State[stubbington.StateGp] = nextGp
+			if sm.Params.K2 > 0 {
+				nextGt := sm.State[stubbington.StateGt] + deltaGp*sm.Params.K1/sm.Params.K2
+				if nextGt < 0 {
+					nextGt = 0
+				}
+				sm.State[stubbington.StateGt] = nextGt
+			}
+			nextGcgm := sm.State[stubbington.StateGcgm] + deltaBG
+			if nextGcgm < 30.0 {
+				nextGcgm = 30.0
+			}
+			sm.State[stubbington.StateGcgm] = nextGcgm
 		}
 	}
 
-	inflateState(stubbington.StateGp, 30.0*f.Models[0].Params.VG)
-	inflateState(stubbington.StateGt, 0.0)
-
+	const inflate = 1.02
 	var meanEGP float64
 	for _, sm := range f.Models {
 		meanEGP += sm.EGPOffset
@@ -387,24 +499,25 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 
 	// 1. Predicted observations y_f[i] = h(x_i)
 	h := make([]float64, n)
-	var hMean float64
-	for i, sm := range f.Models {
-		if isFingerstick {
-			h[i] = sm.GetPlasmaBG()
-		} else {
-			h[i] = sm.GetBG()
-		}
-		hMean += h[i]
-	}
-	hMean /= float64(n)
-
 	dh := make([]float64, n)
-	var pyy float64
-	for i := 0; i < n; i++ {
-		dh[i] = h[i] - hMean
-		pyy += dh[i] * dh[i]
+	computeObsStats := func() (hMean, pyy float64) {
+		for i, sm := range f.Models {
+			if isFingerstick {
+				h[i] = sm.GetPlasmaBG()
+			} else {
+				h[i] = sm.GetBG()
+			}
+			hMean += h[i]
+		}
+		hMean /= float64(n)
+		for i := 0; i < n; i++ {
+			dh[i] = h[i] - hMean
+			pyy += dh[i] * dh[i]
+		}
+		pyy /= float64(n - 1)
+		return hMean, pyy
 	}
-	pyy /= float64(n - 1)
+	hMean, pyy := computeObsStats()
 
 	// Measurement noise variance R
 	var sigmaObs float64
@@ -420,6 +533,33 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 	}
 
 	innov := obsBG - hMean
+	nis := (innov * innov) / S
+
+	// Preserve pre-inflation observation anomalies & innovation stats for parameter updates
+	// (EGPOffset, ISM) so glucose-only NIS inflation does not suppress insulin-resistance learning.
+	dhRaw := make([]float64, n)
+	copy(dhRaw, dh)
+	sRaw := S
+	innovRaw := innov
+	alphaRaw := 1.0 / (1.0 + math.Sqrt(R/sRaw))
+
+	// Innovation-adaptive covariance inflation (NIS > 4.0 = >2-sigma fingerstick surprise):
+	// Inflate ONLY prior glucose state anomalies so Kalman gain K_gp snaps cleanly to the
+	// fresh meter reading while parameter cross-gain uses un-inflated ensemble spread.
+	if isFingerstick && nis > 4.0 && pyy > 1e-9 {
+		gamma := (innov*innov - R) / pyy
+		maxGamma := (45.0 * 45.0) / pyy
+		if gamma > maxGamma {
+			gamma = maxGamma
+		}
+		if gamma > 1.0 {
+			f.scaleGlucoseAnomalies(math.Sqrt(gamma))
+			hMean, pyy = computeObsStats()
+			S = pyy + R
+			innov = obsBG - hMean
+		}
+	}
+
 	f.RecentInnovations = append(f.RecentInnovations, innov)
 	if len(f.RecentInnovations) > 12 {
 		f.RecentInnovations = f.RecentInnovations[len(f.RecentInnovations)-12:]
@@ -427,8 +567,8 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 	// Whitaker-Hamill EnSRF square-root contraction factor
 	alpha := 1.0 / (1.0 + math.Sqrt(R/S))
 
-	// Helper to update any scalar across members
-	updateVar := func(get func(i int) float64, set func(i int, v float64)) {
+	// Helper to update any scalar across members using specified observation stats
+	updateVarWithStats := func(dhUse []float64, sUse, innovUse, alphaUse float64, get func(i int) float64, set func(i int, v float64)) {
 		vals := make([]float64, n)
 		var mean float64
 		for i := 0; i < n; i++ {
@@ -439,20 +579,21 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 
 		var psy float64
 		for i := 0; i < n; i++ {
-			psy += (vals[i] - mean) * dh[i]
+			psy += (vals[i] - mean) * dhUse[i]
 		}
 		psy /= float64(n - 1)
 
-		kalman := psy / S
-		postMean := mean + kalman*innov
+		kalman := psy / sUse
+		postMean := mean + kalman*innovUse
 		for i := 0; i < n; i++ {
 			anom := vals[i] - mean
-			set(i, postMean+anom-alpha*kalman*dh[i])
+			set(i, postMean+anom-alphaUse*kalman*dhUse[i])
 		}
 	}
 
 	updateStateIdx := func(stateIdx int, minVal float64) {
-		updateVar(
+		updateVarWithStats(
+			dh, S, innov, alpha,
 			func(i int) float64 { return f.Models[i].State[stateIdx] },
 			func(i int, v float64) {
 				if v < minVal {
@@ -463,11 +604,26 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 		)
 	}
 
+	var preMeanX float64
+	for _, sm := range f.Models {
+		preMeanX += sm.State[stubbington.StateX]
+	}
+	preMeanX /= float64(n)
+
 	// Update augmented plant + drift state variables
 	vg := f.Models[0].Params.VG
 	updateStateIdx(stubbington.StateGp, 30.0*vg)
 	updateStateIdx(stubbington.StateGt, 0.0)
 	updateStateIdx(stubbington.StateGcgm, 30.0)
+	if isFingerstick {
+		for _, sm := range f.Models {
+			pbg := sm.GetPlasmaBG()
+			if pbg < 30.0 {
+				pbg = 30.0
+			}
+			sm.State[stubbington.StateGcgm] = pbg
+		}
+	}
 	updateStateIdx(stubbington.StateX, 0.0)
 	updateStateIdx(stubbington.StateXs, 0.0)
 
@@ -480,7 +636,8 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 		updateStateIdx(stubbington.StateQgutCarb, 0.0)
 	}
 
-	updateVar(
+	updateVarWithStats(
+		dhRaw, sRaw, innovRaw, alphaRaw,
 		func(i int) float64 { return f.Models[i].EGPOffset },
 		func(i int, v float64) {
 			if v < -1.0 {
@@ -497,7 +654,9 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 		baseISM = 1.0
 	}
 	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
-	updateVar(
+	preISMMean := f.MeanISM()
+	updateVarWithStats(
+		dhRaw, sRaw, innovRaw, alphaRaw,
 		func(i int) float64 { return f.Models[i].Params.ISM },
 		func(i int, v float64) {
 			if v < minISM {
@@ -508,8 +667,31 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 			f.Models[i].SetOnlineISM(v)
 		},
 	)
+	// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
+	// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
+	maxISMShift := 0.20 * baseISM
+	if preMeanX >= 30.0 {
+		maxISMShift = 0.45 * baseISM
+	}
+	postISMMean := f.MeanISM()
+	if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
+		clampedDelta := maxISMShift
+		if delta < 0 {
+			clampedDelta = -maxISMShift
+		}
+		adj := clampedDelta - delta
+		for _, sm := range f.Models {
+			v := sm.Params.ISM + adj
+			if v < minISM {
+				v = minISM
+			} else if v > maxISM {
+				v = maxISM
+			}
+			sm.SetOnlineISM(v)
+		}
+	}
 
-	// Maintain minimum EGPOffset anomaly spread (>= 0.06 mg/kg/min) while keeping mean exact
+	// Maintain minimum EGPOffset anomaly spread (>= 0.06 mg/kg/min, widened to 0.12 on >3-sigma fingerstick surprise)
 	var egpMean float64
 	for _, sm := range f.Models {
 		egpMean += sm.EGPOffset
@@ -521,7 +703,10 @@ func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
 		egpVar += d * d
 	}
 	egpStd := math.Sqrt(egpVar / float64(n-1))
-	const minEGPStd = 0.06
+	minEGPStd := 0.06
+	if isFingerstick && nis > 9.0 {
+		minEGPStd = 0.12
+	}
 	if egpStd < minEGPStd {
 		if egpStd > 1e-9 {
 			scale := minEGPStd / egpStd
@@ -828,7 +1013,7 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 		if schedule.Background != nil && !schedule.Background.IsEmpty() {
 			memberSched.Background = schedule.Background.CloneWithCarbScale(spec.CarbScale)
 		}
-		traj := mpc.PredictScheduleFast(
+		traj := mpc.PredictScheduleFastPlasma(
 			clone, memberSched, evalHorizon,
 			carbs*spec.CarbScale, sugars*spec.CarbScale, fat*spec.CarbScale,
 			protein*spec.CarbScale, fiber*spec.CarbScale, gi, scratch,
@@ -840,7 +1025,7 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 			}
 		}
 		if mMin == math.MaxFloat64 {
-			mMin = sm.GetBG()
+			mMin = sm.GetPlasmaBG()
 		}
 		minBGs[i] = mMin
 		sumMin += mMin
@@ -851,4 +1036,58 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 		p10Idx = 0
 	}
 	return minBGs[p10Idx], sumMin / float64(n)
+}
+
+// StratifiedMPCMembers returns a 5-member stratified subset of cloned ensemble models
+// spanning p10..p90 hypoglycemia vulnerability (accounting for current plasma BG and
+// online ISM) for fast risk-aware stochastic MPC evaluation.
+func (f *EnKF) StratifiedMPCMembers() []mpc.EnsembleMember {
+	if f == nil || len(f.Models) == 0 {
+		return nil
+	}
+	n := len(f.Models)
+	baseISM := f.BaseISM
+	if baseISM <= 0 {
+		baseISM = 1.0
+	}
+
+	type scoredIdx struct {
+		idx   int
+		score float64
+	}
+	scored := make([]scoredIdx, n)
+	for i, sm := range f.Models {
+		scored[i] = scoredIdx{
+			idx:   i,
+			score: sm.GetPlasmaBG() - 35.0*(sm.Params.ISM/baseISM-1.0),
+		}
+	}
+	sort.Slice(scored, func(i, j int) bool { return scored[i].score < scored[j].score })
+
+	var pick []int
+	if n >= 5 {
+		pos := []int{1, n / 4, n / 2, (3 * n) / 4, n - 2}
+		pick = make([]int, len(pos))
+		for k, p := range pos {
+			pick[k] = scored[p].idx
+		}
+	} else {
+		pick = make([]int, n)
+		for k := 0; k < n; k++ {
+			pick[k] = scored[k].idx
+		}
+	}
+
+	out := make([]mpc.EnsembleMember, len(pick))
+	for k, idx := range pick {
+		cScale := 1.0
+		if idx < len(f.Specs) && f.Specs[idx].CarbScale > 0 {
+			cScale = f.Specs[idx].CarbScale
+		}
+		out[k] = mpc.EnsembleMember{
+			Model:     f.Models[idx].Clone(),
+			CarbScale: cScale,
+		}
+	}
+	return out
 }

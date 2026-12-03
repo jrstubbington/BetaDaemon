@@ -322,7 +322,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if epiEffect > 0.01 {
 		kepiEGP := l.KEpiEGP
 		if kepiEGP <= 0 {
-			kepiEGP = 1.5
+			kepiEGP = 0.50
 		}
 		epiEGPBoost := kepiEGP * epiEffect // Up to KEpiEGP mg/kg/min at full activation
 		EGP += epiEGPBoost

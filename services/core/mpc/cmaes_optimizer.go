@@ -4,12 +4,32 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
 	"betadaemon/core/optimizer/cmaes"
 	"betadaemon/core/solver"
 )
+
+// EnsembleMember pairs a cloned metabolic model from the EnKF posterior with its
+// meal carbohydrate scaling factor for stochastic MPC rollout.
+type EnsembleMember struct {
+	Model     solver.Model
+	CarbScale float64
+}
+
+// OptimizationContext supplies posterior ensemble uncertainty, IOB, BG trend,
+// staleness, and observation mode to CMA-ES for risk-aware dosing and pre-bolusing.
+type OptimizationContext struct {
+	Ensemble           []EnsembleMember // Optional stratified EnKF subset; nil => deterministic physModel
+	EstLowBG           float64          // 10th-percentile posterior BG (0 = unknown)
+	ActiveIOB          float64          // Active IOB in Units (max of clinical & ODE)
+	BGSlopeMgDlMin     float64          // Recent/projected BG slope (mg/dL/min)
+	MinutesSinceLastBG float64          // Age of last BG reading (min)
+	UsePlasmaBG        bool             // Evaluate plasma BG (fingerstick mode)
+	CVaRLambda         float64          // Tail hypo CVaR weight (<=0 defaults to 0.65)
+}
 
 // CMAESBolusResult holds the optimal dosing schedule and evaluation telemetry
 // returned by the CMA-ES bolus solvers.
@@ -160,6 +180,21 @@ func parallelEvaluateSchedules(
 	residuals []float64,
 	mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64,
 ) []float64 {
+	return parallelEvaluateSchedulesWithContext(
+		schedules, extraPenalties, physModel, horizonMin, residuals,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, nil,
+	)
+}
+
+func parallelEvaluateSchedulesWithContext(
+	schedules []DoseSchedule,
+	extraPenalties []float64,
+	physModel solver.Model,
+	horizonMin int,
+	residuals []float64,
+	mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64,
+	optCtx *OptimizationContext,
+) []float64 {
 	n := len(schedules)
 	if n == 0 {
 		return nil
@@ -173,29 +208,92 @@ func parallelEvaluateSchedules(
 		numWorkers = 1
 	}
 
+	hasMeal := mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0
+	useEnsemble := optCtx != nil && len(optCtx.Ensemble) > 0
+	usePlasma := optCtx != nil && optCtx.UsePlasmaBG
+	cvarLambda := 0.65
+	if optCtx != nil && optCtx.CVaRLambda > 0 {
+		cvarLambda = optCtx.CVaRLambda
+	}
+
+	rollout := func(m solver.Model, sched DoseSchedule, carbs, sugars, fat, protein, fiber float64, scratch *solver.ScratchBuffer) []float64 {
+		if usePlasma {
+			return PredictScheduleFastPlasma(m, sched, horizonMin, carbs, sugars, fat, protein, fiber, mealGlycemicIndex, scratch)
+		}
+		return PredictScheduleFast(m, sched, horizonMin, carbs, sugars, fat, protein, fiber, mealGlycemicIndex, scratch)
+	}
+
 	costs := make([]float64, n)
 	jobs := make(chan int, n)
 	var wg sync.WaitGroup
 	stateSize := len(physModel.GetStateVector())
+	if useEnsemble && optCtx.Ensemble[0].Model != nil {
+		stateSize = len(optCtx.Ensemble[0].Model.GetStateVector())
+	}
 
 	for w := 0; w < numWorkers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			scratch := solver.NewScratchBuffer(stateSize)
+			var memberHypos []float64
+			if useEnsemble {
+				memberHypos = make([]float64, len(optCtx.Ensemble))
+			}
+
 			for idx := range jobs {
-				modelCopy := physModel.Clone()
-				bgTraj := PredictScheduleFast(
-					modelCopy, schedules[idx], horizonMin,
-					mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch,
-				)
-				merged := MergePredictions(bgTraj, residuals)
-				rawCost := EvaluateCost(bgTraj, merged, schedules[idx].TotalUnits())
+				sched := schedules[idx]
+				totalUnits := sched.TotalUnits()
+				rTerm := 1000.0 * totalUnits * totalUnits
+				preBolusPen := EvaluatePreBolusPenalty(sched.EffectiveMealStartMin(), hasMeal)
+
+				var objCost float64
+				if !useEnsemble {
+					bgTraj := rollout(physModel.Clone(), sched, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, scratch)
+					merged := MergePredictions(bgTraj, residuals)
+					hypo, hyper := EvaluateRiskComponents(merged)
+					objCost = hypo + hyper + rTerm + preBolusPen
+				} else {
+					mCount := len(optCtx.Ensemble)
+					var sumTotal float64
+					for mIdx, mem := range optCtx.Ensemble {
+						cScale := mem.CarbScale
+						if cScale <= 0 {
+							cScale = 1.0
+						}
+						memberSched := sched
+						if sched.Background != nil && !sched.Background.IsEmpty() {
+							memberSched.Background = sched.Background.CloneWithCarbScale(cScale)
+						}
+						bgTraj := rollout(
+							mem.Model.Clone(), memberSched,
+							mealCarbsG*cScale, mealSugarsG*cScale, mealFatG*cScale, mealProteinG*cScale, mealFiberG*cScale,
+							scratch,
+						)
+						merged := MergePredictions(bgTraj, residuals)
+						hLow, hHigh := EvaluateRiskComponents(merged)
+						memberHypos[mIdx] = hLow
+						sumTotal += hLow + hHigh
+					}
+					meanRisk := sumTotal / float64(mCount)
+					sort.Slice(memberHypos, func(i, j int) bool { return memberHypos[i] > memberHypos[j] })
+					tailK := int(math.Ceil(0.20 * float64(mCount)))
+					if tailK < 1 {
+						tailK = 1
+					}
+					var tailSum float64
+					for k := 0; k < tailK; k++ {
+						tailSum += memberHypos[k]
+					}
+					cvarHypo := tailSum / float64(tailK)
+					objCost = meanRisk + cvarLambda*cvarHypo + rTerm + preBolusPen
+				}
+
 				pen := 0.0
 				if idx < len(extraPenalties) {
 					pen = extraPenalties[idx]
 				}
-				costs[idx] = rawCost + pen
+				costs[idx] = objCost + pen
 			}
 		}()
 	}
@@ -413,9 +511,33 @@ func OptimizeBolusMultiWaveCMAESWithBackground(
 	enableLSTM bool,
 	background *FutureSchedule,
 ) CMAESBolusResult {
+	return OptimizeBolusMultiWaveCMAESWithContext(
+		physModel, history, horizonMin, maxBolus,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex,
+		enableLSTM, background, nil,
+	)
+}
+
+// OptimizeBolusMultiWaveCMAESWithContext optimizes a 7-parameter pump-friendly multi-wave
+// schedule using state-aware pre-bolus limits and optional ensemble CVaR risk evaluation.
+func OptimizeBolusMultiWaveCMAESWithContext(
+	physModel solver.Model,
+	history []TimeStep,
+	horizonMin int,
+	maxBolus float64,
+	mealCarbsG float64,
+	mealSugarsG float64,
+	mealFatG float64,
+	mealProteinG float64,
+	mealFiberG float64,
+	mealGlycemicIndex float64,
+	enableLSTM bool,
+	background *FutureSchedule,
+	optCtx *OptimizationContext,
+) CMAESBolusResult {
 	residuals := prepareResiduals(history, horizonMin, enableLSTM)
 	currentBG := physModel.GetBG()
-	maxPre := MaxSafePreBolusMin(currentBG)
+	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 	if maxPre > 30 {
 		maxPre = 30
 	}
@@ -489,9 +611,9 @@ func OptimizeBolusMultiWaveCMAESWithBackground(
 			schedules[i].Background = background
 		}
 		evals += len(candidates)
-		costs := parallelEvaluateSchedules(
+		costs := parallelEvaluateSchedulesWithContext(
 			schedules, penalties, physModel, horizonMin, residuals,
-			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex,
+			mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
 		)
 		for i := range candidates {
 			if penalties[i] < 100.0 {
@@ -648,9 +770,33 @@ func OptimizeBolusSplitCMAESWithBackground(
 	enableLSTM bool,
 	background *FutureSchedule,
 ) CMAESBolusResult {
+	return OptimizeBolusSplitCMAESWithContext(
+		physModel, history, horizonMin, maxBolus,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex,
+		enableLSTM, background, nil,
+	)
+}
+
+// OptimizeBolusSplitCMAESWithContext optimizes a 4-parameter discrete split bolus using
+// state-aware pre-bolus limits and optional ensemble CVaR risk evaluation.
+func OptimizeBolusSplitCMAESWithContext(
+	physModel solver.Model,
+	history []TimeStep,
+	horizonMin int,
+	maxBolus float64,
+	mealCarbsG float64,
+	mealSugarsG float64,
+	mealFatG float64,
+	mealProteinG float64,
+	mealFiberG float64,
+	mealGlycemicIndex float64,
+	enableLSTM bool,
+	background *FutureSchedule,
+	optCtx *OptimizationContext,
+) CMAESBolusResult {
 	residuals := prepareResiduals(history, horizonMin, enableLSTM)
 	currentBG := physModel.GetBG()
-	maxPre := MaxSafePreBolusMin(currentBG)
+	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 
 	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, background)
 	var (
@@ -752,9 +898,9 @@ func OptimizeBolusSplitCMAESWithBackground(
 				schedules[i].Background = background
 			}
 			evals += len(candidates)
-			costs := parallelEvaluateSchedules(
+			costs := parallelEvaluateSchedulesWithContext(
 				schedules, penalties, physModel, horizonMin, residuals,
-				mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex,
+				mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
 			)
 			for i := range candidates {
 				if penalties[i] < 100.0 {

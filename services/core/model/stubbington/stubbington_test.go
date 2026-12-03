@@ -434,3 +434,60 @@ func TestBiphasicStimulantWithdrawalAndGlycogenCoupling(t *testing.T) {
 	}
 	_ = b5NoInhib
 }
+
+func TestT1DCounterRegulationImpulseNoTrampoline(t *testing.T) {
+	// 1. 5U zero-carb bolus from BG=120 must predict realistic 30-58 mg/dL nadir
+	//    instead of bouncing on an artificial ~63-70 mg/dL trampoline.
+	m := NewStubbingtonModel(81.87, 110.0, 1.05, 360.0)
+	m.SetWallClockHour(17.0)
+	m.InjectBG(120.0)
+	m.AddInsulin(5.0)
+	minBG := 999.0
+	for min := 0; min <= 360; min++ {
+		if pbg := m.GetPlasmaBG(); pbg < minBG {
+			minBG = pbg
+		}
+		stepModel(m, 1)
+	}
+	if minBG < 30.0 || minBG > 58.0 {
+		t.Errorf("5U zero-carb bolus from BG=120 nadir = %.2f mg/dL, want in [30.0, 58.0]", minBG)
+	}
+
+	// 2. 8U crash from BG=120 must keep StateEpiEffect bounded within [0, 1.001]
+	m8 := NewStubbingtonModel(81.87, 110.0, 1.05, 360.0)
+	m8.SetWallClockHour(17.0)
+	m8.InjectBG(120.0)
+	m8.AddInsulin(8.0)
+	for min := 0; min <= 360; min++ {
+		epi := m8.State[StateEpiEffect]
+		if epi < -1e-6 || epi > 1.001 {
+			t.Fatalf("min %d: StateEpiEffect = %.6f out of [0, 1.001]", min, epi)
+		}
+		stepModel(m8, 1)
+	}
+
+	// 3. 2.5U correction bolus from BG=220 staying >90 mg/dL must not trigger counter-regulation
+	m220 := NewStubbingtonModel(81.87, 110.0, 1.05, 360.0)
+	m220.SetWallClockHour(17.0)
+	m220.InjectBG(220.0)
+	m220.AddInsulin(2.5)
+	maxEpi, maxSRG, min220 := 0.0, 0.0, 999.0
+	for min := 0; min <= 360; min++ {
+		if pbg := m220.GetPlasmaBG(); pbg < min220 {
+			min220 = pbg
+		}
+		if m220.State[StateEpiEffect] > maxEpi {
+			maxEpi = m220.State[StateEpiEffect]
+		}
+		if m220.State[StateSRGlucagon] > maxSRG {
+			maxSRG = m220.State[StateSRGlucagon]
+		}
+		stepModel(m220, 1)
+	}
+	if min220 <= 90.0 {
+		t.Fatalf("expected 2.5U from BG=220 to stay >90 mg/dL, got %.1f", min220)
+	}
+	if maxEpi >= 0.01 || maxSRG >= 0.01 {
+		t.Errorf("expected no counter-regulation while BG > 90 (min=%.1f), got maxEpi=%.4f maxSRG=%.4f", min220, maxEpi, maxSRG)
+	}
+}

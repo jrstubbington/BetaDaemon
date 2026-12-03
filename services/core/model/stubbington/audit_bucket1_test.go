@@ -343,14 +343,14 @@ func TestExerciseUptakeUsesTissueGlucose(t *testing.T) {
 }
 
 // TestKEpiEGPWiredFromParams verifies KEpiEGP flows from Params into the
-// LiverSubsystem (replacing the dead hard-coded 1.5) and that the liver EGP
+// LiverSubsystem (replacing the dead hard-coded literal) and that the liver EGP
 // boost scales with the stored parameter. The zero-fallback is verified via
-// the default constructor (Params.KEpiEGP = 1.5 non-zero).
+// the default constructor (Params.KEpiEGP = 0.50 non-zero).
 func TestKEpiEGPWiredFromParams(t *testing.T) {
 	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
 
-	if m.Params.KEpiEGP != 1.5 {
-		t.Fatalf("default Params.KEpiEGP = %.3f, want 1.5", m.Params.KEpiEGP)
+	if m.Params.KEpiEGP != 0.50 {
+		t.Fatalf("default Params.KEpiEGP = %.3f, want 0.50", m.Params.KEpiEGP)
 	}
 	if m.Liver.KEpiEGP != m.Params.KEpiEGP {
 		t.Errorf("Liver.KEpiEGP = %.3f, want wired from Params (%.3f)",
@@ -371,7 +371,7 @@ func TestKEpiEGPWiredFromParams(t *testing.T) {
 			egpWithEpi-baseEGP, m.Params.KEpiEGP)
 	}
 
-	// Zero fallback: a stored zero must fall back to the literature 1.5.
+	// Zero fallback: a stored zero must fall back to the calibrated 0.50.
 	// (Do NOT call wireSubsystems here — it would resync Liver.Ipb from p.Ipb
 	// and shift the baseline. Set only the liver field.)
 	m.State[StateEpiEffect] = 0
@@ -380,8 +380,8 @@ func TestKEpiEGPWiredFromParams(t *testing.T) {
 	baseEGP0 := m.GetDiagnostics().EGP
 	m.State[StateEpiEffect] = 1.0
 	egpFallback := m.GetDiagnostics().EGP
-	if math.Abs((egpFallback-baseEGP0)-1.5) > 1e-6 {
-		t.Errorf("zero KEpiEGP fallback boost = %.6f, want 1.5", egpFallback-baseEGP0)
+	if math.Abs((egpFallback-baseEGP0)-0.50) > 1e-6 {
+		t.Errorf("zero KEpiEGP fallback boost = %.6f, want 0.50", egpFallback-baseEGP0)
 	}
 }
 

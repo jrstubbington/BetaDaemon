@@ -37,11 +37,12 @@ type EndocrineSubsystem struct {
 	EnableGlucagonResponse bool
 
 	// Epinephrine
-	KEpi1     float64 // Static epinephrine sensitivity
-	KEpi2     float64 // Rate epinephrine sensitivity
-	KEpiDecay float64 // Effect compartment decay rate (1/min)
-	KEpiEGP   float64 // Max EGP boost from epinephrine (mg/kg/min)
-	EpiIR     float64 // Max peripheral insulin resistance fraction
+	BGThresholdEpi float64 // BG threshold for static epinephrine secretion (mg/dL)
+	KEpi1          float64 // Static epinephrine sensitivity
+	KEpi2          float64 // Rate epinephrine sensitivity
+	KEpiDecay      float64 // Effect compartment decay rate (1/min)
+	KEpiEGP        float64 // Max EGP boost from epinephrine (mg/kg/min)
+	EpiIR          float64 // Max peripheral insulin resistance fraction
 
 	// Sympathetic Drive (medication PK)
 	EnableSympathetic bool
@@ -145,10 +146,10 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		staticGlucagon = e.Kg1 * (e.BGThresholdGlucagon - currentBG)
 	}
 
-	// Rate component: proportional to instantaneous plasma BG drop rate
+	// Rate component: proportional to instantaneous plasma BG drop rate (only below 85 mg/dL)
 	bgRate := bgRateMgDlMin
 	rateGlucagon := 0.0
-	if glucagonEnabled && bgRate < -0.5 { // Dead zone prevents noise
+	if glucagonEnabled && currentBG < 85.0 && bgRate < -0.5 { // Dead zone prevents noise and normo/hyperglycemic drops
 		rateGlucagon = e.Kg2 * (-bgRate - 0.5)
 	}
 
@@ -177,21 +178,25 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 
 	// ─── Epinephrine Dynamics ───────────────────────────────────────────
 
-	// Static + rate stimulus (same threshold as glucagon for co-activation)
+	// Static + rate stimulus (separate T1D sympathoadrenal threshold ~68 mg/dL)
+	epiThresh := e.BGThresholdEpi
+	if epiThresh <= 0 {
+		epiThresh = 68.0
+	}
 	staticEpi := 0.0
-	if currentBG < e.BGThresholdGlucagon {
-		staticEpi = e.KEpi1 * (e.BGThresholdGlucagon - currentBG)
+	if currentBG < epiThresh {
+		staticEpi = e.KEpi1 * (epiThresh - currentBG)
 	}
 	rateEpi := 0.0
 	bgRateEpi := bgRateMgDlMin
-	if bgRateEpi < -0.5 {
+	if currentBG < 85.0 && bgRateEpi < -0.5 {
 		rateEpi = e.KEpi2 * (-bgRateEpi - 0.5)
 	}
 
-	// Epinephrine is less insulin-suppressed than glucagon (adrenal vs alpha cell)
+	// Epinephrine is blunted by exogenous hyperinsulinemia (Rizza 1980 / Sacca 1982)
 	epiSuppression := 1.0
 	if insulinRatio > 1.0 {
-		epiSuppression = 1.0 - 0.50*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
+		epiSuppression = 1.0 - 0.70*(insulinRatio-1.0)/((insulinRatio-1.0)+2.0)
 	}
 	staticEpi *= epiSuppression
 	rateEpi *= epiSuppression
@@ -208,7 +213,11 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 		anaerobicEpi = 5.0 * e.KEpi1 * anaerobicThresholdExceeded 
 	}
 
-	derivs[StateEpiEffect] = staticEpi + rateEpi + anaerobicEpi - e.KEpiDecay*EpiEffect
+	epiHeadroom := 1.0 - EpiEffect
+	if epiHeadroom < 0 {
+		epiHeadroom = 0
+	}
+	derivs[StateEpiEffect] = (staticEpi+rateEpi+anaerobicEpi)*epiHeadroom - e.KEpiDecay*EpiEffect
 	output.EpiEffect = EpiEffect
 
 	// ─── Sympathetic Drive PK ───────────────────────────────────────────
