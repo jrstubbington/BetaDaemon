@@ -124,6 +124,43 @@ func (s DoseSchedule) EffectiveMealStartMin() int {
 	return mealStart
 }
 
+// WithMealDelay returns a deep-copied DoseSchedule in which meal onset is shifted by
+// delayMin minutes (positive = meal arrives late, negative = meal arrives early, clamped
+// so EffectiveMealStartMin >= 0) while keeping every discrete bolus and extended wave
+// pinned to its original simulation-clock minute.
+func (s DoseSchedule) WithMealDelay(delayMin int) DoseSchedule {
+	if delayMin == 0 {
+		return s
+	}
+	baseMealStart := s.EffectiveMealStartMin()
+	newMealStart := baseMealStart + delayMin
+	if newMealStart < 0 {
+		newMealStart = 0
+	}
+	effectiveDelay := newMealStart - baseMealStart
+	if effectiveDelay == 0 {
+		return s
+	}
+
+	out := s
+	out.MealStartMin = newMealStart
+	if len(s.Boluses) > 0 {
+		out.Boluses = make([]DiscreteBolus, len(s.Boluses))
+		for i, b := range s.Boluses {
+			b.AtMin -= effectiveDelay
+			out.Boluses[i] = b
+		}
+	}
+	if len(s.ExtendedWaves) > 0 {
+		out.ExtendedWaves = make([]ExtendedWave, len(s.ExtendedWaves))
+		for i, w := range s.ExtendedWaves {
+			w.StartMin -= effectiveDelay
+			out.ExtendedWaves[i] = w
+		}
+	}
+	return out
+}
+
 // LastDeliveryMin returns the latest simulation-clock minute (>= 0) at which any
 // bolus or extended wave finishes delivering insulin.
 func (s DoseSchedule) LastDeliveryMin() int {
