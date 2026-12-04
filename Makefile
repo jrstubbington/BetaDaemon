@@ -17,13 +17,16 @@ else
   GO_BIN := go
 endif
 
-.PHONY: backend ui demo build test benchmark stimulant-benchmark
+.PHONY: backend ui demo collector build test benchmark stimulant-benchmark
 
 backend:
 	cd services/core && $(GO_BIN) run .
 
 demo:
 	cd services/core && $(GO_BIN) run . -demo
+
+collector:
+	cd services/collector && $(GO_BIN) run .
 
 ui:
 	cd ui && npm run dev

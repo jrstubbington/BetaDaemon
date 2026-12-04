@@ -1159,7 +1159,7 @@ function App() {
       const checked = (e.target as HTMLInputElement).checked;
       setFormData({ ...formData, [name]: checked });
     } else {
-      setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type') ? value : parseFloat(value) || 0 });
+      setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type' || name === 'name') ? value : parseFloat(value) || 0 });
     }
   };
 
@@ -1195,7 +1195,7 @@ function App() {
         let finalSugar = formData.sugar_g;
         let finalFiber = formData.fiber_g;
         let finalGI = 0;
-        let finalName = formData.name.trim();
+        let finalName = String(formData.name ?? '').trim();
         let foodLinks: { food_id: number; servings: number }[] | undefined;
         let foodIds: number[] | undefined;
 
