@@ -36,6 +36,9 @@ services/core/scratch.py
 test_uva.go
 model.pt
 
+# Local research/diagnostic scratch artifacts (preserved on disk, not committed)
+scratch/
+
 # LaTeX build artifacts
 *.aux
 *.bbl
