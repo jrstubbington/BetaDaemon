@@ -229,7 +229,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 
 	for idx, sm := range f.Models {
 		spec := f.Specs[idx]
-		if step.BasalRateUHr > 0 {
+		// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
+		// Only negative (corrupt) rates are rejected.
+		if step.BasalRateUHr >= 0 {
 			sm.SetBasalRate(step.BasalRateUHr)
 		}
 		sm.SetTimeSinceMeal(step.TimeSinceMeal)

@@ -550,7 +550,19 @@ func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 
 // PredictScheduleTrajectory runs the forward RK4 solver for a general DoseSchedule,
 // returning both the 5-minute BG curve and the full physiological state vectors at each 5-minute step.
+// The BG curve samples lagged interstitial CGM (GetBG), matching CGM-mode forecasts.
 func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64) ([]float64, [][]float64) {
+	return predictScheduleTrajectory(physModel, schedule, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, false)
+}
+
+// PredictScheduleTrajectoryPlasma is identical to PredictScheduleTrajectory except it samples
+// plasma BG (GetPlasmaBG) on StubbingtonModel rather than lagged interstitial CGM (GetBG).
+// Fingerstick-mode forecasts must match the dashboard forecast path, which reports plasma BG.
+func PredictScheduleTrajectoryPlasma(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64) ([]float64, [][]float64) {
+	return predictScheduleTrajectory(physModel, schedule, horizonMin, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, true)
+}
+
+func predictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, horizonMin int, mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64, usePlasma bool) ([]float64, [][]float64) {
 	bgPredictions := make([]float64, 0, horizonMin/5+1)
 	statePredictions := make([][]float64, 0, horizonMin/5+1)
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
@@ -602,7 +614,11 @@ func PredictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 	for t := 0.0; t <= float64(horizonMin); t += dt {
 		tInt := int(t)
 		if tInt%5 == 0 {
-			bgPredictions = append(bgPredictions, physModel.GetBG())
+			if usePlasma && isStub {
+				bgPredictions = append(bgPredictions, sm.GetPlasmaBG())
+			} else {
+				bgPredictions = append(bgPredictions, physModel.GetBG())
+			}
 			currentState := physModel.GetStateVector()
 			stateCopy := make([]float64, len(currentState))
 			copy(stateCopy, currentState)

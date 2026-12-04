@@ -93,7 +93,7 @@ func AllFeaturesEnabled() FeatureFlags {
 		HepaticGlucoseUptake:       false, // Disabled: Double-counts first-pass hepatic extraction (fExtract)
 		GlucoseToxicity:            false, // Disabled: ablation shows 0 beneficial/25 harmful. Creates positive feedback loop from prediction errors.
 		FPIA:                       true,
-		MITL:                       false, // Disabled: Throttles K1 during Ra peaks, starving Uid and forcing pathological smoothness.
+		MITL:                       true, // Ext 8: Matches production Stubbington behavior (NewStubbingtonModel hard-codes EnableMITL: true).
 		SplanchnicExtraction:       false, // Disabled: Double-counts hepatic first-pass extraction already modeled by F=0.90, forcing F->1.5x.
 		GlucoseEffectiveness:       false, // Disabled: Double-counts non-insulin-mediated glucose disposal (Vm0)
 		ProteinGNG:                 false, // TEMPORARILY DISABLED: ablation shows overfitting (SOLO Δ=-2.11, 25 beneficial configs). Adds uncontrolled glucose bypassing F, forcing GDE→0.30.

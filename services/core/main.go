@@ -873,6 +873,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var trajectory []float64
 	var metrics mpc.ConfidenceMetrics
 
+	// Fingerstick-mode forecasts sample plasma BG (GetPlasmaBG), matching the
+	// dashboard forecast path (EnKF Summary("fingerstick") reports plasma) and
+	// the CMAES cost rollouts (OptimizationContext.UsePlasmaBG). CGM mode keeps
+	// lagged interstitial sampling (GetBG).
+	predictOptimizeTrajectory := func(m solver.Model, sched mpc.DoseSchedule) []float64 {
+		if startMode == "fingerstick" {
+			traj, _ := mpc.PredictScheduleTrajectoryPlasma(m, sched, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			return traj
+		}
+		traj, _ := mpc.PredictScheduleTrajectory(m, sched, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+		return traj
+	}
+
 	// Pure ODE vs Hybrid LSTM overlay (populated only when LSTM residuals are merged)
 	var odeBaselineMgdl []float64
 	lstmMaxAbsDelta := 0.0
@@ -890,7 +903,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		bestSchedule.Background = bgSched
 		scheduleBreakdown = fmt.Sprintf("Manual %.1fU", req.ManualBolus)
 		physModelForSim := physModel.Clone()
-		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForSim, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+		trajectory = predictOptimizeTrajectory(physModelForSim, bestSchedule)
 	} else if latestSource == "fingerstick_hi" {
 		isCoherent = false
 		coherenceReason = "Meter read HI (>600 mg/dL) — follow your clinical high-BG/ketone protocol and check infusion site; log a numeric BG before using MPC dosing."
@@ -898,7 +911,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		bestSchedule = mpc.DoseSchedule{Background: bgSched}
 		scheduleBreakdown = "0.0U (HI Safety Lockout)"
 		physModelForZero := physModel.Clone()
-		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForZero, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+		trajectory = predictOptimizeTrajectory(physModelForZero, bestSchedule)
 	} else if minutesSinceLastBG > 60.0 {
 		isCoherent = false
 		coherenceReason = fmt.Sprintf("Last BG check was %.0f min ago — log a fresh fingerstick before calculating a bolus.", minutesSinceLastBG)
@@ -906,7 +919,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		bestSchedule = mpc.DoseSchedule{Background: bgSched}
 		scheduleBreakdown = "0.0U (Stale BG Lockout)"
 		physModelForZero := physModel.Clone()
-		trajectory, _ = mpc.PredictScheduleTrajectory(physModelForZero, bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+		trajectory = predictOptimizeTrajectory(physModelForZero, bestSchedule)
 	} else {
 		log.Printf("[MPC Input] Mode=%s BG=%.0f Carbs=%.0f Sugar=%.0f Fat=%.0f Protein=%.0f Fiber=%.0f Weight=%.1f",
 			effectiveDeliveryMode, physModel.GetBG(), totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.Weight)
@@ -942,7 +955,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		scheduleBreakdown = cmaesRes.Breakdown
 
 		if req.EnableLSTM {
-			odeBaseline, _ := mpc.PredictScheduleTrajectory(physModel.Clone(), bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			odeBaseline := predictOptimizeTrajectory(physModel.Clone(), bestSchedule)
 			if len(odeBaseline) > 0 {
 				odeBaselineMgdl = odeBaseline
 				lstmMaxAbsDelta = mpc.MaxAbsDelta(trajectory, odeBaseline)
@@ -987,7 +1000,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 				log.Printf("[EnKF-Guard] Throttled %s schedule to %.1fU (Imm=%.1fU Del/Ext=%.1fU) to protect p10 lower bound (p10Min=%.1f)",
 					effectiveDeliveryMode, throttledTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits, p10Min)
-				physTraj, _ := mpc.PredictScheduleTrajectory(physModel.Clone(), bestSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+				physTraj := predictOptimizeTrajectory(physModel.Clone(), bestSchedule)
 				if req.EnableLSTM {
 					odeBaselineMgdl = physTraj
 					lstmCtx := lstmHistory
@@ -1072,7 +1085,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Save a RAW prediction (no MPC corrections) for the dashboard.
 	rawSchedule := mpc.DoseSchedule{Background: bgSched}
 	rawModelCopy := physModel.Clone()
-	rawTrajectory, _ := mpc.PredictScheduleTrajectory(rawModelCopy, rawSchedule, horizonMin, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+	rawTrajectory := predictOptimizeTrajectory(rawModelCopy, rawSchedule)
 	SavePrediction(rawTrajectory)
 
 	// Compute clinical recommendation from user's known ICR/CF ratios

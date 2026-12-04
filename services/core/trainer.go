@@ -133,7 +133,8 @@ func StartAutonomousTrainer() {
 
 					var recentContextBGs []float64
 					for k, step := range contextHistory {
-						if step.BasalRateUHr > 0 {
+						// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
+						if step.BasalRateUHr >= 0 {
 							sm.SetBasalRate(step.BasalRateUHr)
 						}
 						sm.SetTimeSinceMeal(step.TimeSinceMeal)
@@ -199,7 +200,8 @@ func StartAutonomousTrainer() {
 					// Run evaluation window open-loop and calculate residuals (actual - 47-state ODE)
 					targetResiduals := make([]float64, 0, len(targetHistory))
 					for _, step := range targetHistory {
-						if step.BasalRateUHr > 0 {
+						// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
+						if step.BasalRateUHr >= 0 {
 							sm.SetBasalRate(step.BasalRateUHr)
 						}
 						sm.SetTimeSinceMeal(step.TimeSinceMeal)

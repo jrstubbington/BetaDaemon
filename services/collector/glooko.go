@@ -13,11 +13,15 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	_ "time/tzdata" // Keep IANA DST rules available in minimal collector images.
 
 	"github.com/joho/godotenv"
 )
 
 const glookoBaseURL = "https://my.glooko.com"
+
+// Cache the location's rules, not a fixed offset: the event date determines CST/CDT.
+var glookoPumpLocation, glookoPumpLocationErr = time.LoadLocation("America/Chicago")
 
 type GlookoClient struct {
 	Client          *http.Client
@@ -47,10 +51,10 @@ func (c *GlookoClient) Authenticate() error {
 
 	// Step 1: GET login page
 	loginURL := fmt.Sprintf("%s/users/sign_in?id=login_form&locale=en-GB", glookoBaseURL)
-	
+
 	req, _ := http.NewRequest("GET", loginURL, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:148.0) Gecko/20100101 Firefox/148.0")
-	
+
 	resp, err := c.Client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to reach Glooko login page: %v", err)
@@ -123,14 +127,14 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	// Build query for the past 24 hours of pump data
 	query := fmt.Sprintf("patient=%s&startDate=%s&endDate=%s&locale=en-GB&insulinTooltips=true&filterBgReadings=true&splitByDay=false",
 		c.PatientID, yesterday.Format("2006-01-02T15:04:05.000Z"), now.Format("2006-01-02T15:04:05.000Z"))
-	
+
 	// Request series that Glooko actually has for Omnipod 5 (discovered via probes).
 	// NOTE: Auto-correction/auto-bolus data is NOT available through Glooko — Insulet
 	// doesn't share it. The phantom basal parameter (p_autobasal) compensates for this.
 	series := "&series[]=cgmHigh&series[]=cgmLow&series[]=cgmNormal" +
-		"&series[]=deliveredBolus" +   // User-triggered boluses (meal, manual correction)
-		"&series[]=scheduledBasal"     // Programmed basal schedule from Omnipod 5
-	
+		"&series[]=deliveredBolus" + // User-triggered boluses (meal, manual correction)
+		"&series[]=scheduledBasal" // Programmed basal schedule from Omnipod 5
+
 	reqURL := fmt.Sprintf("%s/api/v3/graph/data?%s%s", c.APIBase, query, series)
 
 	req, _ := http.NewRequest("GET", reqURL, nil)
@@ -211,15 +215,19 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 				continue
 			}
 
-			// Try different field names for the rate value
+			// Try different field names for the rate value.
+			// A rate of exactly 0.0 U/hr is a real pump suspension and must be
+			// stored; only negative (corrupt) rates are rejected.
 			rate := 0.0
+			rateFound := false
 			for _, field := range []string{"basalRate", "rate", "value", "y", "scheduledBasalRate"} {
-				if v, ok := b[field].(float64); ok && v > 0 {
+				if v, ok := b[field].(float64); ok && v >= 0 {
 					rate = v
+					rateFound = true
 					break
 				}
 			}
-			if rate <= 0 {
+			if !rateFound || rate < 0 {
 				continue
 			}
 
@@ -247,20 +255,31 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	return nil
 }
 
-// parseGlookoTimestamp handles Glooko's inconsistent timestamp format.
-// Glooko often returns local time but incorrectly appends a 'Z' to it.
+// parseGlookoTimestamp handles pump wall-clock timestamps from /api/v3/graph/data.
+// This endpoint returns deliveredBolus (including tooltipData) and scheduledBasal
+// local times with a misleading 'Z', e.g. 2026-12-03T10:38:20.000Z means 10:38 CST,
+// not 10:38 UTC. Interpret those and naive timestamps in America/Chicago using
+// the event date's DST rules. Explicit numeric offsets are authoritative instead.
+// Do not use this endpoint-specific workaround for genuine UTC timestamps.
 func (c *GlookoClient) parseGlookoTimestamp(timestampStr string) time.Time {
-	if strings.HasSuffix(timestampStr, "Z") {
-		timestampStr = strings.TrimSuffix(timestampStr, "Z")
+	timestampStr = strings.TrimSpace(timestampStr)
+	if !strings.HasSuffix(timestampStr, "Z") {
+		if parsedTime, err := time.Parse(time.RFC3339Nano, timestampStr); err == nil {
+			return parsedTime.UTC()
+		}
 	}
 
-	loc := time.FixedZone("America/Chicago", -5*60*60)
-	parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05.000", timestampStr, loc)
+	if glookoPumpLocationErr != nil {
+		// Never silently fall back to a guessed offset for insulin timestamps.
+		log.Printf("[Glooko] Cannot parse pump-local timestamp: %v", glookoPumpLocationErr)
+		return time.Time{}
+	}
+	wallTime := strings.TrimSuffix(timestampStr, "Z")
+	// Go accepts optional fractional seconds with this layout, including nanos.
+	parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05", wallTime, glookoPumpLocation)
 	if err != nil {
-		parsedTime, err = time.ParseInLocation("2006-01-02T15:04:05", timestampStr, loc)
-		if err != nil {
-			return time.Time{}
-		}
+		log.Printf("[Glooko] Skipping invalid pump timestamp %q: %v", timestampStr, err)
+		return time.Time{}
 	}
 	return parsedTime.UTC()
 }
@@ -286,7 +305,7 @@ func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, default
 	if units <= 0 {
 		return false
 	}
-	
+
 	bolusType := defaultType
 	if isManual, ok := b["isManual"].(bool); ok && isManual {
 		bolusType = "manual"

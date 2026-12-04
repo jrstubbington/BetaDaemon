@@ -636,7 +636,14 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 	bestSched, bestPlan, _, breakdown := decodeMultiWave(bestU, maxBolus, maxPre)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
-	physTraj := PredictScheduleFast(
+	// In fingerstick mode (optCtx.UsePlasmaBG) the returned trajectory must sample
+	// plasma BG, matching both the candidate cost rollouts above and the dashboard
+	// forecast path. Interstitial GetBG sampling would let TauCGM lag mask nadirs.
+	rolloutTraj := PredictScheduleFast
+	if optCtx != nil && optCtx.UsePlasmaBG {
+		rolloutTraj = PredictScheduleFastPlasma
+	}
+	physTraj := rolloutTraj(
 		physModel.Clone(), bestSched, horizonMin,
 		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch,
 	)
@@ -929,7 +936,14 @@ func OptimizeBolusSplitCMAESWithContext(
 	bestSched, bestPlan, _, breakdown := decodeSplitBolus(bestU, horizonMin, maxBolus, maxPre)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
-	physTraj := PredictScheduleFast(
+	// In fingerstick mode (optCtx.UsePlasmaBG) the returned trajectory must sample
+	// plasma BG, matching both the candidate cost rollouts above and the dashboard
+	// forecast path. Interstitial GetBG sampling would let TauCGM lag mask nadirs.
+	splitRollout := PredictScheduleFast
+	if optCtx != nil && optCtx.UsePlasmaBG {
+		splitRollout = PredictScheduleFastPlasma
+	}
+	physTraj := splitRollout(
 		physModel.Clone(), bestSched, horizonMin,
 		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch,
 	)

@@ -221,6 +221,13 @@ func TestFailedSiteChangeResetsLiveEnKFDepotEndToEnd(t *testing.T) {
 	seedChampionParamsForSyncTest(t)
 
 	fixedNow := time.Now().UTC().Truncate(5 * time.Minute)
+	// Seed a programmed basal rate. Real pump users always have basal data; a
+	// 0.0 U/hr step now means a genuine suspension (Bug 4 preservation fix), so
+	// without this row the replay would deliver no basal insulin at all.
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, 1.0)`,
+		fixedNow.Add(-4*time.Hour).UTC().Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatalf("seed basal rate: %v", err)
+	}
 	if err := LogBGReading(fixedNow.Add(-3*time.Hour), 140.0, "fingerstick", "Manual"); err != nil {
 		t.Fatalf("LogBGReading start: %v", err)
 	}

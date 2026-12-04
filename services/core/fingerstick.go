@@ -13,6 +13,7 @@ import (
 	"betadaemon/core/filter"
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 )
 
 const (
@@ -598,6 +599,28 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		}
 	}
 
+	// Pre-age any stimulant doses logged before the replay start (e.g. yesterday's
+	// Adderall XR) through the sympathetic PK subsystem, so only their decayed
+	// residual — not a fresh dose — is initialized at t = 0. Without this, the
+	// wider lookback query dumps prior doses fresh into the first replay bucket.
+	// Mirrors optimizer.PreseedStimulantPKState usage in evaluation.go and trainer.go.
+	optMedDoses := make([]optimizer.MedicationDose, len(medicationDoses))
+	for i, md := range medicationDoses {
+		optMedDoses[i] = optimizer.MedicationDose{
+			ID:         md.ID,
+			Timestamp:  md.Timestamp,
+			Medication: md.Medication,
+			DoseMg:     md.DoseMg,
+			Notes:      md.Notes,
+		}
+	}
+	medDoseIdx := 0
+	if !simStart.IsZero() {
+		for _, sm := range enkf.Models {
+			medDoseIdx = optimizer.PreseedStimulantPKState(sm, simStart, optMedDoses)
+		}
+	}
+
 	evalStartIdx := 0
 	if len(simHistory) > 72 {
 		evalStartIdx = len(simHistory) - 72
@@ -611,7 +634,6 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	historyTrajectory := make([]ForecastPoint, 0, 75)
 	sixHoursAgo := now.Add(-6 * time.Hour)
 
-	medDoseIdx := 0
 	for i, step := range simHistory {
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {

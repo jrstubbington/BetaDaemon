@@ -1321,7 +1321,9 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	var activeBasalRate sql.NullFloat64
 	_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) DESC LIMIT 1`,
 		bucketEndStr).Scan(&activeBasalRate)
-	if !activeBasalRate.Valid || activeBasalRate.Float64 <= 0 {
+	// A stored 0.0 U/hr is a real pump suspension — keep it. Only fall back to
+	// the oldest positive basal rate when the latest entry is missing or negative.
+	if !activeBasalRate.Valid || activeBasalRate.Float64 < 0 {
 		_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE rate_u_hr > 0 ORDER BY datetime(timestamp) ASC LIMIT 1`).Scan(&activeBasalRate)
 	}
 
