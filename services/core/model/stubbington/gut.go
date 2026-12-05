@@ -614,11 +614,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	
 	// 2. Fasting/Starvation Drive (Ghrelin)
 	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
-	// Calibrated so fasting steady-state FFA ≈ 450 mg (lipolysis=3.75, tau=120 → 3.75*120=450).
-	lipolysis += 3.75 * Ghrelin
+	// Fasting steady-state FFA ≈ 450 mg (lipolysis=2.50, tau=180 → 2.50*180=450). Basal
+	// lipolysis is scaled 2/3 (3.75 → 2.50) so the Arm 3a 1.5× slower clearance tail
+	// preserves the validated 450 mg fasting equilibrium and fasted muscle/hepatic
+	// FFA resistance (disposal.go/liver.go 450 thresholds) stays at 0%.
+	lipolysis += 2.50 * Ghrelin
 	
 	// 3. Active Clearance: Acute insulin accelerates plasma FFA clearance modestly (up to 2.0×,
-	//    keeping clearanceTau in [60, 120] min) because post-prandial LPL activity simultaneously liberates
+	//    keeping clearanceTau in [90, 180] min) because post-prandial LPL activity simultaneously liberates
 	//    chylomicron spillover FFA rather than flushing exogenous lipid away at 15× basal speed.
 	insulinRatio := 1.0
 	if g.Ipb > 0 {

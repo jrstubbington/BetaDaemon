@@ -712,7 +712,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = effectiveIpb // Adaptive zero-point starts at peripheral basal I
 	m.State[StateGhrelin] = 1.0           // Assume starting in fully fasted/hungry state
-	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting (lipolysis=3.75, clearanceTau=120)
+	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting (lipolysis=2.50, clearanceTau=180)
 	m.PrevBG = p.Gpb
 }
 

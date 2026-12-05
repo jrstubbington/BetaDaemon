@@ -22,6 +22,9 @@ func TestFastedFFAEquilibriumZeroDrift(t *testing.T) {
 	if math.Abs(m.State[StatePlasmaFFA]-450.0) > 1e-9 {
 		t.Fatalf("expected fasting StatePlasmaFFA == 450.0, got %.4f", m.State[StatePlasmaFFA])
 	}
+	// Arm 3a fix: basal lipolysis is scaled 2/3 (3.75 → 2.50) so the fasting
+	// equilibrium is 450 mg even with the 1.5× slower clearance tail
+	// (lipolysis 2.50 × clearanceTau 180 = 450). Zero drift at the 450 init anchor.
 	d0 := m.Equations(0, m.State)
 	if math.Abs(d0[StatePlasmaFFA]) > 1e-6 {
 		t.Fatalf("expected fasting dFFA/dt == 0 at FFA=450, got %.6f", d0[StatePlasmaFFA])

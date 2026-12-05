@@ -44,8 +44,13 @@ func TestDynamicWindowBoundsLowFatLowProteinBaseline(t *testing.T) {
 	if bounds.WarmupSteps != DefaultWarmupSteps {
 		t.Errorf("WarmupSteps = %d (%.1fh), want %d (4.0h)", bounds.WarmupSteps, float64(bounds.WarmupSteps)*5.0/60.0, DefaultWarmupSteps)
 	}
-	if bounds.TailSteps != DefaultTailSteps {
-		t.Errorf("TailSteps = %d (%.1fh), want %d (6.0h)", bounds.TailSteps, float64(bounds.TailSteps)*5.0/60.0, DefaultTailSteps)
+	// With FastingFFABaseline restored to 450 mg, a light meal's tail is the 6.0h
+	// default plus at most a few steps: the post-meal FFA dip must recover past
+	// 450 + 5% before the physics-decay criterion is met (the coupled fasting FFA
+	// level sits slightly above the 450 anchor under the clinical-Fiasp transit).
+	if bounds.TailSteps < DefaultTailSteps || bounds.TailSteps > DefaultTailSteps+6 {
+		t.Errorf("TailSteps = %d (%.1fh), want [%d, %d] (6.0-6.5h)", bounds.TailSteps,
+			float64(bounds.TailSteps)*5.0/60.0, DefaultTailSteps, DefaultTailSteps+6)
 	}
 
 	// Verify backward-compatible FixedWindowConfig preserves 6h/6h even on heavy meals.
