@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ReferenceArea, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2, HeartPulse } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWindow } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 import { SiteChangeModal } from '../modals/SiteChangeModal';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
+import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
 const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
@@ -28,7 +29,7 @@ const formatExclusionReason = (reason: string) => {
 // Unified trajectory tooltip: ONE shared-timestamp popover covering the model
 // curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
 // fingerstick near that timestamp (with live Δ = Actual − Model).
-const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, exclusions, theme }) => {
+const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, exclusions, theme, showHeartRate }) => {
   if (!active || !payload || payload.length === 0) return null;
   const hoveredRow = payload[0]?.payload;
   const ts = Number(hoveredRow?.timestampMs ?? label);
@@ -46,6 +47,8 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
   let odeGap = Infinity;
   let actualRow: any = null;
   let actualGap = Infinity;
+  let hrRow: { heart_rate_bpm: number | null } | null = null;
+  let hrGap = Infinity;
 
   for (let i = 0; i < chartData.length; i++) {
     const d = chartData[i];
@@ -56,6 +59,7 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
     if (d.pred_mean != null && gap < predGap) { predGap = gap; predRow = d; }
     if (d.ode_baseline != null && gap < odeGap) { odeGap = gap; odeRow = d; }
     if (d.fingerstick_bg != null && gap < actualGap) { actualGap = gap; actualRow = d; }
+    if (showHeartRate && d.heart_rate_bpm != null && gap < hrGap) { hrGap = gap; hrRow = d; }
   }
 
   const fmt = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
@@ -85,6 +89,7 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
     });
   }
   if (odeRow) rows.push({ label: 'Pure ODE', value: `${fmt(odeRow.ode_baseline)} mg/dL`, color: 'var(--accent-primary)' });
+  if (showHeartRate && hrRow) rows.push({ label: 'Heart Rate', value: formatHeartRateBpm(hrRow.heart_rate_bpm), color: HEART_RATE_COLOR });
   if (actualRow) {
     rows.push({ label: 'Actual', value: `${fmt(actualRow.fingerstick_bg)} mg/dL`, color: '#f472b6' });
     const delta = modelRow ? actualRow.fingerstick_bg - modelRow.hist_est_mean : null;
@@ -163,6 +168,8 @@ const DashboardTab: React.FC<{
     return [n - 6 * 3600000, n + 6 * 3600000];
   });
   const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
+  // Off-by-default observational heart-rate overlay toggle.
+  const [showHeartRate, setShowHeartRate] = useState<boolean>(false);
   const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
   const [siteChangeModalOpen, setSiteChangeModalOpen] = useState<boolean>(false);
@@ -336,6 +343,29 @@ const DashboardTab: React.FC<{
           }
         }
 
+        // Observational heart-rate overlay: merged from /api/history activity
+        // buckets into the timestamp union BEFORE setBaseChartData. Historical
+        // actuals only — HR is never projected into the forecast/prediction
+        // half. Null/absent samples stay gaps (connectNulls={false}); bpm is
+        // an instantaneous measurement and is never summed or interpolated.
+        // HR is clipped to the historical glucose window [minGlucoseEpoch,
+        // nowEpoch] so it never extends the Dashboard X-axis earlier than the
+        // glucose trajectory (which keeps its normal width).
+        const minGlucoseEpoch = Array.from(dataMap.values())
+          .filter((d: any) => d.cgm_bg != null || d.fingerstick_bg != null || d.hist_est_mean != null)
+          .reduce<number | null>((min, d) => (min == null || d.timestampMs < min ? d.timestampMs : min), null);
+        hist.activity?.forEach((a: { timestamp: string; heart_rate_bpm?: number | null }) => {
+          const bpm = a?.heart_rate_bpm;
+          if (typeof bpm !== 'number' || !Number.isFinite(bpm)) return;
+          const ts = new Date(a.timestamp).getTime();
+          if (!Number.isFinite(ts) || ts > nowAnchorMs) return;
+          if (minGlucoseEpoch != null && ts < minGlucoseEpoch) return;
+          if (!dataMap.has(ts)) {
+            dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+          }
+          dataMap.get(ts).heart_rate_bpm = bpm;
+        });
+
         setBaseChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
       }
 
@@ -474,9 +504,14 @@ const visibleExclusions = useMemo(() => {
     .filter((x): x is NonNullable<typeof x> => x !== null && x.clampedEndMs > x.clampedStartMs);
 }, [exclusions, chartDomain]);
 
+const hasHeartRateData = useMemo(
+  () => baseChartData.some((d) => typeof d.heart_rate_bpm === 'number'),
+  [baseChartData]
+);
+
 const renderTrajectoryTooltip = useCallback(
-  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} exclusions={visibleExclusions} theme={theme} />,
-  [chartData, visibleExclusions, theme]
+  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} exclusions={visibleExclusions} theme={theme} showHeartRate={showHeartRate} />,
+  [chartData, visibleExclusions, theme, showHeartRate]
 );
 
 const getBGColor = (bg: number | null) => {
@@ -1018,6 +1053,32 @@ const getBGColor = (bg: number | null) => {
                     </button>
                   </span>
                 ))}
+                {hasHeartRateData && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHeartRate((v) => !v)}
+                    aria-pressed={showHeartRate}
+                    aria-label="Toggle heart-rate overlay"
+                    title="Toggle heart-rate overlay (missing samples render as gaps, never 0)"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.28rem 0.6rem',
+                      borderRadius: '999px',
+                      border: `1px solid ${showHeartRate ? 'rgba(251,113,133,0.5)' : 'var(--border-subtle)'}`,
+                      background: showHeartRate ? 'rgba(251,113,133,0.12)' : 'var(--bg-inset)',
+                      color: showHeartRate ? HEART_RATE_COLOR : 'var(--text-muted)',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      letterSpacing: '0.03em',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <HeartPulse size={12} />
+                    Show HR
+                  </button>
+                )}
                 {liveOdeCurve && liveOdeCurve.curve.length > 0 && (
                   <button
                     type="button"
@@ -1105,6 +1166,17 @@ const getBGColor = (bg: number | null) => {
                     minTickGap={45}
                   />
                   <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
+                  {showHeartRate && (
+                    <YAxis
+                      yAxisId={HEART_RATE_Y_AXIS_ID}
+                      orientation="right"
+                      domain={[40, 200]}
+                      stroke="var(--text-muted)"
+                      fontSize={11}
+                      width={34}
+                      tickFormatter={(v: number) => `${Math.round(v)}`}
+                    />
+                  )}
                   <Tooltip content={renderTrajectoryTooltip} />
                   <ReferenceLine y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 4" />
                   <ReferenceLine y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 4" />
@@ -1203,6 +1275,24 @@ const getBGColor = (bg: number | null) => {
                     connectNulls={false}
                     name="Fingerstick"
                   />
+                  {/* Observational heart-rate overlay: thin line on an
+                      independent right-hand bpm axis. connectNulls={false}
+                      keeps null/absent samples as visible gaps — never 0,
+                      never bridged, never forecast. */}
+                  {showHeartRate && (
+                    <Line
+                      type="monotone"
+                      yAxisId={HEART_RATE_Y_AXIS_ID}
+                      dataKey={HEART_RATE_DATA_KEY}
+                      stroke={HEART_RATE_COLOR}
+                      strokeWidth={HEART_RATE_STROKE_WIDTH}
+                      strokeOpacity={0.35}
+                      dot={false}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                      name={HEART_RATE_SERIES_NAME}
+                    />
+                  )}
                 </ComposedChart>
               </ResponsiveContainer>
             ) : (

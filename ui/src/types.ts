@@ -240,7 +240,9 @@ export interface HistoricalData {
   bg_readings: HistoricalBGReading[];
   meals: HistoricalMealEvent[];
   insulin: HistoricalInsulinEvent[];
-  activity?: { timestamp: string; steps: number }[];
+  // heart_rate_bpm is an optional, nullable observational field: absent/null
+  // must render as a gap (never 0) and is never summed or interpolated.
+  activity?: { timestamp: string; steps: number; heart_rate_bpm?: number | null }[];
   site_changes?: HistoricalDeviceChangeEvent[];
   sensor_changes?: HistoricalDeviceChangeEvent[];
   exclusion_windows?: ExclusionWindow[];

@@ -3,13 +3,17 @@ import {
   ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, ReferenceArea
 } from 'recharts';
-import { RefreshCw, Utensils, Syringe, AlertTriangle, Star, Trash2, Search, StickyNote } from 'lucide-react';
+import { RefreshCw, Utensils, Syringe, AlertTriangle, Star, Trash2, Search, StickyNote, HeartPulse } from 'lucide-react';
 import { fetchCaseStudies, autoDetectCaseStudies, toggleCaseStudyStar, updateCaseStudyNotes, deleteCaseStudy } from '../../api';
+import type { CaseStudyHeartRateFields } from '../../api';
+import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 interface MealEvent { stepIndex: number; carbsG: number; }
 interface BolusEvent { stepIndex: number; units: number; }
 
-interface CaseStudyWindow {
+// chartOrigin / heartRate are additive, optional heart-rate contract fields:
+// older backend responses without them must not fail or render 0 bpm.
+interface CaseStudyWindow extends CaseStudyHeartRateFields {
   windowIndex: number;
   label: string;
   contextBGs: number[];
@@ -110,8 +114,13 @@ const tooltipFormatter = (value: any, name: any) => {
     predictedBG: 'Predicted BG',
     contextBG: 'Warmup BG',
   };
+  // Unit-aware: the observational heart-rate trace reports bpm, not mg/dL.
+  // Null/absent samples render as an em dash — never 0.
+  if (String(name) === HEART_RATE_SERIES_NAME) {
+    return [formatHeartRateBpm(typeof value === 'number' ? value : null), HEART_RATE_SERIES_NAME];
+  }
   const num = typeof value === 'number' ? value : Number(value);
-  const formatted = Number.isFinite(num) ? `${Math.round(num)} mg/dL` : String(value ?? '—');
+  const formatted = value != null && Number.isFinite(num) ? `${Math.round(num)} mg/dL` : String(value ?? '—');
   return [formatted, labelMap[String(name)] || String(name)];
 };
 
@@ -234,6 +243,25 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
     () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.cgegaAccurate, 0) / statsPool.length : 0),
     [statsPool]
   );
+  // Shared bpm domain across ALL cards so heart-rate traces are directly
+  // comparable between case studies (never normalized per card).
+  const heartRateDomain = useMemo<[number, number]>(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    windows.forEach((w) => {
+      (w.heartRate || []).forEach((p) => {
+        if (typeof p.bpm === 'number' && Number.isFinite(p.bpm)) {
+          if (p.bpm < min) min = p.bpm;
+          if (p.bpm > max) max = p.bpm;
+        }
+      });
+    });
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return [40, 180];
+    return [
+      Math.max(30, Math.floor((min - 10) / 10) * 10),
+      Math.min(220, Math.ceil((max + 10) / 10) * 10),
+    ];
+  }, [windows]);
 
   if (isLoading) {
     return (
@@ -410,7 +438,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       {/* Case Study Cards */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0 }}>
         {displayWindows.map((win) => (
-          <CaseStudyCard key={win.caseStudyId} window={win} theme={theme} onStar={handleStar} onDelete={handleDelete} />
+          <CaseStudyCard key={win.caseStudyId} window={win} theme={theme} heartRateDomain={heartRateDomain} onStar={handleStar} onDelete={handleDelete} />
         ))}
       </div>
     </div>
@@ -420,31 +448,47 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
 interface CaseStudyChartProps {
   window: CaseStudyWindow;
   theme: string;
+  showHeartRate?: boolean;
+  heartRateDomain?: [number, number];
 }
 
 // Chart-only child: owns all expensive chart data derivation so unmounting an
 // off-screen chart also releases its derived data, and notes/editor state in
 // the parent card never re-renders a mounted chart.
-const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme }) => {
+const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, showHeartRate, heartRateDomain }) => {
   // Narrow dependencies: starring replaces the window object but keeps the
   // trajectory array identities, so points are not rebuilt on star toggles.
   const chartData = useMemo(() => {
+    // Sparse heart-rate join: stepIndex maps 1:1 onto the existing
+    // five-minute rows (stepIndex * 5 minutes relative to chartOrigin, where
+    // stepIndex 0 is chartOrigin and the pinned event sits at +5 min). Nulls
+    // and steps with no sample stay gaps — the HR Line renders with
+    // connectNulls={false}; bpm is never summed or interpolated.
+    const hrByStep = new Map<number, number | null>();
+    (win.heartRate || []).forEach((p) => {
+      if (Number.isFinite(p.stepIndex)) hrByStep.set(p.stepIndex, p.bpm);
+    });
     const data: any[] = [];
     win.contextBGs.forEach((bg, i) => {
-      const timeMin = (i - win.contextBGs.length) * 5;
-      data.push({ time: timeMin, timeLabel: `${timeMin}`, contextBG: bg > 0 ? bg : undefined });
+      const stepIndex = i - win.contextBGs.length;
+      const timeMin = stepIndex * 5;
+      const row: Record<string, unknown> = { time: timeMin, timeLabel: `${timeMin}`, contextBG: bg > 0 ? bg : undefined };
+      if (hrByStep.has(stepIndex)) row.heart_rate_bpm = hrByStep.get(stepIndex) ?? null;
+      data.push(row);
     });
     const maxLen = Math.max(win.actualBGs.length, win.predictions.length);
     for (let i = 0; i < maxLen; i++) {
       const timeMin = i * 5;
-      data.push({
+      const row: Record<string, unknown> = {
         time: timeMin, timeLabel: `+${timeMin}`,
         actualBG: win.actualBGs[i] > 0 ? win.actualBGs[i] : undefined,
         predictedBG: win.predictions[i] > 0 ? win.predictions[i] : undefined,
-      });
+      };
+      if (hrByStep.has(i)) row.heart_rate_bpm = hrByStep.get(i) ?? null;
+      data.push(row);
     }
     return data;
-  }, [win.contextBGs, win.actualBGs, win.predictions]);
+  }, [win.contextBGs, win.actualBGs, win.predictions, win.heartRate]);
 
   const mealMarkers = useMemo(() => [
     ...(win.contextMealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })),
@@ -505,6 +549,10 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme }) 
         <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
           tickFormatter={formatAxisMin} minTickGap={30} />
         <YAxis domain={[40, yDomainMax]} stroke="var(--text-muted)" fontSize={10} />
+        {showHeartRate && (
+          // Hidden independent bpm axis on a domain shared across all cards.
+          <YAxis yAxisId={HEART_RATE_Y_AXIS_ID} hide domain={heartRateDomain} />
+        )}
         <Tooltip
           labelFormatter={formatTooltipMin}
           formatter={tooltipFormatter}
@@ -521,6 +569,23 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme }) 
         <ReferenceLine x={5} stroke={eventColor} strokeDasharray="2 2"
           label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: eventColor }} />
 
+        {/* Observational heart-rate trace: subtle background line behind the
+            glucose curves; connectNulls={false} keeps null/absent steps as
+            visible gaps — never 0, never bridged, never projected. */}
+        {showHeartRate && (
+          <Line
+            yAxisId={HEART_RATE_Y_AXIS_ID}
+            type="monotone"
+            dataKey={HEART_RATE_DATA_KEY}
+            stroke={HEART_RATE_COLOR}
+            strokeWidth={1}
+            strokeOpacity={0.55}
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+            name={HEART_RATE_SERIES_NAME}
+          />
+        )}
         <Line type="monotone" dataKey="contextBG"
           stroke={theme === 'dark' ? 'rgba(148,163,184,0.4)' : 'rgba(100,116,139,0.4)'}
           strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} name="contextBG" />
@@ -551,10 +616,13 @@ interface CaseStudyCardProps {
   theme: string;
   onStar: (id: number) => void;
   onDelete: (id: number) => void;
+  heartRateDomain?: [number, number];
 }
 
-const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, onStar, onDelete }) => {
+const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, heartRateDomain, onStar, onDelete }) => {
   const [showNotes, setShowNotes] = useState(false);
+  // Per-card, off-by-default heart-rate overlay toggle.
+  const [showHeartRate, setShowHeartRate] = useState(false);
   const [notes, setNotes] = useState(win.notes || '');
   const [saving, setSaving] = useState(false);
   // Environments without IntersectionObserver (e.g. old browsers/tests)
@@ -704,6 +772,32 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, onSt
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          {(win.heartRate?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowHeartRate((v) => !v)}
+              aria-pressed={showHeartRate}
+              aria-label="Toggle heart-rate overlay"
+              title="Toggle heart-rate overlay (missing samples render as gaps, never 0)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.3rem',
+                padding: '0.28rem 0.6rem',
+                borderRadius: '999px',
+                border: `1px solid ${showHeartRate ? 'rgba(251,113,133,0.5)' : 'var(--border-subtle)'}`,
+                background: showHeartRate ? 'rgba(251,113,133,0.12)' : 'var(--bg-inset)',
+                color: showHeartRate ? HEART_RATE_COLOR : 'var(--text-muted)',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                letterSpacing: '0.03em',
+                cursor: 'pointer',
+              }}
+            >
+              <HeartPulse size={12} />
+              Show HR
+            </button>
+          )}
           <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', fontWeight: 700 }}>
             <span>RMSE: <span style={{ color: rmseColor(win.rmse), fontSize: '0.9rem' }}>{win.rmse.toFixed(1)}</span></span>
             <span style={{ color: 'var(--text-muted)' }}>Clarke A: {win.clarkeZoneA.toFixed(0)}%</span>
@@ -748,7 +842,7 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, onSt
           heavy SVG chart mounts only when scrolled near the viewport. */}
       <div ref={chartSlotRef} style={{ height: CHART_HEIGHT, width: '100%', minWidth: 0 }}>
         {chartVisible ? (
-          <CaseStudyChart window={win} theme={theme} />
+          <CaseStudyChart window={win} theme={theme} showHeartRate={showHeartRate} heartRateDomain={heartRateDomain} />
         ) : (
           <div style={{
             height: '100%', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',

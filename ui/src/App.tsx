@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
@@ -14,6 +14,7 @@ import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateRes
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
+import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from './heartRate';
 import './index.css';
 
 interface MealComponent {
@@ -458,6 +459,21 @@ const SimsLoadingScreen = () => {
   );
 };
 
+// Default-tooltip formatter for the history board: heart-rate entries render
+// with bpm units; null/absent samples render as an em dash — never 0.
+// Scatter series echo their x-axis coordinate as a payload entry named after
+// the axis dataKey ("epochMs"), which duplicated the raw epoch value in the
+// tooltip; those entries are dropped here so the tooltip keeps a single
+// local-clock label (via labelFormatter) plus clean metric rows only.
+const historyTooltipFormatter = (value: unknown, name: unknown): [React.ReactNode, string] | null => {
+  const label = typeof name === 'string' ? name : String(name);
+  if (label === 'epochMs') return null;
+  if (label === HEART_RATE_SERIES_NAME) {
+    return [formatHeartRateBpm(typeof value === 'number' ? value : null), label];
+  }
+  return [value as React.ReactNode, label];
+};
+
 const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
   if (!data || !data.bg_readings || data.bg_readings.length === 0) return null;
 
@@ -631,6 +647,9 @@ function App() {
   const [dataVersion, setDataVersion] = useState(0);
   const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
+  // Off-by-default observational heart-rate overlay toggle for the live
+  // History board.
+  const [showHistoryHeartRate, setShowHistoryHeartRate] = useState(false);
 
   // Food Library State
   const [foods, setFoods] = useState<FoodItem[]>([]);
@@ -1080,75 +1099,88 @@ function App() {
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
 
+    // Every series (glucose, meals, insulin, steps, HR, forecast, exclusions)
+    // shares ONE numeric coordinate field: epochMs (UTC epoch milliseconds),
+    // snapped to a common 5-minute grid. Glucose (~5m cadence), HR buckets
+    // (5m) and forecast buckets (5m) therefore land in the SAME buckets, so
+    // glucose/model/event rows merge INTO existing HR buckets instead of
+    // interleaving between them — interleaved rows carry heart_rate_bpm:
+    // null, which (with connectNulls={false}) shattered the HR line into
+    // invisible isolated dots wherever glucose data existed. The merge is
+    // order-independent: each series writes into the shared bucket map and
+    // never overwrites heart_rate_bpm. Rows are sorted ascending by epochMs
+    // before rendering.
+    const bucketMs = 5 * 60 * 1000;
+    const snap = (ms: number) => Math.round(ms / bucketMs) * bucketMs;
+    const clockLabel = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const dataMap = new Map<number, any>();
+    const bucketAt = (ms: number) => {
+      const key = snap(ms);
+      if (!dataMap.has(key)) dataMap.set(key, { epochMs: key, time: clockLabel(key) });
+      return dataMap.get(key);
+    };
 
     historyData.bg_readings?.forEach(bg => {
-      const ts = new Date(bg.timestamp).getTime();
-      if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(ts).bg = bg.value;
+      bucketAt(new Date(bg.timestamp).getTime()).bg = bg.value;
     });
 
     historyData.meals?.forEach(m => {
-      const ts = new Date(m.timestamp).getTime();
-      // Round to near minute to group events slightly
-      const roundedTs = Math.round(ts / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).carbs = (dataMap.get(roundedTs).carbs || 0) + m.carbs_g;
+      const entry = bucketAt(new Date(m.timestamp).getTime());
+      entry.carbs = (entry.carbs || 0) + m.carbs_g;
     });
 
     historyData.insulin?.forEach(i => {
-      const ts = new Date(i.timestamp).getTime();
-      const roundedTs = Math.round(ts / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
+      const entry = bucketAt(new Date(i.timestamp).getTime());
+      entry.insulin = (entry.insulin || 0) + i.units;
     });
 
-    // Merge activity (step counts)
+    // Merge activity (step counts) + observational heart rate. Steps sum
+    // across same-bucket entries; bpm is an instantaneous measurement and is
+    // NEVER summed (the latest sample in a bucket wins). Null/absent samples
+    // stay gaps — the HR Line renders with connectNulls={false}, never 0.
     (historyData as any).activity?.forEach((a: any) => {
-      const ts = new Date(a.timestamp).getTime();
-      const roundedTs = Math.round(ts / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).steps = (dataMap.get(roundedTs).steps || 0) + a.steps;
+      const entry = bucketAt(new Date(a.timestamp).getTime());
+      entry.steps = (entry.steps || 0) + a.steps;
+      if (typeof a.heart_rate_bpm === 'number' && Number.isFinite(a.heart_rate_bpm)) {
+        entry.heart_rate_bpm = a.heart_rate_bpm;
+      }
     });
 
     if (historyData.start_time && historyData.forecast_band) {
-      const startMs = new Date(historyData.start_time).getTime();
-      historyData.forecast_band.forEach((bucket, idx) => {
-        if (bucket.mean > 0) {
-          const ts = startMs + (idx * 5 * 60000);
-          if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-          const entry = dataMap.get(ts);
-          entry.pred_mean = bucket.mean;
-          entry.pred_min = bucket.min > 0 ? bucket.min : bucket.mean;
-          entry.pred_max = bucket.max > 0 ? bucket.max : bucket.mean;
+      const startMs = snap(new Date(historyData.start_time).getTime());
+      historyData.forecast_band.forEach((fb, idx) => {
+        if (fb.mean > 0) {
+          const entry = bucketAt(startMs + idx * 5 * 60000);
+          entry.pred_mean = fb.mean;
+          entry.pred_min = fb.min > 0 ? fb.min : fb.mean;
+          entry.pred_max = fb.max > 0 ? fb.max : fb.mean;
         }
       });
     }
 
-    const sorted = Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs);
+    const sorted = Array.from(dataMap.values()).sort((a, b) => a.epochMs - b.epochMs);
     return sorted;
   }, [historyData]);
+
+  const hasHistoryHeartRate = React.useMemo(
+    () => preparedHistoryData.some((d) => typeof d.heart_rate_bpm === 'number'),
+    [preparedHistoryData]
+  );
 
   const historyExclusionOverlays = React.useMemo(() => {
     const wins = historyData?.exclusion_windows || [];
     if (wins.length === 0 || preparedHistoryData.length === 0) return [];
-    const firstMs = preparedHistoryData[0].timestampMs;
-    const lastMs = preparedHistoryData[preparedHistoryData.length - 1].timestampMs;
+    const firstMs = preparedHistoryData[0].epochMs;
+    const lastMs = preparedHistoryData[preparedHistoryData.length - 1].epochMs;
     return wins
       .map((w) => {
         const startMs = new Date(w.start_ts).getTime();
         const endMs = new Date(w.end_ts).getTime();
         if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
         if (endMs < firstMs || startMs > lastMs) return null;
-        const startRow = preparedHistoryData.find((d) => d.timestampMs >= startMs) || preparedHistoryData[0];
-        let endRow = preparedHistoryData[preparedHistoryData.length - 1];
-        for (let i = preparedHistoryData.length - 1; i >= 0; i--) {
-          if (preparedHistoryData[i].timestampMs <= endMs) {
-            endRow = preparedHistoryData[i];
-            break;
-          }
-        }
-        return { ...w, x1: startRow.time, x2: endRow.time };
+        // Numeric epoch endpoints: the history x-axis is numeric time, so
+        // exclusion windows align by instant instead of category label.
+        return { ...w, x1: Math.max(startMs, firstMs), x2: Math.min(endMs, lastMs) };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [historyData, preparedHistoryData]);
@@ -2449,13 +2481,41 @@ function App() {
                       </div>
                     )}
                   </div>
-                  <div className="segmented-control">
-                    <button type="button" className="segmented-btn active" onClick={() => setHistorySubTab('events')}>
-                      <Clock size={14} /> Activity &amp; Events
-                    </button>
-                    <button type="button" className="segmented-btn" onClick={() => setHistorySubTab('logbook')}>
-                      <BookOpen size={14} /> Decision Logbook
-                    </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                    <div className="segmented-control">
+                      <button type="button" className="segmented-btn active" onClick={() => setHistorySubTab('events')}>
+                        <Clock size={14} /> Activity &amp; Events
+                      </button>
+                      <button type="button" className="segmented-btn" onClick={() => setHistorySubTab('logbook')}>
+                        <BookOpen size={14} /> Decision Logbook
+                      </button>
+                    </div>
+                    {hasHistoryHeartRate && (
+                      <button
+                        type="button"
+                        onClick={() => setShowHistoryHeartRate((v) => !v)}
+                        aria-pressed={showHistoryHeartRate}
+                        aria-label="Toggle heart-rate overlay"
+                        title="Toggle heart-rate overlay (missing samples render as gaps, never 0)"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.3rem',
+                          padding: '0.28rem 0.6rem',
+                          borderRadius: '999px',
+                          border: `1px solid ${showHistoryHeartRate ? 'rgba(251,113,133,0.5)' : 'var(--border-subtle)'}`,
+                          background: showHistoryHeartRate ? 'rgba(251,113,133,0.12)' : 'var(--bg-inset)',
+                          color: showHistoryHeartRate ? HEART_RATE_COLOR : 'var(--text-muted)',
+                          fontSize: '0.72rem',
+                          fontWeight: 600,
+                          letterSpacing: '0.03em',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <HeartPulse size={12} />
+                        Show HR
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2471,11 +2531,17 @@ function App() {
                       <ResponsiveContainer width="100%" height="100%">
                         <ComposedChart data={preparedHistoryData} margin={{ top: 20, right: 20, left: -20, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} />
+                          {/* Numeric epoch x-axis: HR, CGM and exclusion windows
+                              align by instant on one shared epochMs coordinate;
+                              clock strings remain as display labels only. */}
                           <XAxis
-                            dataKey="time"
+                            dataKey="epochMs"
+                            type="number"
+                            domain={['dataMin', 'dataMax']}
                             stroke="var(--text-muted)"
                             fontSize={11}
                             minTickGap={30}
+                            tickFormatter={(ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           />
                           <YAxis
                             yAxisId="bg"
@@ -2499,8 +2565,21 @@ function App() {
                             fontSize={11}
                             hide={true}
                           />
+                          {showHistoryHeartRate && (
+                            <YAxis
+                              yAxisId={HEART_RATE_Y_AXIS_ID}
+                              orientation="right"
+                              domain={[40, 200]}
+                              stroke="var(--text-muted)"
+                              fontSize={11}
+                              width={34}
+                              tickFormatter={(v: number) => `${Math.round(v)}`}
+                            />
+                          )}
                           <Tooltip
                             contentStyle={{ backgroundColor: 'var(--bg-elevated)', borderRadius: '10px', border: '1px solid var(--border-strong)', color: 'var(--text-main)' }}
+                            labelFormatter={(ms: unknown) => new Date(Number(ms)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            formatter={historyTooltipFormatter}
                           />
 
                           {/* Target ranges */}
@@ -2520,6 +2599,25 @@ function App() {
 
                           {/* Activity step bars — rendered first so they sit beneath everything */}
                           <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
+
+                          {/* Observational heart-rate overlay — thin line on an
+                              independent right-hand bpm axis. connectNulls={false}
+                              keeps null/absent samples as visible gaps — never
+                              0, never bridged, never projected forward. */}
+                          {showHistoryHeartRate && (
+                            <Line
+                              yAxisId={HEART_RATE_Y_AXIS_ID}
+                              type="monotone"
+                              dataKey={HEART_RATE_DATA_KEY}
+                              stroke={HEART_RATE_COLOR}
+                              strokeWidth={HEART_RATE_STROKE_WIDTH}
+                              strokeOpacity={0.35}
+                              dot={false}
+                              isAnimationActive={false}
+                              connectNulls={false}
+                              name={HEART_RATE_SERIES_NAME}
+                            />
+                          )}
 
                           {/* Forecast Uncertainty Band */}
                           <Area

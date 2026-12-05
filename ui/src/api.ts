@@ -59,6 +59,23 @@ function del<T>(path: string, body?: unknown): Promise<T> {
 export const fetchHistory = (hours = 24, signal?: AbortSignal) =>
   request<any>(`/api/history?hours=${hours}`, { signal });
 
+// ── Heart Rate (observational overlay) ───────────────────
+// Additive heart-rate contract fields for case-study windows. Everything is
+// optional so staggered deploys stay safe: older responses without these
+// fields must not fail or render 0 bpm. Nulls stay null — HR is display-only
+// and is never summed, interpolated, or projected into predictions.
+export interface CaseStudyHeartRatePoint {
+  stepIndex: number;
+  bpm: number | null;
+}
+
+export interface CaseStudyHeartRateFields {
+  /** UTC timestamp of stepIndex 0 (the pinned event sits at +5 minutes). */
+  chartOrigin?: string;
+  /** Sparse per-step heart rate; negative indices cover context/warmup. */
+  heartRate?: CaseStudyHeartRatePoint[];
+}
+
 export const fetchForecastBand = async (signal?: AbortSignal) => {
   try {
     const data = await request<any>('/api/predictions/past', { signal });
