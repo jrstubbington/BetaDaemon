@@ -54,10 +54,13 @@ func TestExtendedBolusReplaysSmoothlyOverDuration(t *testing.T) {
 	// compared to an equivalent 10U lump bolus at the same timestamp.
 	champParams := FetchChampionParameters()
 	enkfWave := filter.NewEnKF(81.87, 0.75, 360.0, 140.0, champParams, false)
-	var firstWaveDepot, endWaveDepot float64
+	var firstWaveDepot, preWaveDepot, endWaveDepot float64
 	sawFirstWave := false
 	for _, step := range history {
 		stepTS, _ := time.Parse(time.RFC3339, step.Timestamp)
+		if step.ExtendedInsulinUHr > 0 && !sawFirstWave {
+			preWaveDepot = enkfWave.PosteriorMeanModel().ComputeIOB()
+		}
 		enkfWave.PredictStep(step, stepTS, 0)
 		if step.ExtendedInsulinUHr > 0 && !sawFirstWave {
 			sawFirstWave = true
@@ -91,8 +94,15 @@ func TestExtendedBolusReplaysSmoothlyOverDuration(t *testing.T) {
 		}
 	}
 
-	if firstWaveDepot >= 1.0 {
-		t.Fatalf("expected extended wave depot after first 5-min bucket < 1.0U (smooth delivery), got %.2fU", firstWaveDepot)
+	// The test-DB history carries no basal records (BasalRateUHr=0 → pump-
+	// suspension semantics), so ComputeIOB counts the full depot, including the
+	// residual construction-time basal depot. Under the Arm 3a SubQ basal
+	// steady-state initializer fix that depot is seeded at the true slow
+	// effective transit (0.038/min) and drains slower, so the smooth-delivery
+	// check must use the first-bucket increment over the pre-wave baseline.
+	if firstWaveDepot-preWaveDepot >= 1.0 {
+		t.Fatalf("expected first 5-min wave bucket to deliver smoothly (< 1.0U above the pre-wave baseline), got %.2fU (first=%.2fU, baseline=%.2fU)",
+			firstWaveDepot-preWaveDepot, firstWaveDepot, preWaveDepot)
 	}
 	if firstLumpDepot <= 8.0 {
 		t.Fatalf("expected lump bolus depot after first 5-min bucket > 8.0U, got %.2fU", firstLumpDepot)

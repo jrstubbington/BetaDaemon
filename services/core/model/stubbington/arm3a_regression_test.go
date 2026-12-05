@@ -154,3 +154,68 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 			dispDerivs[StateIpbAdapt], expectedAdapt)
 	}
 }
+
+// TestArm3aSubQBasalSteadyStateInit locks in the SubQ basal steady-state
+// initializer fix. After the Arm 3a promotion FiaspKtr (0.03432) < BaseKtr
+// (0.073): the runtime transit is SLOWER than conventional aspart, and the
+// niacinamide blend in insulin.go (kFast = BaseKtr + niaRatio*(FiaspKtr-
+// BaseKtr), niaRatio capped at 1) saturates at kFast = FiaspKtr for the basal
+// depot. InitializeFastingState and ComputeBasalDepotPmol must seed the depot
+// at that same effective runtime transit rate (not BaseKtr), so the model
+// starts — and stays — in exact steady state: dIp/dt == 0 and dFFA/dt == 0 at
+// t = 0 and across a 12h fast (no ~5% delayed-insulin sag, no 450 → 545 mg
+// FFA drift).
+func TestArm3aSubQBasalSteadyStateInit(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+	m.ApplyTuning(arm3aParams())
+
+	// Arm 3a clinical calibration: champion-scaled FiaspKtr ≈ 0.038/min must
+	// be strictly below the champion-scaled BaseKtr.
+	if m.Insulin.FiaspKtr >= m.Insulin.BaseKtr {
+		t.Fatalf("expected clinical calibration FiaspKtr (%.6f) < BaseKtr (%.6f)",
+			m.Insulin.FiaspKtr, m.Insulin.BaseKtr)
+	}
+
+	// t = 0: every SC depot compartment, plasma insulin, and FFA must be in
+	// exact equilibrium — the initializer matched the runtime transit rate.
+	derivs0 := m.Equations(0, m.GetStateVector())
+	depotChecks := []struct {
+		name string
+		idx  int
+	}{
+		{"dT1/dt", StateT1}, {"dT2/dt", StateT2}, {"dT3/dt", StateT3},
+		{"dT4/dt", StateT4}, {"dT5/dt", StateT5}, {"dTLymph/dt", StateTLymph},
+	}
+	for _, c := range depotChecks {
+		if math.Abs(derivs0[c.idx]) > 1e-6 {
+			t.Errorf("t=0 %s = %.9f, want |val| <= 1e-6 (depot seeded off the runtime transit rate)", c.name, derivs0[c.idx])
+		}
+	}
+	if math.Abs(derivs0[StateIp]) > 1e-6 {
+		t.Errorf("t=0 dIp/dt = %.9f, want |val| <= 1e-6 (plasma insulin must start at steady state)", derivs0[StateIp])
+	}
+	if math.Abs(derivs0[StatePlasmaFFA]) > 1e-6 {
+		t.Errorf("t=0 dFFA/dt = %.9f, want |val| <= 1e-6 (FFA must start at the 450 mg anchor)", derivs0[StatePlasmaFFA])
+	}
+
+	// 12h fast: the equilibrium must hold across the whole fast, not just at
+	// the initializer anchor point.
+	for min := 0; min < 720; min++ {
+		next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
+		m.SetStateVector(next)
+		if (min+1)%60 == 0 {
+			if ffa := m.State[StatePlasmaFFA]; math.Abs(ffa-450.0) > 1.0 {
+				t.Fatalf("t=%dh fasting FFA = %.4f, want |FFA-450| <= 1.0 (no low-insulin lipolysis drift)", (min+1)/60, ffa)
+			}
+		}
+	}
+	derivs12 := m.Equations(720, m.GetStateVector())
+	if math.Abs(derivs12[StateIp]) > 1e-3 {
+		t.Errorf("t=12h dIp/dt = %.9f, want |val| <= 0.001 (steady state must hold across the fast)", derivs12[StateIp])
+	}
+	if math.Abs(derivs12[StatePlasmaFFA]) > 0.01 {
+		t.Errorf("t=12h dFFA/dt = %.9f, want |val| <= 0.01 (steady state must hold across the fast)", derivs12[StatePlasmaFFA])
+	}
+	t.Logf("Arm3a SubQ basal steady-state init: 12h FFA = %.4f mg (anchor 450), dIp/dt(12h) = %.2e, dFFA/dt(12h) = %.2e",
+		m.State[StatePlasmaFFA], derivs12[StateIp], derivs12[StatePlasmaFFA])
+}

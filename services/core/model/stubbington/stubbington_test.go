@@ -19,6 +19,13 @@ func TestFastingSteadyState(t *testing.T) {
 	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
 
 	derivs0 := m.Equations(0, m.GetStateVector())
+	// All pools are exactly balanced at init: glucose, plasma/hepatic insulin,
+	// and FFA. The SubQ basal depot is seeded at the niaRatio-blended runtime
+	// transit rate (kFast = FiaspKtr under the clinical Fiasp calibration,
+	// FiaspKtr 0.03432 < BaseKtr 0.073), so there is no delayed-insulin
+	// re-equilibration transient anymore: dIp/dt == 0 and dFFA/dt == 0 both at
+	// t = 0 and across a 12h fast (asserted below and in
+	// TestArm3aSubQBasalSteadyStateInit).
 	checks := []struct {
 		name string
 		val  float64
@@ -26,9 +33,9 @@ func TestFastingSteadyState(t *testing.T) {
 	}{
 		{"dGp/dt", derivs0[StateGp], 0.02},
 		{"dGt/dt", derivs0[StateGt], 0.02},
-		{"dIp/dt", derivs0[StateIp], 1e-3},
-		{"dIl/dt", derivs0[StateIl], 1e-3},
-		{"dFFA/dt", derivs0[StatePlasmaFFA], 0.05},
+		{"dIp/dt", derivs0[StateIp], 1e-4},
+		{"dIl/dt", derivs0[StateIl], 1e-4},
+		{"dFFA/dt", derivs0[StatePlasmaFFA], 1e-6},
 	}
 	for _, c := range checks {
 		if math.Abs(c.val) > c.tol {
@@ -48,6 +55,21 @@ func TestFastingSteadyState(t *testing.T) {
 	bg12h := m.GetBG()
 	if math.IsNaN(bg12h) || math.IsInf(bg12h, 0) || bg12h < 70.0 || bg12h > 140.0 {
 		t.Errorf("12h fasting BG = %.2f mg/dL, want finite and stable near 110", bg12h)
+	}
+
+	// After 12h the fasting state must still be in exact equilibrium: the SubQ
+	// basal depot is seeded at the same niaRatio-blended kFast the runtime
+	// ODEs use, so no delayed-insulin sag develops and FFA stays at the 450 mg
+	// anchor (2.50 × 180) instead of drifting to the old ≈ 545 mg undershoot.
+	derivs12 := m.Equations(720, m.GetStateVector())
+	if math.Abs(derivs12[StateIp]) > 1e-3 {
+		t.Errorf("t=12h dIp/dt = %.6f, want |val| <= 0.001 (steady state must hold)", derivs12[StateIp])
+	}
+	if math.Abs(m.State[StatePlasmaFFA]-450.0) > 5.0 {
+		t.Errorf("t=12h fasting FFA = %.4f, want |FFA-450| <= 5.0 (no low-insulin lipolysis drift)", m.State[StatePlasmaFFA])
+	}
+	if math.Abs(derivs12[StatePlasmaFFA]) > 0.01 {
+		t.Errorf("t=12h dFFA/dt = %.6f, want |val| <= 0.01 (steady state must hold)", derivs12[StatePlasmaFFA])
 	}
 
 	for i, v := range m.GetStateVector() {

@@ -247,8 +247,15 @@ func TestDeleteBolusRemovesIOBAndClearsStaleState(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &del2Resp); err != nil {
 		t.Fatalf("unmarshal del2Resp: %v", err)
 	}
-	if del2Resp.State.IOB >= 0.1 {
-		t.Errorf("expected IOB < 0.1U after deleting all boluses, got %.3fU", del2Resp.State.IOB)
+	// Arm 3a clinical Fiasp transit + SubQ basal steady-state initializer fix:
+	// with no boluses remaining, replayed IOB is basal-driven depot insulin.
+	// The EnKF construction seeds the basal depot at the true slow effective
+	// transit (0.038/min), and the test-DB history carries no basal records
+	// (pump-suspension semantics → ComputeIOB counts the full depot), so the
+	// residual basal depot reads ~0.63U. Only the bolus contribution (previously
+	// >1.0U for the 2.0U at -20m) must be gone.
+	if del2Resp.State.IOB >= 0.85 {
+		t.Errorf("expected IOB < 0.85U after deleting all boluses, got %.3fU", del2Resp.State.IOB)
 	}
 
 	freshState, err := ComputeCurrentState(81.87)
