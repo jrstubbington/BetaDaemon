@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,17 @@ type SyncStreamStatus struct {
 	AgeMinutes float64 `json:"age_minutes"`
 	AgeLabel   string  `json:"age_label"`
 	Detail     string  `json:"detail"`
+
+	// Track A (A5) additive basal telemetry health fields. Zero values mean
+	// "not applicable to this stream", NOT healthy/zero data.
+	DataKind             string  `json:"data_kind,omitempty"`         // active basal data kind (e.g. "derived_schedule")
+	CommittedThrough     string  `json:"committed_through,omitempty"` // durable cursor boundary (RFC3339)
+	CursorLagMinutes     float64 `json:"cursor_lag_minutes"`          // max(0, H - committed)
+	LastAttemptAt        string  `json:"last_attempt_at,omitempty"`   // last fetch attempt (RFC3339)
+	LastSuccessAt        string  `json:"last_success_at,omitempty"`   // last fully persisted range (RFC3339)
+	DailyBucketsKnown    int     `json:"daily_buckets_known"`         // known 5-min buckets today
+	DailyBucketsExpected int     `json:"daily_buckets_expected"`      // elapsed expected buckets today (≤288)
+	DailyBucketsNominal  int     `json:"daily_buckets_nominal"`       // 288 for a full UTC day
 }
 
 // SyncAlert describes an actionable sync dropout, token expiration, or data mismatch.
@@ -152,49 +164,74 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 	}
 	resp.Streams = append(resp.Streams, cgmStream)
 
-	// 2. Omnipod / Glooko pump feed (deliveredBolus or basal_rates)
-	pumpStream := SyncStreamStatus{ID: "glooko_pump", Name: "Omnipod / Glooko", AgeMinutes: -1, AgeLabel: "Never"}
+	// 2. Omnipod / Glooko pump feed — BOLUS ONLY (Track A A5: decoupled from basal).
+	// A recent bolus must never mask a broken basal stream, and vice versa.
+	pumpStream := SyncStreamStatus{ID: "glooko_pump", Name: "Omnipod Boluses", AgeMinutes: -1, AgeLabel: "Never"}
 	bolusTS, hasPumpBolus := queryLatestTimestamp(conn,
 		`SELECT timestamp FROM insulin_doses WHERE LOWER(COALESCE(type,'')) = 'deliveredbolus' ORDER BY datetime(timestamp) DESC LIMIT 1`)
-	basalTS, hasBasal := queryLatestTimestamp(conn,
-		`SELECT timestamp FROM basal_rates ORDER BY datetime(timestamp) DESC LIMIT 1`)
 
-	var pumpTS time.Time
-	hasPump := false
-	if hasPumpBolus && (!hasBasal || !bolusTS.Before(basalTS)) {
-		pumpTS = bolusTS
-		hasPump = true
-	} else if hasBasal {
-		pumpTS = basalTS
-		hasPump = true
-	}
-
-	if hasPump {
-		ageMin := now.Sub(pumpTS).Minutes()
+	if hasPumpBolus {
+		ageMin := now.Sub(bolusTS).Minutes()
 		if ageMin < 0 {
 			ageMin = 0
 		}
-		pumpStream.LastSyncAt = pumpTS.Format(time.RFC3339)
+		pumpStream.LastSyncAt = bolusTS.Format(time.RFC3339)
 		pumpStream.AgeMinutes = math.Round(ageMin*10.0) / 10.0
 		pumpStream.AgeLabel = formatSyncAge(ageMin)
 		if ageMin <= 24*60.0 {
 			pumpStream.Status = "ok"
-			pumpStream.Detail = "Pump boluses & basal synced"
+			pumpStream.Detail = "Pump boluses synced"
 		} else {
 			pumpStream.Status = "stale"
-			pumpStream.Detail = fmt.Sprintf("No pump sync for %s", pumpStream.AgeLabel)
+			pumpStream.Detail = fmt.Sprintf("No pump bolus sync for %s", pumpStream.AgeLabel)
 			resp.Alerts = append(resp.Alerts, SyncAlert{
 				Code:     "pump_stale",
 				Severity: "warning",
-				Title:    "Pump Sync Stale (Glooko)",
-				Message:  fmt.Sprintf("Last Omnipod/Glooko pump sync was %s — verify boluses and basal rates are up to date.", pumpStream.AgeLabel),
+				Title:    "Pump Bolus Sync Stale (Glooko)",
+				Message:  fmt.Sprintf("Last Omnipod/Glooko bolus sync was %s — verify boluses are up to date. Basal stream health is reported separately.", pumpStream.AgeLabel),
 			})
 		}
 	} else {
 		pumpStream.Status = "never"
-		pumpStream.Detail = "No automated pump sync yet"
+		pumpStream.Detail = "No automated pump bolus sync yet (basal reported separately)"
 	}
 	resp.Streams = append(resp.Streams, pumpStream)
+
+	// 2b. Track A basal telemetry stream — INDEPENDENT health (A5). Schedule-derived
+	// labeling only; delivered basal is unverified for this integration and is
+	// never claimed. Legacy basal_rates rows are NOT telemetry coverage.
+	basalStream := buildBasalTelemetryStreamStatus(conn, now)
+	resp.Streams = append(resp.Streams, basalStream)
+	// A5: only error/stale degrade health from healthy streams. A "never"
+	// telemetry stream means NO basal data has ever been collected — but never
+	// is NOT the same as unattempted (defect fix):
+	//   - unattempted (no last_attempt either): the collector feature is
+	//     disabled or a fresh install; the stream is visible in the payload but
+	//     does not alert on its own;
+	//   - attempted but never succeeded (last_attempt set, no last_success):
+	//     sync IS configured and actively failing — that must alert (error
+	//     severity: no basal data has ever landed) and degrade overall health,
+	//     instead of reporting overall=healthy with alerts=[].
+	if basalStream.Status == "error" || basalStream.Status == "stale" {
+		severity := "warning"
+		if basalStream.Status == "error" {
+			severity = "error"
+		}
+		code := "basal_telemetry_" + basalStream.Status
+		resp.Alerts = append(resp.Alerts, SyncAlert{
+			Code:     code,
+			Severity: severity,
+			Title:    "Basal Telemetry " + titlecaseSync(basalStream.Status),
+			Message:  basalStream.Detail,
+		})
+	} else if basalStream.Status == "never" && basalStream.LastAttemptAt != "" && basalStream.LastSuccessAt == "" {
+		resp.Alerts = append(resp.Alerts, SyncAlert{
+			Code:     "basal_telemetry_never_succeeded",
+			Severity: "error",
+			Title:    "Basal Telemetry Never Succeeded",
+			Message:  basalStream.Detail,
+		})
+	}
 
 	// 3. Google Health activity & OAuth token expiration
 	ghStream := SyncStreamStatus{ID: "google_health", Name: "Google Health", AgeMinutes: -1, AgeLabel: "Never"}
@@ -290,4 +327,215 @@ func handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(GetSyncStatus(time.Now().UTC()))
+}
+
+// --- Track A A5: independent basal telemetry stream health ---------------------
+//
+// Basal health is fully decoupled from bolus freshness: a recent bolus can never
+// mask a broken basal stream and vice versa. The stream reports schedule-derived
+// coverage only; a verified delivered-basal series is unavailable to this
+// integration and is never claimed.
+
+const (
+	// basalStaleAfterNoSuccess bounds "no successful basal fetch" staleness.
+	basalStaleAfterNoSuccess = 15 * time.Minute
+	// basalStaleCursorLag bounds cursor lag (H - committed).
+	basalStaleCursorLag = 15 * time.Minute
+	// basalStaleMissingBuckets bounds missing elapsed expected buckets today.
+	basalStaleMissingBuckets = 3
+	// basalExpectedBucketsPerDay is the full UTC-day denominator (288 x 5min).
+	basalExpectedBucketsPerDay = 288
+)
+
+// titlecaseSync title-cases a status token for alert titles.
+func titlecaseSync(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// buildBasalTelemetryStreamStatus computes the Track A basal stream status from
+// the additive telemetry tables. Query/schema errors surface as an "error"
+// stream, never "never"/no-data (plan A5). Raw counts are always reported so
+// thresholds cannot disguise gaps; 285/288 is never called complete.
+func buildBasalTelemetryStreamStatus(conn *sql.DB, now time.Time) SyncStreamStatus {
+	stream := SyncStreamStatus{
+		ID: "glooko_basal", Name: "Omnipod Basal (derived schedule)", AgeMinutes: -1, AgeLabel: "Never",
+		DailyBucketsNominal: basalExpectedBucketsPerDay,
+	}
+
+	ready, err := BasalTelemetrySchemaReady(conn)
+	if err != nil || !ready {
+		stream.Status = "error"
+		stream.DataKind = "unavailable"
+		if err != nil {
+			stream.Detail = fmt.Sprintf("Basal telemetry store error: %v", err)
+		} else {
+			stream.Detail = "Basal telemetry store unavailable (schema not applied)"
+		}
+		return stream
+	}
+
+	// Per-mode stream state: max(last attempt|success) across modes; live cursor drives lag.
+	var anyAttempt, anySuccess bool
+	var lastAttempt, lastSuccess time.Time
+	var lastErr string
+	rows, err := conn.Query(`SELECT mode, last_attempt_utc_ns, last_success_utc_ns, last_error_code, last_error_message
+		FROM sync_stream_state WHERE source='glooko' AND stream='scheduledBasal'`)
+	if err != nil {
+		stream.Status = "error"
+		stream.Detail = fmt.Sprintf("basal stream state query failed: %v", err)
+		return stream
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mode string
+		var attempt, success sql.NullInt64
+		var code, msg sql.NullString
+		if err := rows.Scan(&mode, &attempt, &success, &code, &msg); err != nil {
+			stream.Status = "error"
+			stream.Detail = fmt.Sprintf("basal stream state scan failed: %v", err)
+			return stream
+		}
+		if attempt.Valid {
+			t := time.Unix(0, attempt.Int64).UTC()
+			if t.After(lastAttempt) {
+				lastAttempt = t
+			}
+			anyAttempt = true
+		}
+		if success.Valid {
+			t := time.Unix(0, success.Int64).UTC()
+			if t.After(lastSuccess) {
+				lastSuccess = t
+			}
+			anySuccess = true
+		}
+		if code.Valid && code.String != "" {
+			lastErr = fmt.Sprintf("%s: %s", code.String, msg.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		stream.Status = "error"
+		stream.Detail = fmt.Sprintf("basal stream state iteration failed: %v", err)
+		return stream
+	}
+
+	// Live committed cursor.
+	var committed sql.NullInt64
+	err = conn.QueryRow(`SELECT committed_until_utc_ns FROM sync_stream_state
+		WHERE source='glooko' AND stream='scheduledBasal' AND mode='live'`).Scan(&committed)
+	var committedThrough time.Time
+	hasCursor := false
+	if err == nil && committed.Valid {
+		committedThrough = time.Unix(0, committed.Int64).UTC()
+		hasCursor = true
+	} else if err != nil && err != sql.ErrNoRows {
+		stream.Status = "error"
+		stream.Detail = fmt.Sprintf("basal cursor query failed: %v", err)
+		return stream
+	}
+
+	// Latest source event (event time, distinct from fetch success).
+	var lastEvent time.Time
+	var evNs sql.NullInt64
+	_ = conn.QueryRow(`SELECT MAX(ts_utc_ns) FROM basal_telemetry
+		WHERE source='glooko' AND stream='scheduledBasal' AND record_type='event' AND data_kind='scheduled'`).Scan(&evNs)
+	if evNs.Valid {
+		lastEvent = time.Unix(0, evNs.Int64).UTC()
+	}
+
+	// Daily coverage: distinct fully-known derived bucket starts in today's UTC day.
+	dayStart := now.UTC().Truncate(24 * time.Hour)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	var known int
+	if err := conn.QueryRow(`SELECT COUNT(DISTINCT ts_utc_ns) FROM basal_telemetry
+		WHERE source='glooko' AND stream='scheduledBasal' AND record_type='bucket'
+		  AND data_kind='derived_schedule' AND quality='known'
+		  AND ts_utc_ns >= ? AND ts_utc_ns < ?`,
+		dayStart.UnixNano(), dayEnd.UnixNano()).Scan(&known); err != nil {
+		stream.Status = "error"
+		stream.Detail = fmt.Sprintf("basal coverage query failed: %v", err)
+		return stream
+	}
+
+	// H mirrors the collector target: clock - safetyDelay, complete 5-min boundary.
+	hTarget := now.UTC().Add(-5 * time.Minute).Truncate(5 * time.Minute)
+	expectedElapsed := int(hTarget.Sub(dayStart).Minutes() / 5)
+	if expectedElapsed < 0 {
+		expectedElapsed = 0
+	}
+	if expectedElapsed > basalExpectedBucketsPerDay {
+		expectedElapsed = basalExpectedBucketsPerDay
+	}
+
+	// Data kind reflects what CAN be claimed: only schedule-derived buckets exist
+	// in the telemetry store (delivered basal is unverified for this integration).
+	// With no telemetry at all, "unavailable" is the honest label.
+	if anySuccess {
+		stream.DataKind = "derived_schedule"
+	} else {
+		stream.DataKind = "unavailable"
+	}
+	if anyAttempt {
+		stream.LastAttemptAt = lastAttempt.Format(time.RFC3339)
+	}
+	if anySuccess {
+		stream.LastSuccessAt = lastSuccess.Format(time.RFC3339)
+	}
+	stream.DailyBucketsKnown = known
+	stream.DailyBucketsExpected = expectedElapsed
+
+	if !lastEvent.IsZero() {
+		ageMin := now.Sub(lastEvent).Minutes()
+		if ageMin < 0 {
+			ageMin = 0
+		}
+		stream.LastSyncAt = lastEvent.Format(time.RFC3339)
+		stream.AgeMinutes = math.Round(ageMin*10.0) / 10.0
+		stream.AgeLabel = formatSyncAge(ageMin)
+	}
+
+	var lag time.Duration
+	if hasCursor {
+		stream.CommittedThrough = committedThrough.Format(time.RFC3339)
+		lag = hTarget.Sub(committedThrough)
+		if lag < 0 {
+			lag = 0
+		}
+		stream.CursorLagMinutes = math.Round(lag.Minutes()*10.0) / 10.0
+	}
+
+	missingExpected := 0
+	if expectedElapsed > known {
+		missingExpected = expectedElapsed - known
+	}
+
+	switch {
+	case !anySuccess:
+		stream.Status = "never"
+		stream.Detail = "No successful basal telemetry sync recorded yet (schedule-derived; delivered basal unverified)"
+		if lastErr != "" {
+			stream.Detail += fmt.Sprintf("; last error: %s", lastErr)
+		}
+	case now.Sub(lastSuccess) > basalStaleAfterNoSuccess:
+		stream.Status = "stale"
+		stream.Detail = fmt.Sprintf("No successful basal fetch for %s", formatSyncAge(now.Sub(lastSuccess).Minutes()))
+	case hasCursor && lag > basalStaleCursorLag:
+		stream.Status = "stale"
+		stream.Detail = fmt.Sprintf("Basal cursor lag %.0fm (committed through %s)", lag.Minutes(), committedThrough.Format(time.RFC3339))
+	case missingExpected > basalStaleMissingBuckets:
+		stream.Status = "stale"
+		stream.Detail = fmt.Sprintf("Basal coverage gaps: %d/%d expected buckets known today", known, expectedElapsed)
+	default:
+		committedStr := "not yet"
+		if hasCursor {
+			committedStr = committedThrough.Format(time.RFC3339)
+		}
+		stream.Status = "ok"
+		stream.Detail = fmt.Sprintf("Schedule-derived basal buckets synced (%d/%d today, committed through %s) — not verified pump delivery",
+			known, expectedElapsed, committedStr)
+	}
+	return stream
 }

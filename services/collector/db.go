@@ -94,5 +94,12 @@ func InitDB(filepath string) *sql.DB {
 		log.Fatalf("Failed to create tables: %v", err)
 	}
 
+	// Track A: additive, versioned, reversible basal telemetry schema.
+	// Failure is fatal: the collector must not ingest into an uninitialized
+	// Track A schema, and an ignored migration error must never become healthy sync.
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		log.Fatalf("[TrackA] basal telemetry schema migration failed: %v", err)
+	}
+
 	return db
 }

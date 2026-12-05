@@ -116,6 +116,26 @@ func TestSyncStatusDetection(t *testing.T) {
 	if healthy.OverallStatus != "healthy" || len(healthy.Alerts) != 0 {
 		t.Fatalf("expected healthy status with 0 alerts, got %s (%+v)", healthy.OverallStatus, healthy.Alerts)
 	}
+	// Track A (A5): the independent glooko_basal telemetry stream correctly
+	// reports "never" in this fixture (no telemetry sync recorded); a "never"
+	// telemetry stream must NOT itself degrade overall health or alert — the
+	// legacy CGM/pump streams remain coherent, and the basal alert fires only
+	// on error/stale states.
+	var basalStreamSeen bool
+	for _, s := range healthy.Streams {
+		if s.ID == "glooko_basal" {
+			basalStreamSeen = true
+			if s.Status != "never" {
+				t.Errorf("glooko_basal status = %s, want never (no telemetry recorded)", s.Status)
+			}
+			if s.DataKind != "unavailable" {
+				t.Errorf("glooko_basal DataKind = %s, want unavailable (schema applied but no telemetry)", s.DataKind)
+			}
+		}
+	}
+	if !basalStreamSeen {
+		t.Error("expected glooko_basal telemetry stream in response")
+	}
 
 	// Case 2: CGM disconnected (>12h) WITH fingerstick <24h -> fingerstick mode (no cgm_stale alarm),
 	// PLUS stale pump (>24h), expired OAuth, and 24h carb/bolus mismatch -> "alert"
@@ -160,7 +180,9 @@ func TestSyncStatusDetection(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
 		t.Fatalf("decode /api/sync/status JSON: %v", err)
 	}
-	if len(decoded.Streams) != 3 {
-		t.Errorf("expected 3 sync streams in JSON response, got %d", len(decoded.Streams))
+	if len(decoded.Streams) != 4 {
+		// Track A (A5): 4 streams now — dexcom_cgm, glooko_pump (boluses only),
+		// glooko_basal (independent schedule-derived telemetry), google_health.
+		t.Errorf("expected 4 sync streams in JSON response, got %d: %+v", len(decoded.Streams), decoded.Streams)
 	}
 }

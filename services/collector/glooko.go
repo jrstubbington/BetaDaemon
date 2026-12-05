@@ -124,18 +124,33 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	now := time.Now().UTC()
 	yesterday := now.Add(-24 * time.Hour)
 
-	// Build query for the past 24 hours of pump data
-	query := fmt.Sprintf("patient=%s&startDate=%s&endDate=%s&locale=en-GB&insulinTooltips=true&filterBgReadings=true&splitByDay=false",
-		c.PatientID, yesterday.Format("2006-01-02T15:04:05.000Z"), now.Format("2006-01-02T15:04:05.000Z"))
+	// Build query for the past 24 hours of pump data (defect fix): the query is
+	// built with proper query encoding exactly once — patient/start/end/locale
+	// flags plus the series[] parameters. The previous opaque-path construction
+	// appended an already-encoded query to the path, producing series values
+	// like "scheduledBasal?patient=p" and duplicated start/end parameters on
+	// the wire.
+	query := url.Values{}
+	query.Set("patient", c.PatientID)
+	query.Set("startDate", yesterday.Format("2006-01-02T15:04:05.000Z"))
+	query.Set("endDate", now.Format("2006-01-02T15:04:05.000Z"))
+	query.Set("locale", "en-GB")
+	query.Set("insulinTooltips", "true")
+	query.Set("filterBgReadings", "true")
+	query.Set("splitByDay", "false")
 
 	// Request series that Glooko actually has for Omnipod 5 (discovered via probes).
 	// NOTE: Auto-correction/auto-bolus data is NOT available through Glooko — Insulet
 	// doesn't share it. The phantom basal parameter (p_autobasal) compensates for this.
-	series := "&series[]=cgmHigh&series[]=cgmLow&series[]=cgmNormal" +
-		"&series[]=deliveredBolus" + // User-triggered boluses (meal, manual correction)
-		"&series[]=scheduledBasal" // Programmed basal schedule from Omnipod 5
+	for _, s := range []string{
+		"cgmHigh", "cgmLow", "cgmNormal",
+		"deliveredBolus", // User-triggered boluses (meal, manual correction)
+		"scheduledBasal", // Programmed basal schedule from Omnipod 5
+	} {
+		query.Add("series[]", s)
+	}
 
-	reqURL := fmt.Sprintf("%s/api/v3/graph/data?%s%s", c.APIBase, query, series)
+	reqURL := c.APIBase + "/api/v3/graph/data?" + query.Encode()
 
 	req, _ := http.NewRequest("GET", reqURL, nil)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
@@ -143,9 +158,6 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	req.Header.Set("Origin", c.DashboardOrigin)
 	req.Header.Set("Referer", c.DashboardOrigin+"/")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:148.0) Gecko/20100101 Firefox/148.0")
-
-	// We must prevent Go from URL-encoding the [] in series[]=
-	req.URL.Opaque = strings.Replace(req.URL.Path, req.URL.Path, req.URL.Path+"?"+query+series, 1)
 
 	resp, err := c.Client.Do(req)
 	if err != nil {

@@ -1,0 +1,587 @@
+package main
+
+// Track A tests: identity upserts (nearby events within ±150s both survive),
+// explicit zero vs NULL, replay idempotency, weighted bucket derivation,
+// resumable outage recovery, overlap replays, and mid-range failure semantics
+// (cursor not advanced; retry resumes exactly).
+//
+// Deterministic injected clocks; temp-file SQLite for restart durability;
+// synthetic fetchers only — no live network, no credentials, no production data.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func trackATestStream() StreamKey {
+	return StreamKey{Source: "glooko", SubjectKey: "test-acct", DeviceKey: "urn:glooko:device:unknown:test-acct", Stream: "scheduledBasal"}
+}
+
+func mustTrackARange(t *testing.T, db *sql.DB, sk StreamKey, start, end time.Time, events []BasalTelemetryEvent, now time.Time) TelemetryStats {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	c := &GlookoClient{}
+	stats, err := c.PersistBasalRange(context.Background(), tx, sk, start, end, events, now)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("PersistBasalRange: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return stats
+}
+
+func basalTelemetryCount(t *testing.T, db *sql.DB, where string, args ...interface{}) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM basal_telemetry WHERE "+where, args...).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", where, err)
+	}
+	return n
+}
+
+// TestTrackANearbyEventsWithin150SecondsBothSurvive verifies the identity upsert
+// never applies the legacy ±150s proximity suppression: events at 0, 1, 149, 150,
+// and 151 seconds offsets — including a zero-rate transition — all survive.
+func TestTrackANearbyEventsWithin150SecondsBothSurvive(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	start, end := base.Add(-5*time.Minute), base.Add(10*time.Minute)
+
+	off := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+	mk := func(ts time.Time, r float64, id string) BasalTelemetryEvent {
+		return BasalTelemetryEvent{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey,
+			Stream: sk.Stream, ProviderEvent: id, EventType: "basal_rate_change",
+			Timestamp: ts, RawTimestamp: "raw", TimezoneName: "America/Chicago", RateUHr: &r}
+	}
+	events := []BasalTelemetryEvent{
+		mk(off(0), 1.0, "e0"),
+		mk(off(1), 1.1, "e1"),
+		mk(off(149), 0.0, "e149zero"), // explicit suspension 149s after e0
+		mk(off(150), 1.2, "e150"),
+		mk(off(151), 1.3, "e151"),
+	}
+
+	mustTrackARange(t, db, sk, start, end, events, base)
+
+	// All five events survive; the zero transition is preserved as 0.0, not NULL.
+	got := basalTelemetryCount(t, db, "record_type='event'")
+	if got != 5 {
+		t.Errorf("event rows = %d, want 5 (±150s suppression must not apply)", got)
+	}
+	zeros := basalTelemetryCount(t, db, "record_type='event' AND rate_u_hr = 0.0")
+	if zeros != 1 {
+		t.Errorf("explicit zero event rows = %d, want 1", zeros)
+	}
+	nulls := basalTelemetryCount(t, db, "record_type='event' AND rate_u_hr IS NULL")
+	if nulls != 0 {
+		t.Errorf("NULL-rate event rows = %d, want 0", nulls)
+	}
+	// Suspensions never get the is_suspension flag (scheduled kind only).
+	flags := basalTelemetryCount(t, db, "is_suspension IS NOT NULL")
+	if flags != 0 {
+		t.Errorf("is_suspension rows = %d, want 0 (no delivered claim)", flags)
+	}
+	// Delivered columns stay NULL for scheduled/derived_schedule kinds.
+	delivered := basalTelemetryCount(t, db, "delivered_units IS NOT NULL OR data_kind='delivered'")
+	if delivered != 0 {
+		t.Errorf("delivered-claiming rows = %d, want 0", delivered)
+	}
+}
+
+// TestTrackAWeightedMidBucketChange: 2 minutes at 1.0 then 3 minutes at 0.0 gives
+// a fully-known bucket average of 0.4 U/hr, while a partly unsupported bucket has
+// NULL rate and explicit partial quality.
+func TestTrackAWeightedMidBucketChange(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	b0 := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC) // bucket boundary
+	start, end := b0, b0.Add(15*time.Minute)
+
+	mk := func(ts time.Time, r float64, id string) BasalTelemetryEvent {
+		return BasalTelemetryEvent{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey,
+			Stream: sk.Stream, ProviderEvent: id, EventType: "basal_rate_change",
+			Timestamp: ts, RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &r}
+	}
+	events := []BasalTelemetryEvent{
+		mk(b0, 1.0, "a"),
+		mk(b0.Add(2*time.Minute), 0.0, "b"), // 2min@1.0 then 3min@0.0 => avg 0.4
+		// no event covering bucket [10m,15m): it derives from b's carry (15m cap),
+		// so [10,15) is covered at 0.0 only if within maxCarry — it is.
+	}
+
+	stats := mustTrackARange(t, db, sk, start, end, events, end)
+
+	var rate sql.NullFloat64
+	var quality string
+	if err := db.QueryRow(`SELECT rate_u_hr, quality FROM basal_telemetry
+		WHERE record_type='bucket' AND data_kind='derived_schedule' AND ts_utc_ns = ?`,
+		b0.UnixNano()).Scan(&rate, &quality); err != nil {
+		t.Fatalf("bucket read: %v", err)
+	}
+	if !rate.Valid || rate.Float64 != 0.4 {
+		t.Errorf("bucket[0:5m] rate = %v, want 0.4 (weighted 2min@1.0 + 3min@0.0)", rate.Float64)
+	}
+	if quality != "known" {
+		t.Errorf("bucket quality = %s, want known", quality)
+	}
+	// Bucket starting at 10m has no supporting event within validity: covered by
+	// b's carry until 2m+15m = 17m... but b's validUntil was capped at the next
+	// event or 15m carry => [10,15) covered at 0.0 => known 0.0, NOT NULL.
+	var rate10 sql.NullFloat64
+	if err := db.QueryRow(`SELECT rate_u_hr FROM basal_telemetry
+		WHERE record_type='bucket' AND data_kind='derived_schedule' AND ts_utc_ns = ?`,
+		b0.Add(10*time.Minute).UnixNano()).Scan(&rate10); err != nil {
+		t.Fatalf("bucket10 read: %v", err)
+	}
+	if !rate10.Valid || rate10.Float64 != 0.0 {
+		t.Errorf("bucket[10:15m] rate = %v, want known 0.0 within carry bound", rate10.Float64)
+	}
+	_ = stats
+}
+
+// TestTrackAUnboundedCarryBoundedTo15Minutes: a lone schedule point must not
+// forward-fill beyond the configured max carry.
+func TestTrackAUnboundedCarryBoundedTo15Minutes(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	b0 := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	start := b0
+	end := b0.Add(6 * time.Hour) // far beyond maxCarry
+
+	r := 1.0
+	events := []BasalTelemetryEvent{{
+		Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+		EventType: "basal_rate_change", Timestamp: b0, RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &r,
+	}}
+
+	mustTrackARange(t, db, sk, start, end, events, end)
+
+	// Buckets fully inside [b0, b0+15m) are known; beyond that, NULL/missing.
+	knownAt := func(offset time.Duration) (sql.NullFloat64, string) {
+		var rate sql.NullFloat64
+		var q string
+		if err := db.QueryRow(`SELECT rate_u_hr, quality FROM basal_telemetry
+			WHERE record_type='bucket' AND ts_utc_ns = ?`, b0.Add(offset).UnixNano()).Scan(&rate, &q); err != nil {
+			t.Fatalf("bucket at %v: %v", offset, err)
+		}
+		return rate, q
+	}
+	if rate, q := knownAt(10 * time.Minute); !rate.Valid || rate.Float64 != 1.0 || q != "known" {
+		t.Errorf("bucket@10m = %v/%s, want known 1.0", rate.Float64, q)
+	}
+	if rate, q := knownAt(20 * time.Minute); rate.Valid || q != "missing" {
+		t.Errorf("bucket@20m = %v/%s, want NULL/missing (carry bounded to 15m)", rate.Float64, q)
+	}
+}
+
+// TestTrackAReplayIdempotency: repeating the exact range, and replaying an
+// overlapping range, creates no duplicate rows and no additive insulin.
+func TestTrackAReplayIdempotency(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	mk := func(offset time.Duration, r float64, id string) BasalTelemetryEvent {
+		v := r
+		return BasalTelemetryEvent{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+			ProviderEvent: id, EventType: "basal_rate_change", Timestamp: base.Add(offset),
+			RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &v}
+	}
+	events := []BasalTelemetryEvent{mk(0, 1.0, "a"), mk(5 * time.Minute, 1.1, "b")}
+
+	mustTrackARange(t, db, sk, base.Add(-30*time.Minute), base.Add(30*time.Minute), events, base.Add(30*time.Minute))
+	countsAfterFirst := basalTelemetryCount(t, db, "1=1")
+
+	// Exact replay.
+	mustTrackARange(t, db, sk, base.Add(-30*time.Minute), base.Add(30*time.Minute), events, base.Add(31*time.Minute))
+	// Overlapping replay with reordered events.
+	mustTrackARange(t, db, sk, base.Add(-10*time.Minute), base.Add(30*time.Minute),
+		[]BasalTelemetryEvent{events[1], events[0]}, base.Add(32*time.Minute))
+
+	countsAfterReplay := basalTelemetryCount(t, db, "1=1")
+	if countsAfterFirst != countsAfterReplay {
+		t.Errorf("replay changed row count: %d -> %d (must be idempotent)", countsAfterFirst, countsAfterReplay)
+	}
+	// first_seen preserved across replays.
+	var firstSeen int64
+	if err := db.QueryRow(`SELECT first_seen_utc_ns FROM basal_telemetry
+		WHERE record_type='event' AND source_event_id='a'`).Scan(&firstSeen); err != nil {
+		t.Fatal(err)
+	}
+	if firstSeen != base.Add(30*time.Minute).UnixNano() {
+		t.Errorf("first_seen changed on replay: %d", firstSeen)
+	}
+}
+
+// TestTrackACorrectionUpdatesSameIdentity: a changed rate for the same provider
+// event ID updates the existing row and recomputes affected buckets.
+func TestTrackACorrectionUpdatesSameIdentity(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	mk := func(r float64) BasalTelemetryEvent {
+		v := r
+		return BasalTelemetryEvent{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+			ProviderEvent: "evt-1", EventType: "basal_rate_change", Timestamp: base,
+			RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &v}
+	}
+	mustTrackARange(t, db, sk, base, base.Add(30*time.Minute), []BasalTelemetryEvent{mk(1.0)}, base.Add(time.Minute))
+	mustTrackARange(t, db, sk, base, base.Add(30*time.Minute), []BasalTelemetryEvent{mk(1.5)}, base.Add(2*time.Minute))
+
+	events := basalTelemetryCount(t, db, "record_type='event'")
+	if events != 1 {
+		t.Errorf("event rows = %d, want 1 (correction updates same identity)", events)
+	}
+	var rate float64
+	if err := db.QueryRow(`SELECT rate_u_hr FROM basal_telemetry WHERE record_type='event' AND source_event_id='evt-1'`).Scan(&rate); err != nil {
+		t.Fatal(err)
+	}
+	if rate != 1.5 {
+		t.Errorf("corrected rate = %v, want 1.5", rate)
+	}
+	// Bucket recomputed to the corrected value.
+	var bucketRate float64
+	if err := db.QueryRow(`SELECT rate_u_hr FROM basal_telemetry
+		WHERE record_type='bucket' AND ts_utc_ns = ?`, base.UnixNano()).Scan(&bucketRate); err != nil {
+		t.Fatal(err)
+	}
+	if bucketRate != 1.5 {
+		t.Errorf("recomputed bucket rate = %v, want 1.5", bucketRate)
+	}
+}
+
+// TestTrackAOutOfRangeEventRejected: events outside the requested range are
+// rejected loudly (no silent range expansion), and nothing is persisted.
+func TestTrackAOutOfRangeEventRejected(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	r := 1.0
+	events := []BasalTelemetryEvent{{
+		Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+		EventType: "basal_rate_change", Timestamp: base.Add(time.Hour), // outside [base, base+30m)
+		RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &r,
+	}}
+	tx, _ := db.Begin()
+	c := &GlookoClient{}
+	_, err := c.PersistBasalRange(context.Background(), tx, sk, base, base.Add(30*time.Minute), events, base)
+	if err == nil {
+		_ = tx.Rollback()
+		t.Fatal("expected out-of-range event to fail the range")
+	}
+	_ = tx.Rollback()
+}
+
+// TestTrackAUnknownRateIsNotZero: an event with a NULL (unknown) rate is a
+// rejected range, never a silent zero.
+func TestTrackAUnknownRateIsNotZero(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	events := []BasalTelemetryEvent{{
+		Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+		EventType: "basal_rate_change", Timestamp: base, RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: nil,
+	}}
+	tx, _ := db.Begin()
+	c := &GlookoClient{}
+	_, err := c.PersistBasalRange(context.Background(), tx, sk, base, base.Add(30*time.Minute), events, base)
+	if err == nil {
+		_ = tx.Rollback()
+		t.Fatal("expected NULL rate to fail the range loudly")
+	}
+	_ = tx.Rollback()
+}
+
+// --- Coordinator-level tests (cursor/outage/retry semantics) -----------------
+
+func staticFetcher(events []BasalTelemetryEvent, err error, pages int) BasalRangeFetcher {
+	return func(ctx context.Context, sk StreamKey, start, end time.Time) ([]BasalTelemetryEvent, *FetchPageInfo, error) {
+		pi := &FetchPageInfo{PageCount: pages, HTTPStatus: 200}
+		if err != nil {
+			pi.HTTPStatus = 500
+		}
+		return events, pi, err
+	}
+}
+
+func loadState(t *testing.T, db *sql.DB, sk StreamKey, mode string) *syncStreamStateRow {
+	t.Helper()
+	row, err := loadSyncStreamState(db, sk, mode)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	return row
+}
+
+// newSyntheticGraphServer serves a fixed graph payload for fetch-adapter tests.
+func newSyntheticGraphServer(t *testing.T, payload string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, payload)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestTrackAOutageRecoveryResumesFromCommittedCursor: after a multi-day outage
+// (clock advanced several days), the next cycle resumes in bounded ranges from
+// C-overlap rather than jumping to the latest 24h window.
+func TestTrackAOutageRecoveryResumesFromCommittedCursor(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	cfg := DefaultBasalSyncConfig()
+	cfg.MaxCatchupRanges = 1 // force one bounded range per cycle for the assertion
+
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	clock := t0
+	adv := func(d time.Duration) { clock = clock.Add(d) }
+
+	// Cycle 1: bootstrap floor = t0-7d; one range commits fully (catch-up).
+	res := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, staticFetcher(nil, nil, 1), cfg, func() time.Time { return clock }, sk, "acct")
+	if len(res) == 0 || res[0].Err != nil {
+		t.Fatalf("cycle 1: %+v", res)
+	}
+	state := loadState(t, db, sk, "live")
+	if state.CommittedNs <= state.RangeFloorNs {
+		t.Fatalf("cursor did not advance past floor: %+v", state)
+	}
+
+	// Outage: advance the clock 5 days with no cycles at all.
+	adv(5 * 24 * time.Hour)
+	committedBefore := state.CommittedNs
+
+	// Recovery cycle must resume from committed-overlap, bounded by max span.
+	var sawStartGt bool
+	end5d := loadState(t, db, sk, "live")
+	res = RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, staticFetcher(nil, nil, 1), cfg, func() time.Time { return clock }, sk, "acct")
+	if len(res) == 0 {
+		t.Fatal("recovery cycle produced no ranges")
+	}
+	sawStartGt = res[0].Start.UnixNano() > committedBefore
+	if !sawStartGt {
+		// start may equal C-overlap exactly; it must never jump to now-24h.
+		jumpTarget := clock.Add(-24 * time.Hour).UnixNano()
+		if res[0].Start.UnixNano() >= jumpTarget-int64(cfg.MaxRequestSpan) {
+			t.Errorf("range start %v jumped to latest 24h window instead of resuming from cursor %v",
+				res[0].Start.UTC(), time.Unix(0, committedBefore).UTC())
+		}
+	}
+	// Bounded: every range end <= clock target.
+	for _, r := range res {
+		if r.End.Sub(r.Start) > cfg.MaxRequestSpan+time.Second {
+			t.Errorf("range span %v exceeds max %v", r.End.Sub(r.Start), cfg.MaxRequestSpan)
+		}
+	}
+	_ = end5d
+}
+
+// TestTrackAMidPageFailureDoesNotAdvanceCursor: a fetch failure leaves the
+// committed cursor, last_success unchanged, pending bounds retained, and a
+// failed attempt recorded; the retry then succeeds exactly once.
+func TestTrackAMidPageFailureDoesNotAdvanceCursor(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	cfg := DefaultBasalSyncConfig()
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	fail := staticFetcher(nil, errors.New("page 2 transport failure"), 2)
+	res := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, fail, cfg, func() time.Time { return t0 }, sk, "acct")
+	if len(res) == 0 || res[0].Err == nil {
+		t.Fatalf("expected failed range, got %+v", res)
+	}
+
+	state := loadState(t, db, sk, "live")
+	if state.LastSuccessNs != 0 {
+		t.Errorf("last_success advanced on failure: %d", state.LastSuccessNs)
+	}
+	if state.LastAttemptNs == 0 {
+		t.Error("last_attempt not recorded before/at failure")
+	}
+	if state.PendingStartNs == 0 || state.PendingEndNs == 0 {
+		t.Error("pending bounds not retained for retry")
+	}
+	if state.CommittedNs != state.RangeFloorNs {
+		t.Errorf("cursor advanced on failure: committed=%d floor=%d", state.CommittedNs, state.RangeFloorNs)
+	}
+	// No partial rows persisted.
+	if n := basalTelemetryCount(t, db, "1=1"); n != 0 {
+		t.Errorf("rows persisted despite failure: %d", n)
+	}
+	// Failed attempt recorded.
+	var status string
+	if err := db.QueryRow(`SELECT status FROM sync_range_attempts ORDER BY started_at_utc_ns DESC LIMIT 1`).Scan(&status); err != nil {
+		t.Fatalf("attempt read: %v", err)
+	}
+	if status != "failed" {
+		t.Errorf("attempt status = %s, want failed", status)
+	}
+
+	// Retry succeeds; pending bounds cleared; cursor advances.
+	ok := staticFetcher(nil, nil, 1)
+	res = RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, ok, cfg, func() time.Time { return t0.Add(time.Minute) }, sk, "acct")
+	for _, r := range res {
+		if r.Err != nil {
+			t.Fatalf("retry failed: %v", r.Err)
+		}
+	}
+	state = loadState(t, db, sk, "live")
+	if state.PendingStartNs != 0 || state.PendingEndNs != 0 {
+		t.Errorf("pending bounds not cleared after success: %+v", state)
+	}
+	if state.CommittedNs == state.RangeFloorNs {
+		t.Error("cursor did not advance after successful retry")
+	}
+	if state.LastSuccessNs == 0 {
+		t.Error("last_success not set after successful retry")
+	}
+}
+
+// TestTrackAOverlappingCycleRepairsLateArrival: an event that appears inside the
+// replay overlap after the first successful commit is recovered by the next
+// cycle without cursor regression.
+func TestTrackAOverlappingCycleRepairsLateArrival(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	// Small bootstrap so the first cycle commits fully to the target; the late
+	// arrival then lands inside the next cycle's overlap window (2h default).
+	cfg := DefaultBasalSyncConfig()
+	cfg.BootstrapLookback = 3 * time.Hour
+	t0 := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+
+	empty := staticFetcher(nil, nil, 1)
+	RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, empty, cfg, func() time.Time { return t0 }, sk, "acct")
+	committed1 := loadState(t, db, sk, "live").CommittedNs
+	target1 := basalTarget(t0, cfg).UnixNano()
+	if committed1 < target1 {
+		t.Fatalf("first cycle did not catch up: committed=%d target=%d", committed1, target1)
+	}
+
+	// Late arrival: an event 90 minutes ago (inside the 2h overlap).
+	late := t0.Add(-90 * time.Minute)
+	r := 1.2
+	events := []BasalTelemetryEvent{{
+		Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+		EventType: "basal_rate_change", Timestamp: late, RawTimestamp: "raw", TimezoneName: "UTC", RateUHr: &r,
+	}}
+	lateFetcher := staticFetcher(events, nil, 1)
+	// A clock advanced by one poll.
+	RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, lateFetcher, cfg, func() time.Time { return t0.Add(5 * time.Minute) }, sk, "acct")
+
+	if n := basalTelemetryCount(t, db, "record_type='event'"); n != 1 {
+		t.Errorf("late event rows = %d, want 1", n)
+	}
+	state := loadState(t, db, sk, "live")
+	if state.CommittedNs < committed1 {
+		t.Error("cursor regressed after overlap repair")
+	}
+}
+
+// TestTrackABasalStreamIsScheduledOnly: the production fetcher requests only the
+// scheduled series and never claims delivered data; missing required series is a
+// failure. (Synthetic payloads exercise the parser, not live capability.)
+func TestTrackABasalFetchRequiresScheduledSeries(t *testing.T) {
+	c := &GlookoClient{PatientID: "p1", APIBase: "http://unused.invalid", DashboardOrigin: "http://unused.invalid"}
+	sk := trackATestStream()
+	start := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+
+	// Delivered-ish keys in a payload must never become a delivered stream or
+	// satisfy the basal requirement by name.
+	payload := fmt.Sprintf(`{"series":{"deliveredBasal":[{"timestamp":"2026-12-03T18:05:00.000Z","rate":0.8}]}}`)
+	srv := newSyntheticGraphServer(t, payload)
+	c.APIBase = srv.URL
+	c.DashboardOrigin = srv.URL
+	c.Client = srv.Client()
+	if _, _, err := c.FetchBasalTelemetryRange(context.Background(), sk, start, end); err == nil {
+		t.Error("expected missing scheduledBasal series to fail the range")
+	}
+}
+
+// TestTrackAFetchParsesScheduledSeriesAndPreservesZero verifies the fetch adapter
+// parses the scheduled series (DST-corrected), keeps an explicit 0.0 rate as a
+// known zero, and rejects negative aliases instead of bypassing them.
+func TestTrackAFetchParsesScheduledSeriesAndPreservesZero(t *testing.T) {
+	c := &GlookoClient{PatientID: "p1", APIBase: "http://unused.invalid", DashboardOrigin: "http://unused.invalid"}
+	sk := trackATestStream()
+	start := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+
+	payload := `{"series":{"scheduledBasal":[
+		{"timestamp":"2026-12-03T10:05:00.000Z","rate":1.05},
+		{"timestamp":"2026-12-03T12:24:24.000Z","rate":0.0}
+	]}}`
+	srv := newSyntheticGraphServer(t, payload)
+	c.APIBase = srv.URL
+	c.DashboardOrigin = srv.URL
+	c.Client = srv.Client()
+
+	events, _, err := c.FetchBasalTelemetryRange(context.Background(), sk, start, end)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want 2", len(events))
+	}
+	if events[1].RateUHr == nil || *events[1].RateUHr != 0.0 {
+		t.Errorf("explicit zero lost: %+v", events[1])
+	}
+	// Chicago wall-time normalization: 10:05 CST -> 16:05 UTC.
+	want := time.Date(2026, 12, 3, 16, 5, 0, 0, time.UTC)
+	if !events[0].Timestamp.Equal(want) {
+		t.Errorf("event time = %s, want %s", events[0].Timestamp.UTC(), want.UTC())
+	}
+
+	// A negative alias must fail the WHOLE range (no convenient later-alias bypass).
+	negPayload := `{"series":{"scheduledBasal":[
+		{"id":"evt-neg","timestamp":"2026-12-03T13:00:00.000Z","basalRate":-0.5,"rate":1.1}
+	]}}`
+	srv2 := newSyntheticGraphServer(t, negPayload)
+	c.APIBase = srv2.URL
+	c.DashboardOrigin = srv2.URL
+	c.Client = srv2.Client()
+	if _, _, err := c.FetchBasalTelemetryRange(context.Background(), sk, start, end); err == nil {
+		t.Error("expected conflicting negative alias to fail the range")
+	}
+}

@@ -579,10 +579,17 @@ func queryReportSiteChanges(conn *sql.DB, endStr string, loc *time.Location) []r
 	return changes
 }
 
+// queryReportBasals loads programmed basal changes up to the report end.
+//
+// Track A (A6): the previous `rate_u_hr > 0` filter dropped explicit 0.0 U/hr
+// pump-suspension rows; suspensions are now preserved. Only corrupt negative
+// rates are rejected. The loaded rates are PROGRAMMED schedule values, not
+// verified delivered insulin (delivered basal is unverified for this
+// integration); reports must label basal totals as schedule-derived.
 func queryReportBasals(conn *sql.DB, endStr string) []rawBasalChange {
 	rows, err := conn.Query(`SELECT timestamp, rate_u_hr
 		FROM basal_rates
-		WHERE rate_u_hr > 0 AND datetime(timestamp) <= datetime(?)
+		WHERE rate_u_hr >= 0 AND datetime(timestamp) <= datetime(?)
 		ORDER BY datetime(timestamp) ASC`, endStr)
 	if err != nil {
 		return nil
@@ -763,11 +770,22 @@ func computeEndoKPIs(
 	return k
 }
 
+// maxReportBasalCarry bounds the validity of a programmed rate lookup for EnKF
+// input (basalRateAt): a point older than this is not treated as fresh evidence
+// for a model input time (Track A A6). Unbounded carry let a stale historical
+// rate feed the model indefinitely.
+const maxReportBasalCarry = 4 * time.Hour
+
 func integrateDailyBasal(basals []rawBasalChange, startUTC, endUTC time.Time) float64 {
 	if len(basals) == 0 || !endUTC.After(startUTC) {
 		return 0
 	}
-	// Cap integration end at now+1m if endUTC is in the future? No, basal schedule holds constant at the latest rate across the window.
+	// Track A (A6): rates are PROGRAMMED schedule points, carried until the next
+	// transition, integrated within [startUTC, endUTC) — the requested window
+	// itself is the integration bound (this is a windowed daily-dose estimate,
+	// not a validity claim about the schedule beyond the window). Zero
+	// suspensions integrate as zero (previously `rate > 0` dropped them); only
+	// corrupt negative rates would be excluded by the loader.
 	currentRate := 0.0
 	cursor := startUTC
 	idx := 0
@@ -779,14 +797,14 @@ func integrateDailyBasal(basals []rawBasalChange, startUTC, endUTC time.Time) fl
 	totalBasalU := 0.0
 	for idx < len(basals) && basals[idx].ts.Before(endUTC) {
 		durHours := basals[idx].ts.Sub(cursor).Hours()
-		if durHours > 0 && currentRate > 0 {
+		if durHours > 0 && currentRate >= 0 {
 			totalBasalU += durHours * currentRate
 		}
 		currentRate = basals[idx].rate
 		cursor = basals[idx].ts
 		idx++
 	}
-	if endUTC.After(cursor) && currentRate > 0 {
+	if endUTC.After(cursor) && currentRate >= 0 {
 		totalBasalU += endUTC.Sub(cursor).Hours() * currentRate
 	}
 
@@ -1519,16 +1537,25 @@ func computeEstimatedContinuousTIR(
 	}
 	sensorTimes, _ := GetSensorChangeTimesUpTo(lastEnd)
 
+	// Track A (A6): bounded rate lookup for EnKF input. An unbounded carry let a
+	// stale historical rate feed model input indefinitely; now only points within
+	// maxReportBasalCarry of t count as valid evidence, and 1.125 is used only as
+	// an explicit modeling assumption when no fresh evidence exists. A known
+	// 0.0 U/hr suspension within its validity window passes through unchanged
+	// (EnKF accepts nonnegative zero; unknown is NOT zero).
 	basalRateAt := func(t time.Time) float64 {
-		rate := 1.125
-		for _, bc := range basals {
-			if !bc.ts.After(t) {
-				rate = bc.rate
+		var chosen *rawBasalChange
+		for i := range basals {
+			if !basals[i].ts.After(t) {
+				chosen = &basals[i]
 			} else {
 				break
 			}
 		}
-		return rate
+		if chosen != nil && t.Sub(chosen.ts) <= maxReportBasalCarry {
+			return chosen.rate
+		}
+		return 1.125 // explicit configured modeling assumption, not observed telemetry
 	}
 
 	agpBuckets := make([][]float64, 24)
