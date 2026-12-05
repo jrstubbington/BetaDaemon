@@ -242,7 +242,12 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		effectiveKReceptor = 0.50
 	}
 
-	cascadeInput := I - IpbAdapt
+	// Variant C (Arm 3a): blend the adaptive zero-point 50/50 with fasting ipb for
+	// the fast pathway. Pure IpbAdapt over-suppresses acute bolus action; the blend
+	// preserves chronic receptor tachyphylaxis while keeping post-prandial disposal
+	// responsive. The slow pathway below keeps the pure IpbAdapt zero-point.
+	effIpb := 0.5*IpbAdapt + 0.5*ipb
+	cascadeInput := I - effIpb
 	if cascadeInput < 0 {
 		cascadeInput = 0
 	}

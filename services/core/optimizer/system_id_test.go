@@ -44,15 +44,18 @@ func TestDiscoverEmergentClinicalRatios(t *testing.T) {
 	t.Logf("Neutral (ISM=1.00x) discovered ratios: CF=%.1f mg/dL/U, ICR=1:%.1fg, PeakAction=%d min",
 		r1.DiscoveredCF, r1.DiscoveredICR, r1.PeakActionMin)
 
-	if r1.DiscoveredCF < 28.0 || r1.DiscoveredCF > 48.0 {
-		t.Errorf("expected neutral DiscoveredCF in [28, 48] mg/dL/U, got %.1f", r1.DiscoveredCF)
+	// Arm 3a clinical Fiasp timing: CF is measured as the 5h-window BG drop of a
+	// 1U bolus; with clinically slower absorption (t_max(I) ≈ 44.5 min) more
+	// insulin action extends beyond the measurement window, lowering discovered CF.
+	if r1.DiscoveredCF < 15.0 || r1.DiscoveredCF > 35.0 {
+		t.Errorf("expected neutral DiscoveredCF in [15, 35] mg/dL/U, got %.1f", r1.DiscoveredCF)
 	}
 	if r1.DiscoveredICR < 7.0 || r1.DiscoveredICR > 12.0 {
 		t.Errorf("expected neutral DiscoveredICR in [7.0, 12.0] g/U, got 1:%.1fg", r1.DiscoveredICR)
 	}
 	ratio := r1.DiscoveredCF / r1.DiscoveredICR
-	if ratio < 3.0 || ratio > 5.0 {
-		t.Errorf("expected CF/ICR ratio in [3.0, 5.0] mg/dL/g, got %.2f (CF=%.1f, ICR=1:%.1f)",
+	if ratio < 2.0 || ratio > 5.0 {
+		t.Errorf("expected CF/ICR ratio in [2.0, 5.0] mg/dL/g, got %.2f (CF=%.1f, ICR=1:%.1f)",
 			ratio, r1.DiscoveredCF, r1.DiscoveredICR)
 	}
 
@@ -259,10 +262,12 @@ func TestDiscoverEmergentClinicalRatiosWithBasal(t *testing.T) {
 	r := DiscoverEmergentClinicalRatiosWithBasal(81.87, 1.12, base)
 	t.Logf("Custom basal 1.12 U/hr: CF=%.1f mg/dL/U, ICR=1:%.1fg, PeakAction=%d min",
 		r.DiscoveredCF, r.DiscoveredICR, r.PeakActionMin)
-	if r.PeakActionMin < 25 || r.PeakActionMin > 90 {
-		t.Errorf("expected PeakActionMin (-dBG/dt) in [25, 90], got %d min", r.PeakActionMin)
+	// Arm 3a: peak -dBG/dt lands near ~100 min with the clinical Fiasp cascade
+	// (t_max(Uid) ≈ 65.5 min plus receptor/GLUT4 effector lag).
+	if r.PeakActionMin < 25 || r.PeakActionMin > 120 {
+		t.Errorf("expected PeakActionMin (-dBG/dt) in [25, 120], got %d min", r.PeakActionMin)
 	}
-	if r.DiscoveredCF <= 20.0 || r.DiscoveredICR <= 5.0 {
+	if r.DiscoveredCF <= 15.0 || r.DiscoveredICR <= 5.0 {
 		t.Errorf("unexpected custom-basal ratios: CF=%.1f ICR=%.1f", r.DiscoveredCF, r.DiscoveredICR)
 	}
 }

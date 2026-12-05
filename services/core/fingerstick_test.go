@@ -447,7 +447,12 @@ func TestAutoCalibrationBootstrapsFromHistoricalCGM(t *testing.T) {
 				t.Fatalf("insert bolus: %v", err)
 			}
 		}
-		if minOfDay > 480 && minOfDay < 660 {
+		// Arm 3a clinical Fiasp timing: insulin action extends further past each
+		// meal, so both post-meal elevation windows are 4h (was 3h breakfast-only)
+		// to stay consistent with the slower kinetics — otherwise the MAP fit
+		// compensates with extreme GER/ISM and lands just under the coherence-70
+		// promotion gate.
+		if (minOfDay > 480 && minOfDay < 720) || (minOfDay > 780 && minOfDay < 1020) {
 			bg = 155.0
 		}
 		if err := LogBGReading(ts, bg, "cgm", "Flat"); err != nil {

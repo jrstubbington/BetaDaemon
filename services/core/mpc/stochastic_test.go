@@ -257,9 +257,12 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 	nominal := tunedChampionModel(81.87, 1.05, 360.0, 135.0)
 	residuals := make([]float64, 121)
 
+	// Arm 3a clinical Fiasp timing (t_max(I) ≈ 44.5 min, t_max(Uid) ≈ 65.5 min):
+	// a 25m pre-bolus no longer overlaps peak insulin action with the delayed-meal
+	// window, so the aggressive probe is a 50m pre-bolus (peak action ≈ meal+15m).
 	aggressiveSched := DoseSchedule{
-		MealStartMin: 25,
-		Boluses:      []DiscreteBolus{{AtMin: -25, Units: 3.5}},
+		MealStartMin: 50,
+		Boluses:      []DiscreteBolus{{AtMin: -50, Units: 3.5}},
 	}
 
 	noJitterCtx := &OptimizationContext{
@@ -291,7 +294,7 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 	)[0]
 
 	if costWithJitter <= costNoJitter {
-		t.Errorf("expected meal-delay jitter to strictly raise cost of aggressive 25m pre-bolus: withJitter=%.1f <= noJitter=%.1f",
+		t.Errorf("expected meal-delay jitter to strictly raise cost of aggressive 50m pre-bolus: withJitter=%.1f <= noJitter=%.1f",
 			costWithJitter, costNoJitter)
 	}
 

@@ -13,6 +13,10 @@ import (
 
 const (
 	// FastingFFABaseline is the Stubbington fasting steady-state plasma FFA level (mg/dL eq).
+	// Arm 3a fix: basal lipolysis is scaled 2/3 (3.75 → 2.50) so the fasting equilibrium
+	// stays 450 mg under the 1.5× slower clearance tail (2.50 × clearanceTau 180). The
+	// interim 675 mg value (3.75 × 180) applied ~13% muscle / ~8% hepatic FFA resistance
+	// even when fully fasted; 450 keeps the physics-decay tail criterion satisfiable.
 	FastingFFABaseline = 450.0
 
 	// DefaultWarmupSteps is the default 4h pre-meal warmup (48 x 5-min steps).

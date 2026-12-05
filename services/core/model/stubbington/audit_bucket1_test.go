@@ -241,10 +241,29 @@ func TestEnzymaticClampFloor(t *testing.T) {
 	m.State[StateT1] = 1000.0
 	_, derivs := m.Insulin.ComputeDerivatives(m.State, ctx, 0)
 	kdissocPlusKdeg := -derivs[StateT1] / m.State[StateT1] // per-minute decay rate
-	// kDissoc = BaseKtr * depotSpeedFactor (depot < 3U → factor=1) = BaseKtr.
-	// So kdeg = kdissocPlusKdeg - BaseKtr must be >= Kdeg * 0.10 * 1.0.
+	// kDissoc = kFast * depotSpeedFactor (depot < 3U → factor=1). kFast blends
+	// BaseKtr → FiaspKtr by niacinamide saturation; with the clinical Fiasp
+	// calibration FiaspKtr (0.03432) < BaseKtr, so a fully saturated site
+	// dissociates hexamers SLOWER than conventional aspart. Derive kFast the
+	// same way insulin.go does so kdeg = kdissocPlusKdeg - kFast is the true
+	// enzymatic degradation rate, which must be >= Kdeg * 0.10 * 1.0.
+	totalDepot := m.State[StateT1] + m.State[StateT2] + m.State[StateT3] + m.State[StateT4] + m.State[StateT5]
+	if m.State[StateTLymph] > 0 {
+		totalDepot += m.State[StateTLymph]
+	}
+	niaRatio := 0.0
+	if totalDepot > 0 {
+		niaRatio = m.State[StateNia] / totalDepot
+	}
+	if niaRatio > 1.0 {
+		niaRatio = 1.0
+	}
+	kFast := m.Insulin.BaseKtr
+	if m.Insulin.EnableNiacinamide {
+		kFast = m.Insulin.BaseKtr + niaRatio*(m.Insulin.FiaspKtr-m.Insulin.BaseKtr)
+	}
 	minKdeg := m.Params.Kdeg * 0.10
-	kdeg := kdissocPlusKdeg - m.Insulin.BaseKtr
+	kdeg := kdissocPlusKdeg - kFast
 	if kdeg < minKdeg-1e-12 {
 		t.Errorf("enzymatic clamp floor violated: kdeg=%.6f < Kdeg*0.10=%.6f at ghrelin=2.4",
 			kdeg, minKdeg)

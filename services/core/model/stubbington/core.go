@@ -264,7 +264,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	// Insulin absorption
 	p.BaseKtr = 0.073
-	p.FiaspKtr = 0.16 // Realistic Haahr & Heise 2017 Fiasp ~50–60 min peak action
+	// Calibrated to clinical Fiasp clamp: t_max(I) ≈ 44.5 min, t_max(Uid) ≈ 65.5 min
+	// at champion KtrMultiplier 1.107311 (0.03432 × 1.107311 ≈ 0.038/min effective).
+	p.FiaspKtr = 0.03432
 	p.Kn = 0.01
 	p.KLymph = 0.012
 	p.Kdeg = 0.003

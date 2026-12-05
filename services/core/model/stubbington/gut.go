@@ -631,7 +631,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		insulinRatio = 2.0
 	}
 
-	clearanceTau := 120.0 / insulinRatio
+	// Arm 3a: 1.5× slower FFA clearance tail (was 120.0) — prolonged post-prandial
+	// FFA-driven insulin resistance matching validated overlay.
+	clearanceTau := 180.0 / insulinRatio
 
 	// Exogenous chylomicron spillover scaled from mg to FFA pool units (0.135 calibration:
 	// ~18g fat adds modest ~5-10% IR with clear decay by 6h; ~81g fat drives strong ~20-32% IR with meaningful decay by 6h).

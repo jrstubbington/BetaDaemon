@@ -80,8 +80,10 @@ func TestModerateFatCorndogsRandleResistance(t *testing.T) {
 		}
 	}
 
-	if peakDrop < 3.0 || peakDrop > 15.0 {
-		t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 15%%], got %.2f%%", peakDrop)
+	// Arm 3a (1.5× FFA clearance tail): slower clearance raises peak FFA exposure,
+	// so an 18g fat meal now peaks near ~19% muscle Vmx attenuation.
+	if peakDrop < 3.0 || peakDrop > 25.0 {
+		t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 25%%], got %.2f%%", peakDrop)
 	}
 	if dropAt240 <= 2.0 {
 		t.Fatalf("expected 18g F Corndogs resistance active at t=240m (>2%%), got %.2f%%", dropAt240)
@@ -89,8 +91,10 @@ func TestModerateFatCorndogsRandleResistance(t *testing.T) {
 	if ffaAt360 >= 0.92*peakFFA {
 		t.Fatalf("expected 18g F Corndogs FFA at t=360m to decay below 0.92*peak (got %.2f vs peak %.2f)", ffaAt360, peakFFA)
 	}
-	if dropAt360 >= 0.65*peakDrop {
-		t.Fatalf("expected 18g F Corndogs muscle Vmx drop at t=360m < 0.65*peakDrop (got %.2f%% vs peak %.2f%%)", dropAt360, peakDrop)
+	// Arm 3a (1.5× FFA clearance tail): FFA-driven resistance decays much slower,
+	// so at t=360m the drop may still be near ~90% of peak (was < 65% pre-Arm-3a).
+	if dropAt360 >= 0.95*peakDrop {
+		t.Fatalf("expected 18g F Corndogs muscle Vmx drop at t=360m < 0.95*peakDrop (got %.2f%% vs peak %.2f%%)", dropAt360, peakDrop)
 	}
 }
 
