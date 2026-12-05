@@ -2,8 +2,22 @@ package main
 
 import (
 	"log"
+	"os"
 	"time"
 )
+
+// googleHealthPollLookback returns the rolling poll window duration, overridable
+// via GOOGLE_HEALTH_POLL_LOOKBACK (parsed with time.ParseDuration; falls back
+// to 15m on any error).
+func googleHealthPollLookback() time.Duration {
+	if raw := os.Getenv("GOOGLE_HEALTH_POLL_LOOKBACK"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+		log.Printf("[GoogleHealth] Invalid GOOGLE_HEALTH_POLL_LOOKBACK %q — using default 15m", raw)
+	}
+	return 15 * time.Minute
+}
 
 // StartGoogleHealthPolling begins a background goroutine that syncs activity data
 // from the Google Health API every 5 minutes. Gracefully skips if not configured.
@@ -17,7 +31,24 @@ func StartGoogleHealthPolling() {
 			return
 		}
 
+		// Opt-in read-only diagnostic: one HR query over the last 7 days with the
+		// raw status/body logged. Never run by default.
+		if probe := os.Getenv("GOOGLE_HEALTH_HR_PROBE"); probe == "1" {
+			if client, err := NewGoogleHealthClient(db); err == nil {
+				client.RunHeartRateProbe()
+			} else {
+				log.Printf("[GoogleHealth] HR probe skipped: %v", err)
+			}
+		}
+
+		loc, err := chicagoLocation()
+		if err != nil {
+			log.Printf("[GoogleHealth] Polling disabled — %v", err)
+			return
+		}
+
 		firstFetch := true
+		tick := 0
 
 		for {
 			// Try to create a client (requires OAuth token to be stored)
@@ -31,34 +62,59 @@ func StartGoogleHealthPolling() {
 				continue
 			}
 
+			tick++
+
 			if firstFetch {
-				// Backfill recent history on first successful connection
+				// Backfill recent history on first successful connection. Only clear
+				// the flag on success so a failed backfill is retried on the next poll.
 				if err := client.Backfill(7); err != nil {
-					log.Printf("[GoogleHealth] Backfill failed: %v", err)
+					log.Printf("[GoogleHealth] Backfill failed (will retry next poll): %v", err)
+				} else {
+					firstFetch = false
 				}
-				firstFetch = false
 			}
 
-			// Regular poll: fetch last 15 minutes of data
-			now := time.Now().UTC()
-			since := now.Add(-15 * time.Minute)
+			// Regular poll: rolling window over the last GOOGLE_HEALTH_POLL_LOOKBACK
+			// (default 15m), ending exactly at time.Now().
+			now := time.Now()
+			lookback := googleHealthPollLookback()
+			window := pollWindow(now, lookback)
+			log.Printf("[GoogleHealth] Poll tick %d: querying rolling window %s → %s",
+				tick, window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339))
+			pollWindowFetch(client, window)
 
-			stepsCount, err := client.FetchAndStoreSteps(since, now)
-			if err != nil {
-				log.Printf("[GoogleHealth] Steps fetch error: %v", err)
-			}
-
-			hrCount, err := client.FetchAndStoreHeartRate(since, now)
-			if err != nil {
-				log.Printf("[GoogleHealth] HR fetch error: %v", err)
-			}
-
-			if stepsCount > 0 || hrCount > 0 {
-				log.Printf("[GoogleHealth] Poll: stored %d step buckets, %d HR buckets", stepsCount, hrCount)
+			// Every 6th tick (~30 min at the 5-min cadence), catch up on all of
+			// today (Chicago) so late-uploaded points from earlier today are recovered.
+			if tick%6 == 0 {
+				catchUp := todayWindow(time.Now(), loc)
+				log.Printf("[GoogleHealth] Poll tick %d: querying today catch-up window %s → %s",
+					tick, catchUp.Start.Format(time.RFC3339), catchUp.End.Format(time.RFC3339))
+				pollWindowFetch(client, catchUp)
 			}
 
 			// Poll every 5 minutes (matching the CGM poll interval)
 			time.Sleep(5 * time.Minute)
 		}
 	}()
+}
+
+// pollWindowFetch runs the steps and HR fetchers over one window, converting
+// boundaries to UTC only at the API boundary, and logs per-window stats.
+func pollWindowFetch(client *GoogleHealthClient, window TimeRange) {
+	since, until := window.Start.UTC(), window.End.UTC()
+
+	stepsStats, err := client.FetchAndStoreSteps(since, until)
+	if err != nil {
+		log.Printf("[GoogleHealth] Steps fetch error: %v", err)
+	}
+
+	hrStats, err := client.FetchAndStoreHeartRate(since, until)
+	if err != nil {
+		log.Printf("[GoogleHealth] HR fetch error: %v", err)
+	}
+
+	if stepsStats.Written > 0 || hrStats.Written > 0 {
+		log.Printf("[GoogleHealth] Poll: stored %d step buckets, %d HR buckets",
+			stepsStats.Written, hrStats.Written)
+	}
 }
