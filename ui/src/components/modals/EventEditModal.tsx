@@ -310,7 +310,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
+                    step="0.1"
                     value={carbs}
                     onChange={(e) => setCarbs(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
@@ -321,7 +321,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
+                    step="0.1"
                     value={sugar}
                     onChange={(e) => setSugar(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
@@ -332,7 +332,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
+                    step="0.1"
                     value={fat}
                     onChange={(e) => setFat(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
@@ -343,7 +343,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
+                    step="0.1"
                     value={protein}
                     onChange={(e) => setProtein(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
@@ -354,7 +354,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
+                    step="0.1"
                     value={fiber}
                     onChange={(e) => setFiber(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
