@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"log"
 	"math"
@@ -56,6 +57,12 @@ type CaseStudyWindow struct {
 	BolusEvents        []CaseStudyBolusEvent  `json:"bolusEvents"`
 	ContextMealEvents  []CaseStudyMealEvent   `json:"contextMealEvents"`
 	ContextBolusEvents []CaseStudyBolusEvent  `json:"contextBolusEvents"`
+	// Observational heart-rate enrichment (strictly non-model data).
+	// ChartOrigin is the explicit UTC timestamp of stepIndex 0 for this
+	// window; heartRate samples align to it. Never fed into model inputs,
+	// evaluation, scoring, or champion selection.
+	ChartOrigin string                     `json:"chartOrigin,omitempty"`
+	HeartRate   []CaseStudyHeartRateSample `json:"heartRate,omitempty"`
 	// Pinned case study fields
 	EventTimestamp  string                 `json:"eventTimestamp,omitempty"`
 	EventType       string                 `json:"eventType,omitempty"`
@@ -84,6 +91,112 @@ type CaseStudyMealEvent struct {
 type CaseStudyBolusEvent struct {
 	StepIndex int     `json:"stepIndex"`
 	Units     float64 `json:"units"`
+}
+
+// CaseStudyHeartRateSample is one observational heart-rate sample aligned to
+// the window's ChartOrigin. StepIndex is the 5-minute index relative to that
+// origin (negative indices land in the context/warmup span); BPM is nil when
+// the source bucket had no heart rate. Buckets with no sample at all are
+// simply absent — gaps are never interpolated, summed, or projected.
+type CaseStudyHeartRateSample struct {
+	StepIndex int      `json:"stepIndex"`
+	BPM       *float64 `json:"bpm"`
+}
+
+// heartRateSample is a raw activity_data row loaded for observational HR.
+type heartRateSample struct {
+	ts  time.Time
+	bpm *float64
+}
+
+// fetchHeartRateSamples loads activity_data rows in [from, to) that carry
+// heart rate or steps, in one shared query so per-window mapping does not
+// grow into per-card queries. Heart rate stays nullable; nothing is
+// aggregated or interpolated.
+func fetchHeartRateSamples(from, to time.Time) []heartRateSample {
+	if db == nil || !to.After(from) {
+		return nil
+	}
+	fromStr := from.UTC().Format("2006-01-02 15:04:05")
+	toStr := to.UTC().Format("2006-01-02 15:04:05")
+	rows, err := db.Query(`SELECT timestamp, heart_rate_bpm FROM activity_data
+		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		AND (heart_rate_bpm IS NOT NULL OR steps > 0)
+		ORDER BY datetime(timestamp) ASC`, fromStr, toStr)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var samples []heartRateSample
+	for rows.Next() {
+		var tsStr string
+		var bpm sql.NullFloat64
+		if err := rows.Scan(&tsStr, &bpm); err != nil {
+			continue
+		}
+		ts, err := parseFlexibleTimestamp(tsStr)
+		if err != nil || ts.Before(from) || !ts.Before(to) {
+			continue
+		}
+		s := heartRateSample{ts: ts}
+		if bpm.Valid {
+			v := bpm.Float64
+			s.bpm = &v
+		}
+		samples = append(samples, s)
+	}
+	return samples
+}
+
+// pinnedHRQueryRange computes the union time range spanned by the pinned
+// windows' context+eval spans, so heart rate can be fetched with a single
+// bounded query. The range is padded by one 5-minute step on each side so
+// nearest-bucket rounding never misses edge samples.
+func pinnedHRQueryRange(pinned []PinnedCaseStudy, maxWarmupSteps, maxTailSteps int, nowCap time.Time) (time.Time, time.Time, bool) {
+	var from, to time.Time
+	for _, cs := range pinned {
+		eventTime, err := parseFlexibleTimestamp(cs.EventTimestamp)
+		if err != nil || eventTime.IsZero() {
+			continue
+		}
+		evalStartTime := eventTime.UTC().Add(-5 * time.Minute).Truncate(5 * time.Minute)
+		spanStart := evalStartTime.Add(-time.Duration(maxWarmupSteps) * 5 * time.Minute)
+		spanEnd := evalStartTime.Add(time.Duration(maxTailSteps) * 5 * time.Minute)
+		if spanEnd.After(nowCap) {
+			spanEnd = nowCap
+		}
+		if from.IsZero() || spanStart.Before(from) {
+			from = spanStart
+		}
+		if to.IsZero() || spanEnd.After(to) {
+			to = spanEnd
+		}
+	}
+	if from.IsZero() || !to.After(from) {
+		return time.Time{}, time.Time{}, false
+	}
+	return from.Add(-5 * time.Minute), to.Add(5 * time.Minute), true
+}
+
+// mapHeartRateToWindow maps observational HR samples onto the window's
+// stepIndex grid. Indices derive from the explicit chart origin (the UTC
+// timestamp of stepIndex 0, honoring the event-at-+5-minute convention);
+// context/warmup samples get negative indices. Samples whose nearest index
+// falls outside [minStepIndex, maxStepIndex] are dropped — never clamped,
+// interpolated, summed, or projected beyond the window. Nulls are preserved.
+func mapHeartRateToWindow(samples []heartRateSample, origin time.Time, minStepIndex, maxStepIndex int) []CaseStudyHeartRateSample {
+	mapped := make([]CaseStudyHeartRateSample, 0, len(samples))
+	for _, s := range samples {
+		idx := int(math.Round(s.ts.Sub(origin).Minutes() / 5.0))
+		if idx < minStepIndex || idx > maxStepIndex {
+			continue
+		}
+		mapped = append(mapped, CaseStudyHeartRateSample{StepIndex: idx, BPM: s.bpm})
+	}
+	if len(mapped) == 0 {
+		return nil
+	}
+	return mapped
 }
 
 type CaseStudyResponse struct {
@@ -756,6 +869,14 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 
 	nowUTC := time.Now().UTC()
 	nowCap := nowUTC.Truncate(5 * time.Minute)
+	// Observational heart-rate cache: one shared bounded query across all
+	// pinned windows (avoids per-card query growth). Strictly enrichment —
+	// never used as model input, for scoring, or for champion selection.
+	hrFrom, hrTo, hasHRRange := pinnedHRQueryRange(pinned, maxWarmupSteps, maxTailSteps, nowCap)
+	var hrCache []heartRateSample
+	if hasHRRange {
+		hrCache = fetchHeartRateSamples(hrFrom, hrTo)
+	}
 	var windows []CaseStudyWindow
 	for _, cs := range pinned {
 		eventTime, err := parseFlexibleTimestamp(cs.EventTimestamp)
@@ -803,6 +924,13 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			contextHistory = spanHist[ctxStart:evalStartIdx]
 			evalHistory = spanHist[evalStartIdx:evEnd]
 		}
+
+		// Observational HR aligned to this window's explicit chart origin
+		// (evalStartTime = stepIndex 0; the pinned event sits at +5 minutes).
+		// Indices cover context (negative) through the eval span; missing
+		// buckets stay absent and nulls stay null.
+		chartOrigin := evalStartTime.UTC()
+		heartRate := mapHeartRateToWindow(hrCache, chartOrigin, -len(contextHistory), len(evalHistory)-1)
 
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
 		_, rmse, _ := calculateMetrics(predictions, actuals)
@@ -863,6 +991,8 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			BolusEvents:          bolusEvents,
 			ContextMealEvents:    contextMealEvents,
 			ContextBolusEvents:   contextBolusEvents,
+			ChartOrigin:          chartOrigin.Format(time.RFC3339),
+			HeartRate:            heartRate,
 			EventTimestamp:       cs.EventTimestamp,
 			EventType:            cs.EventType,
 			Starred:              cs.Starred,

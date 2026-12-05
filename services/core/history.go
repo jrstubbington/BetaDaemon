@@ -2299,6 +2299,9 @@ type InsulinEvent struct {
 type ActivityEvent struct {
 	Timestamp string `json:"timestamp"`
 	Steps     int    `json:"steps"`
+	// HeartRateBPM is the observational heart rate for this bucket, if any.
+	// It is a pointer so absent HR serializes as JSON null (never 0).
+	HeartRateBPM *float64 `json:"heart_rate_bpm"`
 }
 
 type SiteChangeEvent struct {
@@ -2411,15 +2414,23 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 		}
 	}
 
-	// Fetch Activity (step counts)
-	actRows, err := db.Query(`SELECT timestamp, steps FROM activity_data WHERE timestamp >= ? AND steps > 0 ORDER BY timestamp ASC`, startTime)
+	// Fetch Activity (step counts + observational heart rate).
+	// Zero-step rows are kept when they carry heart rate so resting HR
+	// buckets survive; NULL heart rate stays null (never coerced to 0).
+	actRows, err := db.Query(`SELECT timestamp, steps, heart_rate_bpm FROM activity_data WHERE timestamp >= ? AND (steps > 0 OR heart_rate_bpm IS NOT NULL) ORDER BY timestamp ASC`, startTime)
 	if err == nil {
 		defer actRows.Close()
 		for actRows.Next() {
 			var ts time.Time
 			var steps int
-			if err := actRows.Scan(&ts, &steps); err == nil {
-				data.Activity = append(data.Activity, ActivityEvent{Timestamp: ts.Format(time.RFC3339), Steps: steps})
+			var hr sql.NullFloat64
+			if err := actRows.Scan(&ts, &steps, &hr); err == nil {
+				ev := ActivityEvent{Timestamp: ts.Format(time.RFC3339), Steps: steps}
+				if hr.Valid {
+					v := hr.Float64
+					ev.HeartRateBPM = &v
+				}
+				data.Activity = append(data.Activity, ev)
 			}
 		}
 	}
