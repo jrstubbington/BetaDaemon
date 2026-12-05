@@ -321,8 +321,8 @@ export const fetchMedications = (hours: number = 48) =>
   request<any[]>(`/api/medications?hours=${hours}`).catch(() => []);
 
 // ── Case Studies ────────────────────────────────────────
-export const fetchCaseStudies = (autoBasal: boolean = false, windowMode: 'dynamic' | 'fixed' = 'dynamic') =>
-  request<any>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}`);
+export const fetchCaseStudies = (autoBasal: boolean = false, windowMode: 'dynamic' | 'fixed' = 'dynamic', signal?: AbortSignal) =>
+  request<any>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}`, { signal });
 
 export const saveCaseStudy = (data: {
   event_timestamp: string;

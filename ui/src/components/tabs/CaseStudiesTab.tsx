@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, ReferenceArea
@@ -51,6 +51,72 @@ interface CaseStudyResponse {
   windows: CaseStudyWindow[];
 }
 
+const CHART_HEIGHT = 220;
+const EMPTY_WINDOWS: CaseStudyWindow[] = [];
+
+// Module-level pure helpers keep chart configuration references (tick
+// formatters, domain functions, tooltip formatter) stable across renders.
+const typeColor = (eventType: string) => {
+  switch (eventType) {
+    case 'meal': return 'var(--accent-primary)';
+    case 'correction': return 'var(--status-warn)';
+    case 'hypo': return 'var(--status-crit)';
+    default: return 'var(--status-info)';
+  }
+};
+
+const rmseColor = (rmse: number) => {
+  if (rmse < 20) return '#34d399';
+  if (rmse < 35) return '#f59e0b';
+  return '#ef4444';
+};
+
+const formatTimestamp = (ts: string) => {
+  try {
+    const d = new Date(ts);
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
+           d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch { return ts; }
+};
+
+const formatAxisMin = (v: number) => {
+  if (v === 0) return 'T₀';
+  const sign = v > 0 ? '+' : '-';
+  const abs = Math.abs(v);
+  if (abs >= 60) {
+    if (abs % 60 === 0) return `${sign}${abs / 60}h`;
+    return `${sign}${(abs / 60).toFixed(1).replace(/\.0$/, '')}h`;
+  }
+  return `${sign}${abs}m`;
+};
+
+const formatTooltipMin = (label: unknown) => {
+  const v = typeof label === 'number' ? label : Number(label);
+  if (!Number.isFinite(v)) return String(label);
+  if (v === 0) return 'T₀ (0m)';
+  const sign = v > 0 ? '+' : '-';
+  const abs = Math.abs(v);
+  const hrs = Math.floor(abs / 60);
+  const mins = abs % 60;
+  const hm = hrs > 0 ? (mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`) : `${mins}m`;
+  return `T${sign}${hm} (${sign}${abs}m)`;
+};
+
+const yDomainMax = (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50);
+
+const tooltipFormatter = (value: any, name: any) => {
+  const labelMap: Record<string, string> = {
+    actualBG: 'Actual BG',
+    predictedBG: 'Predicted BG',
+    contextBG: 'Warmup BG',
+  };
+  const num = typeof value === 'number' ? value : Number(value);
+  const formatted = Number.isFinite(num) ? `${Math.round(num)} mg/dL` : String(value ?? '—');
+  return [formatted, labelMap[String(name)] || String(name)];
+};
+
+const CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
+
 const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [data, setData] = useState<CaseStudyResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -61,26 +127,44 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [autoBasalSim, setAutoBasalSim] = useState(false);
   const [windowMode, setWindowMode] = useState<'dynamic' | 'fixed'>('dynamic');
 
+  // Aborts the in-flight evaluation on unmount, option changes, refresh, and
+  // Strict Mode effect replay; guards against stale responses racing.
+  const abortRef = useRef<AbortController | null>(null);
+  const aliveRef = useRef(true);
+
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsLoading(true);
     setError(null);
     try {
-      const result = await fetchCaseStudies(autoBasalSim, windowMode);
+      const result = await fetchCaseStudies(autoBasalSim, windowMode, controller.signal);
+      if (!aliveRef.current || controller.signal.aborted) return;
       setData(result);
     } catch (e: any) {
+      if (!aliveRef.current || controller.signal.aborted || e?.name === 'AbortError') return;
       setError(e.message || 'Failed to load case studies');
     } finally {
-      setIsLoading(false);
+      if (aliveRef.current && !controller.signal.aborted) setIsLoading(false);
     }
   }, [autoBasalSim, windowMode]);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    aliveRef.current = true;
+    loadData();
+    return () => {
+      aliveRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, [loadData]);
 
   const handleAutoDetect = async () => {
     setIsDetecting(true);
     setDetectNote(null);
     try {
       const result = await autoDetectCaseStudies(168);
+      if (!aliveRef.current) return;
       if (result.skipped > 0) {
         const firstReason = result.skipped_reasons?.[0] ? ` (${result.skipped_reasons[0]})` : '';
         setDetectNote(`Pinned ${result.pinned} coherent case(s); skipped ${result.skipped} with incomplete sync/bolus data${firstReason}.`);
@@ -93,13 +177,16 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
         await loadData();
       }
     } catch (e: any) {
+      if (!aliveRef.current) return;
       setError(e.message || 'Auto-detect failed');
     } finally {
-      setIsDetecting(false);
+      if (aliveRef.current) setIsDetecting(false);
     }
   };
 
-  const handleStar = async (id: number) => {
+  // Stable identities so React.memo'd cards skip re-render on unrelated
+  // parent updates (e.g. App-level sync polling).
+  const handleStar = useCallback(async (id: number) => {
     await toggleCaseStudyStar(id);
     setData(prev => {
       if (!prev) return prev;
@@ -110,15 +197,43 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
         ),
       };
     });
-  };
+  }, []);
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = useCallback(async (id: number) => {
     await deleteCaseStudy(id);
     setData(prev => {
       if (!prev) return prev;
       return { ...prev, windows: prev.windows.filter(w => w.caseStudyId !== id) };
     });
-  };
+  }, []);
+
+  // Derived aggregates: memoized before the early returns below so hook order
+  // is unconditional and reference churn does not revisit every card.
+  const windows = data?.windows ?? EMPTY_WINDOWS;
+  const displayWindows = useMemo(
+    () => (showStarredOnly ? windows.filter(w => w.starred) : windows),
+    [windows, showStarredOnly]
+  );
+  const starredCount = useMemo(
+    () => windows.reduce((s, w) => s + (w.starred ? 1 : 0), 0),
+    [windows]
+  );
+  const statsPool = useMemo(() => {
+    const scored = windows.filter(w => !w.excluded && !w.incoherent);
+    return scored.length > 0 ? scored : windows;
+  }, [windows]);
+  const avgRMSE = useMemo(
+    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.rmse, 0) / statsPool.length : 0),
+    [statsPool]
+  );
+  const avgClarke = useMemo(
+    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.clarkeZoneA, 0) / statsPool.length : 0),
+    [statsPool]
+  );
+  const avgCGEGA = useMemo(
+    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.cgegaAccurate, 0) / statsPool.length : 0),
+    [statsPool]
+  );
 
   if (isLoading) {
     return (
@@ -143,19 +258,8 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
     );
   }
 
-  const windows = data?.windows || [];
-  const displayWindows = showStarredOnly ? windows.filter(w => w.starred) : windows;
-  const starredCount = windows.filter(w => w.starred).length;
-  const scoredWindows = windows.filter(w => !w.excluded && !w.incoherent);
-  const statsPool = scoredWindows.length > 0 ? scoredWindows : windows;
-
-  // Aggregate stats across non-excluded windows
-  const avgRMSE = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.rmse, 0) / statsPool.length : 0;
-  const avgClarke = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.clarkeZoneA, 0) / statsPool.length : 0;
-  const avgCGEGA = statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.cgegaAccurate, 0) / statsPool.length : 0;
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%', overflow: 'auto' }} className="custom-scroll">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%', overflow: 'auto', minWidth: 0 }} className="custom-scroll">
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap', gap: '0.75rem' }}>
         <div>
@@ -304,7 +408,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       )}
 
       {/* Case Study Cards */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0 }}>
         {displayWindows.map((win) => (
           <CaseStudyCard key={win.caseStudyId} window={win} theme={theme} onStar={handleStar} onDelete={handleDelete} />
         ))}
@@ -313,24 +417,18 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   );
 };
 
-const CaseStudyCard: React.FC<{
+interface CaseStudyChartProps {
   window: CaseStudyWindow;
   theme: string;
-  onStar: (id: number) => void;
-  onDelete: (id: number) => void;
-}> = ({ window: win, theme, onStar, onDelete }) => {
-  const [showNotes, setShowNotes] = useState(false);
-  const [notes, setNotes] = useState(win.notes || '');
-  const [saving, setSaving] = useState(false);
+}
 
-  const handleSaveNotes = async () => {
-    setSaving(true);
-    await updateCaseStudyNotes(win.caseStudyId, notes);
-    setSaving(false);
-    setShowNotes(false);
-  };
-
-  const chartData = React.useMemo(() => {
+// Chart-only child: owns all expensive chart data derivation so unmounting an
+// off-screen chart also releases its derived data, and notes/editor state in
+// the parent card never re-renders a mounted chart.
+const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme }) => {
+  // Narrow dependencies: starring replaces the window object but keeps the
+  // trajectory array identities, so points are not rebuilt on star toggles.
+  const chartData = useMemo(() => {
     const data: any[] = [];
     win.contextBGs.forEach((bg, i) => {
       const timeMin = (i - win.contextBGs.length) * 5;
@@ -346,67 +444,158 @@ const CaseStudyCard: React.FC<{
       });
     }
     return data;
-  }, [win]);
+  }, [win.contextBGs, win.actualBGs, win.predictions]);
 
-  const mealMarkers = [
+  const mealMarkers = useMemo(() => [
     ...(win.contextMealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })),
-    ...(win.mealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG }))
-  ];
-  const bolusMarkers = [
+    ...(win.mealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })),
+  ], [win.contextMealEvents, win.mealEvents]);
+
+  const bolusMarkers = useMemo(() => [
     ...(win.contextBolusEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units })),
-    ...(win.bolusEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units }))
-  ];
+    ...(win.bolusEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.units.toFixed(1)}U`, units: e.units })),
+  ], [win.contextBolusEvents, win.bolusEvents]);
 
-  const getTypeColor = () => {
-    switch (win.eventType) {
-      case 'meal': return 'var(--accent-primary)';
-      case 'correction': return 'var(--status-warn)';
-      case 'hypo': return 'var(--status-crit)';
-      default: return 'var(--status-info)';
+  // One-pass grouping by time (Map preserves the original Set insertion
+  // order) instead of repeated per-time filters over the marker arrays.
+  const eventMarkers = useMemo(() => {
+    const byTime = new Map<number, { carbs: number; units: number; meals: number; boluses: number }>();
+    for (const m of mealMarkers) {
+      const g = byTime.get(m.time) ?? { carbs: 0, units: 0, meals: 0, boluses: 0 };
+      g.carbs += m.carbsG;
+      g.meals += 1;
+      byTime.set(m.time, g);
     }
-  };
+    for (const b of bolusMarkers) {
+      const g = byTime.get(b.time) ?? { carbs: 0, units: 0, meals: 0, boluses: 0 };
+      g.units += b.units;
+      g.boluses += 1;
+      byTime.set(b.time, g);
+    }
+    return Array.from(byTime.entries()).map(([time, g], i) => {
+      let text = '';
+      if (g.meals > 0) text += `🍽 ${g.carbs.toFixed(0)}g `;
+      if (g.boluses > 0) text += `💉 ${g.units.toFixed(1)}U`;
 
-  const getRMSEColor = (rmse: number) => {
-    if (rmse < 20) return '#34d399';
-    if (rmse < 35) return '#f59e0b';
-    return '#ef4444';
-  };
+      // Determine color based on what's present
+      const color = g.meals > 0 && g.boluses > 0 ? 'rgba(255, 255, 255, 0.8)' :
+                    g.meals > 0 ? 'rgba(45,212,191,0.8)' : 'rgba(251,191,36,0.8)';
 
-  const formatTimestamp = (ts: string) => {
-    try {
-      const d = new Date(ts);
-      return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
-             d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch { return ts; }
+      // Alternate vertical positions to reduce crowding for adjacent events
+      const position: 'top' | 'insideTop' | 'insideTopLeft' =
+        i % 3 === 0 ? 'top' : i % 3 === 1 ? 'insideTop' : 'insideTopLeft';
+
+      return { time, text: text.trim(), color, position };
+    });
+  }, [mealMarkers, bolusMarkers]);
+
+  const tailH = win.tailHours ?? (Math.max(win.actualBGs.length, win.predictions.length) * 5) / 60;
+  const eventColor = typeColor(win.eventType);
+
+  const tooltipContentStyle = useMemo(() => ({
+    background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+    borderRadius: '10px', border: '1px solid var(--border-color)',
+    backdropFilter: 'blur(8px)', fontSize: '0.8rem',
+  }), [theme]);
+
+  return (
+    <ResponsiveContainer width="100%" height={CHART_HEIGHT} minWidth={0}>
+      <ComposedChart data={chartData} margin={CHART_MARGIN}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
+        <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
+          tickFormatter={formatAxisMin} minTickGap={30} />
+        <YAxis domain={[40, yDomainMax]} stroke="var(--text-muted)" fontSize={10} />
+        <Tooltip
+          labelFormatter={formatTooltipMin}
+          formatter={tooltipFormatter}
+          contentStyle={tooltipContentStyle}
+        />
+        <ReferenceArea y1={70} y2={180} fill={theme === 'dark' ? 'rgba(52,211,153,0.03)' : 'rgba(52,211,153,0.05)'} />
+        <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
+        <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
+        <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
+        {tailH > 6.05 && (
+          <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
+            label={{ value: '+6h', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
+        )}
+        <ReferenceLine x={5} stroke={eventColor} strokeDasharray="2 2"
+          label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: eventColor }} />
+
+        <Line type="monotone" dataKey="contextBG"
+          stroke={theme === 'dark' ? 'rgba(148,163,184,0.4)' : 'rgba(100,116,139,0.4)'}
+          strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} name="contextBG" />
+        <Line type="monotone" dataKey="actualBG"
+          stroke={theme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.85)'}
+          strokeWidth={2} dot={{ r: 1, fill: theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)' }}
+          connectNulls isAnimationActive={false} name="actualBG" />
+        <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
+          dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
+
+        {eventMarkers.map((marker, i) => (
+          <ReferenceLine
+            key={`event-line-${i}`}
+            x={marker.time}
+            stroke={marker.color}
+            strokeOpacity={0.4}
+            strokeDasharray="3 3"
+            label={{ value: marker.text, position: marker.position, fontSize: 9, fill: marker.color }}
+          />
+        ))}
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
+});
+
+interface CaseStudyCardProps {
+  window: CaseStudyWindow;
+  theme: string;
+  onStar: (id: number) => void;
+  onDelete: (id: number) => void;
+}
+
+const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, onStar, onDelete }) => {
+  const [showNotes, setShowNotes] = useState(false);
+  const [notes, setNotes] = useState(win.notes || '');
+  const [saving, setSaving] = useState(false);
+  // Environments without IntersectionObserver (e.g. old browsers/tests)
+  // simply keep charts mounted.
+  const [chartVisible, setChartVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  const chartSlotRef = useRef<HTMLDivElement | null>(null);
+
+  // Lazy chart mounting: mount the SVG chart as the card approaches the
+  // viewport, unmount it once the card is far off-screen. Two observers give
+  // hysteresis so slow scrolling near a boundary does not thrash. Both are
+  // disconnected on unmount; visibility state is local per card, so deleted
+  // or filtered-out cards leave no bookkeeping behind.
+  useEffect(() => {
+    const el = chartSlotRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const mountObserver = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) setChartVisible(true);
+    }, { root: null, rootMargin: '600px 0px' });
+    const unmountObserver = new IntersectionObserver((entries) => {
+      if (entries.every(e => !e.isIntersecting)) setChartVisible(false);
+    }, { root: null, rootMargin: '1600px 0px' });
+    mountObserver.observe(el);
+    unmountObserver.observe(el);
+    return () => {
+      mountObserver.disconnect();
+      unmountObserver.disconnect();
+    };
+  }, []);
+
+  const handleSaveNotes = async () => {
+    setSaving(true);
+    await updateCaseStudyNotes(win.caseStudyId, notes);
+    setSaving(false);
+    setShowNotes(false);
   };
 
   const warmupH = win.warmupHours ?? (win.contextBGs.length * 5) / 60;
   const tailH = win.tailHours ?? (Math.max(win.actualBGs.length, win.predictions.length) * 5) / 60;
   const fmtHours = (h: number) => `${h.toFixed(1).replace(/\.0$/, '')}h`;
   const isExtended = Boolean(win.dynamicBounds && (warmupH > 4.05 || tailH > 6.05));
-
-  const formatAxisMin = (v: number) => {
-    if (v === 0) return 'T₀';
-    const sign = v > 0 ? '+' : '-';
-    const abs = Math.abs(v);
-    if (abs >= 60) {
-      if (abs % 60 === 0) return `${sign}${abs / 60}h`;
-      return `${sign}${(abs / 60).toFixed(1).replace(/\.0$/, '')}h`;
-    }
-    return `${sign}${abs}m`;
-  };
-
-  const formatTooltipMin = (label: unknown) => {
-    const v = typeof label === 'number' ? label : Number(label);
-    if (!Number.isFinite(v)) return String(label);
-    if (v === 0) return 'T₀ (0m)';
-    const sign = v > 0 ? '+' : '-';
-    const abs = Math.abs(v);
-    const hrs = Math.floor(abs / 60);
-    const mins = abs % 60;
-    const hm = hrs > 0 ? (mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`) : `${mins}m`;
-    return `T${sign}${hm} (${sign}${abs}m)`;
-  };
 
   return (
     <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined, opacity: win.excluded ? 0.72 : 1 }}>
@@ -415,7 +604,7 @@ const CaseStudyCard: React.FC<{
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
           <span style={{
             padding: '0.25rem 0.75rem', borderRadius: '20px', fontSize: '0.75rem',
-            fontWeight: 700, background: getTypeColor(), color: '#fff',
+            fontWeight: 700, background: typeColor(win.eventType), color: '#fff',
           }}>
             {win.eventType?.toUpperCase() || 'EVENT'}
           </span>
@@ -516,7 +705,7 @@ const CaseStudyCard: React.FC<{
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', fontWeight: 700 }}>
-            <span>RMSE: <span style={{ color: getRMSEColor(win.rmse), fontSize: '0.9rem' }}>{win.rmse.toFixed(1)}</span></span>
+            <span>RMSE: <span style={{ color: rmseColor(win.rmse), fontSize: '0.9rem' }}>{win.rmse.toFixed(1)}</span></span>
             <span style={{ color: 'var(--text-muted)' }}>Clarke A: {win.clarkeZoneA.toFixed(0)}%</span>
             <span style={{ color: 'var(--text-muted)' }}>CG-EGA: {win.cgegaAccurate.toFixed(0)}%</span>
           </div>
@@ -555,81 +744,20 @@ const CaseStudyCard: React.FC<{
         </div>
       )}
 
-      {/* Chart */}
-      <div style={{ height: 220, width: '100%' }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
-            <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
-              tickFormatter={formatAxisMin} minTickGap={30} />
-            <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={10} />
-            <Tooltip
-              labelFormatter={formatTooltipMin}
-              formatter={(value: any, name: any) => {
-                const labelMap: Record<string, string> = {
-                  actualBG: 'Actual BG',
-                  predictedBG: 'Predicted BG',
-                  contextBG: 'Warmup BG',
-                };
-                const num = typeof value === 'number' ? value : Number(value);
-                const formatted = Number.isFinite(num) ? `${Math.round(num)} mg/dL` : String(value ?? '—');
-                return [formatted, labelMap[String(name)] || String(name)];
-              }}
-              contentStyle={{
-                background: theme === 'dark' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-                borderRadius: '10px', border: '1px solid var(--border-color)',
-                backdropFilter: 'blur(8px)', fontSize: '0.8rem',
-              }}
-            />
-            <ReferenceArea y1={70} y2={180} fill={theme === 'dark' ? 'rgba(52,211,153,0.03)' : 'rgba(52,211,153,0.05)'} />
-            <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
-            <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
-            <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
-            {tailH > 6.05 && (
-              <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
-                label={{ value: '+6h', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
-            )}
-            <ReferenceLine x={5} stroke={getTypeColor()} strokeDasharray="2 2"
-              label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: getTypeColor() }} />
-
-            <Line type="monotone" dataKey="contextBG"
-              stroke={theme === 'dark' ? 'rgba(148,163,184,0.4)' : 'rgba(100,116,139,0.4)'}
-              strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} name="contextBG" />
-            <Line type="monotone" dataKey="actualBG"
-              stroke={theme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.85)'}
-              strokeWidth={2} dot={{ r: 1, fill: theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)' }}
-              connectNulls isAnimationActive={false} name="actualBG" />
-            <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
-              dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
-
-            {Array.from(new Set([...mealMarkers.map(m => m.time), ...bolusMarkers.map(b => b.time)])).map((time, i) => {
-              const meals = mealMarkers.filter(m => m.time === time);
-              const boluses = bolusMarkers.filter(b => b.time === time);
-              
-              let text = '';
-              if (meals.length > 0) text += `🍽 ${meals.reduce((sum, m) => sum + m.carbsG, 0).toFixed(0)}g `;
-              if (boluses.length > 0) text += `💉 ${boluses.reduce((sum, b) => sum + b.units, 0).toFixed(1)}U`;
-              
-              // Determine color based on what's present
-              const color = meals.length > 0 && boluses.length > 0 ? 'rgba(255, 255, 255, 0.8)' : 
-                            meals.length > 0 ? 'rgba(45,212,191,0.8)' : 'rgba(251,191,36,0.8)';
-                            
-              // Alternate vertical positions to reduce crowding for adjacent events
-              const position = i % 3 === 0 ? 'top' : i % 3 === 1 ? 'insideTop' : 'insideTopLeft';
-
-              return (
-                <ReferenceLine 
-                  key={`event-line-${i}`} 
-                  x={time} 
-                  stroke={color} 
-                  strokeOpacity={0.4}
-                  strokeDasharray="3 3"
-                  label={{ value: text.trim(), position: position, fontSize: 9, fill: color }} 
-                />
-              );
-            })}
-          </ComposedChart>
-        </ResponsiveContainer>
+      {/* Chart slot: fixed deterministic height reserves layout space; the
+          heavy SVG chart mounts only when scrolled near the viewport. */}
+      <div ref={chartSlotRef} style={{ height: CHART_HEIGHT, width: '100%', minWidth: 0 }}>
+        {chartVisible ? (
+          <CaseStudyChart window={win} theme={theme} />
+        ) : (
+          <div style={{
+            height: '100%', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: '0.75rem', color: 'var(--text-muted)', opacity: 0.6,
+            border: '1px dashed var(--border-color)', borderRadius: '8px',
+          }}>
+            Chart renders when scrolled into view
+          </div>
+        )}
       </div>
 
       {/* Per-zone CG-EGA breakdown */}
@@ -641,6 +769,6 @@ const CaseStudyCard: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 export default CaseStudiesTab;
