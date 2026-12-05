@@ -20,29 +20,33 @@ var (
 // FoodItem represents a saved Food Library item.
 // All legacy fields preserve exact JSON tags for UI backward compatibility.
 type FoodItem struct {
-	ID              int      `json:"id"`
-	Name            string   `json:"name"`
-	Category        string   `json:"category"`
-	ServingDesc     string   `json:"serving_desc"`
-	CarbsG          float64  `json:"carbs_g"`
-	FatG            float64  `json:"fat_g"`
-	ProteinG        float64  `json:"protein_g"`
-	SugarG          float64  `json:"sugar_g"`
-	FiberG          float64  `json:"fiber_g"`
-	GiTier          string   `json:"gi_tier"`
-	GlycemicIndex   int      `json:"glycemic_index"`
-	Barcode         string   `json:"barcode,omitempty"`
-	Brand           string   `json:"brand,omitempty"`
-	IngredientsText string   `json:"ingredients_text,omitempty"`
-	ServingWeightG  *float64 `json:"serving_weight_g,omitempty"`
-	GiRationale     string   `json:"gi_rationale,omitempty"`
-	Source          string   `json:"source,omitempty"`
-	GiClamped       bool     `json:"gi_clamped,omitempty"`
-	UpdatedAt       string   `json:"updated_at,omitempty"`
-	NovaGroup       *int     `json:"nova_group,omitempty"`
-	NutriscoreGrade string   `json:"nutriscore_grade,omitempty"`
-	SaturatedFatG   *float64 `json:"saturated_fat_g,omitempty"`
-	AdditivesCount  *int     `json:"additives_count,omitempty"`
+	ID               int      `json:"id"`
+	Name             string   `json:"name"`
+	Category         string   `json:"category"`
+	ServingDesc      string   `json:"serving_desc"`
+	CarbsG           float64  `json:"carbs_g"`
+	FatG             float64  `json:"fat_g"`
+	ProteinG         float64  `json:"protein_g"`
+	SugarG           float64  `json:"sugar_g"`
+	FiberG           float64  `json:"fiber_g"`
+	GiTier           string   `json:"gi_tier"`
+	GlycemicIndex    int      `json:"glycemic_index"`
+	Barcode          string   `json:"barcode,omitempty"`
+	Brand            string   `json:"brand,omitempty"`
+	IngredientsText  string   `json:"ingredients_text,omitempty"`
+	ServingWeightG   *float64 `json:"serving_weight_g,omitempty"`
+	GiRationale      string   `json:"gi_rationale,omitempty"`
+	Source           string   `json:"source,omitempty"`
+	GiClamped        bool     `json:"gi_clamped,omitempty"`
+	UpdatedAt        string   `json:"updated_at,omitempty"`
+	NovaGroup        *int     `json:"nova_group,omitempty"`
+	NutriscoreGrade  string   `json:"nutriscore_grade,omitempty"`
+	SaturatedFatG    *float64 `json:"saturated_fat_g,omitempty"`
+	AdditivesCount   *int     `json:"additives_count,omitempty"`
+	SodiumMg         *float64 `json:"sodium_mg,omitempty"`
+	PhysicalForm     string   `json:"physical_form"`
+	NutriscoreSource string   `json:"nutriscore_source,omitempty"`
+	NovaSource       string   `json:"nova_source,omitempty"`
 }
 
 // FoodUpsertRequest accepts both legacy /api/foods payloads and extended scanner metadata.
@@ -72,6 +76,10 @@ type FoodUpsertRequest struct {
 	NutriscoreGrade    *string  `json:"nutriscore_grade,omitempty"`
 	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
 	AdditivesCount     *int     `json:"additives_count,omitempty"`
+	SodiumMg           *float64 `json:"sodium_mg,omitempty"`
+	PhysicalForm       *string  `json:"physical_form,omitempty"`
+	NutriscoreSource   *string  `json:"nutriscore_source,omitempty"`
+	NovaSource         *string  `json:"nova_source,omitempty"`
 }
 
 // NormalizeNovaGroup returns a pointer to v when v is in [1, 4], or nil otherwise.
@@ -164,6 +172,10 @@ func EnsureSchema(db *sql.DB) error {
 		{"nutriscore_grade", `ALTER TABLE foods ADD COLUMN nutriscore_grade TEXT`},
 		{"saturated_fat_g", `ALTER TABLE foods ADD COLUMN saturated_fat_g REAL`},
 		{"additives_count", `ALTER TABLE foods ADD COLUMN additives_count INTEGER`},
+		{"sodium_mg", `ALTER TABLE foods ADD COLUMN sodium_mg REAL`},
+		{"physical_form", `ALTER TABLE foods ADD COLUMN physical_form TEXT NOT NULL DEFAULT 'solid'`},
+		{"nutriscore_source", `ALTER TABLE foods ADD COLUMN nutriscore_source TEXT`},
+		{"nova_source", `ALTER TABLE foods ADD COLUMN nova_source TEXT`},
 	}
 
 	for _, m := range migrations {
@@ -244,7 +256,8 @@ func (s *Store) db() (*sql.DB, error) {
 
 const foodSelectCols = `id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index,
 	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at,
-	nova_group, nutriscore_grade, saturated_fat_g, additives_count`
+	nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
+	physical_form, nutriscore_source, nova_source`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -253,7 +266,8 @@ type rowScanner interface {
 func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	var f FoodItem
 	var barcode, brand, ingredients, rationale, source, updatedAt, nutriscore sql.NullString
-	var servingWeight, satFat sql.NullFloat64
+	var physicalForm, nutriSource, novaSource sql.NullString
+	var servingWeight, satFat, sodium sql.NullFloat64
 	var giClamped, novaGroup, additivesCount sql.NullInt64
 
 	err := scanner.Scan(
@@ -262,7 +276,8 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 		&f.GiTier, &f.GlycemicIndex,
 		&barcode, &brand, &ingredients, &servingWeight,
 		&rationale, &source, &giClamped, &updatedAt,
-		&novaGroup, &nutriscore, &satFat, &additivesCount,
+		&novaGroup, &nutriscore, &satFat, &additivesCount, &sodium,
+		&physicalForm, &nutriSource, &novaSource,
 	)
 	if err != nil {
 		return FoodItem{}, err
@@ -308,6 +323,22 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	if additivesCount.Valid && additivesCount.Int64 >= 0 {
 		ac := int(additivesCount.Int64)
 		f.AdditivesCount = &ac
+	}
+	if sodium.Valid && sodium.Float64 >= 0 {
+		so := round1(sodium.Float64)
+		f.SodiumMg = &so
+	}
+	if physicalForm.Valid {
+		f.PhysicalForm = NormalizePhysicalForm(physicalForm.String)
+	}
+	if f.PhysicalForm == "" {
+		f.PhysicalForm = PhysicalFormSolid
+	}
+	if nutriSource.Valid {
+		f.NutriscoreSource = NormalizeNutriscoreSource(nutriSource.String)
+	}
+	if novaSource.Valid {
+		f.NovaSource = NormalizeNovaSource(novaSource.String)
 	}
 	return f, nil
 }
@@ -443,17 +474,45 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		giClamped = 1
 	}
 
-	var novaVal sql.NullInt64
-	if req.NovaGroup != nil {
-		novaVal = nullInt(NormalizeNovaGroup(*req.NovaGroup))
+	// Physical form: explicit value wins; otherwise classify deterministically
+	// from the name/category so beverages are scored in the beverage category.
+	physicalForm := ""
+	if req.PhysicalForm != nil {
+		physicalForm = NormalizePhysicalForm(*req.PhysicalForm)
+	}
+	if physicalForm == "" {
+		physicalForm = ClassifyPhysicalForm(name, category)
 	}
 
-	var nutriscoreVal sql.NullString
-	if req.NutriscoreGrade != nil {
-		if norm := NormalizeNutriscoreGrade(*req.NutriscoreGrade); norm != "" {
-			nutriscoreVal = sql.NullString{String: norm, Valid: true}
-		}
+	// Effective serving weight used to scale per-serving macros to a 100 g basis.
+	var servingWeight *float64
+	if weightVal.Valid {
+		w := weightVal.Float64
+		servingWeight = &w
 	}
+
+	// Nutri-Score: a provided grade keeps explicit or inferred provenance
+	// ('off' when saving an Open Food Facts scan, 'manual' otherwise); a
+	// missing grade is filled by the deterministic computed fallback, which
+	// never fabricates a grade over 'off'/'manual' provenance.
+	computeNutri := func() string {
+		input, ok := BuildNutriScoreInput(servingWeight, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.SaturatedFatG, req.SodiumMg, physicalForm)
+		if !ok {
+			return ""
+		}
+		return ComputeNutriScore(input)
+	}
+	grade, gradeSrc := resolveNutriScoreWithFallback(stringValue(req.NutriscoreGrade), stringValue(req.NutriscoreSource), source, computeNutri)
+	nutriscoreVal := nullStr(grade)
+	nutriSourceVal := nullStr(gradeSrc)
+
+	// NOVA: same provenance rules, computed from the ingredients list.
+	computeNova := func() *int {
+		return ComputeNOVAGroupFromIngredients(ingredientsVal.String)
+	}
+	novaPtr, novaSrc := resolveNovaWithFallback(req.NovaGroup, stringValue(req.NovaSource), source, computeNova)
+	novaVal := nullInt(novaPtr)
+	novaSourceVal := nullStr(novaSrc)
 
 	var satFatVal sql.NullFloat64
 	if req.SaturatedFatG != nil && *req.SaturatedFatG >= 0 {
@@ -466,6 +525,12 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		additivesVal = sql.NullInt64{Int64: int64(*req.AdditivesCount), Valid: true}
 	}
 
+	var sodiumVal sql.NullFloat64
+	if req.SodiumMg != nil && *req.SodiumMg >= 0 {
+		so := round1(*req.SodiumMg)
+		sodiumVal = sql.NullFloat64{Float64: so, Valid: true}
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	res, err := conn.Exec(`
@@ -473,14 +538,16 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 			name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g,
 			gi_tier, glycemic_index, barcode, brand, ingredients_text, serving_weight_g,
 			gi_rationale, source, gi_clamped, updated_at,
-			nova_group, nutriscore_grade, saturated_fat_g, additives_count
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
+			physical_form, nutriscore_source, nova_source
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
 		barcodeVal, brandVal, ingredientsVal, weightVal,
 		rationaleVal, source, giClamped, nowStr,
-		novaVal, nutriscoreVal, satFatVal, additivesVal,
+		novaVal, nutriscoreVal, satFatVal, additivesVal, sodiumVal,
+		physicalForm, nutriSourceVal, novaSourceVal,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -567,14 +634,6 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 	if req.GiClamped != nil {
 		clamped = *req.GiClamped
 	}
-	novaGroup := existing.NovaGroup
-	if req.NovaGroup != nil {
-		novaGroup = NormalizeNovaGroup(*req.NovaGroup)
-	}
-	nutriscore := existing.NutriscoreGrade
-	if req.NutriscoreGrade != nil {
-		nutriscore = NormalizeNutriscoreGrade(*req.NutriscoreGrade)
-	}
 	satFat := existing.SaturatedFatG
 	if req.SaturatedFatG != nil {
 		if *req.SaturatedFatG >= 0 {
@@ -582,6 +641,15 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			satFat = &sf
 		} else {
 			satFat = nil
+		}
+	}
+	sodium := existing.SodiumMg
+	if req.SodiumMg != nil {
+		if *req.SodiumMg >= 0 {
+			so := round1(*req.SodiumMg)
+			sodium = &so
+		} else {
+			sodium = nil
 		}
 	}
 	additivesCount := existing.AdditivesCount
@@ -594,6 +662,80 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		}
 	}
 
+	// Physical form: an explicit value wins; otherwise preserve the existing
+	// value (reclassifying only when the stored value is invalid/empty).
+	physicalForm := NormalizePhysicalForm(existing.PhysicalForm)
+	if req.PhysicalForm != nil {
+		if pf := NormalizePhysicalForm(*req.PhysicalForm); pf != "" {
+			physicalForm = pf
+		}
+	}
+	if physicalForm == "" {
+		physicalForm = ClassifyPhysicalForm(name, category)
+	}
+
+	// Nutri-Score resolution: omitted fields preserve existing values; a
+	// provided grade is a user/OFF edit and is recorded with explicit or
+	// inferred provenance ('off' for Open Food Facts rows, 'manual' otherwise);
+	// a previously 'computed' grade is refreshed against the updated macros;
+	// a missing grade (not owned by 'off'/'manual') gets the computed fallback.
+	grade := existing.NutriscoreGrade
+	gradeSrc := existing.NutriscoreSource
+	if req.NutriscoreGrade != nil {
+		grade = NormalizeNutriscoreGrade(*req.NutriscoreGrade)
+		if src := NormalizeNutriscoreSource(stringValue(req.NutriscoreSource)); src != "" {
+			gradeSrc = src
+		} else if source == "openfoodfacts" && grade != "" {
+			gradeSrc = NutriScoreSourceOff
+		} else {
+			gradeSrc = NutriScoreSourceManual
+		}
+	} else if src := NormalizeNutriscoreSource(stringValue(req.NutriscoreSource)); src != "" {
+		gradeSrc = src
+	}
+
+	computeNutri := func() string {
+		input, ok := BuildNutriScoreInput(servingWeight, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, satFat, sodium, physicalForm)
+		if !ok {
+			return ""
+		}
+		return ComputeNutriScore(input)
+	}
+	if grade != "" && gradeSrc == NutriScoreSourceComputed {
+		// Refresh a previously computed grade against the new macros.
+		if refreshed := computeNutri(); refreshed != "" {
+			grade = refreshed
+		}
+	}
+	grade, gradeSrc = applyNutriScoreFallback(grade, gradeSrc, computeNutri)
+
+	// NOVA resolution: mirror of the Nutri-Score rules, computed from the
+	// (possibly updated) ingredients list.
+	novaGroup := existing.NovaGroup
+	novaSrc := existing.NovaSource
+	if req.NovaGroup != nil {
+		novaGroup = NormalizeNovaGroup(*req.NovaGroup)
+		if src := NormalizeNovaSource(stringValue(req.NovaSource)); src != "" {
+			novaSrc = src
+		} else if source == "openfoodfacts" && novaGroup != nil {
+			novaSrc = NovaSourceOff
+		} else {
+			novaSrc = NovaSourceManual
+		}
+	} else if src := NormalizeNovaSource(stringValue(req.NovaSource)); src != "" {
+		novaSrc = src
+	}
+
+	computeNova := func() *int {
+		return ComputeNOVAGroupFromIngredients(ingredients)
+	}
+	if novaGroup != nil && novaSrc == NovaSourceComputedIngredients {
+		if refreshed := computeNova(); refreshed != nil {
+			novaGroup = refreshed
+		}
+	}
+	novaGroup, novaSrc = applyNovaFallback(novaGroup, novaSrc, computeNova)
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	_, err = conn.Exec(`
@@ -603,14 +745,16 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			gi_tier = ?, glycemic_index = ?,
 			barcode = ?, brand = ?, ingredients_text = ?, serving_weight_g = ?,
 			gi_rationale = ?, source = ?, gi_clamped = ?, updated_at = ?,
-			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?
+			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?, sodium_mg = ?,
+			physical_form = ?, nutriscore_source = ?, nova_source = ?
 		WHERE id = ?`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
 		nullStr(barcode), nullStr(brand), nullStr(ingredients), nullFloat(servingWeight),
 		nullStr(rationale), source, boolToInt(clamped), nowStr,
-		nullInt(novaGroup), nullStr(nutriscore), nullFloat(satFat), nullInt(additivesCount),
+		nullInt(novaGroup), nullStr(grade), nullFloat(satFat), nullInt(additivesCount), nullFloat(sodium),
+		physicalForm, nullStr(gradeSrc), nullStr(novaSrc),
 		id,
 	)
 	if err != nil {

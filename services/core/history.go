@@ -372,6 +372,13 @@ func configureDB(conn *sql.DB) {
 	}
 	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_meal_id ON meal_food_links(meal_id)`)
 	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_food_id ON meal_food_links(food_id)`)
+
+	// Track A: additive, versioned, reversible basal telemetry schema (shadow
+	// collection). Unlike the legacy statements above, this migration is checked:
+	// a readiness failure must surface as an error alert, never silently "no data".
+	if err := ApplyBasalTelemetrySchema(conn); err != nil {
+		log.Printf("[TrackA] basal telemetry schema migration failed (strict telemetry readers unavailable): %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios
@@ -425,18 +432,38 @@ func GetPatientWeightKg() float64 {
 }
 
 // GetCurrentBasalRateUHr returns the most recently recorded basal rate (U/hr),
-// falling back to 1.0 U/hr if no valid basal history is available.
+// falling back to 1.0 U/hr ONLY when the latest basal data is unknown/missing
+// or out of the plausible modeling range.
+//
+// Known-zero vs unknown (defect fix): an explicitly recorded 0.0 U/hr is a
+// REAL pump suspension in the legacy `basal_rates` compatibility table — it is
+// a KNOWN value and passes through unchanged (return 0.0). The 1.0 U/hr
+// fallback applies ONLY to unknown/missing data (no row, unreadable row) or
+// implausible values (negative/corrupt, or > 10.0 U/hr). The >0.1 floor
+// survives only as a fallback trigger for sub-threshold POSITIVE rates, not
+// as a suppression of the explicit zero.
+//
+// Track A (A6) legacy adapter: this function remains the legacy scalar adapter
+// that feeds frozen clinical-ratio discovery / calibration inputs
+// (report.go:DiscoverEmergentClinicalRatiosWithBasal, main.go calibration
+// handlers). Strict validity-aware reads use GetCurrentBasalRateTelemetry
+// (basal_telemetry.go), which never conflates unknown with zero.
 func GetCurrentBasalRateUHr() float64 {
 	const fallbackBasal = 1.0
 	conn := getDB()
 	if conn == nil {
 		return fallbackBasal
 	}
-	var r float64
-	if err := conn.QueryRow(`SELECT rate_u_hr FROM basal_rates ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&r); err == nil && r > 0.1 && r < 10.0 {
-		return r
+	var r sql.NullFloat64
+	if err := conn.QueryRow(`SELECT rate_u_hr FROM basal_rates ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&r); err == nil && r.Valid {
+		if r.Float64 == 0.0 {
+			return 0.0 // explicit known suspension: never substituted by the fallback
+		}
+		if r.Float64 > 0.1 && r.Float64 < 10.0 {
+			return r.Float64
+		}
 	}
-	return fallbackBasal
+	return fallbackBasal // unknown/missing/implausible data only
 }
 
 func SaveUserSettings(s UserSettings) error {

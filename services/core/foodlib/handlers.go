@@ -33,6 +33,7 @@ func NewHandler(store *Store, off *OFFClient, vlm *VLMClient) *Handler {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/foods", h.handleFoods)
 	mux.HandleFunc("/api/foods/audit-gi", h.handleAuditGI)
+	mux.HandleFunc("/api/foodlib/backfill-scores", h.handleBackfillScores)
 	mux.HandleFunc("/api/scanner/health", h.handleScannerHealth)
 	mux.HandleFunc("/api/scanner/barcode/{code}", h.handleBarcodeLookup)
 	mux.HandleFunc("/api/scanner/label", h.handleLabelScan)
@@ -231,7 +232,7 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		rationale = AppendRationale(rationale, clampRationale)
 	}
 
-	writeJSON(w, http.StatusOK, ScannedFoodPreview{
+	preview := ScannedFoodPreview{
 		Name:               prod.Name,
 		Brand:              prod.Brand,
 		Category:           "Uncategorized",
@@ -243,6 +244,7 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		FiberG:             prod.FiberG,
 		FatG:               prod.FatG,
 		SaturatedFatG:      prod.SaturatedFatG,
+		SodiumMg:           prod.SodiumMg,
 		ProteinG:           prod.ProteinG,
 		IngredientsText:    prod.IngredientsText,
 		Barcode:            prod.Barcode,
@@ -257,7 +259,17 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		NovaGroup:          prod.NovaGroup,
 		NutriscoreGrade:    prod.NutriscoreGrade,
 		AdditivesCount:     prod.AdditivesCount,
-	})
+		PhysicalForm:       ClassifyPhysicalForm(prod.Name, ""),
+	}
+	// Official Open Food Facts scores take precedence and are labeled 'off'
+	// so downstream saves never replace them with computed fallbacks.
+	if prod.NutriscoreGrade != "" {
+		preview.NutriscoreSource = NutriScoreSourceOff
+	}
+	if prod.NovaGroup != nil {
+		preview.NovaSource = NovaSourceOff
+	}
+	writeJSON(w, http.StatusOK, preview)
 }
 
 func (h *Handler) handleLabelScan(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +474,29 @@ func (h *Handler) handleAuditGI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleBackfillScores runs the idempotent Food Library score backfill
+// (missing physical_form / Nutri-Score / NOVA with explicit provenance).
+// Valid official Open Food Facts ('off') and user-edited ('manual') values
+// are never overwritten; blank/"unknown"/zero scores are treated as missing
+// and scored even on Manual Entry foods.
+func (h *Handler) handleBackfillScores(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	res, err := h.store.BackfillScores()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 	return ScannedFoodPreview{
 		Name:               f.Name,
@@ -475,6 +510,7 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		FiberG:             f.FiberG,
 		FatG:               f.FatG,
 		SaturatedFatG:      f.SaturatedFatG,
+		SodiumMg:           f.SodiumMg,
 		ProteinG:           f.ProteinG,
 		IngredientsText:    f.IngredientsText,
 		Barcode:            f.Barcode,
@@ -488,7 +524,10 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		ExistingFood:       f,
 		NovaGroup:          f.NovaGroup,
 		NutriscoreGrade:    f.NutriscoreGrade,
+		NutriscoreSource:   f.NutriscoreSource,
+		NovaSource:         f.NovaSource,
 		AdditivesCount:     f.AdditivesCount,
+		PhysicalForm:       f.PhysicalForm,
 	}
 }
 

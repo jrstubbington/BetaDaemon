@@ -37,19 +37,19 @@ var (
 )
 
 type OptimizeRequest struct {
-	Weight         float64 `json:"weight"`
-	CarbsG         float64 `json:"carbs_g"`
-	SugarG         float64 `json:"sugar_g"`
-	FatG           float64 `json:"fat_g"`
-	ProteinG       float64 `json:"protein_g"`
-	FiberG         float64 `json:"fiber_g"`
-	GlycemicIndex  float64 `json:"glycemic_index"`
-	InfusionSite   string  `json:"infusion_site"`
-	ModelType      string  `json:"model_type"`
-	DeliveryMode   string  `json:"delivery_mode"`
-	EnableLSTM     bool    `json:"enable_lstm"`
-	SimulateOnly   bool    `json:"simulate_only"`
-	ManualBolus    float64 `json:"manual_bolus"`
+	Weight        float64 `json:"weight"`
+	CarbsG        float64 `json:"carbs_g"`
+	SugarG        float64 `json:"sugar_g"`
+	FatG          float64 `json:"fat_g"`
+	ProteinG      float64 `json:"protein_g"`
+	FiberG        float64 `json:"fiber_g"`
+	GlycemicIndex float64 `json:"glycemic_index"`
+	InfusionSite  string  `json:"infusion_site"`
+	ModelType     string  `json:"model_type"`
+	DeliveryMode  string  `json:"delivery_mode"`
+	EnableLSTM    bool    `json:"enable_lstm"`
+	SimulateOnly  bool    `json:"simulate_only"`
+	ManualBolus   float64 `json:"manual_bolus"`
 }
 
 type TrajectoryState struct {
@@ -70,20 +70,20 @@ type TrajectoryState struct {
 
 // DoseHistoryEntry records a single raw MPC output for temporal smoothing.
 type DoseHistoryEntry struct {
-	Timestamp  time.Time
-	RawDose    float64 // Raw MPC immediate bolus (before smoothing)
-	TotalDose  float64 // Raw MPC total dose (immediate + delayed)
+	Timestamp time.Time
+	RawDose   float64 // Raw MPC immediate bolus (before smoothing)
+	TotalDose float64 // Raw MPC total dose (immediate + delayed)
 }
 
 // StabilityAssessment provides anti-jitter safety metadata for the UI.
 type StabilityAssessment struct {
-	RawDose        float64 `json:"raw_dose"`         // Unsmoothed MPC output (for transparency)
-	SmoothedDose   float64 `json:"smoothed_dose"`    // EMA-smoothed recommendation
-	Confidence     string  `json:"confidence"`       // "high", "medium", "low"
+	RawDose        float64 `json:"raw_dose"`        // Unsmoothed MPC output (for transparency)
+	SmoothedDose   float64 `json:"smoothed_dose"`   // EMA-smoothed recommendation
+	Confidence     string  `json:"confidence"`      // "high", "medium", "low"
 	ConfidenceNote string  `json:"confidence_note"` // Human-readable explanation
-	Variance       float64 `json:"variance"`         // Dose variance over window (U²)
-	IsStable       bool    `json:"is_stable"`        // True if variance < threshold
-	SensorAnomaly  bool    `json:"sensor_anomaly"`   // True if CGM reading was flagged as noise
+	Variance       float64 `json:"variance"`        // Dose variance over window (U²)
+	IsStable       bool    `json:"is_stable"`       // True if variance < threshold
+	SensorAnomaly  bool    `json:"sensor_anomaly"`  // True if CGM reading was flagged as noise
 }
 
 // ClinicalRecommendation provides a parallel dose calculation based on the user's
@@ -92,11 +92,11 @@ type StabilityAssessment struct {
 type ClinicalRecommendation struct {
 	CarbDose       float64 `json:"carb_dose"`       // Carbs / ICR
 	CorrectionDose float64 `json:"correction_dose"` // (BG - Target) / CF, floored at 0
-	TotalDose      float64 `json:"total_dose"`       // CarbDose + CorrectionDose
-	ICR            float64 `json:"icr"`              // User's ICR setting
-	CF             float64 `json:"cf"`               // User's CF setting
-	TargetBG       float64 `json:"target_bg"`        // User's target BG
-	CurrentBG      float64 `json:"current_bg"`       // BG used for correction calc
+	TotalDose      float64 `json:"total_dose"`      // CarbDose + CorrectionDose
+	ICR            float64 `json:"icr"`             // User's ICR setting
+	CF             float64 `json:"cf"`              // User's CF setting
+	TargetBG       float64 `json:"target_bg"`       // User's target BG
+	CurrentBG      float64 `json:"current_bg"`      // BG used for correction calc
 }
 
 // StartingStateSnapshot records the exact initial physiological snapshot used by /api/optimize
@@ -128,10 +128,10 @@ type OptimizeResponse struct {
 	ClinicalRecommendation ClinicalRecommendation `json:"clinical_recommendation"`
 	// Pure ODE (47-state, pre-LSTM-residual) glucose baseline across the horizon.
 	// Only populated when LSTM residuals are merged into the hybrid forecast.
-	OdeBaselineMgDl        []float64              `json:"ode_baseline_mgdl,omitempty"`
+	OdeBaselineMgDl []float64 `json:"ode_baseline_mgdl,omitempty"`
 	// Maximum |hybrid - ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
-	LstmMaxAbsDelta        float64                `json:"lstm_max_abs_delta"`
-	SensorAnomaly          bool                   `json:"-"` // Internal flag, surfaced via Stability
+	LstmMaxAbsDelta float64 `json:"lstm_max_abs_delta"`
+	SensorAnomaly   bool    `json:"-"` // Internal flag, surfaced via Stability
 }
 
 func resolveDeliveryMode(requested string, sensorMode string) string {
@@ -245,7 +245,7 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 		}
 	case *model.UvaPadovaModel:
 		uva := typedModel
-		
+
 		// The baseline subcutaneous insulin pool is determined by the continuous basal rate.
 		// We calculate the exact steady state mass to subtract it from total IOB.
 		I_in := uva.Params.InitBasalRatePmolMin
@@ -2469,6 +2469,11 @@ func main() {
 
 	InitDB()
 
+	// Food Library score backfill: idempotently populate missing physical_form /
+	// Nutri-Score / NOVA values with explicit provenance. Never touches official
+	// Open Food Facts ('off') or user-edited ('manual') scores.
+	backfillFoodScoresOnStartup(foodlib.NewStoreWithProvider(getDB))
+
 	go StartAutonomousPredictor()
 	go StartDailySystemIdPipeline()
 
@@ -2589,7 +2594,7 @@ func handleGetLatestSiteChange(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{})
 		return
 	}
-	
+
 	json.NewEncoder(w).Encode(rec)
 }
 
@@ -2655,6 +2660,6 @@ func handleGetLatestSensorChange(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{})
 		return
 	}
-	
+
 	json.NewEncoder(w).Encode(rec)
 }

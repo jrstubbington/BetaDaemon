@@ -1,3 +1,12 @@
+/** Physical form of a food item — drives Nutri-Score beverage-category scoring. */
+export type FoodPhysicalForm = 'solid' | 'semi_solid' | 'liquid';
+
+/** Provenance for a Nutri-Score grade: official OFF, locally computed, or user-set. */
+export type NutriScoreSource = 'off' | 'computed' | 'manual';
+
+/** Provenance for a NOVA group: official OFF, computed from ingredients, or user-set. */
+export type NovaSource = 'off' | 'computed_ingredients' | 'manual';
+
 export interface FoodItem {
   id: number;
   name: string;
@@ -20,6 +29,10 @@ export interface FoodItem {
   updated_at?: string;
   nova_group?: number | null;
   nutriscore_grade?: string;
+  nutriscore_source?: NutriScoreSource | null;
+  nova_source?: NovaSource | null;
+  physical_form?: FoodPhysicalForm;
+  sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
 }
@@ -44,6 +57,10 @@ export interface FoodUpsertPayload {
   gi_clamped?: boolean;
   nova_group?: number | null;
   nutriscore_grade?: string;
+  nutriscore_source?: NutriScoreSource | null;
+  nova_source?: NovaSource | null;
+  physical_form?: FoodPhysicalForm;
+  sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
 }
@@ -82,7 +99,29 @@ export interface ScannedFoodPreview {
   existing_food?: FoodItem | null;
   nova_group?: number | null;
   nutriscore_grade?: string;
+  nutriscore_source?: NutriScoreSource | null;
+  nova_source?: NovaSource | null;
+  physical_form?: FoodPhysicalForm;
+  sodium_mg?: number | null;
   additives_count?: number | null;
+}
+
+export interface BackfillScoreDiff {
+  id: number;
+  name: string;
+  field: 'physical_form' | 'nutriscore_grade' | 'nova_group' | string;
+  old_value: string;
+  new_value: string;
+}
+
+export interface BackfillScoresResponse {
+  total_scanned: number;
+  updated_count: number;
+  physical_forms_updated: number;
+  nutriscores_computed: number;
+  nova_groups_computed: number;
+  protected_count: number;
+  diffs: BackfillScoreDiff[];
 }
 
 export interface GIAuditDiff {

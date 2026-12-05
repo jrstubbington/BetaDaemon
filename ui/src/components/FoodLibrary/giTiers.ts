@@ -1,3 +1,5 @@
+import type { FoodPhysicalForm } from '../../types';
+
 export interface GITierOption {
   value: string;
   label: string;
@@ -105,6 +107,36 @@ export interface FoodQualityBadgeMeta {
   bg: string;
   border: string;
 }
+
+// ── Physical form (Nutri-Score beverage scoring category) ──
+
+export interface PhysicalFormOption {
+  value: FoodPhysicalForm;
+  label: string;
+}
+
+export const PHYSICAL_FORMS: PhysicalFormOption[] = [
+  { value: 'solid', label: 'Solid' },
+  { value: 'semi_solid', label: 'Semi-Solid' },
+  { value: 'liquid', label: 'Liquid' },
+];
+
+export const getPhysicalFormMeta = (form?: string | null): PhysicalFormOption =>
+  PHYSICAL_FORMS.find((f) => f.value === (form || 'solid')) ?? PHYSICAL_FORMS[0];
+
+// ── Computed-source indicator (est.) ──
+
+/** True when the Nutri-Score grade was locally computed (not OFF / not user-set). */
+export const isNutriScoreComputed = (source?: string | null): boolean => source === 'computed';
+
+/** True when the NOVA group was locally computed from ingredients (not OFF / not user-set). */
+export const isNovaComputed = (source?: string | null): boolean => source === 'computed_ingredients';
+
+export const EST_SOURCE_TOOLTIP =
+  'Estimated from nutrition data (not official Open Food Facts)';
+
+export const EST_SOURCE_TOOLTIP_NOVA =
+  'Estimated from ingredients (not official Open Food Facts)';
 
 export const getNovaMeta = (group?: number | null): FoodQualityBadgeMeta | null => {
   switch (group) {

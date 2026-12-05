@@ -1034,7 +1034,10 @@ func loadInsightBasals(conn *sql.DB) []insightBasal {
 		if err := rows.Scan(&tsStr, &rate); err != nil {
 			continue
 		}
-		if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil && rate > 0 {
+		// Track A (A6): explicit 0.0 U/hr suspensions are real data and are kept;
+		// only corrupt negative rates are dropped. Rate positivity is never used
+		// as a validity bit.
+		if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil && rate >= 0 {
 			out = append(out, insightBasal{ts: ts.UTC(), rate: rate})
 		}
 	}
@@ -1228,16 +1231,27 @@ func simulateMealRolloutCurve(
 	weight float64,
 	champParams []float64,
 ) []float64 {
+	// Track A (A6): bound how long a programmed rate is carried. Previously the
+	// latest-before-t rate was carried indefinitely (and defaulted to 1.125 with
+	// no data); now a point older than insightBasalFreshness is not treated as
+	// valid evidence, and the configured modeling assumption (1.125) is used
+	// explicitly as an assumption, never presented as observed. A known 0.0 U/hr
+	// suspension within its freshness window passes through unchanged.
+	const insightBasalFreshness = 2 * time.Hour
 	basalAt := func(t time.Time) float64 {
-		rate := 1.125
-		for _, b := range basals {
-			if !b.ts.After(t) {
-				rate = b.rate
+		var chosen *insightBasal
+		for i := range basals {
+			if !basals[i].ts.After(t) {
+				chosen = &basals[i]
 			} else {
 				break
 			}
 		}
-		return rate
+		if chosen != nil && t.Sub(chosen.ts) <= insightBasalFreshness {
+			return chosen.rate // known point, including explicit 0.0 suspensions
+		}
+		// No fresh evidence: explicit configured modeling assumption (not observed).
+		return 1.125
 	}
 
 	sm := stubbington.NewStubbingtonModel(weight, 110.0, basalAt(meal.ts), 720.0)

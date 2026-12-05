@@ -25,6 +25,9 @@ import {
 } from '../../api';
 import type {
   FoodItem,
+  FoodPhysicalForm,
+  NovaSource,
+  NutriScoreSource,
   FoodUpsertPayload,
   ScannedFoodPreview,
   ScannerHealthResponse,
@@ -32,11 +35,16 @@ import type {
 import { createLiveBarcodeScanner, isNativeBarcodeDetectorSupported } from './barcodeDecoder';
 import {
   COMMON_FOOD_CATEGORIES,
+  EST_SOURCE_TOOLTIP,
+  EST_SOURCE_TOOLTIP_NOVA,
   GI_TIERS,
+  PHYSICAL_FORMS,
   formatSourceLabel,
   getGITierMeta,
   getNovaMeta,
   getNutriscoreMeta,
+  isNovaComputed,
+  isNutriScoreComputed,
   giTierToIndex,
 } from './giTiers';
 import PerspectiveCropper from './PerspectiveCropper';
@@ -74,6 +82,15 @@ interface FormState {
   nova_group: string;
   nutriscore_grade: string;
   additives_count: string;
+  physical_form: FoodPhysicalForm;
+  sodium_mg: string;
+  /** Provenance captured at load time; used to detect user edits below. */
+  nutriscore_source: string;
+  nova_source: string;
+  /** True once the user manually edits the NOVA group in this session. */
+  nova_touched: boolean;
+  /** True once the user manually edits the Nutri-Score grade in this session. */
+  nutriscore_touched: boolean;
 }
 
 function emptyFormState(): FormState {
@@ -99,6 +116,13 @@ function emptyFormState(): FormState {
     nova_group: '',
     nutriscore_grade: '',
     additives_count: '',
+    // Defaults: solid form, no sodium, no provenance, nothing user-touched yet.
+    physical_form: 'solid',
+    sodium_mg: '',
+    nutriscore_source: '',
+    nova_source: '',
+    nova_touched: false,
+    nutriscore_touched: false,
   };
 }
 
@@ -133,6 +157,13 @@ function formStateFromFood(food: FoodItem): FormState {
       food.additives_count !== undefined && food.additives_count !== null
         ? String(food.additives_count)
         : '',
+    physical_form: food.physical_form || 'solid',
+    sodium_mg:
+      food.sodium_mg !== undefined && food.sodium_mg !== null ? String(food.sodium_mg) : '',
+    nutriscore_source: food.nutriscore_source || '',
+    nova_source: food.nova_source || '',
+    nova_touched: false,
+    nutriscore_touched: false,
   };
 }
 
@@ -167,6 +198,12 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
       p.additives_count !== undefined && p.additives_count !== null
         ? String(p.additives_count)
         : '',
+    physical_form: p.physical_form || 'solid',
+    sodium_mg: p.sodium_mg !== undefined && p.sodium_mg !== null ? String(p.sodium_mg) : '',
+    nutriscore_source: p.nutriscore_source || '',
+    nova_source: p.nova_source || '',
+    nova_touched: false,
+    nutriscore_touched: false,
   };
 }
 
@@ -428,6 +465,16 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     const parsedNova = novaTrim !== '' ? parseInt(novaTrim, 10) : NaN;
     const addTrim = form.additives_count.trim();
     const parsedAdditives = addTrim !== '' ? parseInt(addTrim, 10) : NaN;
+    const sodiumTrim = form.sodium_mg.trim();
+    const parsedSodium = sodiumTrim !== '' ? parseFloat(sodiumTrim) : NaN;
+
+    // Manual edits always win: once the user touches Nutri-Score / NOVA in this
+    // form we stamp the provenance as 'manual' so the backend (and backfill)
+    // never overwrites their choice with a computed or OFF value.
+    const nutriscoreSource: NutriScoreSource =
+      form.nutriscore_touched ? 'manual' : (form.nutriscore_source as NutriScoreSource) || undefined;
+    const novaSource: NovaSource =
+      form.nova_touched ? 'manual' : (form.nova_source as NovaSource) || undefined;
 
     const payload: FoodUpsertPayload = {
       name: form.name.trim(),
@@ -451,6 +498,10 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       nova_group: Number.isFinite(parsedNova) && parsedNova >= 1 && parsedNova <= 4 ? parsedNova : 0,
       nutriscore_grade: form.nutriscore_grade.trim().toLowerCase(),
       additives_count: Number.isFinite(parsedAdditives) && parsedAdditives >= 0 ? parsedAdditives : -1,
+      physical_form: form.physical_form || 'solid',
+      sodium_mg: Number.isFinite(parsedSodium) && parsedSodium >= 0 ? parsedSodium : null,
+      nutriscore_source: nutriscoreSource,
+      nova_source: novaSource,
     };
 
     try {
@@ -534,19 +585,25 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             {novaMeta && (
               <span
                 className="quality-pill"
-                title={novaMeta.label}
+                title={isNovaComputed(form.nova_touched ? 'manual' : form.nova_source) ? `${novaMeta.label} — ${EST_SOURCE_TOOLTIP_NOVA}` : novaMeta.label}
                 style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}
               >
                 {novaMeta.short}
+                {isNovaComputed(form.nova_touched ? 'manual' : form.nova_source) && (
+                  <span className="quality-pill-est">est.</span>
+                )}
               </span>
             )}
             {nutriMeta && (
               <span
                 className="quality-pill"
-                title={nutriMeta.label}
+                title={isNutriScoreComputed(form.nutriscore_touched ? 'manual' : form.nutriscore_source) ? `${nutriMeta.label} — ${EST_SOURCE_TOOLTIP}` : nutriMeta.label}
                 style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}
               >
                 {nutriMeta.short}
+                {isNutriScoreComputed(form.nutriscore_touched ? 'manual' : form.nutriscore_source) && (
+                  <span className="quality-pill-est">est.</span>
+                )}
               </span>
             )}
           </div>
@@ -734,10 +791,23 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
 
       <div className="scanner-macros-grid">
         <div className="input-group">
+          <label>Physical Form</label>
+          <select
+            value={form.physical_form}
+            onChange={(e) => setForm({ ...form, physical_form: e.target.value as FoodPhysicalForm })}
+          >
+            {PHYSICAL_FORMS.map((pf) => (
+              <option key={pf.value} value={pf.value}>
+                {pf.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="input-group">
           <label>NOVA Group (1–4)</label>
           <select
             value={form.nova_group}
-            onChange={(e) => setForm({ ...form, nova_group: e.target.value })}
+            onChange={(e) => setForm({ ...form, nova_group: e.target.value, nova_touched: true })}
           >
             <option value="">Unknown</option>
             <option value="1">1 · Unprocessed</option>
@@ -750,7 +820,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
           <label>Nutri-Score</label>
           <select
             value={form.nutriscore_grade}
-            onChange={(e) => setForm({ ...form, nutriscore_grade: e.target.value })}
+            onChange={(e) => setForm({ ...form, nutriscore_grade: e.target.value, nutriscore_touched: true })}
           >
             <option value="">Unknown</option>
             <option value="a">A (Best)</option>
@@ -769,6 +839,17 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             value={form.additives_count}
             onChange={(e) => setForm({ ...form, additives_count: e.target.value })}
             placeholder="Optional"
+          />
+        </div>
+        <div className="input-group">
+          <label>Sodium (mg / serving)</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={form.sodium_mg}
+            onChange={(e) => setForm({ ...form, sodium_mg: e.target.value })}
+            placeholder="Optional — used for Nutri-Score"
           />
         </div>
       </div>

@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
-import type { FoodItem } from '../../types';
-import { getNovaMeta, getNutriscoreMeta } from '../FoodLibrary/giTiers';
+import type { FoodItem, FoodPhysicalForm } from '../../types';
+import {
+  EST_SOURCE_TOOLTIP,
+  EST_SOURCE_TOOLTIP_NOVA,
+  PHYSICAL_FORMS,
+  getNovaMeta,
+  getNutriscoreMeta,
+  isNovaComputed,
+  isNutriScoreComputed,
+} from '../FoodLibrary/giTiers';
 
 interface FoodLibraryModalProps {
   foods: FoodItem[];
@@ -12,8 +20,20 @@ interface FoodLibraryModalProps {
 const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onFoodsChanged, showNotification }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
-  const [newFoodForm, setNewFoodForm] = useState({
-    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0
+  const [newFoodForm, setNewFoodForm] = useState<{
+    name: string;
+    category: string;
+    serving_desc: string;
+    carbs_g: number | string;
+    fat_g: number | string;
+    protein_g: number | string;
+    sugar_g: number | string;
+    fiber_g: number | string;
+    physical_form: FoodPhysicalForm;
+  }>({
+    // New items default to solid form (matches backend column default).
+    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
+    physical_form: 'solid',
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -31,11 +51,13 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
           protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
           sugar_g: parseFloat(newFoodForm.sugar_g.toString()) || 0,
           fiber_g: parseFloat(newFoodForm.fiber_g.toString()) || 0,
+          // Always send the form explicitly; new items default to 'solid'.
+          physical_form: newFoodForm.physical_form || 'solid',
         })
       });
       if (res.ok) {
         showNotification(editingFoodId ? 'Food updated' : 'Food added to library', 'success');
-        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, physical_form: 'solid' });
         setEditingFoodId(null);
         onFoodsChanged();
       }
@@ -88,13 +110,15 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                       <strong>{f.name}</strong> <span style={{ color: 'var(--text-muted)' }}>({f.serving_desc})</span>
                       {novaMeta && (
-                        <span className="quality-pill" title={novaMeta.label} style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}>
+                        <span className="quality-pill" title={isNovaComputed(f.nova_source) ? `${novaMeta.label} — ${EST_SOURCE_TOOLTIP_NOVA}` : novaMeta.label} style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}>
                           {novaMeta.short}
+                          {isNovaComputed(f.nova_source) && <span className="quality-pill-est">est.</span>}
                         </span>
                       )}
                       {nutriMeta && (
-                        <span className="quality-pill" title={nutriMeta.label} style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}>
+                        <span className="quality-pill" title={isNutriScoreComputed(f.nutriscore_source) ? `${nutriMeta.label} — ${EST_SOURCE_TOOLTIP}` : nutriMeta.label} style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}>
                           {nutriMeta.short}
+                          {isNutriScoreComputed(f.nutriscore_source) && <span className="quality-pill-est">est.</span>}
                         </span>
                       )}
                     </div>
@@ -103,7 +127,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <button onClick={() => { setEditingFoodId(f.id); setNewFoodForm({ name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g }); }}
+                    <button onClick={() => { setEditingFoodId(f.id); setNewFoodForm({ name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g, physical_form: f.physical_form || 'solid' }); }}
                       style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
                     <button onClick={() => { if (window.confirm(`Delete ${f.name}?`)) handleDelete(f.id); }}
                       style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
@@ -125,6 +149,17 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
             <div className="input-group"><label>Category</label><input type="text" value={newFoodForm.category} onChange={e => setNewFoodForm({ ...newFoodForm, category: e.target.value })} placeholder="e.g. Breakfast" /></div>
           </div>
           <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({ ...newFoodForm, serving_desc: e.target.value })} placeholder="e.g. 1 apple (182g)" /></div>
+          <div className="input-group">
+            <label>Physical Form</label>
+            <select
+              value={newFoodForm.physical_form}
+              onChange={e => setNewFoodForm({ ...newFoodForm, physical_form: e.target.value as FoodPhysicalForm })}
+            >
+              {PHYSICAL_FORMS.map(pf => (
+                <option key={pf.value} value={pf.value}>{pf.label}</option>
+              ))}
+            </select>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <div className="input-group"><label>Carbohydrates (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.carbs_g} onChange={e => setNewFoodForm({ ...newFoodForm, carbs_g: parseFloat(e.target.value) || 0 })} /></div>
             <div className="input-group"><label>Sugar (g)</label><input type="number" required min="0" step="0.1" value={newFoodForm.sugar_g} onChange={e => setNewFoodForm({ ...newFoodForm, sugar_g: parseFloat(e.target.value) || 0 })} /></div>
@@ -135,7 +170,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
           <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
             <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
             {editingFoodId && (
-              <button type="button" onClick={() => { setEditingFoodId(null); setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 }); }}
+              <button type="button" onClick={() => { setEditingFoodId(null); setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, physical_form: 'solid' }); }}
                 style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
             )}
           </div>

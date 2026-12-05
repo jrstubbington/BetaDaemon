@@ -54,6 +54,7 @@ func TestOFFClient_PerServingAndCacheHit(t *testing.T) {
 					"sugars_serving": 2.0,
 					"fat_serving": 8.0,
 					"saturated-fat_serving": 2.5,
+					"salt_serving": 0.35,
 					"proteins_serving": 4.0,
 					"fiber_serving": 1.0,
 					"carbohydrates_100g": 64.1
@@ -101,6 +102,9 @@ func TestOFFClient_PerServingAndCacheHit(t *testing.T) {
 	}
 	if prod.SaturatedFatG == nil || *prod.SaturatedFatG != 2.5 {
 		t.Fatalf("expected saturated_fat_g=2.5, got %v", prod.SaturatedFatG)
+	}
+	if prod.SodiumMg == nil || *prod.SodiumMg != 140 {
+		t.Fatalf("expected sodium_mg=140 (0.35g salt * 400), got %v", prod.SodiumMg)
 	}
 	if prod.AdditivesCount == nil || *prod.AdditivesCount != 3 {
 		t.Fatalf("expected additives_count=3, got %v", prod.AdditivesCount)

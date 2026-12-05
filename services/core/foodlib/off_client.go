@@ -59,6 +59,7 @@ type OFFProduct struct {
 	NovaGroup          *int     `json:"nova_group,omitempty"`
 	NutriscoreGrade    string   `json:"nutriscore_grade,omitempty"`
 	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
+	SodiumMg           *float64 `json:"sodium_mg,omitempty"`
 	AdditivesCount     *int     `json:"additives_count,omitempty"`
 }
 
@@ -296,6 +297,23 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		saturatedFatG = &sf
 	}
 
+	// Sodium (mg per serving) is required for Nutri-Score. OFF reports salt in
+	// grams, so sodium_mg = salt_g * 400 (salt = sodium * 2.5). The raw
+	// "sodium" nutriment is in grams on OFF, so values below 10 (impossibly
+	// high for grams of sodium per serving) are scaled to milligrams while
+	// larger values are treated as milligrams already.
+	var sodiumMg *float64
+	if saltVal, hasSalt := extractOptionalNutriment(nutr, "salt", effectiveScaleWeight); hasSalt {
+		so := round1(saltVal * 400)
+		sodiumMg = &so
+	} else if sodVal, hasSod := extractOptionalNutriment(nutr, "sodium", effectiveScaleWeight); hasSod {
+		if sodVal < 10 {
+			sodVal *= 1000
+		}
+		so := round1(sodVal)
+		sodiumMg = &so
+	}
+
 	var novaGroup *int
 	if p.NovaGroup.Valid {
 		novaGroup = NormalizeNovaGroup(int(math.Round(p.NovaGroup.Value)))
@@ -344,6 +362,7 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		NovaGroup:          novaGroup,
 		NutriscoreGrade:    nutriscoreGrade,
 		SaturatedFatG:      saturatedFatG,
+		SodiumMg:           sodiumMg,
 		AdditivesCount:     additivesCount,
 	}, nil
 }

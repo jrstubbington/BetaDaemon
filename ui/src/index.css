@@ -3114,6 +3114,20 @@ button.primary:disabled {
   white-space: nowrap;
 }
 
+/* Subtle "est." marker appended inside quality pills when the Nutri-Score /
+   NOVA value was locally computed (source = 'computed' / 'computed_ingredients')
+   rather than official OFF or user-set. Never shown for 'off' / 'manual'. */
+.quality-pill-est {
+  font-size: 0.56rem;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: 0.03em;
+  opacity: 0.72;
+  margin-left: 0.16rem;
+  padding-left: 0.14rem;
+  border-left: 1px solid currentColor;
+}
+
 /* Right Pane: Inspector */
 .foodlib-inspector-pane {
   background: var(--bg-inset);

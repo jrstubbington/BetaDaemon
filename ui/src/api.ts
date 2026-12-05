@@ -178,6 +178,12 @@ export const deleteFood = (id: number) =>
 export const auditFoodsGI = (dryRun: boolean) =>
   post<import('./types').GIAuditResponse>('/api/foods/audit-gi', { dry_run: dryRun });
 
+// Idempotent metadata backfill: fills missing physical_form / Nutri-Score /
+// NOVA on existing rows with explicit provenance. Never overwrites 'off' or
+// 'manual' values. Safe to run repeatedly (second run is a no-op).
+export const backfillFoodScores = () =>
+  post<import('./types').BackfillScoresResponse>('/api/foodlib/backfill-scores', {});
+
 export const fetchScannerHealth = () =>
   request<import('./types').ScannerHealthResponse>('/api/scanner/health');
 

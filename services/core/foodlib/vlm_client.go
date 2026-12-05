@@ -67,6 +67,7 @@ type ScannedFoodPreview struct {
 	FiberG             float64   `json:"fiber_g"`
 	FatG               float64   `json:"fat_g"`
 	SaturatedFatG      *float64  `json:"saturated_fat_g,omitempty"`
+	SodiumMg           *float64  `json:"sodium_mg,omitempty"`
 	ProteinG           float64   `json:"protein_g"`
 	IngredientsText    string    `json:"ingredients_text"`
 	Barcode            string    `json:"barcode,omitempty"`
@@ -81,7 +82,10 @@ type ScannedFoodPreview struct {
 	ExistingFood       *FoodItem `json:"existing_food,omitempty"`
 	NovaGroup          *int      `json:"nova_group,omitempty"`
 	NutriscoreGrade    string    `json:"nutriscore_grade,omitempty"`
+	NutriscoreSource   string    `json:"nutriscore_source,omitempty"`
+	NovaSource         string    `json:"nova_source,omitempty"`
 	AdditivesCount     *int      `json:"additives_count,omitempty"`
+	PhysicalForm       string    `json:"physical_form,omitempty"`
 }
 
 // VLMClient communicates with an OpenAI-compatible /chat/completions server.

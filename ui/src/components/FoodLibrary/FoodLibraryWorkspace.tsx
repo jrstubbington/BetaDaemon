@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Barcode,
+  DatabaseZap,
   Edit3,
   Plus,
   Search,
@@ -11,12 +12,22 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { deleteFood } from '../../api';
+import { backfillFoodScores, deleteFood } from '../../api';
 import type { FoodItem } from '../../types';
 import GIAuditModal from './GIAuditModal';
 import NutritionFactsCard from './NutritionFactsCard';
 import ScanAddFoodModal from './ScanAddFoodModal';
-import { GI_TIERS, formatSourceLabel, getGITierMeta, getNovaMeta, getNutriscoreMeta } from './giTiers';
+import {
+  EST_SOURCE_TOOLTIP,
+  EST_SOURCE_TOOLTIP_NOVA,
+  GI_TIERS,
+  formatSourceLabel,
+  getGITierMeta,
+  getNovaMeta,
+  getNutriscoreMeta,
+  isNovaComputed,
+  isNutriScoreComputed,
+} from './giTiers';
 
 interface FoodLibraryWorkspaceProps {
   foods: FoodItem[];
@@ -43,6 +54,7 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [editingFood, setEditingFood] = useState<FoodItem | null>(null);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -93,6 +105,26 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
     }
   };
 
+  // Idempotent metadata backfill for legacy rows (missing physical form /
+  // Nutri-Score / NOVA). Protected 'off' / 'manual' values are never touched.
+  const handleBackfillScores = async () => {
+    setBackfilling(true);
+    try {
+      const res = await backfillFoodScores();
+      showNotification(
+        res.updated_count > 0
+          ? `Backfilled ${res.updated_count} of ${res.total_scanned} foods (${res.protected_count} protected)`
+          : `No missing scores found (${res.total_scanned} foods scanned)`,
+        'success'
+      );
+      await onFoodsChanged();
+    } catch (err: any) {
+      showNotification(err?.message || 'Score backfill failed', 'error');
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
   return (
     <div className="foodlib-workspace">
       <div className="foodlib-header">
@@ -117,6 +149,15 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
         </div>
 
         <div className="foodlib-header-actions">
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={handleBackfillScores}
+            disabled={backfilling}
+            title="Fill missing Physical Form / Nutri-Score / NOVA on saved foods (never overwrites Open Food Facts or manual values)"
+          >
+            <DatabaseZap size={15} /> {backfilling ? 'Backfilling…' : 'Backfill scores'}
+          </button>
           <button
             type="button"
             className="btn-secondary"
@@ -230,19 +271,21 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                         {novaMeta && (
                           <span
                             className="quality-pill"
-                            title={novaMeta.label}
+                            title={isNovaComputed(f.nova_source) ? `${novaMeta.label} — ${EST_SOURCE_TOOLTIP_NOVA}` : novaMeta.label}
                             style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}
                           >
                             {novaMeta.short}
+                            {isNovaComputed(f.nova_source) && <span className="quality-pill-est">est.</span>}
                           </span>
                         )}
                         {nutriMeta && (
                           <span
                             className="quality-pill"
-                            title={nutriMeta.label}
+                            title={isNutriScoreComputed(f.nutriscore_source) ? `${nutriMeta.label} — ${EST_SOURCE_TOOLTIP}` : nutriMeta.label}
                             style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}
                           >
                             {nutriMeta.short}
+                            {isNutriScoreComputed(f.nutriscore_source) && <span className="quality-pill-est">est.</span>}
                           </span>
                         )}
                         <span className={`source-pill source-pill-${src.tone}`} title={src.full}>
@@ -426,15 +469,47 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                       </div>
                       <div>
                         <span>NOVA Group</span>
-                        <strong>
+                        <strong
+                          title={
+                            isNovaComputed(selectedFood.nova_source)
+                              ? EST_SOURCE_TOOLTIP_NOVA
+                              : undefined
+                          }
+                        >
                           {selectedFood.nova_group ? `NOVA ${selectedFood.nova_group}` : '—'}
+                          {isNovaComputed(selectedFood.nova_source) && (
+                            <span className="quality-pill-est">est.</span>
+                          )}
                         </strong>
                       </div>
                       <div>
                         <span>Nutri-Score</span>
-                        <strong>
+                        <strong
+                          title={
+                            isNutriScoreComputed(selectedFood.nutriscore_source)
+                              ? EST_SOURCE_TOOLTIP
+                              : undefined
+                          }
+                        >
                           {selectedFood.nutriscore_grade
                             ? selectedFood.nutriscore_grade.toUpperCase()
+                            : '—'}
+                          {isNutriScoreComputed(selectedFood.nutriscore_source) && (
+                            <span className="quality-pill-est">est.</span>
+                          )}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Physical Form</span>
+                        <strong>
+                          {(selectedFood.physical_form || 'solid').replace('_', '-')}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Sodium</span>
+                        <strong>
+                          {selectedFood.sodium_mg != null
+                            ? `${selectedFood.sodium_mg} mg`
                             : '—'}
                         </strong>
                       </div>
