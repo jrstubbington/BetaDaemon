@@ -69,6 +69,7 @@ type ScannedFoodPreview struct {
 	SaturatedFatG      *float64  `json:"saturated_fat_g,omitempty"`
 	SodiumMg           *float64  `json:"sodium_mg,omitempty"`
 	ProteinG           float64   `json:"protein_g"`
+	Kcal               *float64  `json:"kcal,omitempty"`
 	IngredientsText    string    `json:"ingredients_text"`
 	Barcode            string    `json:"barcode,omitempty"`
 	GiTier             string    `json:"gi_tier"`
@@ -86,6 +87,15 @@ type ScannedFoodPreview struct {
 	NovaSource         string    `json:"nova_source,omitempty"`
 	AdditivesCount     *int      `json:"additives_count,omitempty"`
 	PhysicalForm       string    `json:"physical_form,omitempty"`
+	// SanityIssues lists deterministic OFF payload problems that made this
+	// lookup suspect (suspect payloads should prompt a label scan in the UI).
+	SanityIssues []OFFSanityIssue `json:"sanity_issues,omitempty"`
+	// VLMFallbackRequired is true when the UI should prompt a label scan:
+	// either OFF reported the payload suspect or the barcode was not found.
+	VLMFallbackRequired bool `json:"vlm_fallback_required"`
+	// VLMVerificationUsed is true only when the VLM text classifier actually
+	// verified this lookup (suspect OFF payloads only).
+	VLMVerificationUsed bool `json:"vlm_verification_used"`
 }
 
 // VLMClient communicates with an OpenAI-compatible /chat/completions server.
@@ -370,6 +380,7 @@ Required JSON keys:
   "fat_g": number,
   "saturated_fat_g": number or null,
   "protein_g": number,
+  "kcal_g": number or null,
   "ingredients_text": string,
   "gi_tier": "very_slow" | "slow" | "medium" | "fast" | "rapid",
   "gi_rationale": string,
@@ -464,11 +475,25 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		rationale = AppendRationale(rationale, inferredRationale)
 	}
 
-	clampedTier, clampedGI, wasClamped, clampRationale := ClampGIForMacros(tier, gi, carbs, sugars, fat, protein, fiber, isRescue)
-	if wasClamped {
-		tier = clampedTier
-		gi = clampedGI
+	// Deterministic starch cap first (rapid is reserved for liquids/pure
+	// sugars), then the macro clamp. Explicit user GI never passes here.
+	finalTier, finalGI, changed := ClampGIForFood(tier, gi, name, carbs, sugars, fiber, fat, protein)
+	if changed {
+		clampRationale := fmt.Sprintf("Capped from %s to %s: refined/baked starch or macro safety clamp.", tier, finalTier)
+		if finalTier != tier && NormalizeGITier(tier) == TierRapid && finalTier == TierFast {
+			clampRationale = "Capped from rapid to fast: refined/baked starches max out at fast."
+		}
 		rationale = AppendRationale(rationale, clampRationale)
+	}
+	tier, gi = finalTier, finalGI
+	wasClamped := changed
+
+	var kcal *float64
+	if parsed.KcalG.Valid {
+		k := round1(sanitizeNonNeg(parsed.KcalG.Value))
+		if !math.IsNaN(k) && !math.IsInf(k, 0) {
+			kcal = &k
+		}
 	}
 
 	conf := 0.8
@@ -497,6 +522,7 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		FatG:               fat,
 		SaturatedFatG:      saturatedFatG,
 		ProteinG:           protein,
+		Kcal:               kcal,
 		IngredientsText:    ingredients,
 		GiTier:             tier,
 		GlycemicIndex:      gi,
@@ -665,6 +691,7 @@ type vlmLabelOutput struct {
 	FatG               flexFloat `json:"fat_g"`
 	SaturatedFatG      flexFloat `json:"saturated_fat_g"`
 	ProteinG           flexFloat `json:"protein_g"`
+	KcalG              flexFloat `json:"kcal_g"`
 	IngredientsText    string    `json:"ingredients_text"`
 	GITier             string    `json:"gi_tier"`
 	GIRationale        string    `json:"gi_rationale"`

@@ -20,6 +20,7 @@ import {
   createFood,
   errorMessage,
   fetchScannerHealth,
+  isBarcodeLookupError,
   lookupBarcode,
   scanNutritionLabel,
   updateFood,
@@ -32,6 +33,7 @@ import type {
   FoodUpsertPayload,
   ScannedFoodPreview,
   ScannerHealthResponse,
+  OFFSanityIssue,
 } from '../../types';
 import { createLiveBarcodeScanner, isNativeBarcodeDetectorSupported } from './barcodeDecoder';
 import {
@@ -48,6 +50,7 @@ import {
   isNutriScoreComputed,
   giTierToIndex,
 } from './giTiers';
+import { describeSanityIssue } from './offSanity';
 import PerspectiveCropper from './PerspectiveCropper';
 import type { WarpedImageResult } from './perspectiveWarp';
 import FoodServingFields from './FoodServingFields';
@@ -279,6 +282,11 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [existingMatch, setExistingMatch] = useState<FoodItem | null>(null);
+  // OFF sanity gate: findings from the last barcode lookup/preview and
+  // whether the backend recommends VLM label verification. Clean OFF hits
+  // keep these empty/false; VLM extraction is never auto-triggered.
+  const [sanityIssues, setSanityIssues] = useState<OFFSanityIssue[]>([]);
+  const [vlmFallbackRequired, setVlmFallbackRequired] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -394,8 +402,13 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     setBarcodeLoading(true);
     setBarcodeError(null);
     setExistingMatch(null);
+    // Fresh lookup: clear the previous OFF sanity verdict before fetching.
+    setSanityIssues([]);
+    setVlmFallbackRequired(false);
     try {
       const preview = await lookupBarcode(code);
+      setSanityIssues(preview.sanity_issues ?? []);
+      setVlmFallbackRequired(preview.vlm_fallback_required ?? false);
       if (preview.existing_food) {
         setExistingMatch(preview.existing_food);
         return;
@@ -405,6 +418,16 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       setScanConfidence(preview.confidence ?? null);
       setInReviewMode(true);
     } catch (err: unknown) {
+      if (isBarcodeLookupError(err) && err.vlmFallbackRequired) {
+        // Missing/suspect OFF data (e.g. 404 barcode_not_found): surface the
+        // sanity banner and point the user at the Photo tab. VLM extraction
+        // is never auto-triggered — the user stays in control.
+        setSanityIssues(err.sanityIssues);
+        setVlmFallbackRequired(true);
+        // Pre-associate the follow-up label scan with the failed barcode.
+        setPhotoBarcode(code);
+        return;
+      }
       setBarcodeError(errorMessage(err, 'Barcode lookup failed.'));
     } finally {
       setBarcodeLoading(false);
@@ -491,6 +514,10 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       setForm(formStateFromPreview(preview));
       resetPortionDrafts();
       setScanConfidence(preview.confidence ?? null);
+      // The label scan itself is the verification: adopt its sanity verdict
+      // and clear any fallback prompt left by a previous barcode lookup.
+      setSanityIssues(preview.sanity_issues ?? []);
+      setVlmFallbackRequired(false);
       if (preview.existing_food) {
         setExistingMatch(preview.existing_food);
       }
@@ -640,6 +667,55 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     </div>
   );
 
+  // True when the last barcode lookup/preview flagged missing or suspect
+  // Open Food Facts data. Clean OFF hits never show the banner or push VLM.
+  const showSanityBanner = sanityIssues.length > 0 || vlmFallbackRequired;
+
+  // Warning banner for suspect/missing OFF data: lists each sanity finding
+  // via describeSanityIssue and recommends the Photo tab when the backend
+  // asked for VLM verification. It never triggers extraction on its own.
+  const renderSanityBanner = (promptPhotoTab: boolean) => (
+    <div className="foodlib-alert-warn">
+      <AlertTriangle size={15} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', minWidth: 0 }}>
+        <strong>
+          {vlmFallbackRequired
+            ? 'Open Food Facts data is missing or suspect — label verification recommended.'
+            : 'Open Food Facts data is flagged by the nutrition sanity checks.'}
+        </strong>
+        {sanityIssues.length > 0 && (
+          <ul
+            style={{
+              margin: 0,
+              paddingLeft: '1.15rem',
+              fontSize: '0.82rem',
+              color: 'var(--text-main)',
+            }}
+          >
+            {sanityIssues.map((issue, i) => (
+              <li key={`${issue.code}-${i}`}>{describeSanityIssue(issue)}</li>
+            ))}
+          </ul>
+        )}
+        <span style={{ fontSize: '0.8rem' }}>
+          {vlmFallbackRequired
+            ? 'Use the Label Photo (VLM) tab to scan the package and verify the macros before saving.'
+            : 'Double-check the macros and serving size below before saving.'}
+        </span>
+        {promptPhotoTab && vlmFallbackRequired && (
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ alignSelf: 'flex-start' }}
+            onClick={() => setActiveTab('photo')}
+          >
+            <Camera size={14} /> Scan Label Instead
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   const renderReviewForm = () => (
     <form onSubmit={handleSubmitForm} className="scanner-review-form">
       {(form.source !== 'manual' || form.gi_clamped || scanConfidence !== null) && (
@@ -721,6 +797,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
           </div>
         </div>
       )}
+
+      {showSanityBanner && renderSanityBanner(false)}
 
       {formError && (
         <div className="foodlib-alert-error">
@@ -1054,6 +1132,9 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
               style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
               onClick={() => {
                 setForm((prev) => ({ ...prev, source: 'manual' }));
+                // Manual entry starts fresh: drop any barcode sanity verdict.
+                setSanityIssues([]);
+                setVlmFallbackRequired(false);
                 setActiveTab('manual');
               }}
             >
@@ -1130,6 +1211,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
                 <span>{barcodeError}</span>
               </div>
             )}
+
+            {showSanityBanner && renderSanityBanner(true)}
 
             {existingMatch && (
               <div className="foodlib-existing-card">
@@ -1319,6 +1402,23 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
               <div className="foodlib-alert-error">
                 <AlertTriangle size={15} />
                 <span>{vlmError}</span>
+              </div>
+            )}
+
+            {vlmFallbackRequired ? (
+              <div className="foodlib-alert-warn" style={{ marginBottom: '0.5rem' }}>
+                <AlertTriangle size={15} />
+                <span>
+                  Recommended fallback: the barcode lookup for this product flagged missing or
+                  suspect Open Food Facts data. Capture the Nutrition Facts label above, then run
+                  the extraction to verify the macros.
+                </span>
+              </div>
+            ) : (
+              <div className="scanner-helper-note" style={{ marginBottom: '0.5rem' }}>
+                Optional: label extraction is only needed when Open Food Facts data is missing or
+                suspect. Clean barcode lookups already carry verified macros and GI — no VLM pass
+                required.
               </div>
             )}
 

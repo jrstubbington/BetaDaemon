@@ -228,8 +228,102 @@ export const backfillFoodScores = () =>
 export const fetchScannerHealth = () =>
   request<import('./types').ScannerHealthResponse>('/api/scanner/health');
 
-export const lookupBarcode = (code: string) =>
-  request<import('./types').ScannedFoodPreview>(`/api/scanner/barcode/${encodeURIComponent(code)}`);
+/**
+ * Structured barcode-lookup failure carrying the OFF sanity-gate fields the
+ * backend attaches to non-2xx bodies (e.g. 404 product_not_found with
+ * vlm_fallback_required + sanity_issues).
+ */
+export class BarcodeLookupError extends Error {
+  status: number;
+  /** Machine-readable error code from the response body, when present. */
+  code?: string;
+  /** True when the backend recommends VLM label verification. */
+  vlmFallbackRequired: boolean;
+  /** Parsed sanity_issues array; empty when the body carried none. */
+  sanityIssues: import('./types').OFFSanityIssue[];
+
+  constructor(
+    message: string,
+    status: number,
+    fields?: {
+      code?: string;
+      vlmFallbackRequired?: boolean;
+      sanityIssues?: import('./types').OFFSanityIssue[];
+    }
+  ) {
+    super(message);
+    this.name = 'BarcodeLookupError';
+    this.status = status;
+    this.code = fields?.code;
+    this.vlmFallbackRequired = fields?.vlmFallbackRequired ?? false;
+    this.sanityIssues = fields?.sanityIssues ?? [];
+  }
+}
+
+/** Narrowing helper so call sites can branch on the structured fields. */
+export function isBarcodeLookupError(err: unknown): err is BarcodeLookupError {
+  return err instanceof BarcodeLookupError;
+}
+
+// Barcode lookups use their own fetch wrapper (instead of the shared request
+// helper) so non-2xx bodies can be parsed into the structured
+// BarcodeLookupError above. Message precedence still mirrors request():
+// message > error > raw body > "status statusText", so callers that only
+// read .message see no behavior change.
+export const lookupBarcode = async (
+  code: string
+): Promise<import('./types').ScannedFoodPreview> => {
+  const res = await fetch(`${API_BASE}/api/scanner/barcode/${encodeURIComponent(code)}`);
+  const text = await res.text();
+  if (!res.ok) {
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // Best-effort only: non-JSON bodies fall back to the status message.
+      }
+    }
+    const body =
+      parsed && typeof parsed === 'object'
+        ? (parsed as {
+            message?: unknown;
+            error?: unknown;
+            vlm_fallback_required?: unknown;
+            sanity_issues?: unknown;
+          })
+        : {};
+    let msg = `${res.status} ${res.statusText}`;
+    if (typeof body.message === 'string' && body.message) {
+      msg = body.message;
+    } else if (typeof body.error === 'string' && body.error) {
+      msg = body.error;
+    } else if (text) {
+      msg = text;
+    }
+    const rawIssues = body.sanity_issues;
+    const sanityIssues: import('./types').OFFSanityIssue[] = Array.isArray(rawIssues)
+      ? rawIssues.filter(
+          (issue): issue is import('./types').OFFSanityIssue =>
+            typeof issue === 'object' &&
+            issue !== null &&
+            typeof (issue as { code?: unknown }).code === 'string'
+        )
+      : [];
+    throw new BarcodeLookupError(msg, res.status, {
+      code: typeof body.error === 'string' ? body.error : undefined,
+      vlmFallbackRequired: body.vlm_fallback_required === true,
+      sanityIssues,
+    });
+  }
+  if (!text.trim()) {
+    throw new BarcodeLookupError(
+      `Barcode lookup returned an empty response (${res.status}).`,
+      res.status
+    );
+  }
+  return JSON.parse(text) as import('./types').ScannedFoodPreview;
+};
 
 export const scanNutritionLabel = async (params: {
   labelBlob: Blob;

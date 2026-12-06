@@ -224,3 +224,129 @@ func TestInferGIFromMacrosAndName(t *testing.T) {
 		t.Fatalf("Hot Dog: got tier=%s gi=%d, want very_slow", tier, gi)
 	}
 }
+
+func TestInferGIFromMacrosAndName_TightenedRapid(t *testing.T) {
+	tests := []struct {
+		name      string
+		foodName  string
+		carbs     float64
+		sugar     float64
+		fat       float64
+		protein   float64
+		fiber     float64
+		wantTier  string
+	}{
+		{name: "white bread caps at fast", foodName: "White Bread", carbs: 24, sugar: 3, fat: 1.5, protein: 4, fiber: 1, wantTier: TierFast},
+		{name: "stuffing caps at fast", foodName: "Herb Stuffing", carbs: 22, sugar: 2, fat: 2, protein: 3, fiber: 1.5, wantTier: TierFast},
+		{name: "crackers cap at fast", foodName: "Saltine Crackers", carbs: 20, sugar: 1, fat: 2, protein: 2, fiber: 0.5, wantTier: TierFast},
+		{name: "potato caps at fast", foodName: "Mashed Potato", carbs: 30, sugar: 1, fat: 1, protein: 3, fiber: 2, wantTier: TierFast},
+		{name: "pastry caps at fast", foodName: "Danish Pastry", carbs: 35, sugar: 15, fat: 2, protein: 4, fiber: 1, wantTier: TierFast},
+		{name: "instant rice is fast not rapid", foodName: "Instant Rice", carbs: 40, sugar: 0, fat: 0.5, protein: 3, fiber: 0.5, wantTier: TierFast},
+		{name: "glucose tablets stay rapid", foodName: "Glucose Tablets", carbs: 15, sugar: 14, fat: 0, protein: 0, fiber: 0, wantTier: TierRapid},
+		{name: "orange juice stays rapid", foodName: "Orange Juice", carbs: 26, sugar: 22, fat: 0.5, protein: 1.5, fiber: 0.5, wantTier: TierRapid},
+		{name: "candy stays rapid", foodName: "Gummy Candy", carbs: 30, sugar: 28, fat: 0.5, protein: 1, fiber: 0, wantTier: TierRapid},
+		{name: "soda stays rapid", foodName: "Cola Soda", carbs: 39, sugar: 39, fat: 0, protein: 0, fiber: 0, wantTier: TierRapid},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tier, gi, _, _ := InferGIFromMacrosAndName(tc.foodName, "", "", tc.carbs, tc.sugar, tc.fat, tc.protein, tc.fiber)
+			if tier != tc.wantTier {
+				t.Fatalf("%s: got tier=%s gi=%d, want %s", tc.foodName, tier, gi, tc.wantTier)
+			}
+		})
+	}
+}
+
+func TestCapStarchGI(t *testing.T) {
+	tests := []struct {
+		name     string
+		tier     string
+		gi       int
+		foodName string
+		wantTier string
+		wantGI   int
+	}{
+		{name: "rapid white bread caps to fast", tier: TierRapid, gi: 90, foodName: "White Bread", wantTier: TierFast, wantGI: GIFast},
+		{name: "rapid instant rice caps to fast", tier: TierRapid, gi: 90, foodName: "Instant Rice", wantTier: TierFast, wantGI: GIFast},
+		{name: "rapid rice cake caps to fast", tier: TierRapid, gi: 90, foodName: "Rice Cake", wantTier: TierFast, wantGI: GIFast},
+		{name: "rapid candy stays rapid", tier: TierRapid, gi: 90, foodName: "Gummy Candy", wantTier: TierRapid, wantGI: 90},
+		{name: "rapid orange juice stays rapid", tier: TierRapid, gi: 90, foodName: "Orange Juice", wantTier: TierRapid, wantGI: 90},
+		{name: "fast bread stays fast unchanged", tier: TierFast, gi: GIFast, foodName: "White Bread", wantTier: TierFast, wantGI: GIFast},
+		{name: "rapid glucose tabs stay rapid", tier: TierRapid, gi: 90, foodName: "Glucose Tablets", wantTier: TierRapid, wantGI: 90},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTier, gotGI := CapStarchGI(tc.tier, tc.gi, tc.foodName)
+			if gotTier != tc.wantTier || gotGI != tc.wantGI {
+				t.Fatalf("got (%q, %d), want (%q, %d)", gotTier, gotGI, tc.wantTier, tc.wantGI)
+			}
+		})
+	}
+}
+
+func TestClampGIForFood(t *testing.T) {
+	tests := []struct {
+		name     string
+		tier     string
+		gi       int
+		foodName string
+		carbs    float64
+		sugar    float64
+		fiber    float64
+		fat      float64
+		protein  float64
+		wantTier string
+		wantGI   int
+	}{
+		{
+			name: "rapid white bread clamps to fast 75", tier: TierRapid, gi: 90, foodName: "White Bread",
+			carbs: 24, sugar: 3, fiber: 1, fat: 1.5, protein: 4,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name: "rapid candy stays rapid", tier: TierRapid, gi: 90, foodName: "Gummy Candy",
+			carbs: 30, sugar: 28, fiber: 0, fat: 0.5, protein: 1,
+			wantTier: TierRapid, wantGI: GIRapid,
+		},
+		{
+			name: "rapid orange juice stays rapid", tier: TierRapid, gi: 90, foodName: "Orange Juice",
+			carbs: 26, sugar: 22, fiber: 0.5, fat: 0.5, protein: 1.5,
+			wantTier: TierRapid, wantGI: GIRapid,
+		},
+		{
+			name: "fast bread stays fast", tier: TierFast, gi: GIFast, foodName: "Sourdough Bread",
+			carbs: 28, sugar: 1, fiber: 1.2, fat: 1.1, protein: 5,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name: "rapid high-fat starch still clamps through macro path", tier: TierRapid, gi: 90, foodName: "Buttered Muffin",
+			carbs: 30, sugar: 8, fiber: 1, fat: 12, protein: 4,
+			wantTier: TierMedium, wantGI: GIMedium,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTier, gotGI, _ := ClampGIForFood(tc.tier, tc.gi, tc.foodName, tc.carbs, tc.sugar, tc.fiber, tc.fat, tc.protein)
+			if gotTier != tc.wantTier || gotGI != tc.wantGI {
+				t.Fatalf("got (%q, %d), want (%q, %d)", gotTier, gotGI, tc.wantTier, tc.wantGI)
+			}
+		})
+	}
+}
+
+func TestTierFromGI_Boundaries(t *testing.T) {
+	if got := TierFromGI(84); got != TierFast {
+		t.Fatalf("TierFromGI(84) = %q, want fast", got)
+	}
+	if got := TierFromGI(85); got != TierRapid {
+		t.Fatalf("TierFromGI(85) = %q, want rapid", got)
+	}
+	// Even a GI 90 rapid input must cap to fast/75 for a refined starch name.
+	gotTier, gotGI := CapStarchGI("rapid", 90, "White Bread")
+	if gotTier != TierFast || gotGI != GIFast {
+		t.Fatalf("CapStarchGI(rapid, 90, white bread) = (%q, %d), want (fast, 75)", gotTier, gotGI)
+	}
+}

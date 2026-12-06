@@ -26,7 +26,8 @@ export const GI_TIERS: GITierOption[] = [
     badge: '⚡',
     color: '#ef4444',
     gi: 90,
-    examples: 'Glucose tabs, juice, Gatorade, fruit snacks, candy, soda, instant rice',
+    examples:
+      'Liquids and pure sugars only: glucose tabs, juice, soda, sports drinks, candy, fruit snacks, honey',
   },
   {
     value: 'fast',
@@ -35,7 +36,8 @@ export const GI_TIERS: GITierOption[] = [
     badge: '🔥',
     color: '#f59e0b',
     gi: 75,
-    examples: 'White rice, white bread, cornflakes, pretzels, plain bagels (low-fat refined starches only)',
+    examples:
+      'Refined/baked starches: white bread, potatoes, crackers, pastries, white rice, cornflakes, pretzels',
   },
   {
     value: 'medium',
@@ -45,7 +47,7 @@ export const GI_TIERS: GITierOption[] = [
     color: '#10b981',
     gi: 55,
     examples:
-      'Pasta, oatmeal, banana, whole wheat bread, sweet potato — plus mixed/fatty foods (pizza, burritos, crackers, fried foods) so the fat brake works properly',
+      'Pasta, oatmeal, banana, whole wheat bread, sweet potato — plus mixed/fatty foods (pizza, burritos, fried foods) so the fat brake works properly',
   },
   {
     value: 'slow',

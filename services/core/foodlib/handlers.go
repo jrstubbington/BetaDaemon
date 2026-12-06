@@ -192,7 +192,10 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrInvalidBarcode):
 			writeJSONError(w, http.StatusBadRequest, "invalid_barcode", err.Error())
 		case errors.Is(err, ErrProductNotFound):
-			writeJSONError(w, http.StatusNotFound, "product_not_found", fmt.Sprintf("No product found for barcode %s", code))
+			// 404 keeps a JSON contract beyond error/message: the UI uses
+			// vlm_fallback_required to prompt a label scan (no image is
+			// available here, so the VLM must not be called automatically).
+			writeNotFoundPayload(w, code)
 		case errors.Is(err, ErrRateLimited):
 			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
 		default:
@@ -201,10 +204,15 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Deterministic OFF sanity gate: only suspect payloads justify spending a
+	// VLM chat-completion; clean payloads classify deterministically offline.
+	sanityIssues := SanityCheckOFFProduct(*prod)
+	suspect := len(sanityIssues) > 0
+
 	var tier, rationale string
 	var isRescue bool
-	classified := false
-	if h.vlm != nil {
+	vlmUsed := false
+	if suspect && h.vlm != nil {
 		if t, rat, rescue, llmErr := h.vlm.ClassifyFoodText(
 			r.Context(),
 			prod.Name, prod.Brand, prod.IngredientsText,
@@ -213,10 +221,11 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 			tier = t
 			rationale = rat
 			isRescue = rescue
-			classified = true
+			vlmUsed = true
 		}
 	}
-	if !classified {
+	if !vlmUsed {
+		// Clean payloads (or VLM errors/fallback) classify deterministically.
 		var gi int
 		tier, gi, isRescue, rationale = InferGIFromMacrosAndName(
 			prod.Name, prod.Brand, prod.IngredientsText,
@@ -226,14 +235,12 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isRescue = isRescue || IsLikelyLiquidRescue(prod.Name, "", prod.CarbsG, prod.SugarG, prod.FatG, prod.FiberG)
-	gi := CanonicalGI(tier)
-	clampedTier, clampedGI, wasClamped, clampRationale := ClampGIForMacros(
-		tier, gi, prod.CarbsG, prod.SugarG, prod.FatG, prod.ProteinG, prod.FiberG, isRescue,
-	)
-	if wasClamped {
-		tier = clampedTier
-		gi = clampedGI
-		rationale = AppendRationale(rationale, clampRationale)
+	// Deterministic starch cap first (rapid is reserved for liquids/pure
+	// sugars), then the macro clamp. Explicit user-provided GI in the store
+	// stays an override and never passes through here.
+	tier, gi, wasClamped := ClampGIForFood(tier, CanonicalGI(tier), prod.Name, prod.CarbsG, prod.SugarG, prod.FiberG, prod.FatG, prod.ProteinG)
+	if wasClamped && tier != TierRapid {
+		rationale = AppendRationale(rationale, "GI safety clamps applied to scanned classification.")
 	}
 
 	preview := ScannedFoodPreview{
@@ -250,6 +257,7 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		SaturatedFatG:      prod.SaturatedFatG,
 		SodiumMg:           prod.SodiumMg,
 		ProteinG:           prod.ProteinG,
+		Kcal:               prod.Kcal,
 		IngredientsText:    prod.IngredientsText,
 		Barcode:            prod.Barcode,
 		GiTier:             tier,
@@ -264,6 +272,9 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		NutriscoreGrade:    prod.NutriscoreGrade,
 		AdditivesCount:     prod.AdditivesCount,
 		PhysicalForm:       ClassifyPhysicalForm(prod.Name, ""),
+		SanityIssues:       sanityIssues,
+		VLMFallbackRequired: suspect,
+		VLMVerificationUsed: vlmUsed,
 	}
 	// Official Open Food Facts scores take precedence and are labeled 'off'
 	// so downstream saves never replace them with computed fallbacks.
@@ -561,6 +572,22 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// writeNotFoundPayload emits the structured OFF 404 body. Beyond the legacy
+// error/message pair it carries vlm_fallback_required=true and a
+// barcode_not_found sanity issue so the UI can prompt a label scan. No VLM
+// call happens automatically here: no product image is available.
+func writeNotFoundPayload(w http.ResponseWriter, barcode string) {
+	writeJSON(w, http.StatusNotFound, map[string]any{
+		"error":   "product_not_found",
+		"message": fmt.Sprintf("No product found for barcode %s", barcode),
+		"vlm_fallback_required": true,
+		"sanity_issues": []OFFSanityIssue{{
+			Code:   SanityCodeBarcodeNotFound,
+			Detail: fmt.Sprintf("No Open Food Facts product exists for barcode %s; scan the label to add it.", barcode),
+		}},
+	})
 }
 
 func writeJSONError(w http.ResponseWriter, status int, code, message string) {

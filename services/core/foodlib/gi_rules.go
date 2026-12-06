@@ -111,6 +111,28 @@ var liquidRescueTerms = []string{
 	"sweet tea",
 }
 
+// pureSugarTerms identify pure fast-acting sugar, syrup, and candy products
+// where rapid absorption is physiologically appropriate. Bare "sugar" is
+// deliberately avoided so "sugar-free" items are not misclassified as rapid.
+var pureSugarTerms = []string{
+	"sucrose", "fructose", "dextrose", "corn syrup", "high fructose", "agave",
+	"molasses", "jam", "jelly", "preserves", "glucose tab", "glucose tablet",
+	"glucose gel", "maltodextrin", "fruit snacks", "gummy", "gummies",
+	"skittles", "jelly bean", "marshmallow", "marshmallows", "candy", "honey",
+	"maple syrup",
+}
+
+// fastStarchTerms identify refined or baked starches whose glycemic index must
+// be capped at fast (GI 75): starches digest quickly but are not pure sugars,
+// so they must never be classified as rapid.
+var fastStarchTerms = []string{
+	"white rice", "jasmine rice", "instant rice", "rice cake", "white bread",
+	"bread", "stuffing", "cracker", "potato", "pastry", "pastries", "croissant",
+	"donut", "doughnut", "muffin", "cake", "cookie", "biscuit", "cereal",
+	"pasta", "noodle", "tortilla", "pita", "naan", "roll", "bun", "waffle",
+	"pancake", "pretzel", "bagel", "cornflakes", "cheerios", "fries",
+}
+
 // IsLikelyLiquidRescue returns true when a food item looks like a low-fat,
 // low-fiber, high-sugar liquid or rescue beverage where rapid gastric emptying
 // should not be capped down.
@@ -129,6 +151,57 @@ func IsLikelyLiquidRescue(name, category string, carbsG, sugarG, fatG, fiberG fl
 		}
 	}
 	return false
+}
+
+// CapStarchGI caps a "rapid" tier down to "fast" (GI 75) when the food name
+// matches a refined/baked starch term. Rapid is reserved strictly for liquids,
+// pure sugars, glucose tabs, juice, and candy; starches are capped at fast.
+// Non-rapid tiers and non-starch names are returned unchanged.
+func CapStarchGI(tier string, gi int, name string) (string, int) {
+	if NormalizeGITier(tier) != TierRapid {
+		return tier, gi
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, term := range fastStarchTerms {
+		if strings.Contains(lower, term) {
+			if gi > GIFast || gi <= 0 {
+				gi = GIFast
+			}
+			return TierFast, gi
+		}
+	}
+	return tier, gi
+}
+
+// ClampGIForFood applies CapStarchGI first (refined/baked starches must cap
+// at fast) and then ClampGIForMacros. It returns the final tier, GI, and
+// whether anything changed. It is used for deterministic scan/classification
+// paths; explicit user-provided GI in Store.AddFood/UpdateFood stays an
+// override and must not pass through this function.
+func ClampGIForFood(tier string, gi int, name string, carbsG, sugarG, fiberG, fatG, proteinG float64) (string, int, bool) {
+	origTier, origGI := NormalizeGITier(tier), gi
+	if origTier == "" {
+		origTier = TierFromGI(gi)
+	}
+	if origTier != "" && origGI <= 0 {
+		origGI = CanonicalGI(origTier)
+	}
+
+	tier, gi = CapStarchGI(tier, gi, name)
+
+	// Liquid rescues and pure-sugar items legitimately keep rapid; infer the
+	// rescue flag from name+macros so macro clamping does not fight them.
+	isLiquidRescue := IsLikelyLiquidRescue(name, "", carbsG, sugarG, fatG, fiberG)
+
+	clampedTier, clampedGI, wasClamped, _ := ClampGIForMacros(
+		tier, gi, carbsG, sugarG, fatG, proteinG, fiberG, isLiquidRescue,
+	)
+
+	changed := wasClamped || clampedTier != origTier || clampedGI != origGI
+	if clampedTier == "" {
+		clampedTier = tier
+	}
+	return clampedTier, clampedGI, changed
 }
 
 // ClampGIForMacros prevents GIToGastricBoost from fighting the physiological fat/protein
@@ -191,10 +264,6 @@ func InferGIFromMacrosAndName(name, brand, ingredientsText string, carbsG, sugar
 		return TierRapid, GIRapid, true, "Liquid high-sugar rescue beverage with minimal fat/fiber."
 	}
 
-	pureSugarTerms := []string{
-		"glucose tab", "fruit snacks", "gummy", "gummies", "skittles",
-		"jelly bean", "candy", "dextrose", "marshmallows", "honey", "maple syrup",
-	}
 	if fatG < 3.0 && fiberG < 2.0 {
 		for _, term := range pureSugarTerms {
 			if strings.Contains(combined, term) {
@@ -234,17 +303,15 @@ func InferGIFromMacrosAndName(name, brand, ingredientsText string, carbsG, sugar
 		}
 	}
 
-	rapidStarchTerms := []string{"instant rice", "rice cake", "glucose", "maltodextrin"}
-	for _, term := range rapidStarchTerms {
+	// Refined starches (instant rice, rice cakes, etc.) are deliberately NOT
+	// rapid: they are starches and must be capped at fast via fastStarchTerms.
+	rapidSugarTerms := []string{"glucose", "maltodextrin"}
+	for _, term := range rapidSugarTerms {
 		if strings.Contains(combined, term) {
-			return TierRapid, GIRapid, false, "Rapidly gelatinized/simple carbohydrate source with minimal fat/fiber."
+			return TierRapid, GIRapid, false, "Rapidly absorbing simple carbohydrate source with minimal fat/fiber."
 		}
 	}
 
-	fastStarchTerms := []string{
-		"white rice", "jasmine rice", "white bread", "bagel", "pretzel", "cracker",
-		"cornflakes", "cheerios", "potato", "fries", "bun", "waffle", "pancake",
-	}
 	for _, term := range fastStarchTerms {
 		if strings.Contains(combined, term) {
 			return TierFast, GIFast, false, "Low-fat refined starch with fast glucose absorption."
@@ -254,7 +321,10 @@ func InferGIFromMacrosAndName(name, brand, ingredientsText string, carbsG, sugar
 	if carbsG > 0 {
 		sugarRatio := sugarG / carbsG
 		if sugarRatio >= 0.60 && fiberG < 2.0 && fatG < 3.0 && proteinG < 5.0 {
-			return TierRapid, GIRapid, false, fmt.Sprintf("Sugar-dominated carbohydrate profile (%.0f%% sugar) with minimal fat/fiber/protein.", sugarRatio*100)
+			// Pure sugars, candy, juice, and liquid rescues are already caught by
+			// the earlier liquid/pure-sugar rules; remaining sugar-dominated foods
+			// cap at fast instead of rapid.
+			return TierFast, GIFast, false, fmt.Sprintf("Sugar-dominated carbohydrate profile (%.0f%% sugar) with minimal fat/fiber/protein capped at fast.", sugarRatio*100)
 		}
 		if sugarRatio >= 0.35 && fiberG < 2.0 && fatG < 5.0 {
 			return TierFast, GIFast, false, fmt.Sprintf("High sugar fraction (%.0f%% sugar) with low fat and fiber.", sugarRatio*100)

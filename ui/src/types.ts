@@ -104,6 +104,12 @@ export interface FoodUpsertPayload {
   portions?: FoodPortionUpsertRequest[];
 }
 
+/** One Open Food Facts sanity-gate finding attached to a barcode lookup. */
+export interface OFFSanityIssue {
+  code: string;
+  detail: string;
+}
+
 export interface ScannerHealthResponse {
   vlm_reachable: boolean;
   vlm_url: string;
@@ -143,6 +149,18 @@ export interface ScannedFoodPreview {
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
   additives_count?: number | null;
+  // ── OFF sanity gate / VLM gating (additive, optional) ──────
+  // The backend omits these on clean OFF hits; older servers lack them
+  // entirely. Never treat absent as zero or as "false" semantics beyond
+  // the safe defaults (no issues, no fallback needed).
+  /** Sanity-check findings on the OFF data; empty/omitted when clean. */
+  sanity_issues?: OFFSanityIssue[];
+  /** True when the backend recommends VLM label verification. */
+  vlm_fallback_required?: boolean;
+  /** True when this preview came from (or was verified by) the VLM. */
+  vlm_verification_used?: boolean;
+  /** Energy per serving from OFF, when present. */
+  kcal?: number;
 }
 
 export interface BackfillScoreDiff {

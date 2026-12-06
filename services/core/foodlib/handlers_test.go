@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,6 +288,198 @@ func TestHandlers_ScannerAndAuditGI(t *testing.T) {
 	if existingPreview.ExistingFood == nil || existingPreview.ExistingFood.Name != "Saved Barcode Item" {
 		t.Fatalf("expected existing_food populated, got %+v", existingPreview)
 	}
+}
+
+// newOFFPayloadServer returns a test OFF server serving payloadJSON for every
+// barcode, plus a func to set the payload (e.g. to a 404).
+func newOFFPayloadServer(t *testing.T, payloadJSON string) (*httptest.Server, *atomic.Value) {
+	t.Helper()
+	payload := &atomic.Value{}
+	payload.Store(payloadJSON)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := payload.Load().(string)
+		if body == "404" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status": "failure"}`))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, payload
+}
+
+const offCleanPayload = `{
+	"status": "success",
+	"product": {
+		"product_name_en": "Chili Cheese Crackers",
+		"brands": "SnackCo",
+		"serving_size": "35g",
+		"serving_quantity": 35,
+		"ingredients_text_en": "Enriched flour, vegetable oil, cheddar cheese",
+		"nutriments": {
+			"carbohydrates_serving": 22,
+			"sugars_serving": 3,
+			"fat_serving": 10,
+			"proteins_serving": 3,
+			"fiber_serving": 1,
+			"energy-kcal_serving": 190
+		}
+	}
+}`
+
+// offSuspectPayload has sugars > carbs, which must trip the deterministic
+// sanity gate and force VLM text verification.
+const offSuspectPayload = `{
+	"status": "success",
+	"product": {
+		"product_name_en": "Suspect Sugar Bombs",
+		"brands": "SnackCo",
+		"serving_size": "30g",
+		"serving_quantity": 30,
+		"ingredients_text_en": "Sugar, more sugar",
+		"nutriments": {
+			"carbohydrates_serving": 10,
+			"sugars_serving": 25,
+			"fat_serving": 1,
+			"proteins_serving": 1,
+			"fiber_serving": 0,
+			"energy-kcal_serving": 150
+		}
+	}
+}`
+
+func TestHandlers_BarcodeSanityGate(t *testing.T) {
+	store, _ := newTestStore(t)
+
+	var chatCalls int32
+	vlmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"qwen3-vl:8b"}]}`))
+		case "/chat/completions":
+			atomic.AddInt32(&chatCalls, 1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"gi_tier":"fast","gi_rationale":"VLM check.","is_liquid_rescue":false}`}},
+				},
+			})
+		}
+	}))
+	defer vlmSrv.Close()
+
+	offSrv, offPayload := newOFFPayloadServer(t, offCleanPayload)
+	offClient := NewOFFClient(OFFConfig{BaseURL: offSrv.URL, Timeout: 5 * time.Second}, store)
+	vlmClient := NewVLMClient(VLMConfig{BaseURL: vlmSrv.URL, Model: "qwen3-vl:8b", Timeout: 5 * time.Second})
+	h := NewHandler(store, offClient, vlmClient)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	t.Run("clean OFF hit skips VLM entirely", func(t *testing.T) {
+		atomic.StoreInt32(&chatCalls, 0)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scanner/barcode/44000001", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("clean lookup status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var preview ScannedFoodPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+			t.Fatalf("decode preview: %v", err)
+		}
+		if got := atomic.LoadInt32(&chatCalls); got != 0 {
+			t.Fatalf("VLM received %d chat-completion requests; expected 0", got)
+		}
+		if preview.VLMFallbackRequired {
+			t.Fatalf("expected vlm_fallback_required=false, got %+v", preview.VLMFallbackRequired)
+		}
+		if preview.VLMVerificationUsed {
+			t.Fatalf("expected vlm_verification_used=false")
+		}
+		if len(preview.SanityIssues) != 0 {
+			t.Fatalf("expected empty sanity_issues, got %+v", preview.SanityIssues)
+		}
+		if preview.Kcal == nil || *preview.Kcal != 190 {
+			t.Fatalf("expected kcal=190 from OFF, got %v", preview.Kcal)
+		}
+	})
+
+	t.Run("suspect OFF hit triggers VLM verification", func(t *testing.T) {
+		atomic.StoreInt32(&chatCalls, 0)
+		offPayload.Store(offSuspectPayload)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scanner/barcode/44000002", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("suspect lookup status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var preview ScannedFoodPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+			t.Fatalf("decode preview: %v", err)
+		}
+		if got := atomic.LoadInt32(&chatCalls); got != 1 {
+			t.Fatalf("VLM received %d chat-completion requests; expected exactly 1", got)
+		}
+		if !preview.VLMFallbackRequired {
+			t.Fatalf("expected vlm_fallback_required=true")
+		}
+		if !preview.VLMVerificationUsed {
+			t.Fatalf("expected vlm_verification_used=true")
+		}
+		if len(preview.SanityIssues) == 0 {
+			t.Fatalf("expected non-empty sanity_issues")
+		}
+	})
+
+	t.Run("OFF 404 returns structured fallback body", func(t *testing.T) {
+		atomic.StoreInt32(&chatCalls, 0)
+		offPayload.Store("404")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scanner/barcode/44000003", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("404 lookup status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := atomic.LoadInt32(&chatCalls); got != 0 {
+			t.Fatalf("VLM received %d chat-completion requests on 404; expected 0", got)
+		}
+		var body struct {
+			Error              string          `json:"error"`
+			Message            string          `json:"message"`
+			VLMFallbackRequired bool           `json:"vlm_fallback_required"`
+			SanityIssues       []OFFSanityIssue `json:"sanity_issues"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode 404 body: %v", err)
+		}
+		if body.Error != "product_not_found" {
+			t.Fatalf("expected error=product_not_found, got %q", body.Error)
+		}
+		if !body.VLMFallbackRequired {
+			t.Fatalf("expected vlm_fallback_required=true in 404 body")
+		}
+		if len(body.SanityIssues) != 1 || body.SanityIssues[0].Code != "barcode_not_found" {
+			t.Fatalf("expected barcode_not_found sanity issue, got %+v", body.SanityIssues)
+		}
+	})
+
+	t.Run("local DB short-circuit has no fallback signal", func(t *testing.T) {
+		_, _ = store.AddFood(FoodUpsertRequest{
+			Name:        "Local Item",
+			ServingDesc: "1 unit",
+			CarbsG:      15,
+			Barcode:     strPtr("44000099"),
+		})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scanner/barcode/44000099", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("local lookup status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var preview ScannedFoodPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+			t.Fatalf("decode preview: %v", err)
+		}
+		if preview.VLMFallbackRequired || preview.VLMVerificationUsed || len(preview.SanityIssues) != 0 {
+			t.Fatalf("local DB short-circuit must not signal fallback: %+v", preview)
+		}
+	})
 }
 
 func strPtr(s string) *string { return &s }

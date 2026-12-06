@@ -56,6 +56,7 @@ type OFFProduct struct {
 	FatG               float64  `json:"fat_g"`
 	ProteinG           float64  `json:"protein_g"`
 	FiberG             float64  `json:"fiber_g"`
+	Kcal               *float64 `json:"kcal,omitempty"`
 	NovaGroup          *int     `json:"nova_group,omitempty"`
 	NutriscoreGrade    string   `json:"nutriscore_grade,omitempty"`
 	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
@@ -288,6 +289,21 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 	protein := extractNutriment(nutr, "proteins", effectiveScaleWeight)
 	fiber := extractNutriment(nutr, "fiber", effectiveScaleWeight)
 
+	// Energy (kcal per serving) uses the same serving basis as the macros:
+	// prefer explicit kcal fields, then fall back to kJ (1 kcal = 4.184 kJ).
+	var kcal *float64
+	if energyVal, hasEnergy := extractOptionalNutriment(nutr, "energy-kcal", effectiveScaleWeight); hasEnergy {
+		k := round1(sanitizeNonNeg(energyVal))
+		if !math.IsNaN(k) && !math.IsInf(k, 0) {
+			kcal = &k
+		}
+	} else if energyKJ, hasKJ := extractOptionalNutriment(nutr, "energy", effectiveScaleWeight); hasKJ {
+		k := round1(sanitizeNonNeg(energyKJ / 4.184))
+		if !math.IsNaN(k) && !math.IsInf(k, 0) {
+			kcal = &k
+		}
+	}
+
 	var saturatedFatG *float64
 	if satVal, hasSat := extractOptionalNutriment(nutr, "saturated-fat", effectiveScaleWeight); hasSat {
 		if fat > 0 && satVal > fat {
@@ -358,7 +374,8 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		SugarG:             round1(sugars),
 		FatG:               round1(fat),
 		ProteinG:           round1(protein),
-		FiberG:             round1(fiber),
+		FiberG:              round1(fiber),
+		Kcal:               kcal,
 		NovaGroup:          novaGroup,
 		NutriscoreGrade:    nutriscoreGrade,
 		SaturatedFatG:      saturatedFatG,

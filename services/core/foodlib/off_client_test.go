@@ -175,6 +175,87 @@ func TestOFFClient_Per100gFallback(t *testing.T) {
 	}
 }
 
+func TestOFFClient_KcalParsing(t *testing.T) {
+	tests := []struct {
+		name          string
+		nutriments    string
+		servingQty    string
+		wantKcal      *float64
+	}{
+		{
+			name:       "energy-kcal_serving preferred directly",
+			nutriments: `"energy-kcal_serving": 210.44, "carbohydrates_serving": 30`,
+			servingQty: `39`,
+			wantKcal:   f64Ptr(210.4),
+		},
+		{
+			name:       "energy-kcal_100g scaled by serving weight",
+			nutriments: `"energy-kcal_100g": 400, "carbohydrates_serving": 30`,
+			servingQty: `50`,
+			wantKcal:   f64Ptr(200),
+		},
+		{
+			name:       "energy_serving kJ converted via 4.184",
+			nutriments: `"energy_serving": 836.8, "carbohydrates_serving": 30`,
+			servingQty: `40`,
+			wantKcal:   f64Ptr(200),
+		},
+		{
+			name:       "energy_100g kJ scaled then converted",
+			nutriments: `"energy_100g": 836.8, "carbohydrates_serving": 30`,
+			servingQty: `50`,
+			wantKcal:   f64Ptr(100), // 836.8 * (50/100) / 4.184 = 100
+		},
+		{
+			name:       "no energy nutriments leaves kcal nil",
+			nutriments: `"carbohydrates_serving": 30`,
+			servingQty: `40`,
+			wantKcal:   nil,
+		},
+		{
+			name:       "invalid negative energy ignored",
+			nutriments: `"energy-kcal_serving": -5, "carbohydrates_serving": 30`,
+			servingQty: `40`,
+			wantKcal:   f64Ptr(0),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{
+					"status": "success",
+					"product": {
+						"product_name": "Test Snack",
+						"serving_quantity": ` + tc.servingQty + `,
+						"nutriments": {` + tc.nutriments + `}
+					}
+				}`))
+			}))
+			defer srv.Close()
+
+			client := NewOFFClient(OFFConfig{BaseURL: srv.URL}, nil)
+			prod, _, err := client.LookupBarcode(context.Background(), "11112222")
+			if err != nil {
+				t.Fatalf("LookupBarcode failed: %v", err)
+			}
+			if tc.wantKcal == nil {
+				if prod.Kcal != nil {
+					t.Fatalf("expected kcal nil, got %v", *prod.Kcal)
+				}
+				return
+			}
+			if prod.Kcal == nil {
+				t.Fatalf("expected kcal %v, got nil", *tc.wantKcal)
+			}
+			if diff := *prod.Kcal - *tc.wantKcal; diff > 0.05 || diff < -0.05 {
+				t.Fatalf("kcal mismatch: got %v, want %v", *prod.Kcal, *tc.wantKcal)
+			}
+		})
+	}
+}
+
 func TestOFFClient_NotFoundAndRateLimit(t *testing.T) {
 	store, _ := newTestStore(t)
 
