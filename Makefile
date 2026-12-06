@@ -71,7 +71,7 @@ TEST_CORE_RUNNER := $(GO) test -count=1
 TEST_COLLECTOR_RUNNER := $(GO) test -count=1
 endif
 
-.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-core test-collector test-ui test-all
+.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-core test-collector test-ui test-all pull-prod-db
 
 backend:
 	cd services/core && $(GO_BIN) run .
@@ -110,3 +110,56 @@ benchmark:
 
 stimulant-benchmark:
 	cd services/core && $(GO_BIN) run ./cmd/benchmark -stimulant-eval -export-json ../../papers/stimulant_pk_benchmark.json -export-csv ../../papers/stimulant_pk_evening_metrics.csv
+
+# ──────────────────────────────────────────────────────────────────────────
+# pull-prod-db: pull a consistent, read-only snapshot of the production
+# SQLite database into a local dev file. Generic by design — no cluster
+# names, hosts, or IPs are baked in; defaults match this repo's own
+# manifests (deploy/docker/core.Dockerfile sets DB_PATH=/data/betadaemon.db
+# and the deployment labels pods app=betadaemon).
+#
+# Override any variable below in a gitignored .env.local file using make
+# syntax (e.g. `KUBE_CONTEXT=my-context`, no `export`), then run
+# `make pull-prod-db` and serve the snapshot with
+# `BETADAEMON_DB_PATH=data/dev.db make backend`.
+-include .env.local
+
+KUBE_CONTEXT ?=
+KUBE_NAMESPACE ?= betadaemon
+KUBE_SELECTOR ?= app=betadaemon
+KUBE_CONTAINER ?= core
+PROD_DB_PATH ?= /data/betadaemon.db
+LOCAL_DEV_DB ?= data/dev.db
+
+# Only pass --context when KUBE_CONTEXT is non-empty.
+KUBECTL := kubectl $(if $(KUBE_CONTEXT),--context $(KUBE_CONTEXT))
+
+pull-prod-db:
+	@set -eu; \
+	pod=$$($(KUBECTL) -n $(KUBE_NAMESPACE) get pod \
+		-l $(KUBE_SELECTOR) --field-selector=status.phase=Running \
+		-o jsonpath='{.items[0].metadata.name}'); \
+	[ -n "$$pod" ] || { echo "pull-prod-db: no pod matched -l $(KUBE_SELECTOR) in namespace $(KUBE_NAMESPACE)" >&2; exit 1; }; \
+	echo "pull-prod-db: using pod $$pod"; \
+	cleanup() { $(KUBECTL) -n $(KUBE_NAMESPACE) exec $$pod -c $(KUBE_CONTAINER) -- rm -f /tmp/dev-snapshot.db 2>/dev/null || true; }; \
+	trap cleanup EXIT; \
+	echo "pull-prod-db: creating online snapshot of $(PROD_DB_PATH)"; \
+	if $(KUBECTL) -n $(KUBE_NAMESPACE) exec $$pod -c $(KUBE_CONTAINER) -- \
+		sqlite3 '$(PROD_DB_PATH)' ".backup '/tmp/dev-snapshot.db'"; then :; \
+	elif $(KUBECTL) -n $(KUBE_NAMESPACE) exec $$pod -c $(KUBE_CONTAINER) -- \
+		python3 -c "import sqlite3; s=sqlite3.connect('$(PROD_DB_PATH)'); d=sqlite3.connect('/tmp/dev-snapshot.db'); s.backup(d); d.close(); s.close()"; then :; \
+	else \
+		echo "pull-prod-db: neither sqlite3 nor python3 found in container '$(KUBE_CONTAINER)'; add 'sqlite' to the core image (deploy/docker/core.Dockerfile) and rebuild, or point KUBE_CONTAINER at a container that has one" >&2; \
+		exit 1; \
+	fi; \
+	mkdir -p $(dir $(LOCAL_DEV_DB)); \
+	rm -f $(LOCAL_DEV_DB) $(LOCAL_DEV_DB)-wal $(LOCAL_DEV_DB)-shm; \
+	$(KUBECTL) -n $(KUBE_NAMESPACE) cp -c $(KUBE_CONTAINER) "$$pod:/tmp/dev-snapshot.db" '$(LOCAL_DEV_DB)'; \
+	if command -v sqlite3 >/dev/null 2>&1; then \
+		check=$$(sqlite3 '$(LOCAL_DEV_DB)' 'PRAGMA integrity_check;'); \
+		[ "$$check" = "ok" ] || { echo "pull-prod-db: integrity_check failed ($$check); keeping $(LOCAL_DEV_DB) for inspection" >&2; exit 1; }; \
+		echo "pull-prod-db: local integrity_check: ok"; \
+	else \
+		echo "pull-prod-db: note: local sqlite3 not found, skipped integrity check"; \
+	fi; \
+	echo "pull-prod-db: wrote $(LOCAL_DEV_DB) ($$(wc -c < '$(LOCAL_DEV_DB)') bytes)"

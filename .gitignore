@@ -1,6 +1,8 @@
 # Secrets & environment
 .env
 .env.*
+# Explicit (also covered by .env.* above): local make overrides
+.env.local
 credentials.json
 client_secret_*.json
 
@@ -11,6 +13,10 @@ client_secret_*.json
 *.sqlite
 *.sqlite3
 data/
+# Explicit (also covered by *.db / *.db-* / data/ above): pulled prod snapshots
+data/dev.db
+data/dev.db-wal
+data/dev.db-shm
 
 # Logs & scratch outputs
 *.log

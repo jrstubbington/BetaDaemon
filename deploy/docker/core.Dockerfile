@@ -27,7 +27,9 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/betadaemon_core .
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata \
+# sqlite: CLI used by `make pull-prod-db` to take a consistent online
+# .backup snapshot of the live WAL-mode database from inside the pod.
+RUN apk add --no-cache ca-certificates tzdata sqlite \
     && mkdir -p /data
 
 COPY --from=build /out/betadaemon_core /usr/local/bin/betadaemon_core
