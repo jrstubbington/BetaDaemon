@@ -60,9 +60,31 @@ function del<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+// ── Shared error narrowing helpers ──────────────────────
+// Fetch aborts surface as DOMException/Error-like objects whose `name` is
+// 'AbortError'. Structural narrowing (typeof + `in`) keeps call sites free of
+// `any` without relying on instanceof across browser/jsdom environments.
+export function isAbortError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError';
+}
+
+/** Extracts a human-readable message from an unknown caught error. */
+export function errorMessage(err: unknown, fallback: string): string {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof err.message === 'string' &&
+    err.message
+  ) {
+    return err.message;
+  }
+  return fallback;
+}
+
 // ── History ─────────────────────────────────────────────
 export const fetchHistory = (hours = 24, signal?: AbortSignal) =>
-  request<any>(`/api/history?hours=${hours}`, { signal });
+  request<import('./types').HistoricalData>(`/api/history?hours=${hours}`, { signal });
 
 // ── Heart Rate (observational overlay) ───────────────────
 // Additive heart-rate contract fields for case-study windows. Everything is
@@ -83,10 +105,10 @@ export interface CaseStudyHeartRateFields {
 
 export const fetchForecastBand = async (signal?: AbortSignal) => {
   try {
-    const data = await request<any>('/api/predictions/past', { signal });
+    const data = await request<{ forecast_band?: import('./types').ForecastPoint[] }>('/api/predictions/past', { signal });
     return data.forecast_band || [];
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    if (isAbortError(err)) throw err;
     return [];
   }
 };
@@ -95,23 +117,30 @@ export const fetchLatestPrediction = async (signal?: AbortSignal) => {
   try {
     const data = await request<{ start_time: string; curve: number[] }>('/api/predictions/latest', { signal });
     return data;
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    if (isAbortError(err)) throw err;
     return null;
   }
 };
 
 // ── CGM ─────────────────────────────────────────────────
+/** One CGM sample from GET /api/cgm. */
+export interface CGMPoint {
+  timestamp?: string;
+  min?: number;
+  value: number;
+}
+
 export const fetchCGM = (start: string, duration: number, signal?: AbortSignal) =>
-  request<any[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`, { signal });
+  request<CGMPoint[]>(`/api/cgm?start=${encodeURIComponent(start)}&duration=${duration}`, { signal });
 
 // ── Dashboard & Fingerstick ─────────────────────────────
 export const fetchCurrentBG = (signal?: AbortSignal) =>
   request<{ value: number; timestamp: string; trend?: string }>('/api/cgm/current', { signal }).catch(() => null);
 
 export const fetchCurrentState = (signal?: AbortSignal) =>
-  request<import('./types').CurrentStateResponse>('/api/state/current', { signal }).catch((err: any) => {
-    if (err?.name === 'AbortError') throw err;
+  request<import('./types').CurrentStateResponse>('/api/state/current', { signal }).catch((err: unknown) => {
+    if (isAbortError(err)) throw err;
     return null;
   });
 
@@ -148,8 +177,8 @@ export const fetchExclusions = (hours?: number, signal?: AbortSignal) =>
   request<import('./types').ExclusionWindow[]>(
     hours != null ? `/api/exclusions?hours=${hours}` : '/api/exclusions',
     { signal }
-  ).catch((err: any) => {
-    if (err?.name === 'AbortError') throw err;
+  ).catch((err: unknown) => {
+    if (isAbortError(err)) throw err;
     return [] as import('./types').ExclusionWindow[];
   });
 
@@ -223,7 +252,7 @@ export const scanNutritionLabel = async (params: {
 
 // ── Meals, Boluses & Fingersticks CRUD ──────────────────
 export const fetchMeals = () =>
-  request<any[]>('/api/meals').catch(() => []);
+  request<import('./types').HistoricalMealEvent[]>('/api/meals').catch(() => []);
 
 export const saveMeal = (meal: unknown) =>
   put<import('./types').EventMutationResponse>('/api/meals', meal);
@@ -263,7 +292,7 @@ export const deleteMealById = (id: number) =>
   del<import('./types').EventMutationResponse>(`/api/meals/${id}`);
 
 export const fetchBoluses = (hours = 168) =>
-  request<any[]>(`/api/boluses?hours=${hours}`).catch(() => []);
+  request<import('./types').HistoricalInsulinEvent[]>(`/api/boluses?hours=${hours}`).catch(() => []);
 
 export const createBolus = (payload: {
   timestamp?: string;
@@ -281,7 +310,7 @@ export const deleteBolus = (id: number) =>
   del<import('./types').EventMutationResponse>(`/api/boluses/${id}`);
 
 export const fetchFingersticks = (hours = 168) =>
-  request<any[]>(`/api/fingersticks?hours=${hours}`).catch(() => []);
+  request<import('./types').HistoricalBGReading[]>(`/api/fingersticks?hours=${hours}`).catch(() => []);
 
 export const updateFingerstick = (
   id: number,
@@ -314,50 +343,245 @@ export const deleteSensorChange = (id: number) =>
   del<import('./types').EventMutationResponse>(`/api/sensor_changes/${id}`);
 
 // ── Logging ─────────────────────────────────────────────
+/** Generic {status} mutation envelope returned by logging endpoints. */
+export interface StatusResponse {
+  status: string;
+}
+
 export const logMeal = (data: unknown) =>
-  post<any>('/api/log/meal', data);
+  post<StatusResponse>('/api/log/meal', data);
 
 export const logInsulin = (data: unknown) =>
-  post<any>('/api/log/insulin', data);
+  post<StatusResponse>('/api/log/insulin', data);
 
 // ── Leaderboard ─────────────────────────────────────────
+/** One ranked model row from GET /api/leaderboard. */
+export interface LeaderboardEntry {
+  model_name: string;
+  rmse: number;
+  mae: number;
+  cgega_overall: number;
+  time_in_range_pct: number;
+  hypo_events: number;
+}
+
+/** GET /api/leaderboard envelope. */
+export interface LeaderboardResponse {
+  rankings?: LeaderboardEntry[];
+}
+
 export const fetchLeaderboard = (hours: number) =>
-  request<any>(`/api/leaderboard?hours=${hours}`);
+  request<LeaderboardResponse>(`/api/leaderboard?hours=${hours}`);
 
 // ── Trends & Food Insights ──────────────────────────────
+/** One 5-minute time-of-day aggregation bucket on the AGP overlay. */
+export interface TrendBucket {
+  minute: number;
+  label: string;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+  count: number;
+}
+
+export interface TrendDayTracePoint {
+  minute: number;
+  bg: number;
+}
+
+export interface TrendDayTrace {
+  date: string;
+  points: TrendDayTracePoint[];
+}
+
+export interface TrendEventSummary {
+  block: string;
+  start_hour: number;
+  end_hour: number;
+  avg_carbs: number;
+  avg_insulin: number;
+  total_carbs: number;
+  total_insulin: number;
+  meal_count: number;
+  insulin_count: number;
+  day_count: number;
+  tir: number;
+  tbr: number;
+  tar: number;
+}
+
+/** GET /api/trends overlay payload. */
+export interface TrendOverlayData {
+  days: number;
+  bands: TrendBucket[];
+  day_traces: TrendDayTrace[];
+  prediction_bands: TrendBucket[];
+  event_summary: TrendEventSummary[];
+}
+
 export const fetchTrends = (days: number = 7, signal?: AbortSignal) =>
-  request<any>(`/api/trends?days=${days}`, { signal });
+  request<TrendOverlayData>(`/api/trends?days=${days}`, { signal });
 
 export const fetchFoodCorrelations = (days: number = 90, signal?: AbortSignal) =>
   request<import('./types').FoodCorrelationsResponse>(`/api/insights/food-correlations?days=${days}`, { signal });
 
 // ── Physiology ──────────────────────────────────────────
+/** One flagged parameter row in the physiology coherence report. */
+export interface PhysiologyParameterFlag {
+  name: string;
+  value: number;
+  clinicalNorm: number;
+  divergence: number;
+  severity: string;
+  note: string;
+}
+
+export interface PhysiologyCoherence {
+  score: number;
+  rating: string;
+  flags: PhysiologyParameterFlag[] | null;
+  totalDivergence: number;
+}
+
+/** GET /api/physiology response. Calibration-discovery fields are additive. */
+export interface PhysiologyResponse {
+  insulin_sensitivity_multiplier: number;
+  gastric_emptying_multiplier: number;
+  egp_multiplier: number;
+  insulin_action_speed_multiplier: number;
+  carb_bioavailability_multiplier: number;
+  coherence?: PhysiologyCoherence;
+  is_calibrated?: boolean;
+  discovered_cf?: number;
+  discovered_icr?: number;
+  peak_action_min?: number;
+  ktr_multiplier?: number;
+  km0_multiplier?: number;
+}
+
+/** POST /api/physiology/calibrate response. */
+export interface PhysiologyCalibrationResponse {
+  promoted: boolean;
+  window_label: string;
+  champion_rmse?: number;
+  challenger_rmse?: number;
+  ratios?: { discovered_cf?: number; discovered_icr?: number };
+}
+
 export const fetchPhysiology = () =>
-  request<any>('/api/physiology');
+  request<PhysiologyResponse>('/api/physiology');
 
 export const triggerPhysiologyCalibration = () =>
-  post<any>('/api/physiology/calibrate', {});
+  post<PhysiologyCalibrationResponse>('/api/physiology/calibrate', {});
 
 // ── Logbook ─────────────────────────────────────────────
+/** One saved optimizer-run logbook entry from GET /api/logbook. */
+export interface LogbookEntry {
+  id: number;
+  created_at: string;
+  model_name: string;
+  lstm_enabled?: boolean;
+  starting_bg: number;
+  recommended_immediate: number;
+  recommended_delayed: number;
+  recommended_delay_min: number;
+  actual_dose?: number | null;
+  meal_carbs_g: number;
+  meal_fat_g: number;
+  meal_protein_g: number;
+  p_is: number;
+  p_ia: number;
+  p_abg: number;
+  user_notes?: string | null;
+  outcome_notes?: string | null;
+  user_action?: string | null;
+  predicted_trajectory?: number[];
+}
+
 export const fetchLogbook = () =>
-  request<any[]>('/api/logbook').catch(() => []);
+  request<LogbookEntry[]>('/api/logbook').catch(() => []);
 
 export const saveLogbookEntry = (entry: unknown) =>
-  post<any>('/api/logbook', entry);
+  post<StatusResponse>('/api/logbook', entry);
 
 export const updateLogbookEntry = (entry: unknown) =>
-  put<any>('/api/logbook', entry);
+  put<StatusResponse>('/api/logbook', entry);
 
 // ── Medications ─────────────────────────────────────────
+export interface MedicationLogEntry {
+  id: number;
+  timestamp: string;
+  medication: string;
+  dose_mg: number;
+  notes?: string | null;
+}
+
 export const logMedication = (data: { medication: string; dose_mg: number; notes?: string }) =>
-  post<any>('/api/log/medication', data);
+  post<StatusResponse>('/api/log/medication', data);
 
 export const fetchMedications = (hours: number = 48) =>
-  request<any[]>(`/api/medications?hours=${hours}`).catch(() => []);
+  request<MedicationLogEntry[]>(`/api/medications?hours=${hours}`).catch(() => []);
 
 // ── Case Studies ────────────────────────────────────────
+export interface CaseStudyMealEvent {
+  stepIndex: number;
+  carbsG: number;
+}
+
+export interface CaseStudyBolusEvent {
+  stepIndex: number;
+  units: number;
+}
+
+// chartOrigin / heartRate are additive, optional heart-rate contract fields:
+// older backend responses without them must not fail or render 0 bpm.
+export interface CaseStudyWindow extends CaseStudyHeartRateFields {
+  windowIndex: number;
+  label: string;
+  contextBGs: number[];
+  actualBGs: number[];
+  predictions: number[];
+  rmse: number;
+  clarkeZoneA: number;
+  cgegaAccurate: number;
+  cgegaBenign: number;
+  cgegaHypoAcc: number;
+  cgegaEuAcc: number;
+  cgegaHyperAcc: number;
+  hasMeal: boolean;
+  hasCorrection: boolean;
+  mealEvents: CaseStudyMealEvent[];
+  bolusEvents: CaseStudyBolusEvent[];
+  contextMealEvents: CaseStudyMealEvent[];
+  contextBolusEvents: CaseStudyBolusEvent[];
+  eventTimestamp: string;
+  eventType: string;
+  starred: boolean;
+  notes: string;
+  caseStudyId: number;
+  warmupHours?: number;
+  tailHours?: number;
+  dynamicBounds?: boolean;
+  priorContamination?: boolean;
+  priorEventDetail?: string;
+  truncatedByExclusion?: boolean;
+  truncatedByObs?: boolean;
+  excluded?: boolean;
+  exclusionReason?: string;
+  incoherent?: boolean;
+  incoherentReason?: string;
+}
+
+/** GET /api/casestudies envelope. */
+export interface CaseStudiesResponse {
+  modelName: string;
+  windows: CaseStudyWindow[];
+}
+
 export const fetchCaseStudies = (autoBasal: boolean = false, windowMode: 'dynamic' | 'fixed' = 'dynamic', signal?: AbortSignal) =>
-  request<any>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}`, { signal });
+  request<CaseStudiesResponse>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}`, { signal });
 
 export const saveCaseStudy = (data: {
   event_timestamp: string;
@@ -366,10 +590,10 @@ export const saveCaseStudy = (data: {
   carbs_g?: number;
   insulin_u?: number;
   starting_bg?: number;
-}) => post<any>('/api/casestudies', data);
+}) => post<StatusResponse>('/api/casestudies', data);
 
 export const deleteCaseStudy = (id: number) =>
-  del<any>('/api/casestudies', { id });
+  del<StatusResponse>('/api/casestudies', { id });
 
 export const autoDetectCaseStudies = (hours: number = 168) =>
   post<import('./types').AutoDetectCaseStudiesResponse>(`/api/casestudies/autodetect?hours=${hours}`, {});
@@ -378,10 +602,10 @@ export const fetchSyncStatus = (signal?: AbortSignal) =>
   request<import('./types').SyncStatusResponse>('/api/sync/status', { signal });
 
 export const toggleCaseStudyStar = (id: number) =>
-  put<any>('/api/casestudies/star', { id });
+  put<StatusResponse>('/api/casestudies/star', { id });
 
 export const updateCaseStudyNotes = (id: number, notes: string) =>
-  put<any>('/api/casestudies/notes', { id, notes });
+  put<StatusResponse>('/api/casestudies/notes', { id, notes });
 
 // ── Endocrinologist Report ──────────────────────────────
 export const fetchEndoReport = (params?: { days?: number; start?: string; end?: string }) => {

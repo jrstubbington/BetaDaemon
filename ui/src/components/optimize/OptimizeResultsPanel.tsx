@@ -26,7 +26,7 @@ import {
   Play,
   Pause,
 } from 'lucide-react';
-import type { DoseSchedule, SyncStatusResponse } from '../../types';
+import type { DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
 import { API_BASE } from '../../api';
 
@@ -176,7 +176,7 @@ interface OptimizeResultsPanelProps {
   syncStatus: SyncStatusResponse | null;
   logbookSaving: boolean;
   setLogbookSaving: (v: boolean) => void;
-  chartData: any[];
+  chartData: OptimizeChartPoint[];
   currentState: OptimizeResultsData['states'][number] | undefined;
   currentTimeIndex: number;
   setCurrentTimeIndex: (idx: number) => void;
@@ -201,18 +201,32 @@ interface OptimizeResultsPanelProps {
   mealInputsValid?: boolean;
 }
 
+/** One Recharts tooltip payload entry the prediction tooltip reads. */
+interface PredictionTooltipEntry {
+  color?: string;
+  name?: string | number;
+  value?: unknown;
+}
+
+/** Props Recharts injects into the custom prediction tooltip content. */
+interface CustomPredictionTooltipProps {
+  active?: boolean;
+  payload?: PredictionTooltipEntry[];
+  label?: string | number;
+}
+
 const MODEL_NAMES: Record<string, string> = {
   stubbington: 'Stubbington-Padova',
   uva_padova_baseline: 'UVA/Padova (Dalla Man 2014)',
   hovorka: 'Hovorka',
 };
 
-const CustomPredictionTooltip = ({ active, payload, label }: any) => {
+const CustomPredictionTooltip = ({ active, payload, label }: CustomPredictionTooltipProps) => {
   if (active && payload && payload.length) {
     return (
       <div className="custom-tooltip">
-        <p className="label">{`T ${label > 0 ? '+' : ''}${label} min`}</p>
-        {payload.map((entry: any, index: number) => (
+        <p className="label">{`T ${Number(label) > 0 ? '+' : ''}${label} min`}</p>
+        {payload.map((entry, index: number) => (
           <div key={index} className="item" style={{ color: entry.color }}>
             <span>{entry.name}:</span>
             <span style={{ fontWeight: 700 }}>{Number(entry.value).toFixed(1)} mg/dL</span>
@@ -564,14 +578,15 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
         : 'At meal (0m)';
 
   const isSparseHistory = useMemo(() => {
-    if (results.starting_state?.mode && results.starting_state.mode !== 'cgm') {
+    const startingState = results.starting_state;
+    if (startingState?.mode && startingState.mode !== 'cgm') {
       return true;
     }
-    const pastPoints = (chartData || []).filter((p: any) => p.time < 0);
+    const pastPoints = (chartData || []).filter((p) => p.time < 0);
     if (pastPoints.length === 0) return false;
-    const validCount = pastPoints.filter((p: any) => p.history_bg != null && p.history_bg > 0).length;
+    const validCount = pastPoints.filter((p) => p.history_bg != null && p.history_bg > 0).length;
     return validCount < pastPoints.length * 0.5;
-  }, [results.starting_state?.mode, chartData]);
+  }, [results.starting_state, chartData]);
 
   return (
     <div className="opt-results-scroll custom-scroll">

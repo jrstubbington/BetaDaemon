@@ -1,52 +1,50 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Layers } from 'lucide-react';
-import { fetchTrends } from '../../api';
+import { fetchTrends, isAbortError, type TrendOverlayData } from '../../api';
 import FoodInsightsSection from './FoodInsightsSection';
 
-interface TrendBucket {
+/** Fields of one AGP chart row the custom tooltip reads. */
+interface TrendTooltipDatum {
+  label?: string;
+  p10?: number;
+  p25?: number;
+  p50?: number;
+  p75?: number;
+  p90?: number;
+  pred_p50?: number;
+}
+
+/** Props Recharts injects into the custom AGP tooltip content. */
+interface TrendsTooltipProps {
+  active?: boolean;
+  payload?: { payload?: TrendTooltipDatum }[];
+  theme?: string;
+}
+
+/**
+ * One AGP chart row. Percentile series stay undefined for unobserved buckets
+ * (sparse gaps); individual day traces write into computed `day_<n>` keys.
+ */
+interface TrendChartEntry {
   minute: number;
   label: string;
-  p10: number;
-  p25: number;
-  p50: number;
-  p75: number;
-  p90: number;
-  count: number;
+  observed_p50: boolean;
+  p10?: number;
+  p25?: number;
+  p50?: number;
+  p75?: number;
+  p90?: number;
+  pred_p50?: number;
+  [dayKey: `day_${number}`]: number | undefined;
 }
 
-interface DayTracePoint {
-  minute: number;
-  bg: number;
-}
-
-interface DayTrace {
-  date: string;
-  points: DayTracePoint[];
-}
-
-interface EventSummary {
-  block: string;
-  start_hour: number;
-  end_hour: number;
-  avg_carbs: number;
-  avg_insulin: number;
-  total_carbs: number;
-  total_insulin: number;
-  meal_count: number;
-  insulin_count: number;
-  day_count: number;
-  tir: number;
-  tbr: number;
-  tar: number;
-}
-
-interface TrendOverlayData {
-  days: number;
-  bands: TrendBucket[];
-  day_traces: DayTrace[];
-  prediction_bands: TrendBucket[];
-  event_summary: EventSummary[];
+/** The subset of Recharts dot props the sparse-median dot renderer reads. */
+interface MedianDotProps {
+  cx?: number;
+  cy?: number;
+  index?: number;
+  payload?: { observed_p50?: boolean };
 }
 
 interface TrendsTabProps {
@@ -60,7 +58,7 @@ const DAY_COLORS = [
   '#2dd4bf', '#e879f9', '#38bdf8', '#4ade80', '#facc15', '#f472b6', '#818cf8',
 ];
 
-const TrendsTooltip: React.FC<any> = ({ active, payload, theme }) => {
+const TrendsTooltip: React.FC<TrendsTooltipProps> = ({ active, payload, theme }) => {
   if (!active || !payload?.length) return null;
   const d = payload[0]?.payload;
   if (!d) return null;
@@ -110,8 +108,8 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
       if (!activeSignal.aborted) {
         setTrendData(data);
       }
-    } catch (err: any) {
-      if (err?.name !== 'AbortError' && !activeSignal.aborted) {
+    } catch (err: unknown) {
+      if (!isAbortError(err) && !activeSignal.aborted) {
         showNotification('Failed to load trend data', 'error');
       }
     } finally {
@@ -123,7 +121,10 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
 
   useEffect(() => {
     const controller = new AbortController();
-    loadTrends(controller.signal);
+    const run = async () => {
+      await loadTrends(controller.signal);
+    };
+    void run();
     return () => {
       controller.abort();
       trendsAbortRef.current?.abort();
@@ -193,7 +194,7 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
     }
 
     const built = bands.map((bucket, i) => {
-      const entry: any = {
+      const entry: TrendChartEntry = {
         minute: bucket.minute,
         label: bucket.label,
         observed_p50: bucket.count > 0,
@@ -382,7 +383,7 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
                   strokeWidth={3}
                   dot={
                     isSparse
-                      ? (props: any) =>
+                      ? (props: MedianDotProps) =>
                           props?.payload?.observed_p50 ? (
                             <circle
                               key={`dot-${props.index}`}

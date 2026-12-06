@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, AlertTriangle, X, RefreshCw, ArrowRight } from 'lucide-react';
-import { auditFoodsGI } from '../../api';
+import { auditFoodsGI, errorMessage } from '../../api';
 import type { GIAuditResponse } from '../../types';
 import { getGITierMeta } from './giTiers';
 
@@ -22,15 +22,18 @@ const GIAuditModal: React.FC<GIAuditModalProps> = ({ onClose, onApplied, showNot
     try {
       const res = await auditFoodsGI(true);
       setAudit(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to run GI safety audit.');
+    } catch (err: unknown) {
+      setError(errorMessage(err, 'Failed to run GI safety audit.'));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    runDryRun();
+    const run = async () => {
+      await runDryRun();
+    };
+    void run();
   }, []);
 
   const handleApply = async () => {
@@ -42,8 +45,8 @@ const GIAuditModal: React.FC<GIAuditModalProps> = ({ onClose, onApplied, showNot
       await onApplied();
       showNotification(`Updated GI classification for ${res.updated_count} food(s)`, 'success');
       onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to apply GI updates.');
+    } catch (err: unknown) {
+      setError(errorMessage(err, 'Failed to apply GI updates.'));
     } finally {
       setApplying(false);
     }

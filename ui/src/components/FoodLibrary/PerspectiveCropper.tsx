@@ -7,6 +7,7 @@ import {
   type QuadCorners,
   type WarpedImageResult,
 } from './perspectiveWarp';
+import { errorMessage } from '../../api';
 
 interface PerspectiveCropperProps {
   imageUrl: string;
@@ -203,8 +204,8 @@ const PerspectiveCropper: React.FC<PerspectiveCropperProps> = ({
     try {
       const res = await warpPerspectiveToJPEG(imgRef.current, corners, 1280);
       onConfirm(res);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Perspective warp failed.');
+    } catch (err: unknown) {
+      setErrorMsg(errorMessage(err, 'Perspective warp failed.'));
     } finally {
       setProcessing(false);
     }
@@ -217,8 +218,8 @@ const PerspectiveCropper: React.FC<PerspectiveCropperProps> = ({
     try {
       const res = await exportFullColorImageToJPEG(imgRef.current, 1280);
       onConfirm(res);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to prepare full image.');
+    } catch (err: unknown) {
+      setErrorMsg(errorMessage(err, 'Failed to prepare full image.'));
     } finally {
       setProcessing(false);
     }

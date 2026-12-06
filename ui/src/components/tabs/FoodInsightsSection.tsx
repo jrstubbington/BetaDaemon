@@ -13,7 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import { AlertCircle, RefreshCw, Sparkles, Utensils } from 'lucide-react';
-import { fetchFoodCorrelations } from '../../api';
+import { fetchFoodCorrelations, isAbortError } from '../../api';
 import type { FoodCorrelationsResponse } from '../../types';
 import { getNovaMeta, getNutriscoreMeta } from '../FoodLibrary/giTiers';
 
@@ -42,8 +42,8 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
         if (!activeSignal.aborted) {
           setData(res);
         }
-      } catch (err: any) {
-        if (err?.name !== 'AbortError' && !activeSignal.aborted) {
+      } catch (err: unknown) {
+        if (!isAbortError(err) && !activeSignal.aborted) {
           showNotification('Failed to load food & metabolic insights', 'error');
         }
       } finally {
@@ -57,7 +57,10 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
 
   useEffect(() => {
     const controller = new AbortController();
-    loadInsights(controller.signal);
+    const run = async () => {
+      await loadInsights(controller.signal);
+    };
+    void run();
     return () => {
       controller.abort();
       abortRef.current?.abort();
@@ -291,7 +294,7 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
                 <ReferenceLine y={0} stroke="var(--border-strong)" />
                 <Tooltip
                   contentStyle={tooltipStyle}
-                  formatter={(value: any, name: any) => [
+                  formatter={(value: unknown, name: unknown) => [
                     `${Number(value).toFixed(1)} mg/dL`,
                     name === 'mean_residual_mgdl' ? 'Mean Residual' : String(name ?? ''),
                   ]}
@@ -481,7 +484,7 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
                 <YAxis domain={[0, 100]} fontSize={11} stroke="var(--text-muted)" tickFormatter={(v) => `${v}%`} />
                 <Tooltip
                   contentStyle={tooltipStyle}
-                  formatter={(value: any, name: any) => [
+                  formatter={(value: unknown, name: unknown) => [
                     `${Number(value).toFixed(1)}%`,
                     name === 'nova_4_meal_pct' ? 'NOVA 4 Meals %' : 'NOVA 4 kcal %',
                   ]}

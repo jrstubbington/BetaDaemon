@@ -9,6 +9,49 @@ import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import ContextTagControl from '../shared/ContextTagControl';
 import { SleepSummaryChip } from '../shared/SleepTelemetry';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
+import { errorMessage, isAbortError } from '../../api';
+
+/**
+ * One merged row on the unified 12-hour dashboard trajectory chart. Each
+ * series writes into the shared per-timestamp row; absent values stay
+ * undefined so gaps render as gaps (never 0).
+ */
+interface DashboardChartPoint {
+  timestampMs: number;
+  time: string;
+  fingerstick_bg?: number;
+  cgm_bg?: number;
+  hist_est_mean?: number;
+  hist_est_band?: [number, number];
+  pred_mean?: number;
+  pred_low?: number;
+  pred_high?: number;
+  pred_band?: [number, number];
+  ode_baseline?: number;
+  heart_rate_bpm?: number | null;
+}
+
+/** An exclusion window annotated with numeric epoch endpoints for the chart axis. */
+interface ExclusionOverlay extends ExclusionWindow {
+  startMs: number;
+  endMs: number;
+  clampedStartMs: number;
+  clampedEndMs: number;
+}
+
+/** The props Recharts injects into the custom trajectory tooltip content. */
+interface TrajectoryTooltipInjectedProps {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: DashboardChartPoint }>;
+  label?: string | number;
+}
+
+interface TrajectoryTooltipProps extends TrajectoryTooltipInjectedProps {
+  chartData: DashboardChartPoint[];
+  exclusions: ExclusionOverlay[];
+  theme: string;
+  showHeartRate?: boolean;
+}
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
 const TELEMETRY_COLLAPSED_KEY = 'betadaemon.dashboard.telemetryCollapsed';
@@ -40,7 +83,7 @@ const formatServingCount = (label: string): string =>
 // Unified trajectory tooltip: ONE shared-timestamp popover covering the model
 // curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
 // fingerstick near that timestamp (with live Δ = Actual − Model).
-const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, exclusions, theme, showHeartRate }) => {
+const TrajectoryTooltip: React.FC<TrajectoryTooltipProps> = ({ active, payload, label, chartData, exclusions, theme, showHeartRate }) => {
   if (!active || !payload || payload.length === 0) return null;
   const hoveredRow = payload[0]?.payload;
   const ts = Number(hoveredRow?.timestampMs ?? label);
@@ -48,17 +91,17 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
 
   // Model/EnKF/forecast rows live on a 5-min grid; only match within half a step.
   const HALF_STEP_MS = 2.5 * 60000;
-  let modelRow: any = null;
+  let modelRow: DashboardChartPoint | null = null;
   let modelGap = Infinity;
-  let cgmRow: any = null;
+  let cgmRow: DashboardChartPoint | null = null;
   let cgmGap = Infinity;
-  let predRow: any = null;
+  let predRow: DashboardChartPoint | null = null;
   let predGap = Infinity;
-  let odeRow: any = null;
+  let odeRow: DashboardChartPoint | null = null;
   let odeGap = Infinity;
-  let actualRow: any = null;
+  let actualRow: DashboardChartPoint | null = null;
   let actualGap = Infinity;
-  let hrRow: { heart_rate_bpm: number | null } | null = null;
+  let hrRow: DashboardChartPoint | null = null;
   let hrGap = Infinity;
 
   for (let i = 0; i < chartData.length; i++) {
@@ -73,7 +116,7 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
     if (showHeartRate && d.heart_rate_bpm != null && gap < hrGap) { hrGap = gap; hrRow = d; }
   }
 
-  const fmt = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
+  const fmt = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}` : '—');
 
   const rows: { label: string; value: string; color?: string }[] = [
     {
@@ -103,7 +146,12 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
   if (showHeartRate && hrRow) rows.push({ label: 'Heart Rate', value: formatHeartRateBpm(hrRow.heart_rate_bpm), color: HEART_RATE_COLOR });
   if (actualRow) {
     rows.push({ label: 'Actual', value: `${fmt(actualRow.fingerstick_bg)} mg/dL`, color: '#f472b6' });
-    const delta = modelRow ? actualRow.fingerstick_bg - modelRow.hist_est_mean : null;
+    // Rows are only selected into modelRow/actualRow when their values are
+    // non-null; the explicit guards keep the arithmetic render-pure-safe.
+    const delta =
+      modelRow && actualRow.fingerstick_bg != null && modelRow.hist_est_mean != null
+        ? actualRow.fingerstick_bg - modelRow.hist_est_mean
+        : null;
     if (delta != null && Number.isFinite(delta)) {
       rows.push({
         label: 'Δ (Actual − Model)',
@@ -113,7 +161,7 @@ const TrajectoryTooltip: React.FC<any> = ({ active, payload, label, chartData, e
     }
   }
   const activeExcl = Array.isArray(exclusions)
-    ? exclusions.find((w: any) => ts >= w.startMs && ts <= w.endMs)
+    ? exclusions.find((w) => ts >= w.startMs && ts <= w.endMs)
     : null;
   if (activeExcl) {
     rows.push({
@@ -168,7 +216,7 @@ const DashboardTab: React.FC<{
   const [loggingBG, setLoggingBG] = useState<boolean>(false);
   const [logBGError, setLogBGError] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<HistoricalData | null>(null);
-  const [baseChartData, setBaseChartData] = useState<any[]>([]);
+  const [baseChartData, setBaseChartData] = useState<DashboardChartPoint[]>([]);
   const [tir, setTir] = useState<number>(0);
   const [avgBG, setAvgBG] = useState<number>(0);
   const [siteAgeHours, setSiteAgeHours] = useState<number | null>(null);
@@ -246,7 +294,7 @@ const DashboardTab: React.FC<{
 
         // Calculate stats from real readings in window
         if (hist.bg_readings && hist.bg_readings.length > 0) {
-          const readings = hist.bg_readings.map((r: any) => r.value);
+          const readings = hist.bg_readings.map((r) => r.value);
           const latest = hist.bg_readings[hist.bg_readings.length - 1];
           setCurrentBG(latest.value);
           setBgTimestamp(latest.timestamp);
@@ -269,13 +317,20 @@ const DashboardTab: React.FC<{
         setNowMarkerMs(nowAnchorMs);
         setChartDomain([nowAnchorMs - 6 * 3600000, nowAnchorMs + 6 * 3600000]);
 
-        const dataMap = new Map<number, any>();
-        hist.bg_readings?.forEach((bg: any) => {
-          const ts = new Date(bg.timestamp).getTime();
-          if (!dataMap.has(ts)) {
-            dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+        const dataMap = new Map<number, DashboardChartPoint>();
+        // Shared get-or-create keeps every series merged into one row per
+        // timestamp on the unified 12h axis.
+        const pointAt = (ts: number): DashboardChartPoint => {
+          let entry = dataMap.get(ts);
+          if (!entry) {
+            entry = { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+            dataMap.set(ts, entry);
           }
-          const entry = dataMap.get(ts);
+          return entry;
+        };
+        hist.bg_readings?.forEach((bg) => {
+          const ts = new Date(bg.timestamp).getTime();
+          const entry = pointAt(ts);
           if (bg.source === 'fingerstick' || bg.source === 'fingerstick_hi') {
             entry.fingerstick_bg = bg.value;
           } else {
@@ -286,10 +341,7 @@ const DashboardTab: React.FC<{
         if (stateResp && stateResp.history_trajectory && stateResp.history_trajectory.length > 0) {
           stateResp.history_trajectory.forEach((pt) => {
             const ts = new Date(pt.timestamp).getTime();
-            if (!dataMap.has(ts)) {
-              dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-            }
-            const entry = dataMap.get(ts);
+            const entry = pointAt(ts);
             entry.hist_est_mean = pt.mean;
             entry.hist_est_band = [pt.low, pt.high];
           });
@@ -310,10 +362,7 @@ const DashboardTab: React.FC<{
 
           stateResp.forecast.forEach((pt) => {
             const ts = new Date(pt.timestamp).getTime();
-            if (!dataMap.has(ts)) {
-              dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-            }
-            const entry = dataMap.get(ts);
+            const entry = pointAt(ts);
             entry.pred_mean = pt.mean;
             entry.pred_low = pt.low;
             entry.pred_high = pt.high;
@@ -327,9 +376,7 @@ const DashboardTab: React.FC<{
             latestPred.curve.forEach((val: number, idx: number) => {
               if (val > 0) {
                 const ts = startMs + (idx * 5 * 60000);
-                if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-                const entry = dataMap.get(ts);
-                entry.pred_mean = val;
+                pointAt(ts).pred_mean = val;
               }
             });
 
@@ -338,18 +385,22 @@ const DashboardTab: React.FC<{
               .filter(d => d.timestampMs >= nowMs && d.pred_mean)
               .sort((a, b) => a.timestampMs - b.timestampMs);
 
+            // futureData rows were filtered to pred_mean != null; the explicit
+            // guards keep the arithmetic null-safe.
             if (futureData.length >= 1) {
               const predNow = futureData[0].pred_mean;
               const targetIdx = Math.min(5, futureData.length - 1);
               const pred30m = futureData[targetIdx].pred_mean;
-              setPredictedBG(Math.round(pred30m));
+              if (predNow != null && pred30m != null) {
+                setPredictedBG(Math.round(pred30m));
 
-              const delta = pred30m - predNow;
-              if (delta > 15) setBgTrend('rising_fast');
-              else if (delta > 5) setBgTrend('rising');
-              else if (delta < -15) setBgTrend('falling_fast');
-              else if (delta < -5) setBgTrend('falling');
-              else setBgTrend('flat');
+                const delta = pred30m - predNow;
+                if (delta > 15) setBgTrend('rising_fast');
+                else if (delta > 5) setBgTrend('rising');
+                else if (delta < -15) setBgTrend('falling_fast');
+                else if (delta < -5) setBgTrend('falling');
+                else setBgTrend('flat');
+              }
             }
           }
         }
@@ -363,7 +414,7 @@ const DashboardTab: React.FC<{
         // nowEpoch] so it never extends the Dashboard X-axis earlier than the
         // glucose trajectory (which keeps its normal width).
         const minGlucoseEpoch = Array.from(dataMap.values())
-          .filter((d: any) => d.cgm_bg != null || d.fingerstick_bg != null || d.hist_est_mean != null)
+          .filter((d) => d.cgm_bg != null || d.fingerstick_bg != null || d.hist_est_mean != null)
           .reduce<number | null>((min, d) => (min == null || d.timestampMs < min ? d.timestampMs : min), null);
         hist.activity?.forEach((a: { timestamp: string; heart_rate_bpm?: number | null }) => {
           const bpm = a?.heart_rate_bpm;
@@ -371,10 +422,7 @@ const DashboardTab: React.FC<{
           const ts = new Date(a.timestamp).getTime();
           if (!Number.isFinite(ts) || ts > nowAnchorMs) return;
           if (minGlucoseEpoch != null && ts < minGlucoseEpoch) return;
-          if (!dataMap.has(ts)) {
-            dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-          }
-          dataMap.get(ts).heart_rate_bpm = bpm;
+          pointAt(ts).heart_rate_bpm = bpm;
         });
 
         setBaseChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
@@ -384,7 +432,7 @@ const DashboardTab: React.FC<{
         const siteRes = await fetch(`${API_BASE}/api/site_change/latest`, { signal });
         if (isStale()) return;
         if (siteRes.ok) {
-          const siteData = await siteRes.json();
+          const siteData: { timestamp?: string } = await siteRes.json();
           if (isStale()) return;
           if (siteData && siteData.timestamp) {
             const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
@@ -393,8 +441,8 @@ const DashboardTab: React.FC<{
             setSiteAgeHours(null);
           }
         }
-      } catch (e: any) {
-        if (e?.name !== 'AbortError') {
+      } catch (e: unknown) {
+        if (!isAbortError(e)) {
           console.error('[Dashboard] Failed to fetch site age:', e);
         }
       }
@@ -405,7 +453,7 @@ const DashboardTab: React.FC<{
         const sensorRes = await fetch(`${API_BASE}/api/sensor_change/latest`, { signal });
         if (isStale()) return;
         if (sensorRes.ok) {
-          const sensorData = await sensorRes.json();
+          const sensorData: { timestamp?: string } = await sensorRes.json();
           if (isStale()) return;
           if (sensorData && sensorData.timestamp) {
             const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
@@ -414,13 +462,13 @@ const DashboardTab: React.FC<{
             setSensorAgeHours(null);
           }
         }
-      } catch (e: any) {
-        if (e?.name !== 'AbortError') {
+      } catch (e: unknown) {
+        if (!isAbortError(e)) {
           console.error('[Dashboard] Failed to fetch sensor age:', e);
         }
       }
-    } catch (e: any) {
-      if (e?.name !== 'AbortError') {
+    } catch (e: unknown) {
+      if (!isAbortError(e)) {
         console.error('[Dashboard] Failed to load:', e);
       }
     }
@@ -470,28 +518,34 @@ const handleEventMutated = useCallback(async (updatedState?: CurrentStateRespons
 // optimize run baseline) onto the unified 12h time axis so Pure ODE and EnKF forecast
 // stay synchronized across every tick.
 const liveOdeCurve = useMemo(() => {
-  if (currentState?.pure_ode_forecast && currentState.pure_ode_forecast.length > 0) {
-    return { curve: currentState.pure_ode_forecast, startMs: nowMarkerMs };
+  const pureOdeForecast = currentState?.pure_ode_forecast;
+  if (pureOdeForecast && pureOdeForecast.length > 0) {
+    return { curve: pureOdeForecast, startMs: nowMarkerMs };
   }
   if (odeBaseline && odeBaseline.length > 0 && odeBaselineStartMs != null) {
     return { curve: odeBaseline, startMs: odeBaselineStartMs };
   }
   return null;
-}, [currentState?.pure_ode_forecast, nowMarkerMs, odeBaseline, odeBaselineStartMs]);
+}, [currentState, nowMarkerMs, odeBaseline, odeBaselineStartMs]);
 
 const chartData = useMemo(() => {
   if (!liveOdeCurve || !showOdeBaseline) {
     return baseChartData;
   }
-  const merged = new Map<number, any>();
+  const merged = new Map<number, DashboardChartPoint>();
   baseChartData.forEach((d) => merged.set(d.timestampMs, { ...d }));
+  const odePointAt = (ts: number): DashboardChartPoint => {
+    let entry = merged.get(ts);
+    if (!entry) {
+      entry = { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+      merged.set(ts, entry);
+    }
+    return entry;
+  };
   liveOdeCurve.curve.forEach((val: number, idx: number) => {
     if (val <= 0) return;
     const ts = liveOdeCurve.startMs + idx * 5 * 60000;
-    if (!merged.has(ts)) {
-      merged.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-    }
-    merged.get(ts).ode_baseline = val;
+    odePointAt(ts).ode_baseline = val;
   });
   return Array.from(merged.values()).sort((a, b) => a.timestampMs - b.timestampMs);
 }, [baseChartData, liveOdeCurve, showOdeBaseline]);
@@ -521,7 +575,7 @@ const hasHeartRateData = useMemo(
 );
 
 const renderTrajectoryTooltip = useCallback(
-  (props: any) => <TrajectoryTooltip {...props} chartData={chartData} exclusions={visibleExclusions} theme={theme} showHeartRate={showHeartRate} />,
+  (props: TrajectoryTooltipInjectedProps) => <TrajectoryTooltip {...props} chartData={chartData} exclusions={visibleExclusions} theme={theme} showHeartRate={showHeartRate} />,
   [chartData, visibleExclusions, theme, showHeartRate]
 );
 
@@ -553,9 +607,12 @@ const getBGColor = (bg: number | null) => {
     }
   };
 
+  // Render-pure "minutes ago" formatter: uses the state-driven now-anchor
+  // (refreshed by each dashboard poll) instead of calling Date.now() during
+  // render.
   const getTimeSince = (ts: string | null) => {
     if (!ts) return '';
-    const diff = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
+    const diff = Math.floor((nowMarkerMs - new Date(ts).getTime()) / 60000);
     if (diff < 1) return 'Just now';
     if (diff === 1) return '1 min ago';
     return `${diff} min ago`;
@@ -574,8 +631,8 @@ const getBGColor = (bg: number | null) => {
       await logBG(val, 'fingerstick');
       setFingerstickInput('');
       await loadDashboard();
-    } catch (err: any) {
-      setLogBGError(err?.message || 'Failed to log BG reading');
+    } catch (err: unknown) {
+      setLogBGError(errorMessage(err, 'Failed to log BG reading'));
     } finally {
       setLoggingBG(false);
     }
@@ -588,8 +645,8 @@ const getBGColor = (bg: number | null) => {
       await logBG(600, 'fingerstick_hi', true);
       setFingerstickInput('');
       await loadDashboard();
-    } catch (err: any) {
-      setLogBGError(err?.message || 'Failed to log meter HI');
+    } catch (err: unknown) {
+      setLogBGError(errorMessage(err, 'Failed to log meter HI'));
     } finally {
       setLoggingBG(false);
     }
@@ -600,8 +657,8 @@ const getBGColor = (bg: number | null) => {
       await deleteExclusion(id);
       notify('Exclusion window removed', 'success');
       await handleEventMutated();
-    } catch (err: any) {
-      notify(err?.message || 'Failed to delete exclusion window', 'error');
+    } catch (err: unknown) {
+      notify(errorMessage(err, 'Failed to delete exclusion window'), 'error');
     }
   };
 

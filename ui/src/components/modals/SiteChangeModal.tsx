@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Activity, AlertTriangle } from 'lucide-react';
-import { logSiteChange } from '../../api';
+import { logSiteChange, errorMessage } from '../../api';
 
 interface SiteChangeModalProps {
   onClose: () => void;
@@ -61,8 +61,8 @@ export const SiteChangeModal: React.FC<SiteChangeModalProps> = ({
       );
       await onSaved();
       onClose();
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to log site change';
+    } catch (err: unknown) {
+      const msg = errorMessage(err, 'Failed to log site change');
       setError(msg);
       showNotification(msg, 'error');
     } finally {

@@ -10,14 +10,14 @@ import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import { GI_TIERS } from './components/FoodLibrary/giTiers';
-import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, API_BASE } from './api';
+import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, API_BASE, errorMessage, type CGMPoint, type LogbookEntry, type PhysiologyResponse } from './api';
 import {
   convertQuantityForUnitSwitch,
   createMealBuilderRow,
   resolveMealComponents,
   scaleMealComponents,
 } from './utils/mealQuantity';
-import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule, FoodItem, MealBuilderRow } from './types';
+import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
@@ -118,6 +118,47 @@ interface ResultsData {
   // older servers and for manual-sim / blocked runs).
   ref_bolus_u?: number | null;
   delta_from_ref_u?: number | null;
+}
+
+/** One row of the logbook trajectory overlay chart. */
+interface LogbookChartRow {
+  time: number;
+  predicted: number;
+  actual?: number;
+}
+
+/** One ranked model row from the research leaderboard panel. */
+interface LeaderboardScore {
+  name: string;
+  blended_score: number;
+  correlation: number;
+  rmse: number;
+  clarke_zone_a?: number;
+  cgega_benign?: number;
+  predictions?: number[];
+}
+
+/** GET /api/leaderboard envelope used by the research panel. */
+interface LeaderboardApiResponse {
+  scores?: LeaderboardScore[];
+  actualBGs?: (number | null)[];
+}
+
+/**
+ * One row of the live history board chart. Every series (glucose, meals,
+ * insulin, steps, HR, forecast) shares one numeric epochMs coordinate.
+ */
+interface HistoryBoardRow {
+  epochMs: number;
+  time: string;
+  bg?: number;
+  carbs?: number;
+  insulin?: number;
+  steps?: number;
+  heart_rate_bpm?: number | null;
+  pred_mean?: number;
+  pred_min?: number;
+  pred_max?: number;
 }
 
 // Sub-component for the interactive diagram
@@ -549,12 +590,12 @@ const HistoryMetrics = ({ data }: { data: HistoricalData }) => {
 };
 
 const LogbookChart = ({ prediction, createdAt }: { prediction: number[], createdAt: string }) => {
-  const [chartData, setChartData] = useState<any[]>([]);
+  const [chartData, setChartData] = useState<LogbookChartRow[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
     // Build prediction data
-    const data: any[] = prediction.map((bg, i) => ({ time: i * 5, predicted: bg }));
+    const data: LogbookChartRow[] = prediction.map((bg, i) => ({ time: i * 5, predicted: bg }));
 
     // Fetch actual CGM
     const dur = prediction.length * 5;
@@ -562,12 +603,12 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
       signal: controller.signal,
     })
       .then(r => r.json())
-      .then((cgm: any[]) => {
+      .then((cgm: CGMPoint[]) => {
         if (controller.signal.aborted) return;
         // Merge CGM into nearest 5-min slots
         if (cgm && cgm.length > 0) {
-          cgm.forEach((pt: any) => {
-            const slot = Math.round(pt.min / 5) * 5;
+          cgm.forEach((pt) => {
+            const slot = Math.round((pt.min ?? Number.NaN) / 5) * 5;
             const idx = data.findIndex(d => d.time === slot);
             if (idx >= 0) {
               data[idx].actual = pt.value;
@@ -597,7 +638,7 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
         <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tick={{ fontSize: 10 }} />
         <Tooltip
           contentStyle={{ background: 'var(--bg-darker)', border: '1px solid var(--border-color)', borderRadius: '8px', fontSize: '0.75rem' }}
-          formatter={(value: any, name: any) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual']}
+          formatter={(value: unknown, name: unknown) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual']}
           labelFormatter={(label) => `T+${label} min`}
         />
         <ReferenceLine y={70} stroke="rgba(239,68,68,0.4)" strokeDasharray="3 3" />
@@ -632,13 +673,13 @@ function App() {
   // Wall-clock ms anchor for the start of the latest optimize run's bg_curve /
   // ode_baseline_mgdl horizon (5-minute steps from this anchor).
   const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
-  const [chartData, setChartData] = useState<any[]>([]);
+  const [chartData, setChartData] = useState<OptimizeChartPoint[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report'>('dashboard');
   const [historySubTab, setHistorySubTab] = useState<'events' | 'logbook'>('events');
   const [researchMenuOpen, setResearchMenuOpen] = useState(false);
   const researchMenuRef = useRef<HTMLDivElement>(null);
-  const [logbookEntries, setLogbookEntries] = useState<any[]>([]);
+  const [logbookEntries, setLogbookEntries] = useState<LogbookEntry[]>([]);
   const [expandedLogbookIds, setExpandedLogbookIds] = useState<Record<number, boolean>>({});
   const [logbookSaving, setLogbookSaving] = useState(false);
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
@@ -674,9 +715,14 @@ function App() {
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
 
-  useEffect(() => {
+  // The manual-macro panel auto-collapses when the first builder row is
+  // added and reopens when the builder is cleared. Render-phase adjustment
+  // on the previous row count: no effect, no cascading render.
+  const [prevMealBuilderRowCount, setPrevMealBuilderRowCount] = useState(mealBuilderRows.length);
+  if (prevMealBuilderRowCount !== mealBuilderRows.length) {
+    setPrevMealBuilderRowCount(mealBuilderRows.length);
     setManualMacrosOpen(mealBuilderRows.length === 0);
-  }, [mealBuilderRows.length]);
+  }
 
   // Derived, validated meal components. One invalid row (bad expression,
   // missing food, deleted portion) invalidates the whole collection — rows
@@ -844,7 +890,13 @@ function App() {
     followUpMin: 0
   });
 
-  useEffect(() => {
+  // Reset the execute override to the latest plan whenever a new optimize
+  // run arrives. This is a render-phase adjustment guarded by the previous
+  // results identity: React discards the in-progress render and re-renders
+  // immediately, so no effect (and no cascading effect render) is needed.
+  const [prevResults, setPrevResults] = useState(results);
+  if (prevResults !== results) {
+    setPrevResults(results);
     if (results && parsedSchedule) {
       setExecuteOverride({
         immediate: parsedSchedule.immediateU,
@@ -870,11 +922,11 @@ function App() {
         followUpMin: 0
       });
     }
-  }, [results, parsedSchedule]);
+  }
   const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
 
   // Leaderboard State
-  const [leaderboardData, setLeaderboardData] = useState<any[] | null>(null);
+  const [leaderboardData, setLeaderboardData] = useState<LeaderboardScore[] | null>(null);
   const [leaderboardActuals, setLeaderboardActuals] = useState<(number | null)[]>([]);
   const [selectedLeaderboardModel, setSelectedLeaderboardModel] = useState<string | null>(null);
   const [isLeaderboardLoading, setIsLeaderboardLoading] = useState(false);
@@ -882,7 +934,7 @@ function App() {
   const [leaderboardSortBy, setLeaderboardSortBy] = useState<'blended' | 'rmse' | 'correlation'>('blended');
 
   // Physiology State
-  const [physiologyData, setPhysiologyData] = useState<any>(null);
+  const [physiologyData, setPhysiologyData] = useState<PhysiologyResponse | null>(null);
   const [isPhysiologyLoading, setIsPhysiologyLoading] = useState(false);
 
   // Sync Health Notification State
@@ -940,15 +992,15 @@ function App() {
   // Clinical Settings State (ICR, CF, Target BG)
   const [clinicalSettings, setClinicalSettings] = useState({ icr: 10, cf: 40, target_bg: 110 });
 
-  const loadClinicalSettings = async () => {
+  const loadClinicalSettings = useCallback(async () => {
     try {
       const res = await fetch('/api/settings');
       if (res.ok) {
         const data = await res.json();
         setClinicalSettings(data);
       }
-    } catch (e) { /* silent */ }
-  };
+    } catch { /* silent */ }
+  }, []);
 
   const saveClinicalSettings = async () => {
     try {
@@ -957,11 +1009,11 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(clinicalSettings)
       });
-    } catch (e) { /* silent */ }
+    } catch { /* silent */ }
   };
 
   // Meals State
-  const [mealsList, setMealsList] = useState<any[]>([]);
+  const [mealsList, setMealsList] = useState<HistoricalMealEvent[]>([]);
 
   // Playback State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -989,6 +1041,38 @@ function App() {
       }
     };
   }, []);
+
+  // Latest-value refs keep loadLeaderboard's identity stable across
+  // evalHours / leaderboardSortBy changes, so the tab-activation effect does
+  // not refetch until the user clicks Refresh Rankings (the window selector
+  // only takes effect on the next explicit refresh).
+  const leaderboardQueryRef = useRef({ evalHours, leaderboardSortBy });
+  useEffect(() => {
+    leaderboardQueryRef.current = { evalHours, leaderboardSortBy };
+  }, [evalHours, leaderboardSortBy]);
+
+  const loadLeaderboard = useCallback(async () => {
+    const { evalHours: hours, leaderboardSortBy: sortBy } = leaderboardQueryRef.current;
+    setIsLeaderboardLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/leaderboard?hours=${hours}`);
+      if (!response.ok) throw new Error('Failed to load leaderboard data');
+      const data: LeaderboardApiResponse = await response.json();
+      const rawScores = data.scores || [];
+      const sorted = [...rawScores].sort((a, b) => {
+        if (sortBy === 'blended') return b.blended_score - a.blended_score; // higher is better
+        if (sortBy === 'correlation') return b.correlation - a.correlation; // higher is better
+        return a.rmse - b.rmse; // lower is better
+      });
+      setLeaderboardActuals(data.actualBGs || []);
+      setLeaderboardData(sorted);
+      if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Failed to load leaderboard data'), 'error');
+    } finally {
+      setIsLeaderboardLoading(false);
+    }
+  }, [showNotification]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -1035,7 +1119,7 @@ function App() {
     return [];
   };
 
-  const loadHistoricalRecords = async (hours = historyHours) => {
+  const loadHistoricalRecords = useCallback(async (hours: number) => {
     setIsHistoryLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/history?hours=${hours}`);
@@ -1049,7 +1133,7 @@ function App() {
     } finally {
       setIsHistoryLoading(false);
     }
-  };
+  }, [showNotification]);
 
   const [upcomingSchedule, setUpcomingSchedule] = useState<{
     carbs_g: number;
@@ -1058,7 +1142,7 @@ function App() {
     next_bolus_in_min?: number;
   } | null>(null);
 
-  const loadUpcomingSchedule = async () => {
+  const loadUpcomingSchedule = useCallback(async () => {
     try {
       const s = await fetchCurrentState();
       if (s && ((s.upcoming_carbs_g ?? 0) > 0 || (s.upcoming_bolus_u ?? 0) > 0)) {
@@ -1074,9 +1158,23 @@ function App() {
     } catch {
       // Ignore transient errors
     }
-  };
+  }, []);
 
-  const handleEventsMutated = async (_updatedState?: CurrentStateResponse) => {
+  // Declared before handleEventsMutated and the tab-activation effect so the
+  // React Compiler sees it defined before first use.
+  const fetchMeals = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/meals`);
+      if (res.ok) {
+        const data = await res.json();
+        setMealsList(data || []);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
+  const handleEventsMutated = async () => {
     setDataVersion((v) => v + 1);
     await Promise.all([
       loadHistoricalRecords(historyHours),
@@ -1105,7 +1203,7 @@ function App() {
     await handleEventsMutated();
   };
 
-  const loadFoods = async () => {
+  const loadFoods = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/api/foods`);
       if (res.ok) {
@@ -1115,9 +1213,9 @@ function App() {
     } catch (e) {
       console.error("Failed to load foods:", e);
     }
-  };
+  }, []);
 
-  const loadLogbookEntries = async () => {
+  const loadLogbookEntries = useCallback(async () => {
     try {
       const r = await fetch(`${API_BASE}/api/logbook`);
       if (r.ok) {
@@ -1127,7 +1225,7 @@ function App() {
     } catch {
       // ignore transient errors
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!researchMenuOpen) return;
@@ -1148,23 +1246,25 @@ function App() {
   }, [researchMenuOpen]);
 
   useEffect(() => {
-    if (activeTab === 'history') {
-      if (historySubTab === 'events') {
-        loadHistoricalRecords(historyHours);
-      } else {
-        loadLogbookEntries();
+    const run = async () => {
+      if (activeTab === 'history') {
+        if (historySubTab === 'events') {
+          await loadHistoricalRecords(historyHours);
+        } else {
+          await loadLogbookEntries();
+        }
+      } else if (activeTab === 'leaderboard') {
+        await loadLeaderboard();
+      } else if (activeTab === 'physiology') {
+        await loadClinicalSettings();
+      } else if (activeTab === 'optimize') {
+        await Promise.all([fetchMeals(), loadUpcomingSchedule()]);
+      } else if (activeTab === 'foods') {
+        await loadFoods();
       }
-    } else if (activeTab === 'leaderboard') {
-      loadLeaderboard();
-    } else if (activeTab === 'physiology') {
-      loadClinicalSettings();
-    } else if (activeTab === 'optimize') {
-      fetchMeals();
-      loadUpcomingSchedule();
-    } else if (activeTab === 'foods') {
-      loadFoods();
-    }
-  }, [activeTab, historyHours, historySubTab]);
+    };
+    void run();
+  }, [activeTab, historyHours, historySubTab, loadHistoricalRecords, loadLogbookEntries, loadLeaderboard, loadClinicalSettings, fetchMeals, loadUpcomingSchedule, loadFoods]);
 
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
@@ -1183,11 +1283,15 @@ function App() {
     const bucketMs = 5 * 60 * 1000;
     const snap = (ms: number) => Math.round(ms / bucketMs) * bucketMs;
     const clockLabel = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const dataMap = new Map<number, any>();
-    const bucketAt = (ms: number) => {
+    const dataMap = new Map<number, HistoryBoardRow>();
+    const bucketAt = (ms: number): HistoryBoardRow => {
       const key = snap(ms);
-      if (!dataMap.has(key)) dataMap.set(key, { epochMs: key, time: clockLabel(key) });
-      return dataMap.get(key);
+      let entry = dataMap.get(key);
+      if (!entry) {
+        entry = { epochMs: key, time: clockLabel(key) };
+        dataMap.set(key, entry);
+      }
+      return entry;
     };
 
     historyData.bg_readings?.forEach(bg => {
@@ -1208,7 +1312,7 @@ function App() {
     // across same-bucket entries; bpm is an instantaneous measurement and is
     // NEVER summed (the latest sample in a bucket wins). Null/absent samples
     // stay gaps — the HR Line renders with connectNulls={false}, never 0.
-    (historyData as any).activity?.forEach((a: any) => {
+    historyData.activity?.forEach((a) => {
       const entry = bucketAt(new Date(a.timestamp).getTime());
       entry.steps = (entry.steps || 0) + a.steps;
       if (typeof a.heart_rate_bpm === 'number' && Number.isFinite(a.heart_rate_bpm)) {
@@ -1266,8 +1370,11 @@ function App() {
   };
 
   useEffect(() => {
-    loadFoods();
-  }, []);
+    const run = async () => {
+      await loadFoods();
+    };
+    void run();
+  }, [loadFoods]);
 
   const handleLogInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
@@ -1281,11 +1388,11 @@ function App() {
     }
   };
 
-  const handleLogSubmit = async (e: React.FormEvent) => {
+  const handleLogSubmit = async (e: { preventDefault: () => void }) => {
     e.preventDefault();
     try {
       let endpoint: string;
-      let body: any;
+      let body: Record<string, unknown>;
       if (logType === 'medication') {
         endpoint = '/api/log/medication';
         body = { medication: 'adderall_xr', dose_mg: 20.0 };
@@ -1381,7 +1488,7 @@ function App() {
         }
         await handleEventsMutated();
         if (results) {
-          handleSimulate(new Event('submit') as any);
+          handleSimulate(new Event('submit'));
         }
       } else {
         showNotification(`Failed to log ${logType}`, 'error');
@@ -1392,19 +1499,7 @@ function App() {
     }
   };
 
-  const fetchMeals = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/meals`);
-      if (res.ok) {
-        const data = await res.json();
-        setMealsList(data || []);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const mealToEditableEvent = (meal: any): EditableEvent => ({
+  const mealToEditableEvent = (meal: HistoricalMealEvent): EditableEvent => ({
     kind: 'meal',
     id: meal.id,
     timestamp: meal.timestamp,
@@ -1417,7 +1512,7 @@ function App() {
     glycemic_index: meal.glycemic_index ?? 0,
   });
 
-  const handleSimulate = async (e: React.FormEvent) => {
+  const handleSimulate = async (e: { preventDefault: () => void }) => {
     e.preventDefault();
     setIsLoading(true);
     try {
@@ -1487,7 +1582,7 @@ function App() {
         pred_mean: tZeroBucket ? tZeroBucket.mean : undefined
       };
 
-      const predictedData = data.bg_curve.map((bg: number, index: number) => {
+      const predictedData = data.bg_curve.map((bg: number, index: number): OptimizeChartPoint | null => {
         if (index === 0) return null;
         const bucket = (forecastBand && forecastBand.length > data.history.length + index && forecastBand[data.history.length + index].mean >= 0) ? forecastBand[data.history.length + index] : null;
         return {
@@ -1497,7 +1592,7 @@ function App() {
           pred_max: bucket ? bucket.max : undefined,
           pred_mean: bucket ? bucket.mean : undefined
         };
-      }).filter(Boolean);
+      }).filter((p): p is OptimizeChartPoint => p !== null);
 
       setChartData([...historyData, tZero, ...predictedData]);
     } catch (err) {
@@ -1517,31 +1612,15 @@ function App() {
   };
   const currentState = results?.states?.[currentTimeIndex];
 
-  const loadLeaderboard = async () => {
-    setIsLeaderboardLoading(true);
-    try {
-      const response = await fetch(`${API_BASE}/api/leaderboard?hours=${evalHours}`);
-      if (!response.ok) throw new Error('Failed to load leaderboard data');
-      const data = await response.json();
-      const rawScores = data.scores || [];
-      const sorted = [...rawScores].sort((a: any, b: any) => {
-        if (leaderboardSortBy === 'blended') return b.blended_score - a.blended_score; // higher is better
-        if (leaderboardSortBy === 'correlation') return b.correlation - a.correlation; // higher is better
-        return a.rmse - b.rmse; // lower is better
-      });
-      setLeaderboardActuals(data.actualBGs || []);
-      setLeaderboardData(sorted);
-      if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
-    } catch (err: any) {
-      showNotification(err.message, 'error');
-    } finally {
-      setIsLeaderboardLoading(false);
-    }
-  };
-
-  useEffect(() => {
+  // Re-sort the leaderboard whenever the sort selector changes. This is a
+  // render-phase adjustment guarded by the previous selector value: React
+  // discards the in-progress render and re-renders immediately, so no effect
+  // (and no cascading effect render) is needed.
+  const [prevLeaderboardSortBy, setPrevLeaderboardSortBy] = useState(leaderboardSortBy);
+  if (prevLeaderboardSortBy !== leaderboardSortBy) {
+    setPrevLeaderboardSortBy(leaderboardSortBy);
     if (leaderboardData) {
-      const sorted = [...leaderboardData].sort((a: any, b: any) => {
+      const sorted = [...leaderboardData].sort((a, b) => {
         if (leaderboardSortBy === 'blended') return b.blended_score - a.blended_score;
         if (leaderboardSortBy === 'correlation') return b.correlation - a.correlation;
         return a.rmse - b.rmse;
@@ -1549,7 +1628,7 @@ function App() {
       setLeaderboardData(sorted);
       if (sorted.length > 0) setSelectedLeaderboardModel(sorted[0].name);
     }
-  }, [leaderboardSortBy]);
+  }
 
   const loadPhysiology = async () => {
     setIsPhysiologyLoading(true);
@@ -1558,8 +1637,8 @@ function App() {
       if (!response.ok) throw new Error('Failed to load physiology data');
       const data = await response.json();
       setPhysiologyData(data);
-    } catch (err: any) {
-      showNotification(err.message, 'error');
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Failed to load physiology data'), 'error');
     } finally {
       setIsPhysiologyLoading(false);
     }
@@ -1577,8 +1656,8 @@ function App() {
         : `Evaluated ${res.window_label} — Kept Champion (RMSE ${champStr} vs. Challenger ${chalStr}): CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`;
       setCalibrationStatus(statusMsg);
       await loadPhysiology();
-    } catch (err: any) {
-      showNotification(err?.message || 'Calibration failed', 'error');
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Calibration failed'), 'error');
     } finally {
       setIsCalibrating(false);
     }
@@ -2144,7 +2223,7 @@ function App() {
                       {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
                     </button>
                     <button type="button" className="btn-secondary" style={{ flex: 1 }} disabled={!mealBuilderValid} onClick={() => {
-                        handleLogSubmit(new Event('submit') as any);
+                        handleLogSubmit(new Event('submit'));
                     }}>
                       Log Meal Only
                     </button>
@@ -2386,7 +2465,7 @@ function App() {
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                      {logbookEntries.map((entry: any) => (
+                      {logbookEntries.map((entry) => (
                         <div key={entry.id} className="inset-panel" style={{ padding: '1rem' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.7rem', gap: '0.75rem' }}>
                             <div>
@@ -2497,7 +2576,7 @@ function App() {
                                 ))}
                               </div>
                               <button type="button" className="btn-primary" style={{ marginTop: '0.65rem', fontSize: '0.78rem', padding: '0.42rem 0.9rem' }} onClick={() => {
-                                const body: any = { id: entry.id };
+                                const body: { id: number; actual_dose?: number; user_notes?: string; outcome_notes?: string; user_action?: string } = { id: entry.id };
                                 if (logbookEditData.actual_dose) body.actual_dose = parseFloat(logbookEditData.actual_dose);
                                 if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
                                 if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
@@ -2705,7 +2784,7 @@ function App() {
                           <Area
                             yAxisId="bg"
                             type="monotone"
-                            dataKey={['pred_min', 'pred_max'] as any}
+                            dataKey={['pred_min', 'pred_max'] as unknown as (row: HistoryBoardRow) => [number | undefined, number | undefined]}
                             stroke="none"
                             fill="var(--accent-secondary)"
                             fillOpacity={0.14}
@@ -2787,7 +2866,7 @@ function App() {
                   <div className="input-group" style={{ marginBottom: 0 }}>
                     <select
                       value={leaderboardSortBy}
-                      onChange={(e) => setLeaderboardSortBy(e.target.value as any)}
+                      onChange={(e) => setLeaderboardSortBy(e.target.value as 'blended' | 'rmse' | 'correlation')}
                       style={{ padding: '0.45rem 0.85rem', fontSize: '0.84rem' }}
                     >
                       <option value="blended">Sort by CG-EGA Score</option>
@@ -2859,7 +2938,7 @@ function App() {
                           const actual = raw != null && raw > 0 ? raw : null;
                           return { time: i * 5, actual, predicted: p };
                         });
-                        const obsCount = lbChartData.filter((d: any) => d.actual !== null).length;
+                        const obsCount = lbChartData.filter((d) => d.actual !== null).length;
                         const isSparseActuals = obsCount > 0 && obsCount < model.predictions.length * 0.5;
                         return (
                           <div style={{ marginTop: '1rem', height: '200px', width: '100%' }}>
@@ -2870,7 +2949,7 @@ function App() {
                                 <YAxis domain={['dataMin - 10', 'dataMax + 10']} stroke="var(--text-muted)" tickFormatter={(val) => Math.round(val).toString()} fontSize={11} />
                                 <Tooltip
                                   contentStyle={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)', borderRadius: '8px', color: 'var(--text-main)' }}
-                                  formatter={(value: any, name: any) => [value != null ? `${Number(value).toFixed(1)} mg/dL` : '—', name]}
+                                  formatter={(value: unknown, name: unknown) => [value != null ? `${Number(value).toFixed(1)} mg/dL` : '—', String(name)]}
                                   labelFormatter={(label) => `T+${label} min`}
                                 />
                                 <Line
@@ -3098,7 +3177,7 @@ function App() {
 
                             {coh.flags && coh.flags.length > 0 && (
                               <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                                {coh.flags.map((flag: any) => (
+                                {coh.flags.map((flag) => (
                                   <div key={flag.name} style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', background: flag.severity === 'critical' ? 'var(--status-crit-soft)' : 'var(--status-warn-soft)', border: `1px solid ${flag.severity === 'critical' ? 'var(--status-crit-border)' : 'var(--status-warn-border)'}`, fontSize: '0.8rem' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.2rem' }}>
                                       <span style={{ fontWeight: 700, color: flag.severity === 'critical' ? 'var(--status-crit-text)' : 'var(--status-warn)', textTransform: 'uppercase', fontSize: '0.68rem', letterSpacing: '0.04em' }}>{flag.severity}</span>

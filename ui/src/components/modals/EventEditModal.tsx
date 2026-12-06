@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Coffee, Syringe, Droplet, Activity, Radio, AlertTriangle } from 'lucide-react';
 import type { CurrentStateResponse, EditableEvent } from '../../types';
 import {
@@ -12,16 +12,17 @@ import {
   deleteSiteChange,
   updateSensorChange,
   deleteSensorChange,
+  errorMessage,
 } from '../../api';
 
-export function toLocalDateTimeInput(iso: string): string {
+function toLocalDateTimeInput(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function fromLocalDateTimeInput(localStr: string): string {
+function fromLocalDateTimeInput(localStr: string): string {
   const d = new Date(localStr);
   if (Number.isNaN(d.getTime())) return localStr;
   return d.toISOString();
@@ -91,7 +92,12 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
     event.kind === 'site_change' && event.failure_lookback_hours ? String(event.failure_lookback_hours) : '8'
   );
 
-  useEffect(() => {
+  // Reset the form whenever a different event arrives. Render-phase adjustment
+  // guarded by the previous event identity: React discards the in-progress
+  // render and re-renders immediately, so no effect is needed.
+  const [prevEvent, setPrevEvent] = useState(event);
+  if (prevEvent !== event) {
+    setPrevEvent(event);
     setLocalTime(toLocalDateTimeInput(event.timestamp));
     setError(null);
     if (event.kind === 'meal') {
@@ -120,7 +126,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
       setBgValue(String(event.value_mgdl));
       setCensoredHigh(event.source === 'fingerstick_hi');
     }
-  }, [event]);
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,8 +243,8 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
         await onSaved(resp.state);
         onClose();
       }
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to save changes';
+    } catch (err: unknown) {
+      const msg = errorMessage(err, 'Failed to save changes');
       setError(msg);
       showNotification(msg, 'error');
     } finally {
@@ -638,8 +644,8 @@ export const EventDeleteConfirmModal: React.FC<EventDeleteConfirmModalProps> = (
       showNotification('Event deleted and metabolic state replayed', 'success');
       await onDeleted(resp.state);
       onClose();
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to delete event';
+    } catch (err: unknown) {
+      const msg = errorMessage(err, 'Failed to delete event');
       setError(msg);
       showNotification(msg, 'error');
     } finally {

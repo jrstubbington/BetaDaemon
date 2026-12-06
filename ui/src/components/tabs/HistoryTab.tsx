@@ -2,6 +2,23 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
 import { TrendingUp, AlertTriangle } from 'lucide-react';
 import { fetchHistory, deleteExclusion } from '../../api';
+
+/**
+ * One merged row of the history chart. Each series (glucose, carbs, insulin,
+ * steps, forecast band) writes into the shared per-timestamp row; absent
+ * values stay undefined so gaps render as gaps (never 0).
+ */
+interface HistoryChartPoint {
+  timestampMs: number;
+  time: string;
+  bg?: number;
+  carbs?: number;
+  insulin?: number;
+  steps?: number;
+  pred_mean?: number;
+  pred_min?: number;
+  pred_max?: number;
+}
 import type { EditableEvent, HistoricalData } from '../../types';
 import { EventLogTable } from '../shared/EventLogTable';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
@@ -88,7 +105,12 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
     }
   }, [historyHours, showNotification]);
 
-  useEffect(() => { loadHistory(historyHours); }, [loadHistory, historyHours]);
+  useEffect(() => {
+    const run = async () => {
+      await loadHistory(historyHours);
+    };
+    void run();
+  }, [loadHistory, historyHours]);
 
   const handleMutated = async () => {
     await loadHistory(historyHours);
@@ -97,31 +119,40 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
 
   const preparedData = useMemo(() => {
     if (!historyData) return [];
-    const dataMap = new Map<number, any>();
+    const dataMap = new Map<number, HistoryChartPoint>();
+    // Shared get-or-create keeps every series merged into one row per
+    // timestamp (5-minute-snapped for events/activity).
+    const pointAt = (ts: number): HistoryChartPoint => {
+      let entry = dataMap.get(ts);
+      if (!entry) {
+        entry = { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+        dataMap.set(ts, entry);
+      }
+      return entry;
+    };
 
     historyData.bg_readings?.forEach(bg => {
       const ts = new Date(bg.timestamp).getTime();
-      if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(ts).bg = bg.value;
+      pointAt(ts).bg = bg.value;
     });
 
     historyData.meals?.forEach(m => {
       const roundedTs = Math.round(new Date(m.timestamp).getTime() / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).carbs = (dataMap.get(roundedTs).carbs || 0) + m.carbs_g;
+      const entry = pointAt(roundedTs);
+      entry.carbs = (entry.carbs || 0) + m.carbs_g;
     });
 
     historyData.insulin?.forEach(i => {
       const roundedTs = Math.round(new Date(i.timestamp).getTime() / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).insulin = (dataMap.get(roundedTs).insulin || 0) + i.units;
+      const entry = pointAt(roundedTs);
+      entry.insulin = (entry.insulin || 0) + i.units;
     });
 
     // Merge activity (step counts)
     historyData.activity?.forEach(a => {
       const roundedTs = Math.round(new Date(a.timestamp).getTime() / 60000) * 60000;
-      if (!dataMap.has(roundedTs)) dataMap.set(roundedTs, { timestampMs: roundedTs, time: new Date(roundedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-      dataMap.get(roundedTs).steps = (dataMap.get(roundedTs).steps || 0) + a.steps;
+      const entry = pointAt(roundedTs);
+      entry.steps = (entry.steps || 0) + a.steps;
     });
 
     if (historyData.start_time && historyData.forecast_band) {
@@ -129,8 +160,7 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
       historyData.forecast_band.forEach((bucket, idx) => {
         if (bucket.mean > 0) {
           const ts = startMs + (idx * 5 * 60000);
-          if (!dataMap.has(ts)) dataMap.set(ts, { timestampMs: ts, time: new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-          const entry = dataMap.get(ts);
+          const entry = pointAt(ts);
           entry.pred_mean = bucket.mean;
           entry.pred_min = bucket.min > 0 ? bucket.min : bucket.mean;
           entry.pred_max = bucket.max > 0 ? bucket.max : bucket.mean;
@@ -264,7 +294,7 @@ const HistoryTab: React.FC<HistoryTabProps> = ({ theme, showNotification, onEven
                     ))}
                     {/* Activity step bars — rendered first so they sit beneath everything */}
                     <Bar yAxisId="steps" dataKey="steps" fill="var(--accent-primary)" fillOpacity={0.15} name="Steps" barSize={4} isAnimationActive={false} />
-                    <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as any} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
+                    <Area yAxisId="bg" type="monotone" dataKey={['pred_min', 'pred_max'] as unknown as (row: HistoryChartPoint) => [number | undefined, number | undefined]} stroke="none" fill="var(--accent-secondary)" fillOpacity={0.15} name="Historical Forecast Range" isAnimationActive={false} connectNulls={true} />
                     <Line yAxisId="bg" type="monotone" dataKey="pred_mean" stroke="var(--accent-secondary)" strokeWidth={2} dot={false} strokeDasharray="4 4" name="Historical Forecast Mean" isAnimationActive={false} connectNulls={true} />
                     <Line yAxisId="bg" type="monotone" dataKey="bg" stroke="#94a3b8" strokeWidth={3} dot={{ r: 2, fill: '#94a3b8' }} name="Actual Blood Glucose" isAnimationActive={false} connectNulls={true} />
                     <Scatter yAxisId="events" dataKey="carbs" fill="var(--accent-cyan)" name="Carbs (g)" shape="triangle" isAnimationActive={false} />

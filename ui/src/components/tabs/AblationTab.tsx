@@ -36,6 +36,31 @@ interface AblationProgress {
   }[];
 }
 
+/** One ΔRMSE ablation bar entry. */
+interface RmseChartEntry {
+  name: string;
+  fullName: string;
+  rmse: number;
+  delta: number;
+  deltaPct: number;
+  description: string;
+  extRef: string;
+}
+
+/** One CG-EGA ablation bar entry (delta is set on the delta view). */
+interface CgegaChartEntry {
+  name: string;
+  fullName: string;
+  overall: number;
+  benign: number;
+  hypo: number;
+  eu: number;
+  hyper: number;
+  rmse: number;
+  description: string;
+  delta?: number;
+}
+
 const COLORS = {
   production: '#2dd4bf',
   improved: '#34d399',
@@ -153,8 +178,11 @@ const AblationTab: React.FC = () => {
 
   useEffect(() => {
     const controller = new AbortController();
-    loadResults(controller.signal);
-    pollProgress(controller.signal);
+    const run = async () => {
+      // Both requests fire concurrently, exactly as before.
+      await Promise.all([loadResults(controller.signal), pollProgress(controller.signal)]);
+    };
+    void run();
     return () => controller.abort();
   }, [loadResults, pollProgress]);
 
@@ -542,7 +570,7 @@ const AblationTab: React.FC = () => {
             ['triples', `Triples (${depthCounts.triples})`],
             ['all', 'All'],
           ] as const).map(([key, label]) => (
-            <button key={key} onClick={() => setDepthFilter(key as any)} style={{
+            <button key={key} onClick={() => setDepthFilter(key)} style={{
               padding: '0.4rem 0.7rem', borderRadius: '7px', border: 'none',
               background: depthFilter === key ? 'rgba(251, 191, 36, 0.2)' : 'transparent',
               color: depthFilter === key ? '#fbbf24' : 'var(--text-muted)',
@@ -561,7 +589,7 @@ const AblationTab: React.FC = () => {
           {/* Metric sub-toggle */}
           <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.2)', padding: '3px', borderRadius: '10px', alignSelf: 'flex-start', marginBottom: '0.75rem' }}>
             {([['deltaCgega', '📊 ΔCG-EGA Impact'], ['cgega', '🏥 CG-EGA Absolute'], ['rmse', '📏 ΔRMSE']] as const).map(([key, label]) => (
-              <button key={key} onClick={() => setChartMetric(key as any)} style={{
+              <button key={key} onClick={() => setChartMetric(key)} style={{
                 padding: '0.4rem 0.85rem', borderRadius: '7px', border: 'none',
                 background: chartMetric === key ? 'rgba(45, 212, 191, 0.2)' : 'transparent',
                 color: chartMetric === key ? '#2dd4bf' : 'var(--text-muted)',
@@ -599,8 +627,9 @@ const AblationTab: React.FC = () => {
                       itemStyle={{ color: '#f8fafc' }}
                       labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
                       cursor={{ fill: 'rgba(255,255,255,0.05)' }}
-                      formatter={(_value: any, _name: any, props: any) => {
+                      formatter={(_value: unknown, _name: unknown, props: { payload?: CgegaChartEntry }) => {
                         const d = props.payload;
+                        if (!d || d.delta == null) return '';
                         return [
                           `ΔCG-EGA: ${d.delta >= 0 ? '+' : ''}${d.delta.toFixed(1)}%  |  Absolute: ${d.overall.toFixed(1)}%\nBenign: ${d.benign.toFixed(1)}%  Hypo: ${d.hypo.toFixed(0)}%  Eu: ${d.eu.toFixed(0)}%  Hyper: ${d.hyper.toFixed(0)}%`,
                           'Impact'
@@ -610,7 +639,7 @@ const AblationTab: React.FC = () => {
                     />
                     <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
                     <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
-                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      onClick={(data) => setSelectedConfig((data as unknown as { fullName?: string }).fullName ?? null)}>
                       {deltaCgegaChartData.map((entry, index) => (
                         <Cell key={index} fill={getCGEGADeltaColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
                       ))}
@@ -666,8 +695,9 @@ const AblationTab: React.FC = () => {
                       itemStyle={{ color: '#f8fafc' }}
                       labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
                       cursor={{ fill: 'rgba(255,255,255,0.05)' }}
-                      formatter={(_value: any, _name: any, props: any) => {
+                      formatter={(_value: unknown, _name: unknown, props: { payload?: CgegaChartEntry }) => {
                         const d = props.payload;
+                        if (!d) return '';
                         return [
                           `Overall: ${d.overall.toFixed(1)}%  |  Benign: ${d.benign.toFixed(1)}%\nHypo: ${d.hypo.toFixed(0)}%  Eu: ${d.eu.toFixed(0)}%  Hyper: ${d.hyper.toFixed(0)}%  |  RMSE: ${d.rmse.toFixed(1)}`,
                           'CG-EGA'
@@ -677,7 +707,7 @@ const AblationTab: React.FC = () => {
                     />
                     <ReferenceLine x={80} stroke="rgba(52, 211, 153, 0.4)" strokeWidth={2} strokeDasharray="6 3" label={{ value: '80%', fill: 'rgba(52,211,153,0.6)', fontSize: 10, position: 'top' }} />
                     <Bar dataKey="overall" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
-                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      onClick={(data) => setSelectedConfig((data as unknown as { fullName?: string }).fullName ?? null)}>
                       {cgegaChartData.map((entry, index) => (
                         <Cell key={index} fill={getCGEGAColor(entry.fullName, entry.overall)} fillOpacity={0.85} />
                       ))}
@@ -735,15 +765,17 @@ const AblationTab: React.FC = () => {
                       itemStyle={{ color: '#f8fafc' }}
                       labelStyle={{ color: '#f8fafc', fontWeight: 700, marginBottom: '4px' }}
                       cursor={{ fill: 'rgba(255,255,255,0.05)' }}
-                      formatter={(value: any, _name: any, props: any) => {
+                      formatter={(value: unknown, _name: unknown, props: { payload?: RmseChartEntry }) => {
                         const item = props.payload;
-                        return [`ΔRMSE: ${value >= 0 ? '+' : ''}${value.toFixed(2)} mg/dL (${item.deltaPct >= 0 ? '+' : ''}${item.deltaPct.toFixed(1)}%)`, item.description];
+                        const num = typeof value === 'number' ? value : Number(value);
+                        if (!item || !Number.isFinite(num)) return '';
+                        return [`ΔRMSE: ${num >= 0 ? '+' : ''}${num.toFixed(2)} mg/dL (${item.deltaPct >= 0 ? '+' : ''}${item.deltaPct.toFixed(1)}%)`, item.description];
                       }}
                       labelFormatter={(label) => label}
                     />
                     <ReferenceLine x={0} stroke="var(--accent-cyan)" strokeWidth={2} strokeDasharray="4 4" />
                     <Bar dataKey="delta" radius={[0, 4, 4, 0]} cursor="pointer" isAnimationActive={false}
-                      onClick={(data: any) => setSelectedConfig(data.fullName)}>
+                      onClick={(data) => setSelectedConfig((data as unknown as { fullName?: string }).fullName ?? null)}>
                       {chartData.map((entry, index) => (
                         <Cell key={index} fill={getBarColor(entry.fullName, entry.delta)} fillOpacity={0.85} />
                       ))}
@@ -1133,7 +1165,7 @@ const AblationTab: React.FC = () => {
                       itemStyle={{ color: '#f8fafc' }}
                       labelStyle={{ color: '#f8fafc', fontWeight: 700 }}
                       labelFormatter={(label) => `T+${label} min`}
-                      formatter={(value: any, name: any) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual CGM']}
+                      formatter={(value: unknown, name: unknown) => [`${Number(value).toFixed(0)} mg/dL`, name === 'predicted' ? 'Predicted' : 'Actual CGM']}
                     />
                     <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="3 3" />
                     <ReferenceLine y={180} stroke="rgba(250,204,21,0.2)" strokeDasharray="3 3" />

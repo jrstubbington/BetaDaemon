@@ -4,55 +4,27 @@ import {
   ResponsiveContainer, ReferenceLine, ReferenceArea
 } from 'recharts';
 import { RefreshCw, Utensils, Syringe, AlertTriangle, Star, Trash2, Search, StickyNote, HeartPulse } from 'lucide-react';
-import { fetchCaseStudies, autoDetectCaseStudies, toggleCaseStudyStar, updateCaseStudyNotes, deleteCaseStudy } from '../../api';
-import type { CaseStudyHeartRateFields } from '../../api';
+import {
+  fetchCaseStudies,
+  autoDetectCaseStudies,
+  toggleCaseStudyStar,
+  updateCaseStudyNotes,
+  deleteCaseStudy,
+  errorMessage,
+  isAbortError,
+  type CaseStudiesResponse,
+  type CaseStudyWindow,
+} from '../../api';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
-interface MealEvent { stepIndex: number; carbsG: number; }
-interface BolusEvent { stepIndex: number; units: number; }
-
-// chartOrigin / heartRate are additive, optional heart-rate contract fields:
-// older backend responses without them must not fail or render 0 bpm.
-interface CaseStudyWindow extends CaseStudyHeartRateFields {
-  windowIndex: number;
-  label: string;
-  contextBGs: number[];
-  actualBGs: number[];
-  predictions: number[];
-  rmse: number;
-  clarkeZoneA: number;
-  cgegaAccurate: number;
-  cgegaBenign: number;
-  cgegaHypoAcc: number;
-  cgegaEuAcc: number;
-  cgegaHyperAcc: number;
-  hasMeal: boolean;
-  hasCorrection: boolean;
-  mealEvents: MealEvent[];
-  bolusEvents: BolusEvent[];
-  contextMealEvents: MealEvent[];
-  contextBolusEvents: BolusEvent[];
-  eventTimestamp: string;
-  eventType: string;
-  starred: boolean;
-  notes: string;
-  caseStudyId: number;
-  warmupHours?: number;
-  tailHours?: number;
-  dynamicBounds?: boolean;
-  priorContamination?: boolean;
-  priorEventDetail?: string;
-  truncatedByExclusion?: boolean;
-  truncatedByObs?: boolean;
-  excluded?: boolean;
-  exclusionReason?: string;
-  incoherent?: boolean;
-  incoherentReason?: string;
-}
-
-interface CaseStudyResponse {
-  modelName: string;
-  windows: CaseStudyWindow[];
+/** One row of a case-study trajectory chart (5-minute steps from chartOrigin). */
+interface CaseStudyChartRow {
+  time: number;
+  timeLabel: string;
+  contextBG?: number;
+  actualBG?: number;
+  predictedBG?: number;
+  heart_rate_bpm?: number | null;
 }
 
 const CHART_HEIGHT = 220;
@@ -108,7 +80,7 @@ const formatTooltipMin = (label: unknown) => {
 
 const yDomainMax = (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50);
 
-const tooltipFormatter = (value: any, name: any) => {
+const tooltipFormatter = (value: unknown, name: unknown) => {
   const labelMap: Record<string, string> = {
     actualBG: 'Actual BG',
     predictedBG: 'Predicted BG',
@@ -127,7 +99,7 @@ const tooltipFormatter = (value: any, name: any) => {
 const CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
 
 const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
-  const [data, setData] = useState<CaseStudyResponse | null>(null);
+  const [data, setData] = useState<CaseStudiesResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -151,9 +123,9 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       const result = await fetchCaseStudies(autoBasalSim, windowMode, controller.signal);
       if (!aliveRef.current || controller.signal.aborted) return;
       setData(result);
-    } catch (e: any) {
-      if (!aliveRef.current || controller.signal.aborted || e?.name === 'AbortError') return;
-      setError(e.message || 'Failed to load case studies');
+    } catch (e: unknown) {
+      if (!aliveRef.current || controller.signal.aborted || isAbortError(e)) return;
+      setError(errorMessage(e, 'Failed to load case studies'));
     } finally {
       if (aliveRef.current && !controller.signal.aborted) setIsLoading(false);
     }
@@ -161,7 +133,10 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
 
   useEffect(() => {
     aliveRef.current = true;
-    loadData();
+    const run = async () => {
+      await loadData();
+    };
+    void run();
     return () => {
       aliveRef.current = false;
       abortRef.current?.abort();
@@ -185,9 +160,9 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       if (result.pinned > 0) {
         await loadData();
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!aliveRef.current) return;
-      setError(e.message || 'Auto-detect failed');
+      setError(errorMessage(e, 'Auto-detect failed'));
     } finally {
       if (aliveRef.current) setIsDetecting(false);
     }
@@ -468,18 +443,18 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
     (win.heartRate || []).forEach((p) => {
       if (Number.isFinite(p.stepIndex)) hrByStep.set(p.stepIndex, p.bpm);
     });
-    const data: any[] = [];
+    const data: CaseStudyChartRow[] = [];
     win.contextBGs.forEach((bg, i) => {
       const stepIndex = i - win.contextBGs.length;
       const timeMin = stepIndex * 5;
-      const row: Record<string, unknown> = { time: timeMin, timeLabel: `${timeMin}`, contextBG: bg > 0 ? bg : undefined };
+      const row: CaseStudyChartRow = { time: timeMin, timeLabel: `${timeMin}`, contextBG: bg > 0 ? bg : undefined };
       if (hrByStep.has(stepIndex)) row.heart_rate_bpm = hrByStep.get(stepIndex) ?? null;
       data.push(row);
     });
     const maxLen = Math.max(win.actualBGs.length, win.predictions.length);
     for (let i = 0; i < maxLen; i++) {
       const timeMin = i * 5;
-      const row: Record<string, unknown> = {
+      const row: CaseStudyChartRow = {
         time: timeMin, timeLabel: `+${timeMin}`,
         actualBG: win.actualBGs[i] > 0 ? win.actualBGs[i] : undefined,
         predictedBG: win.predictions[i] > 0 ? win.predictions[i] : undefined,

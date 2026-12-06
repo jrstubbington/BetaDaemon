@@ -1,14 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { fetchLeaderboard } from '../../api';
-
-interface LeaderboardEntry {
-  model_name: string;
-  rmse: number;
-  mae: number;
-  cgega_overall: number;
-  time_in_range_pct: number;
-  hypo_events: number;
-}
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { fetchLeaderboard, type LeaderboardEntry } from '../../api';
 
 interface LeaderboardTabProps {
   theme: string;
@@ -20,19 +11,32 @@ const LeaderboardTab: React.FC<LeaderboardTabProps> = ({ showNotification }) => 
   const [isLoading, setIsLoading] = useState(false);
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
 
-  const load = async () => {
+  // Latest-value ref keeps load() stable across evalHours changes so the
+  // mount effect does not refetch when the window selector changes — the
+  // selection only takes effect on the next explicit refresh click.
+  const evalHoursRef = useRef(evalHours);
+  useEffect(() => {
+    evalHoursRef.current = evalHours;
+  }, [evalHours]);
+
+  const load = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await fetchLeaderboard(evalHours);
+      const data = await fetchLeaderboard(evalHoursRef.current);
       setEntries(data.rankings || []);
     } catch {
       showNotification('Failed to load leaderboard', 'error');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [showNotification]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const run = async () => {
+      await load();
+    };
+    void run();
+  }, [load]);
 
   const getMedal = (idx: number) => {
     if (idx === 0) return '🥇';

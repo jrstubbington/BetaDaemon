@@ -778,3 +778,17 @@ export interface FoodCorrelationsResponse {
   saturated_fat_impact: SaturatedFatCorrelation;
   diet_quality_drift: DietQualityDriftSummary;
 }
+
+/**
+ * One row on the Log & Optimize glucose chart. `time` is minutes relative to
+ * the meal/simulation start (negative = history); `history_bg` keeps null for
+ * steps with no observation so gaps stay gaps (never 0).
+ */
+export interface OptimizeChartPoint {
+  time: number;
+  history_bg?: number | null;
+  predicted_bg?: number;
+  pred_min?: number;
+  pred_max?: number;
+  pred_mean?: number;
+}

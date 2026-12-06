@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Barcode,
@@ -12,7 +12,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { backfillFoodScores, deleteFood } from '../../api';
+import { backfillFoodScores, deleteFood, errorMessage } from '../../api';
 import type { FoodItem } from '../../types';
 import GIAuditModal from './GIAuditModal';
 import NutritionFactsCard from './NutritionFactsCard';
@@ -79,15 +79,18 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
     });
   }, [foods, searchQuery, selectedCategory, selectedGITier]);
 
-  useEffect(() => {
+  // Keep the selection valid as the filtered list changes: empty lists clear
+  // the selection, invalid selections snap to the first row. Render-phase
+  // adjustment guarded by the previous filtered-list identity.
+  const [prevFilteredFoods, setPrevFilteredFoods] = useState(filteredFoods);
+  if (prevFilteredFoods !== filteredFoods) {
+    setPrevFilteredFoods(filteredFoods);
     if (filteredFoods.length === 0) {
       setSelectedFoodId(null);
-      return;
-    }
-    if (!selectedFoodId || !filteredFoods.some((f) => f.id === selectedFoodId)) {
+    } else if (!selectedFoodId || !filteredFoods.some((f) => f.id === selectedFoodId)) {
       setSelectedFoodId(filteredFoods[0].id);
     }
-  }, [filteredFoods, selectedFoodId]);
+  }
 
   const selectedFood = useMemo(
     () => filteredFoods.find((f) => f.id === selectedFoodId) || null,
@@ -100,8 +103,8 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
       await deleteFood(food.id);
       showNotification(`Deleted "${food.name}"`, 'success');
       await onFoodsChanged();
-    } catch (err: any) {
-      showNotification(err?.message || 'Failed to delete food', 'error');
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Failed to delete food'), 'error');
     }
   };
 
@@ -118,8 +121,8 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
         'success'
       );
       await onFoodsChanged();
-    } catch (err: any) {
-      showNotification(err?.message || 'Score backfill failed', 'error');
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Score backfill failed'), 'error');
     } finally {
       setBackfilling(false);
     }

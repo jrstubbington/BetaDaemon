@@ -11,7 +11,7 @@ import {
   Syringe,
   RefreshCw,
 } from 'lucide-react';
-import { fetchEndoReport } from '../../api';
+import { fetchEndoReport, errorMessage } from '../../api';
 import type { EndoAGPPoint, EndoHourlyAGP, EndoReportResponse } from '../../types';
 
 const shiftDateISO = (isoDate: string, deltaDays: number): string => {
@@ -435,15 +435,18 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
       setReport(data);
       setCustomStart(data.period.start_date);
       setCustomEnd(data.period.end_date);
-    } catch (e: any) {
-      setError(e?.message || 'Failed to load Endocrinologist Report');
+    } catch (e: unknown) {
+      setError(errorMessage(e, 'Failed to load Endocrinologist Report'));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadReport({ days: 14 });
+    const run = async () => {
+      await loadReport({ days: 14 });
+    };
+    void run();
   }, [loadReport]);
 
   const handlePreset = (d: number) => {

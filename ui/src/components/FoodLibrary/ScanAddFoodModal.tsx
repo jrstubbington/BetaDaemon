@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   createFood,
+  errorMessage,
   fetchScannerHealth,
   lookupBarcode,
   scanNutritionLabel,
@@ -365,17 +366,18 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   useEffect(() => {
     if (!isEditing && activeTab === 'photo') {
       let cancelled = false;
-      setHealthLoading(true);
-      fetchScannerHealth()
-        .then((res) => {
+      const run = async () => {
+        setHealthLoading(true);
+        try {
+          const res = await fetchScannerHealth();
           if (!cancelled) setVlmHealth(res);
-        })
-        .catch(() => {
+        } catch {
           if (!cancelled) setVlmHealth(null);
-        })
-        .finally(() => {
+        } finally {
           if (!cancelled) setHealthLoading(false);
-        });
+        }
+      };
+      void run();
       return () => {
         cancelled = true;
       };
@@ -402,8 +404,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       resetPortionDrafts();
       setScanConfidence(preview.confidence ?? null);
       setInReviewMode(true);
-    } catch (err: any) {
-      setBarcodeError(err?.message || 'Barcode lookup failed.');
+    } catch (err: unknown) {
+      setBarcodeError(errorMessage(err, 'Barcode lookup failed.'));
     } finally {
       setBarcodeLoading(false);
     }
@@ -453,9 +455,9 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
           handleLookupBarcode(detectedCode);
         });
       }, 60);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!mountedRef.current || sessionId !== cameraSessionIdRef.current) return;
-      setCameraError(err?.message || 'Camera permission denied. Enter the barcode manually below.');
+      setCameraError(errorMessage(err, 'Camera permission denied. Enter the barcode manually below.'));
       stopCamera();
     }
   };
@@ -493,8 +495,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         setExistingMatch(preview.existing_food);
       }
       setInReviewMode(true);
-    } catch (err: any) {
-      setVlmError(err?.message || 'Label extraction failed.');
+    } catch (err: unknown) {
+      setVlmError(errorMessage(err, 'Label extraction failed.'));
     } finally {
       setVlmScanning(false);
     }
@@ -586,8 +588,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       );
       await onSaved(saved);
       onClose();
-    } catch (err: any) {
-      setFormError(err?.message || 'Failed to save food.');
+    } catch (err: unknown) {
+      setFormError(errorMessage(err, 'Failed to save food.'));
     } finally {
       setSaving(false);
     }

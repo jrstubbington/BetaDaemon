@@ -1,31 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AlertTriangle, CheckCircle, AlertCircle } from 'lucide-react';
-import { fetchPhysiology } from '../../api';
-
-interface ParameterFlag {
-  name: string;
-  value: number;
-  clinicalNorm: number;
-  divergence: number;
-  severity: string;
-  note: string;
-}
-
-interface CoherenceData {
-  score: number;
-  rating: string;
-  flags: ParameterFlag[] | null;
-  totalDivergence: number;
-}
-
-interface PhysiologyData {
-  insulin_sensitivity_multiplier: number;
-  gastric_emptying_multiplier: number;
-  egp_multiplier: number;
-  insulin_action_speed_multiplier: number;
-  carb_bioavailability_multiplier: number;
-  coherence?: CoherenceData;
-}
+import { fetchPhysiology, type PhysiologyCoherence, type PhysiologyResponse } from '../../api';
 
 interface PhysiologyTabProps {
   theme: string;
@@ -33,7 +8,7 @@ interface PhysiologyTabProps {
 }
 
 // ── Coherence Gauge ─────────────────────────────────────
-const CoherenceGauge: React.FC<{ coherence: CoherenceData }> = ({ coherence }) => {
+const CoherenceGauge: React.FC<{ coherence: PhysiologyCoherence }> = ({ coherence }) => {
   const score = coherence.score;
   const flags = coherence.flags || [];
 
@@ -152,7 +127,7 @@ const CoherenceGauge: React.FC<{ coherence: CoherenceData }> = ({ coherence }) =
 
 // ── Main PhysiologyTab ──────────────────────────────────
 const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
-  const [data, setData] = useState<PhysiologyData | null>(null);
+  const [data, setData] = useState<PhysiologyResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -167,7 +142,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({ showNotification }) => {
       }
     };
     load();
-  }, []);
+  }, [showNotification]);
 
   // Build a set of flagged parameter names for badge highlighting
   const flaggedNames = new Set<string>(
