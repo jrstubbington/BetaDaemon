@@ -163,8 +163,12 @@ export const runOptimizer = (data: unknown) =>
   post<any>('/api/optimize', data);
 
 // ── Foods & Scanner ─────────────────────────────────────
+// Portions are normalized to a non-null array so older-server responses
+// (which lack the field entirely) remain safe to render and convert.
 export const fetchFoods = () =>
-  request<import('./types').FoodItem[]>('/api/foods').catch(() => []);
+  request<import('./types').FoodItem[]>('/api/foods')
+    .then((foods) => (foods || []).map((f) => ({ ...f, portions: f.portions ?? [] })))
+    .catch(() => [] as import('./types').FoodItem[]);
 
 export const createFood = (food: import('./types').FoodUpsertPayload) =>
   post<import('./types').FoodItem>('/api/foods', food);

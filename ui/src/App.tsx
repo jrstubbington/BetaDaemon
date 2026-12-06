@@ -8,9 +8,16 @@ import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
 import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
-import { GI_TIERS, giTierToIndex } from './components/FoodLibrary/giTiers';
+import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
+import { GI_TIERS } from './components/FoodLibrary/giTiers';
 import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion } from './api';
-import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule, FoodItem } from './types';
+import {
+  convertQuantityForUnitSwitch,
+  createMealBuilderRow,
+  resolveMealComponents,
+  scaleMealComponents,
+} from './utils/mealQuantity';
+import type { SyncStatusResponse, HistoricalData, EditableEvent, CurrentStateResponse, DoseSchedule, FoodItem, MealBuilderRow } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
@@ -654,7 +661,9 @@ function App() {
   // Food Library State
   const [foods, setFoods] = useState<FoodItem[]>([]);
   const [, setMealComponents] = useState<MealComponent[]>([]);
-  const [optimizeMealComponents, setOptimizeMealComponents] = useState<MealComponent[]>([]);
+  // Meal Builder editable rows: raw quantity-expression text + selected unit.
+  // There is no stored last-good multiplier — resolution is derived below.
+  const [mealBuilderRows, setMealBuilderRows] = useState<MealBuilderRow[]>([]);
   const [manualMacrosOpen, setManualMacrosOpen] = useState(true);
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [foodLibFromOptimize, setFoodLibFromOptimize] = useState(false);
@@ -662,8 +671,65 @@ function App() {
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
 
   useEffect(() => {
-    setManualMacrosOpen(optimizeMealComponents.length === 0);
-  }, [optimizeMealComponents.length]);
+    setManualMacrosOpen(mealBuilderRows.length === 0);
+  }, [mealBuilderRows.length]);
+
+  // Derived, validated meal components. One invalid row (bad expression,
+  // missing food, deleted portion) invalidates the whole collection — rows
+  // are never silently dropped from a meal or submitted partially.
+  const mealResolution = useMemo(
+    () => resolveMealComponents(mealBuilderRows, foods),
+    [mealBuilderRows, foods],
+  );
+  const mealBuilderValid = mealBuilderRows.length === 0 || mealResolution.valid;
+  const resolvedMealComponents = mealResolution.components;
+  const mealRowErrors = mealResolution.valid ? {} : mealResolution.errors;
+  // Live meal totals recompute on every row edit, even with the manual
+  // macro panel collapsed. Full precision is kept; display rounds only.
+  const mealTotals = useMemo(
+    () => scaleMealComponents(resolvedMealComponents, foods),
+    [resolvedMealComponents, foods],
+  );
+
+  const addMealBuilderRow = useCallback((foodId: number) => {
+    setMealBuilderRows((prev) => [...prev, createMealBuilderRow(foodId)]);
+  }, []);
+
+  const updateMealBuilderRowQuantity = useCallback((rowId: string, quantity: string) => {
+    setMealBuilderRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, quantity } : r)));
+  }, []);
+
+  const removeMealBuilderRow = useCallback((rowId: string) => {
+    setMealBuilderRows((prev) => prev.filter((r) => r.id !== rowId));
+  }, []);
+
+  // Unit switching preserves the physical amount: 1 serving → 90 g → 6 rolls
+  // keeps macros unchanged. Invalid expressions keep their text and the row
+  // stays invalid until fixed — no value is invented.
+  const handleMealUnitChange = useCallback((rowId: string, unit: string) => {
+    setMealBuilderRows((prev) =>
+      prev.map((r) => {
+        if (r.id !== rowId) return r;
+        if (unit === r.unit) return r;
+        const food = foods.find((f) => f.id === r.foodId);
+        if (!food) return { ...r, unit };
+        const converted = convertQuantityForUnitSwitch(food, r.quantity, r.unit, unit);
+        return { ...r, unit, quantity: converted ? converted.quantity : r.quantity };
+      }),
+    );
+  }, [foods]);
+
+  // Any meal-row edit/add/remove conservatively invalidates currently
+  // displayed optimization results so a stale plan is never executed against
+  // a new meal. UI-state only; algorithms and server caches are untouched.
+  const mealRowsInitialized = useRef(false);
+  useEffect(() => {
+    if (!mealRowsInitialized.current) {
+      mealRowsInitialized.current = true;
+      return;
+    }
+    setResults((prev) => (prev ? null : prev));
+  }, [mealBuilderRows]);
 
   const parsedSchedule = useMemo(() => {
     if (!results) return null;
@@ -1019,7 +1085,7 @@ function App() {
   // Clear Meal Builder macros & stale pre-execute results after Execute & Log so
   // clicking Optimize immediately afterward never double-counts the newly logged meal.
   const handlePlanExecuted = async () => {
-    setOptimizeMealComponents([]);
+    setMealBuilderRows([]);
     setFormData((prev) => ({
       ...prev,
       name: '',
@@ -1231,34 +1297,33 @@ function App() {
         let foodLinks: { food_id: number; servings: number }[] | undefined;
         let foodIds: number[] | undefined;
 
-        if (optimizeMealComponents.length > 0) {
-          finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
-          let giWeightedSum = 0;
-          let carbsForGI = 0;
-          const names: string[] = [];
-          foodLinks = optimizeMealComponents.map(mc => ({ food_id: mc.foodId, servings: mc.servings }));
-          foodIds = optimizeMealComponents.map(mc => mc.foodId);
-          optimizeMealComponents.forEach(mc => {
-            const f = foods.find(x => x.id === mc.foodId);
-            if (f) {
-              finalCarbs += f.carbs_g * mc.servings;
-              finalFat += f.fat_g * mc.servings;
-              finalProtein += f.protein_g * mc.servings;
-              finalSugar += f.sugar_g * mc.servings;
-              finalFiber += f.fiber_g * mc.servings;
-              names.push(`${mc.servings}x ${f.name}`);
-              const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
-              if (foodGI > 0 && f.carbs_g > 0) {
-                giWeightedSum += foodGI * f.carbs_g * mc.servings;
-                carbsForGI += f.carbs_g * mc.servings;
-              }
-            }
-          });
-          if (carbsForGI > 0) {
-            finalGI = Math.round(giWeightedSum / carbsForGI);
+        if (mealBuilderRows.length > 0) {
+          // Invalid rows never log: re-check validity before sending anything.
+          if (!mealResolution.valid) {
+            showNotification('Fix the highlighted meal quantities before logging', 'error');
+            return;
           }
-          if (!finalName && names.length > 0) {
-            finalName = names.join(' + ');
+          finalCarbs = mealTotals.carbs_g;
+          finalFat = mealTotals.fat_g;
+          finalProtein = mealTotals.protein_g;
+          finalSugar = mealTotals.sugar_g;
+          finalFiber = mealTotals.fiber_g;
+          finalGI = mealTotals.effectiveGI;
+          // Base-serving multipliers, unrounded — never grams/counts and never
+          // the rounded hint. Scaled macros are submitted alongside them.
+          foodLinks = resolvedMealComponents.map(mc => ({ food_id: mc.foodId, servings: mc.servings }));
+          foodIds = resolvedMealComponents.map(mc => mc.foodId);
+          if (!finalName) {
+            const names = resolvedMealComponents
+              .map(mc => {
+                const f = foods.find(x => x.id === mc.foodId);
+                if (!f) return '';
+                return mc.displayQuantity ? `${f.name} (${mc.displayQuantity})` : `${mc.servings}x ${f.name}`;
+              })
+              .filter(Boolean);
+            if (names.length > 0) {
+              finalName = names.join(' + ');
+            }
           }
         }
         body = {
@@ -1308,7 +1373,7 @@ function App() {
           setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
         } else {
           setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
-          setOptimizeMealComponents([]);
+          setMealBuilderRows([]);
         }
         await handleEventsMutated();
         if (results) {
@@ -1360,29 +1425,19 @@ function App() {
 
       let finalGlycemicIndex = 0;
 
-      if (optimizeMealComponents.length > 0) {
-        finalCarbs = 0; finalFat = 0; finalProtein = 0; finalSugar = 0; finalFiber = 0;
-        let giWeightedSum = 0;
-        let carbsForGI = 0;
-        optimizeMealComponents.forEach(mc => {
-          const f = foods.find(x => x.id === mc.foodId);
-          if (f) {
-            finalCarbs += f.carbs_g * mc.servings;
-            finalFat += f.fat_g * mc.servings;
-            finalProtein += f.protein_g * mc.servings;
-            finalSugar += f.sugar_g * mc.servings;
-            finalFiber += f.fiber_g * mc.servings;
-            // Compute carb-weighted average GI
-            const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
-            if (foodGI > 0 && f.carbs_g > 0) {
-              giWeightedSum += foodGI * f.carbs_g * mc.servings;
-              carbsForGI += f.carbs_g * mc.servings;
-            }
-          }
-        });
-        if (carbsForGI > 0) {
-          finalGlycemicIndex = Math.round(giWeightedSum / carbsForGI);
+      if (mealBuilderRows.length > 0) {
+        // Invalid rows never simulate: re-check validity before sending anything.
+        if (!mealResolution.valid) {
+          showNotification('Fix the highlighted meal quantities before simulating', 'error');
+          setIsLoading(false);
+          return;
         }
+        finalCarbs = mealTotals.carbs_g;
+        finalFat = mealTotals.fat_g;
+        finalProtein = mealTotals.protein_g;
+        finalSugar = mealTotals.sugar_g;
+        finalFiber = mealTotals.fiber_g;
+        finalGlycemicIndex = mealTotals.effectiveGI;
       }
 
       const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
@@ -1961,35 +2016,57 @@ function App() {
                     </div>
 
                     <div className="inset-panel">
-                      {optimizeMealComponents.length > 0 ? (
-                        optimizeMealComponents.map((mc, idx) => {
-                          const f = foods.find(x => x.id === mc.foodId);
+                      {mealBuilderRows.length > 0 ? (
+                        mealBuilderRows.map(row => {
+                          const f = foods.find(x => x.id === row.foodId);
                           return (
-                            <div key={idx} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', marginBottom: '0.45rem', minWidth: 0 }}>
-                              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-main)', fontSize: '0.85rem' }} title={f?.name}>{f?.name}</span>
-                              <input
-                                type="number"
-                                min="0.1" step="0.1"
-                                value={mc.servings}
-                                onChange={(e) => {
-                                  const newComps = [...optimizeMealComponents];
-                                  newComps[idx].servings = parseFloat(e.target.value) || 0;
-                                  setOptimizeMealComponents(newComps);
-                                }}
-                                style={{ width: '60px', flexShrink: 0, padding: '4px 6px', boxSizing: 'border-box', borderRadius: '6px', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-main)' }}
-                              />
-                              <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', flexShrink: 0 }}>srv</span>
-                              <button type="button" onClick={() => {
-                                setOptimizeMealComponents(optimizeMealComponents.filter((_, i) => i !== idx));
-                              }} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0, display: 'inline-flex', padding: '2px' }} aria-label="Remove item">
-                                <X size={13} />
-                              </button>
+                            <div key={row.id} style={{ marginBottom: '0.45rem', minWidth: 0 }}>
+                              {f ? (
+                                <MealQuantityInput
+                                  rowId={row.id}
+                                  food={f}
+                                  quantity={row.quantity}
+                                  unit={row.unit}
+                                  error={mealRowErrors[row.id] ?? null}
+                                  onQuantityChange={updateMealBuilderRowQuantity}
+                                  onUnitChange={handleMealUnitChange}
+                                  onRemove={removeMealBuilderRow}
+                                />
+                              ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                  <span style={{ flex: 1, color: 'var(--status-crit-text, #ef4444)', fontSize: '0.8rem' }}>
+                                    This food is no longer available.
+                                  </span>
+                                  <button type="button" onClick={() => removeMealBuilderRow(row.id)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0, display: 'inline-flex', padding: '2px' }} aria-label="Remove item">
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           );
                         })
                       ) : (
                         <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: '0.6rem', lineHeight: 1.4 }}>
                           No foods added yet. Use Fast Add or enter macros below.
+                        </div>
+                      )}
+
+                      {mealBuilderRows.length > 0 && (
+                        <div className="tabular-nums" aria-live="polite" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.75rem' }}>
+                          {mealBuilderValid ? (
+                            <>
+                              <span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>Live totals</span>
+                              <span>C {Math.round(mealTotals.carbs_g * 10) / 10}g</span>
+                              <span>P {Math.round(mealTotals.protein_g * 10) / 10}g</span>
+                              <span>F {Math.round(mealTotals.fat_g * 10) / 10}g</span>
+                              <span>S {Math.round(mealTotals.sugar_g * 10) / 10}g</span>
+                              <span>Fib {Math.round(mealTotals.fiber_g * 10) / 10}g</span>
+                            </>
+                          ) : (
+                            <span style={{ color: 'var(--status-warn-text, #f59e0b)' }}>
+                              Fix the highlighted quantities to enable logging and simulation.
+                            </span>
+                          )}
                         </div>
                       )}
 
@@ -2016,20 +2093,20 @@ function App() {
                           {manualMacrosOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                           <span>Manual Macro Override</span>
                         </span>
-                        {!manualMacrosOpen && optimizeMealComponents.length > 0 && (
+                        {!manualMacrosOpen && mealBuilderRows.length > 0 && (
                           <span style={{ fontSize: '0.72rem', color: 'var(--accent-primary)', fontWeight: 700 }}>
-                            {optimizeMealComponents.length} item{optimizeMealComponents.length === 1 ? '' : 's'} active
+                            {mealBuilderRows.length} item{mealBuilderRows.length === 1 ? '' : 's'} active
                           </span>
                         )}
                       </button>
 
                       {manualMacrosOpen && (
                         <div className="macro-override-grid">
-                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Carbs (g)</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
-                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.7rem' }}>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={optimizeMealComponents.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Carbs (g)</label><input type="number" name="carbs_g" value={formData.carbs_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.7rem' }}>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
                         </div>
                       )}
                     </div>
@@ -2058,10 +2135,10 @@ function App() {
                   </div>
 
                   <div className="optimize-sidebar-footer">
-                    <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading}>
+                    <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading || !mealBuilderValid}>
                       {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
                     </button>
-                    <button type="button" className="btn-secondary" style={{ flex: 1 }} onClick={() => {
+                    <button type="button" className="btn-secondary" style={{ flex: 1 }} disabled={!mealBuilderValid} onClick={() => {
                         handleLogSubmit(new Event('submit') as any);
                     }}>
                       Log Meal Only
@@ -2263,7 +2340,7 @@ function App() {
               foods={foods}
               onFoodsChanged={loadFoods}
               onAddToMealBuilder={(food) => {
-                setOptimizeMealComponents(prev => [...prev, { foodId: food.id, servings: 1 }]);
+                addMealBuilderRow(food.id);
                 showNotification(`Added ${food.name} to Meal Builder`, 'success');
               }}
               cameFromOptimize={foodLibFromOptimize}
@@ -3110,7 +3187,8 @@ function App() {
               executeOverride={executeOverride}
               setExecuteOverride={setExecuteOverride}
               formData={formData}
-              optimizeMealComponents={optimizeMealComponents}
+              optimizeMealComponents={resolvedMealComponents}
+              mealInputsValid={mealBuilderValid}
               foods={foods}
               syncStatus={syncStatus}
               logbookSaving={logbookSaving}
@@ -3273,11 +3351,10 @@ function App() {
                           type="button"
                           className="fast-add-food-btn"
                           onClick={() => {
-                            const newComp = { foodId: f.id, servings: 1 };
                             if (modalContext === 'log') {
-                              setMealComponents(prev => [...prev, newComp]);
+                              setMealComponents(prev => [...prev, { foodId: f.id, servings: 1 }]);
                             } else {
-                              setOptimizeMealComponents(prev => [...prev, newComp]);
+                              addMealBuilderRow(f.id);
                             }
                             showNotification(`Added ${f.name} to meal`, 'success');
                           }}

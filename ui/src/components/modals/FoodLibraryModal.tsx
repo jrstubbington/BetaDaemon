@@ -9,6 +9,18 @@ import {
   isNovaComputed,
   isNutriScoreComputed,
 } from '../FoodLibrary/giTiers';
+import FoodServingFields from '../FoodLibrary/FoodServingFields';
+import {
+  applyAutoMultipliers,
+  buildServingCountPayload,
+  buildServingUnitPayload,
+  portionDraftsFromFood,
+  serializePortionDrafts,
+  validatePortionDrafts,
+  validateServingCountDraft,
+  type PortionDraft,
+} from '../FoodLibrary/foodServingForm';
+import { formatQuantityNumber } from '../../utils/mealQuantity';
 
 interface FoodLibraryModalProps {
   foods: FoodItem[];
@@ -17,27 +29,118 @@ interface FoodLibraryModalProps {
   showNotification: (msg: string, type: 'success' | 'error') => void;
 }
 
+interface NewFoodForm {
+  name: string;
+  category: string;
+  serving_desc: string;
+  serving_weight_g: string;
+  serving_count: string;
+  serving_unit: string;
+  serving_count_touched: boolean;
+  serving_unit_touched: boolean;
+  carbs_g: number | string;
+  fat_g: number | string;
+  protein_g: number | string;
+  sugar_g: number | string;
+  fiber_g: number | string;
+  physical_form: FoodPhysicalForm;
+}
+
+// New items default to solid form (matches backend column default). Serving
+// weight/count/unit and named portions are optional; untouched new metadata
+// fields are omitted from requests so PUTs preserve stored values.
+const EMPTY_FOOD_FORM: NewFoodForm = {
+  name: '',
+  category: 'Uncategorized',
+  serving_desc: '',
+  serving_weight_g: '',
+  serving_count: '',
+  serving_unit: '',
+  serving_count_touched: false,
+  serving_unit_touched: false,
+  carbs_g: 0,
+  fat_g: 0,
+  protein_g: 0,
+  sugar_g: 0,
+  fiber_g: 0,
+  physical_form: 'solid',
+};
+
 const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onFoodsChanged, showNotification }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
-  const [newFoodForm, setNewFoodForm] = useState<{
-    name: string;
-    category: string;
-    serving_desc: string;
-    carbs_g: number | string;
-    fat_g: number | string;
-    protein_g: number | string;
-    sugar_g: number | string;
-    fiber_g: number | string;
-    physical_form: FoodPhysicalForm;
-  }>({
-    // New items default to solid form (matches backend column default).
-    name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
-    physical_form: 'solid',
-  });
+  const [newFoodForm, setNewFoodForm] = useState<NewFoodForm>({ ...EMPTY_FOOD_FORM });
+  const [portionDrafts, setPortionDrafts] = useState<PortionDraft[]>([]);
+  const [portionsTouched, setPortionsTouched] = useState(false);
+  const [portionsError, setPortionsError] = useState<string | null>(null);
+
+  const resetFoodForm = () => {
+    setNewFoodForm({ ...EMPTY_FOOD_FORM });
+    setEditingFoodId(null);
+    setPortionDrafts([]);
+    setPortionsTouched(false);
+    setPortionsError(null);
+  };
+
+  const startEditingFood = (f: FoodItem) => {
+    setEditingFoodId(f.id);
+    setNewFoodForm({
+      name: f.name,
+      category: f.category,
+      serving_desc: f.serving_desc,
+      serving_weight_g:
+        f.serving_weight_g && f.serving_weight_g > 0 ? String(f.serving_weight_g) : '',
+      serving_count:
+        f.serving_count != null && f.serving_count > 0 ? formatQuantityNumber(f.serving_count) : '',
+      serving_unit: f.serving_unit || '',
+      serving_count_touched: false,
+      serving_unit_touched: false,
+      carbs_g: f.carbs_g,
+      fat_g: f.fat_g,
+      protein_g: f.protein_g,
+      sugar_g: f.sugar_g,
+      fiber_g: f.fiber_g,
+      physical_form: f.physical_form || 'solid',
+    });
+    // Saved portions load as manual-mode drafts; untouched collections are
+    // omitted from the PUT so unrelated edits never replace them.
+    setPortionDrafts(portionDraftsFromFood(f));
+    setPortionsTouched(false);
+    setPortionsError(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const editingFood = foods.find((f) => f.id === editingFoodId) ?? null;
+
+    // Validate new metadata before any network call; keep all draft text on
+    // failure rather than silently dropping rows.
+    const countError = validateServingCountDraft(
+      newFoodForm.serving_count,
+      newFoodForm.serving_count_touched,
+    );
+    const portionError = validatePortionDrafts(portionDrafts);
+    const firstError = countError ?? portionError;
+    if (firstError) {
+      setPortionsError(portionError);
+      showNotification(firstError, 'error');
+      return;
+    }
+
+    const parsedWeight = parseFloat(newFoodForm.serving_weight_g);
+    const hasWeight = Number.isFinite(parsedWeight) && parsedWeight > 0;
+    const editingHadWeight =
+      editingFood != null && editingFood.serving_weight_g != null && editingFood.serving_weight_g > 0;
+    // Legacy pointer field: an edited, user-cleared weight sends the
+    // established numeric-zero clearing value; untouched weights are omitted.
+    const weightPayload = hasWeight
+      ? { serving_weight_g: parsedWeight }
+      : editingFood != null && editingHadWeight
+        ? { serving_weight_g: 0 }
+        : {};
+
+    const portionsChanged = editingFood != null ? portionsTouched : portionDrafts.length > 0;
+
     try {
       const url = editingFoodId ? `http://localhost:8080/api/foods?id=${editingFoodId}` : 'http://localhost:8080/api/foods';
       const method = editingFoodId ? 'PUT' : 'POST';
@@ -45,7 +148,9 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...newFoodForm,
+          name: newFoodForm.name,
+          category: newFoodForm.category,
+          serving_desc: newFoodForm.serving_desc,
           carbs_g: parseFloat(newFoodForm.carbs_g.toString()) || 0,
           fat_g: parseFloat(newFoodForm.fat_g.toString()) || 0,
           protein_g: parseFloat(newFoodForm.protein_g.toString()) || 0,
@@ -53,13 +158,29 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
           fiber_g: parseFloat(newFoodForm.fiber_g.toString()) || 0,
           // Always send the form explicitly; new items default to 'solid'.
           physical_form: newFoodForm.physical_form || 'solid',
+          ...weightPayload,
+          ...buildServingCountPayload(newFoodForm.serving_count, newFoodForm.serving_count_touched),
+          ...buildServingUnitPayload(newFoodForm.serving_unit, newFoodForm.serving_unit_touched),
+          // Replacement document: omitted preserves the stored collection;
+          // [] clears it; a populated array reconciles to exactly those rows.
+          ...(portionsChanged ? { portions: serializePortionDrafts(portionDrafts) } : {}),
         })
       });
       if (res.ok) {
         showNotification(editingFoodId ? 'Food updated' : 'Food added to library', 'success');
-        setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, physical_form: 'solid' });
-        setEditingFoodId(null);
+        resetFoodForm();
         onFoodsChanged();
+      } else {
+        // Surface server validation failures instead of failing silently.
+        let msg = `Failed to save food (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data?.message) msg = data.message;
+          else if (data?.error) msg = data.error;
+        } catch {
+          // non-JSON body: keep the status-code message
+        }
+        showNotification(msg, 'error');
       }
     } catch {
       showNotification(editingFoodId ? 'Failed to update food' : 'Failed to add food', 'error');
@@ -127,7 +248,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <button onClick={() => { setEditingFoodId(f.id); setNewFoodForm({ name: f.name, category: f.category, serving_desc: f.serving_desc, carbs_g: f.carbs_g, fat_g: f.fat_g, protein_g: f.protein_g, sugar_g: f.sugar_g, fiber_g: f.fiber_g, physical_form: f.physical_form || 'solid' }); }}
+                    <button onClick={() => startEditingFood(f)}
                       style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.25rem 0.5rem', borderRadius: '4px' }}>Edit</button>
                     <button onClick={() => { if (window.confirm(`Delete ${f.name}?`)) handleDelete(f.id); }}
                       style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem 0.5rem' }}>Delete</button>
@@ -150,6 +271,35 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
           </div>
           <div className="input-group"><label>Serving Description</label><input type="text" required value={newFoodForm.serving_desc} onChange={e => setNewFoodForm({ ...newFoodForm, serving_desc: e.target.value })} placeholder="e.g. 1 apple (182g)" /></div>
           <div className="input-group">
+            <label>Serving Weight (g) — optional</label>
+            <input
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={newFoodForm.serving_weight_g}
+              onChange={(e) => {
+                const v = e.target.value;
+                setNewFoodForm({ ...newFoodForm, serving_weight_g: v });
+                // Weight changes recompute auto-mode portion multipliers only.
+                setPortionDrafts((prev) => applyAutoMultipliers(prev, v));
+              }}
+              placeholder="e.g. 90"
+            />
+          </div>
+          <FoodServingFields
+            servingCount={newFoodForm.serving_count}
+            servingUnit={newFoodForm.serving_unit}
+            onServingCountChange={(v) => setNewFoodForm({ ...newFoodForm, serving_count: v, serving_count_touched: true })}
+            onServingUnitChange={(v) => setNewFoodForm({ ...newFoodForm, serving_unit: v, serving_unit_touched: true })}
+            baseWeightText={newFoodForm.serving_weight_g}
+            portions={portionDrafts}
+            onPortionsChange={(next) => {
+              setPortionDrafts(next);
+              setPortionsTouched(true);
+            }}
+            error={portionsError}
+          />
+          <div className="input-group">
             <label>Physical Form</label>
             <select
               value={newFoodForm.physical_form}
@@ -170,7 +320,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
           <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
             <button type="submit" className="primary" style={{ flex: 1 }}>{editingFoodId ? 'Update Food' : 'Save to Library'}</button>
             {editingFoodId && (
-              <button type="button" onClick={() => { setEditingFoodId(null); setNewFoodForm({ name: '', category: 'Uncategorized', serving_desc: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, physical_form: 'solid' }); }}
+              <button type="button" onClick={resetFoodForm}
                 style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', color: 'var(--text-main)', cursor: 'pointer', padding: '0.75rem 1rem', borderRadius: '8px', flex: 0.5 }}>Cancel</button>
             )}
           </div>

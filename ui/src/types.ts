@@ -35,6 +35,36 @@ export interface FoodItem {
   sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
+  // ── Meal Builder / Food Library upgrade (additive) ──────
+  // Effective item count per base serving, or null when unresolved. The
+  // backend reports inferred values here without persisting them.
+  serving_count?: number | null;
+  // Effective count-unit label (e.g. "rolls"), or null when unresolved.
+  serving_unit?: string | null;
+  // Saved named portions ordered by sort_order then id; the backend always
+  // returns a non-null array, but older-server responses may omit it.
+  portions?: FoodPortion[];
+}
+
+/** A saved named portion: a multiplier of the base serving (weight is descriptive). */
+export interface FoodPortion {
+  id: number;
+  food_id: number;
+  label: string;
+  multiplier: number;
+  weight_g?: number | null;
+  sort_order: number;
+}
+
+/** One row of the replacement portions document sent on food create/update. */
+export interface FoodPortionUpsertRequest {
+  /** Omitted/zero means a new row; a supplied ID must belong to this food. */
+  id?: number;
+  label: string;
+  multiplier: number;
+  /** Omitted/null means SQL NULL. */
+  weight_g?: number | null;
+  sort_order?: number;
 }
 
 export interface FoodUpsertPayload {
@@ -63,6 +93,15 @@ export interface FoodUpsertPayload {
   sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
+  // ── Meal Builder / Food Library upgrade (additive) ──────
+  // Omitted: preserve raw stored value on PUT, NULL on POST.
+  // Null: clear (SQL NULL). Number: finite and greater than zero.
+  serving_count?: number | null;
+  // Omitted: preserve on PUT. Null/empty: clear. Otherwise trimmed text.
+  serving_unit?: string | null;
+  // Omitted/null: preserve collection on PUT; empty on POST.
+  // Empty array: explicitly remove all portions. Non-empty: full replacement.
+  portions?: FoodPortionUpsertRequest[];
 }
 
 export interface ScannerHealthResponse {
@@ -144,7 +183,21 @@ export interface GIAuditResponse {
 
 export interface MealComponent {
   foodId: number;
+  /** Resolved base-serving multiplier (unrounded; expressions never sent raw). */
   servings: number;
+  /** Concise resolved display text, e.g. "16 rolls" — display snapshot only. */
+  displayQuantity?: string;
+}
+
+/** One editable Meal Builder draft row. There is no stored last-good multiplier. */
+export interface MealBuilderRow {
+  /** Stable client-generated row ID (duplicate foods get independent rows). */
+  id: string;
+  foodId: number;
+  /** Raw quantity-expression text; kept verbatim while typing. */
+  quantity: string;
+  /** Selected unit key: 'servings' | 'g' | 'count' | 'portion:<id>'. */
+  unit: string;
 }
 
 export interface TrajectoryState {

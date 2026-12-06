@@ -49,6 +49,18 @@ import {
 } from './giTiers';
 import PerspectiveCropper from './PerspectiveCropper';
 import type { WarpedImageResult } from './perspectiveWarp';
+import FoodServingFields from './FoodServingFields';
+import {
+  applyAutoMultipliers,
+  buildServingCountPayload,
+  buildServingUnitPayload,
+  portionDraftsFromFood,
+  serializePortionDrafts,
+  validatePortionDrafts,
+  validateServingCountDraft,
+  type PortionDraft,
+} from './foodServingForm';
+import { formatQuantityNumber } from '../../utils/mealQuantity';
 
 type ScannerTab = 'barcode' | 'photo' | 'manual';
 
@@ -91,6 +103,11 @@ interface FormState {
   nova_touched: boolean;
   /** True once the user manually edits the Nutri-Score grade in this session. */
   nutriscore_touched: boolean;
+  /** Optional serving metadata (count/unit per base serving) with dirty tracking. */
+  serving_count: string;
+  serving_unit: string;
+  serving_count_touched: boolean;
+  serving_unit_touched: boolean;
 }
 
 function emptyFormState(): FormState {
@@ -123,6 +140,10 @@ function emptyFormState(): FormState {
     nova_source: '',
     nova_touched: false,
     nutriscore_touched: false,
+    serving_count: '',
+    serving_unit: '',
+    serving_count_touched: false,
+    serving_unit_touched: false,
   };
 }
 
@@ -164,6 +185,13 @@ function formStateFromFood(food: FoodItem): FormState {
     nova_source: food.nova_source || '',
     nova_touched: false,
     nutriscore_touched: false,
+    serving_count:
+      food.serving_count != null && food.serving_count > 0
+        ? formatQuantityNumber(food.serving_count)
+        : '',
+    serving_unit: food.serving_unit || '',
+    serving_count_touched: false,
+    serving_unit_touched: false,
   };
 }
 
@@ -204,6 +232,13 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
     nova_source: p.nova_source || '',
     nova_touched: false,
     nutriscore_touched: false,
+    // Scanner previews carry no serving metadata; fresh scans start empty and
+    // backend read-time inference appears after save. Existing-match editing
+    // loads the full saved food separately.
+    serving_count: '',
+    serving_unit: '',
+    serving_count_touched: false,
+    serving_unit_touched: false,
   };
 }
 
@@ -223,6 +258,20 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   const [scanConfidence, setScanConfidence] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Named-portion drafts for the shared serving editor. Saved portions load as
+  // manual-mode deep copies; an untouched collection is omitted from PUTs so
+  // unrelated edits never replace it.
+  const [portionDrafts, setPortionDrafts] = useState<PortionDraft[]>(() =>
+    editingFood ? portionDraftsFromFood(editingFood) : []
+  );
+  const [portionsTouched, setPortionsTouched] = useState(false);
+  const [portionsError, setPortionsError] = useState<string | null>(null);
+
+  const resetPortionDrafts = () => {
+    setPortionDrafts([]);
+    setPortionsTouched(false);
+    setPortionsError(null);
+  };
 
   // Barcode state
   const [barcodeInput, setBarcodeInput] = useState('');
@@ -350,6 +399,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         return;
       }
       setForm(formStateFromPreview(preview));
+      resetPortionDrafts();
       setScanConfidence(preview.confidence ?? null);
       setInReviewMode(true);
     } catch (err: any) {
@@ -437,6 +487,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         barcode: photoBarcode,
       });
       setForm(formStateFromPreview(preview));
+      resetPortionDrafts();
       setScanConfidence(preview.confidence ?? null);
       if (preview.existing_food) {
         setExistingMatch(preview.existing_food);
@@ -453,6 +504,15 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     e.preventDefault();
     if (!form.name.trim()) {
       setFormError('Food name is required.');
+      return;
+    }
+    // Validate new serving metadata before saving; drafts keep their text.
+    const countError = validateServingCountDraft(form.serving_count, form.serving_count_touched);
+    const portionError = validatePortionDrafts(portionDrafts);
+    const firstError = countError ?? portionError;
+    if (firstError) {
+      setPortionsError(portionError);
+      setFormError(firstError);
       return;
     }
     setSaving(true);
@@ -502,6 +562,18 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       sodium_mg: Number.isFinite(parsedSodium) && parsedSodium >= 0 ? parsedSodium : null,
       nutriscore_source: nutriscoreSource,
       nova_source: novaSource,
+      // Meal Builder upgrade: untouched metadata is omitted (preserve on PUT);
+      // cleared fields send null; portions go as a replacement document only
+      // when the collection actually changed (or on create with rows).
+      ...buildServingCountPayload(form.serving_count, form.serving_count_touched),
+      ...buildServingUnitPayload(form.serving_unit, form.serving_unit_touched),
+      ...(isEditing
+        ? portionsTouched
+          ? { portions: serializePortionDrafts(portionDrafts) }
+          : {}
+        : portionDrafts.length > 0
+          ? { portions: serializePortionDrafts(portionDrafts) }
+          : {}),
     };
 
     try {
@@ -714,15 +786,34 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         <div className="input-group">
           <label>Serving Weight (g)</label>
           <input
-            type="number"
-            min="0"
-            step="0.1"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
             value={form.serving_weight_g}
-            onChange={(e) => setForm({ ...form, serving_weight_g: e.target.value })}
+            onChange={(e) => {
+              const v = e.target.value;
+              setForm({ ...form, serving_weight_g: v });
+              // Weight changes recompute auto-mode portion multipliers only.
+              setPortionDrafts((prev) => applyAutoMultipliers(prev, v));
+            }}
             placeholder="e.g. 40"
           />
         </div>
       </div>
+
+      <FoodServingFields
+        servingCount={form.serving_count}
+        servingUnit={form.serving_unit}
+        onServingCountChange={(v) => setForm({ ...form, serving_count: v, serving_count_touched: true })}
+        onServingUnitChange={(v) => setForm({ ...form, serving_unit: v, serving_unit_touched: true })}
+        baseWeightText={form.serving_weight_g}
+        portions={portionDrafts}
+        onPortionsChange={(next) => {
+          setPortionDrafts(next);
+          setPortionsTouched(true);
+        }}
+        error={portionsError}
+      />
 
       <div className="scanner-macros-grid">
         <div className="input-group">
@@ -1064,6 +1155,11 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
                     className="primary"
                     onClick={() => {
                       setForm(formStateFromFood(existingMatch));
+                      // Editing an existing match loads its full saved food,
+                      // including saved named portions — never a bare preview.
+                      setPortionDrafts(portionDraftsFromFood(existingMatch));
+                      setPortionsTouched(false);
+                      setPortionsError(null);
                       setInReviewMode(true);
                     }}
                   >

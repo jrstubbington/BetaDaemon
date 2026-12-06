@@ -187,6 +187,12 @@ interface OptimizeResultsPanelProps {
   renderDiagram: () => React.ReactNode;
   showNotification: (msg: string, type: 'success' | 'error') => void;
   onPlanExecuted?: () => Promise<void> | void;
+  /**
+   * Additive Meal Builder gate: false when any builder row has an invalid
+   * quantity/unit. Save Plan and Execute & Log are then disabled so an empty
+   * resolved list is never mistaken for manual-only mode. Defaults to true.
+   */
+  mealInputsValid?: boolean;
 }
 
 const MODEL_NAMES: Record<string, string> = {
@@ -240,6 +246,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   renderDiagram,
   showNotification,
   onPlanExecuted,
+  mealInputsValid = true,
 }) => {
   const [alertExpanded, setAlertExpanded] = useState(false);
   const [refExpanded, setRefExpanded] = useState(false);
@@ -883,7 +890,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           <button
             type="button"
             className="btn-secondary"
-            disabled={logbookSaving}
+            disabled={logbookSaving || !mealInputsValid}
             onClick={handleSaveOnly}
           >
             <Bookmark size={14} /> Save Only
@@ -891,7 +898,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           <button
             type="button"
             className="btn-primary"
-            disabled={logbookSaving}
+            disabled={logbookSaving || !mealInputsValid}
             onClick={handleExecuteAndLog}
           >
             <Zap size={14} /> {logbookSaving ? 'Logging...' : 'Execute & Log'}
