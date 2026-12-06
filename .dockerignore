@@ -1,5 +1,8 @@
-# Build contexts: repo root (core) and services/ml (ml). Root patterns keep the
-# core context lean; services/ml/.dockerignore trims the ml context further.
+# Build contexts: repo root (core, collector, ui via deploy/docker/*.Dockerfile)
+# and services/ml (ml). Root patterns keep the root context lean;
+# services/ml/.dockerignore trims the ml context further.
+# NOTE: deploy/ must stay IN the context — deploy/docker/ui.Dockerfile COPYs
+# deploy/docker/nginx.conf from the repo root.
 
 # Research artifacts — never needed in images
 papers/
@@ -31,3 +34,30 @@ services/ml/venv/
 *.md
 Makefile
 LICENSE
+
+# Secrets / local env — never in images
+.env
+.env.*
+**/.env
+**/.env.*
+**/credentials.json
+**/client_secret*.json
+
+# Test reports
+junit-*.xml
+**/junit-*.xml
+
+# Build outputs / artifacts
+**/bin/
+**/dist/
+**/betadaemon_core
+**/betadaemon_collector
+**/coverage.out
+**/*.test
+**/*.log
+
+# Local scratch / research trees not needed for builds
+scratch/
+docs/
+ml/
+deployments/

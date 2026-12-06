@@ -1,0 +1,113 @@
+stages:
+  - test
+  - build
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Test stage: three parallel verification jobs (core, collector, UI).
+# ─────────────────────────────────────────────────────────────────────────────
+
+.go-test:
+  image: golang:1.26
+  variables:
+    GOPATH: $CI_PROJECT_DIR/.go
+  cache:
+    key: go-modules
+    paths:
+      - .go/pkg/mod/
+  before_script:
+    - go install gotest.tools/gotestsum@latest
+    - export PATH="$(go env GOPATH)/bin:$PATH"
+
+test-core:
+  extends: .go-test
+  stage: test
+  script:
+    - make test-core
+  artifacts:
+    when: always
+    reports:
+      junit: junit-core.xml
+    paths:
+      - junit-core.xml
+
+test-collector:
+  extends: .go-test
+  stage: test
+  script:
+    - make test-collector
+  artifacts:
+    when: always
+    reports:
+      junit: junit-collector.xml
+    paths:
+      - junit-collector.xml
+
+test-ui:
+  image: node:22
+  stage: test
+  variables:
+    npm_config_cache: $CI_PROJECT_DIR/.npm
+  cache:
+    key: npm-cache
+    paths:
+      - .npm/
+  before_script:
+    - npm ci --prefix ui
+  script:
+    - make test-ui
+  artifacts:
+    when: always
+    reports:
+      junit: ui/junit-ui.xml
+    paths:
+      - ui/junit-ui.xml
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Build stage: Kaniko image builds, main branch only, after tests pass.
+# Kaniko builds unprivileged images without DinD (Kubernetes-runner safe).
+# ─────────────────────────────────────────────────────────────────────────────
+
+.kaniko:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  needs:
+    - test-core
+    - test-collector
+    - test-ui
+  before_script:
+    - mkdir -p /kaniko
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+
+build-core:
+  extends: .kaniko
+  script:
+    - >
+      /kaniko/executor
+      --context "$CI_PROJECT_DIR"
+      --dockerfile "$CI_PROJECT_DIR/deploy/docker/core.Dockerfile"
+      --destination "$CI_REGISTRY_IMAGE/core:$CI_COMMIT_SHORT_SHA"
+      --destination "$CI_REGISTRY_IMAGE/core:latest"
+
+build-collector:
+  extends: .kaniko
+  script:
+    - >
+      /kaniko/executor
+      --context "$CI_PROJECT_DIR"
+      --dockerfile "$CI_PROJECT_DIR/deploy/docker/collector.Dockerfile"
+      --destination "$CI_REGISTRY_IMAGE/collector:$CI_COMMIT_SHORT_SHA"
+      --destination "$CI_REGISTRY_IMAGE/collector:latest"
+
+build-ui:
+  extends: .kaniko
+  script:
+    - >
+      /kaniko/executor
+      --context "$CI_PROJECT_DIR"
+      --dockerfile "$CI_PROJECT_DIR/deploy/docker/ui.Dockerfile"
+      --destination "$CI_REGISTRY_IMAGE/ui:$CI_COMMIT_SHORT_SHA"
+      --destination "$CI_REGISTRY_IMAGE/ui:latest"

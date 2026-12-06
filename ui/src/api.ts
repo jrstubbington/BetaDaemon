@@ -1,4 +1,9 @@
-const API_BASE = 'http://localhost:8080';
+// API base: same-origin by default (paths already start with /api/...).
+// Override for deployments where the API lives elsewhere (e.g. behind a
+// gateway that strips the /api prefix) with VITE_API_BASE at build time.
+// In Docker, nginx (deploy/docker/nginx.conf) reverse-proxies /api/ to the
+// core service; during local dev, ui/vite.config.ts proxies /api to :8080.
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, options);

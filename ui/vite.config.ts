@@ -24,4 +24,14 @@ export default defineConfig({
       }
     })
   ],
+  server: {
+    proxy: {
+      // The UI calls same-origin /api/... (src/api.ts); core registers its
+      // routes under /api/... so NO rewrite is needed — forward as-is.
+      '/api': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+      },
+    },
+  },
 })

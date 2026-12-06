@@ -1,0 +1,211 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-core:
+    name: Test core (services/core)
+    runs-on: ubuntu-latest
+    env:
+      JUNIT_OUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.8'
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            services/core/go.sum
+            services/collector/go.sum
+
+      - name: Install gotestsum
+        run: |
+          go install gotest.tools/gotestsum@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run core tests
+        run: make test-core
+
+      - name: Upload core JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-core
+          path: junit-core.xml
+          if-no-files-found: warn
+
+      - name: Write core test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = "junit-core.xml"
+          lines = ["## Core tests (services/core)", ""]
+          if os.path.exists(report):
+              root = ET.parse(report).getroot()
+              tests = failures = errors = skipped = 0
+              for suite in root.iter("testsuite"):
+                  tests += int(suite.get("tests", 0))
+                  failures += int(suite.get("failures", 0))
+                  errors += int(suite.get("errors", 0))
+                  skipped += int(suite.get("skipped", 0))
+              lines += [
+                  "| Tests | Failures | Errors | Skipped |",
+                  "|---:|---:|---:|---:|",
+                  f"| {tests} | {failures} | {errors} | {skipped} |",
+              ]
+          else:
+              lines += [f"No JUnit report found at `{report}`."]
+
+          text = "\n".join(lines) + "\n"
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as fh:
+                  fh.write(text)
+          else:
+              print(text)
+          PY
+
+  test-collector:
+    name: Test collector (services/collector)
+    runs-on: ubuntu-latest
+    env:
+      JUNIT_OUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.8'
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            services/core/go.sum
+            services/collector/go.sum
+
+      - name: Install gotestsum
+        run: |
+          go install gotest.tools/gotestsum@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run collector tests
+        run: make test-collector
+
+      - name: Upload collector JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-collector
+          path: junit-collector.xml
+          if-no-files-found: warn
+
+      - name: Write collector test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = "junit-collector.xml"
+          lines = ["## Collector tests (services/collector)", ""]
+          if os.path.exists(report):
+              root = ET.parse(report).getroot()
+              tests = failures = errors = skipped = 0
+              for suite in root.iter("testsuite"):
+                  tests += int(suite.get("tests", 0))
+                  failures += int(suite.get("failures", 0))
+                  errors += int(suite.get("errors", 0))
+                  skipped += int(suite.get("skipped", 0))
+              lines += [
+                  "| Tests | Failures | Errors | Skipped |",
+                  "|---:|---:|---:|---:|",
+                  f"| {tests} | {failures} | {errors} | {skipped} |",
+              ]
+          else:
+              lines += [f"No JUnit report found at `{report}`."]
+
+          text = "\n".join(lines) + "\n"
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as fh:
+                  fh.write(text)
+          else:
+              print(text)
+          PY
+
+  test-ui:
+    name: Test UI (ui)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies
+        run: npm ci --prefix ui
+
+      - name: Run UI tests
+        run: make test-ui
+
+      - name: Upload UI JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-ui
+          path: ui/junit-ui.xml
+          if-no-files-found: warn
+
+      - name: Write UI test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = "ui/junit-ui.xml"
+          lines = ["## UI tests (ui)", ""]
+          if os.path.exists(report):
+              root = ET.parse(report).getroot()
+              tests = failures = errors = skipped = 0
+              for suite in root.iter("testsuite"):
+                  tests += int(suite.get("tests", 0))
+                  failures += int(suite.get("failures", 0))
+                  errors += int(suite.get("errors", 0))
+                  skipped += int(suite.get("skipped", 0))
+              lines += [
+                  "| Tests | Failures | Errors | Skipped |",
+                  "|---:|---:|---:|---:|",
+                  f"| {tests} | {failures} | {errors} | {skipped} |",
+              ]
+          else:
+              lines += [f"No JUnit report found at `{report}`."]
+
+          text = "\n".join(lines) + "\n"
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as fh:
+                  fh.write(text)
+          else:
+              print(text)
+          PY
