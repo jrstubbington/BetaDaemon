@@ -1414,6 +1414,14 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Recompute the reference delta from the FINAL (post-smoothing) schedule
+	// so the comparison never goes stale after HTTP dose smoothing (plan §5).
+	// RefBolusU itself is unchanged; only the recommended total moved.
+	if resp.RefBolusU != nil {
+		d := finalRecommendedTotalU(resp.DoseSchedule, resp.BolusPlan) - *resp.RefBolusU
+		resp.DeltaFromRefU = &d
+	}
+
 	// Update cache
 	doseHistoryMu.Lock()
 	lastCacheKey = cacheKey
@@ -2262,6 +2270,14 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/exclusions", handleExclusionsCollection)
 	mux.HandleFunc("/api/exclusions/{id}", handleExclusionByID)
 	mux.HandleFunc("/api/insights/food-correlations", handleFoodCorrelations)
+
+	// Sleep + daily-context telemetry (observational only; design doc §6.2).
+	// These routes never trigger EnKF replay, optimizer invalidation, or any
+	// clinical state change.
+	mux.HandleFunc("/api/sleep/sessions", handleGetSleepSessions)
+	mux.HandleFunc("/api/sleep/summary", handleGetSleepSummary)
+	mux.HandleFunc("/api/context_tags", handleContextTagsCollection)
+	mux.HandleFunc("/api/context_tags/{id}", handleContextTagByID)
 
 	// Recommendation Logbook API
 	mux.HandleFunc("/api/logbook", func(w http.ResponseWriter, r *http.Request) {

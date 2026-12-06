@@ -379,6 +379,15 @@ func configureDB(conn *sql.DB) {
 	if err := ApplyBasalTelemetrySchema(conn); err != nil {
 		log.Printf("[TrackA] basal telemetry schema migration failed (strict telemetry readers unavailable): %v", err)
 	}
+
+	// Sleep + daily-context telemetry: additive, versioned schema shared with
+	// the collector (sleep_context_001). Same checked-migration idiom: a
+	// failure is logged and leaves only the new sleep/context endpoints
+	// unavailable (they report 503); it must never masquerade as empty
+	// telemetry or disable existing clinical endpoints.
+	if err := ApplySleepContextTelemetrySchema(conn); err != nil {
+		log.Printf("[SleepContext] sleep/context schema migration failed (sleep/context endpoints unavailable): %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios
