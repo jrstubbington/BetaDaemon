@@ -384,3 +384,130 @@ export const fetchEndoReport = (params?: { days?: number; start?: string; end?: 
   qs.set('tz_offset', String(new Date().getTimezoneOffset()));
   return request<import('./types').EndoReportResponse>(`/api/report/endo?${qs.toString()}`);
 };
+
+// ── Sleep & Daily Context Telemetry (observational) ──────
+// Additive observational contracts. Sleep/context data is display-only: it is
+// never a model input, never affects forecasts/doses/scoring, and never
+// triggers EnKF replay. Nullable fields stay null — unknown is not zero.
+// Read failures propagate (callers render an explicit unavailable state) and
+// aborts rethrow so background-tab cleanup stays silent.
+
+/** One stored sleep session row. Stage totals and nap flag are nullable. */
+export interface SleepSession {
+  id: number;
+  source: string;
+  external_id: string | null;
+  start_utc: string;
+  end_utc: string;
+  duration_min: number;
+  deep_min: number | null;
+  light_min: number | null;
+  rem_min: number | null;
+  awake_min: number | null;
+  is_nap: boolean | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** GET /api/sleep/sessions range envelope. */
+export interface SleepSessionsResponse {
+  start_utc: string;
+  end_utc: string;
+  sessions: SleepSession[];
+}
+
+/** GET /api/sleep/summary trailing-24h union summary. */
+export interface SleepSummary {
+  start_utc: string;
+  end_utc: string;
+  data_available: boolean;
+  /** Union of clipped session intervals in minutes; null when no data. */
+  total_duration_min: number | null;
+  /** Legacy/alias field some deployments emit for the same union. */
+  total_min?: number | null;
+  duration_basis?: string;
+  session_count: number;
+  nap_count: number;
+  unclassified_count: number;
+  latest_end_utc: string | null;
+  overlap_deduplicated: boolean;
+  /** Some deployments inline the overlapping sessions on the summary. */
+  sessions?: SleepSession[];
+}
+
+/** Allowed context-tag kinds (backend CHECK constraint). */
+export type ContextTagKind = 'illness' | 'high_stress' | 'poor_sleep' | 'travel' | 'alcohol' | 'custom';
+
+/** One stored context/confounder annotation. Ongoing tags have end_utc null. */
+export interface ContextTag {
+  id: number;
+  tag: ContextTagKind;
+  severity: number | null;
+  start_utc: string;
+  end_utc: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** GET /api/context_tags range envelope. */
+export interface ContextTagsResponse {
+  start_utc: string;
+  end_utc: string;
+  context_tags: ContextTag[];
+}
+
+/** POST /api/context_tags body. Omitted severity means unknown (not mild). */
+export interface ContextTagCreatePayload {
+  tag: ContextTagKind;
+  severity?: number | null;
+  start_utc: string;
+  end_utc?: string | null;
+  notes?: string | null;
+}
+
+/** PATCH /api/context_tags/{id} body — omitted fields are unchanged. */
+export interface ContextTagPatchPayload {
+  tag?: ContextTagKind;
+  severity?: number | null;
+  start_utc?: string;
+  end_utc?: string | null;
+  notes?: string | null;
+}
+
+/** POST/PATCH mutation envelope with the full canonical row. */
+export interface ContextTagMutationResponse {
+  status: string;
+  id: number;
+  context_tag: ContextTag;
+}
+
+export const fetchSleepSessions = (start: string, end: string, signal?: AbortSignal) =>
+  request<SleepSessionsResponse>(
+    `/api/sleep/sessions?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    { signal }
+  );
+
+export const fetchSleepSummary = (at?: string, signal?: AbortSignal) =>
+  request<SleepSummary>(
+    at ? `/api/sleep/summary?at=${encodeURIComponent(at)}` : '/api/sleep/summary',
+    { signal }
+  );
+
+export const fetchContextTags = (start: string, end: string, signal?: AbortSignal) =>
+  request<ContextTagsResponse>(
+    `/api/context_tags?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    { signal }
+  );
+
+export const fetchContextTag = (id: number, signal?: AbortSignal) =>
+  request<ContextTag>(`/api/context_tags/${id}`, { signal });
+
+export const createContextTag = (payload: ContextTagCreatePayload) =>
+  post<ContextTagMutationResponse>('/api/context_tags', payload);
+
+export const patchContextTag = (id: number, payload: ContextTagPatchPayload) =>
+  patch<ContextTagMutationResponse>(`/api/context_tags/${id}`, payload);
+
+export const deleteContextTag = (id: number) =>
+  del<{ status: string; id: number }>(`/api/context_tags/${id}`);

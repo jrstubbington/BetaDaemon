@@ -6,6 +6,8 @@ import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWind
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 import { SiteChangeModal } from '../modals/SiteChangeModal';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
+import ContextTagControl from '../shared/ContextTagControl';
+import { SleepSummaryChip } from '../shared/SleepTelemetry';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 // localStorage key persisting the Live Metabolic Telemetry collapse preference.
@@ -871,6 +873,9 @@ const getBGColor = (bg: number | null) => {
           </button>
         </div>
 
+        {/* Observational daily-context quick tags (additive; never affects model/replay) */}
+        <ContextTagControl showNotification={notify} />
+
         {/* Recent Activity */}
         <div className="dashboard-recent glass-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <h3>Recent Activity</h3>
@@ -1001,6 +1006,8 @@ const getBGColor = (bg: number | null) => {
                 {sensorAgeHours === null ? '—' : sensorAgeHours > 360 ? 'No CGM' : `${(sensorAgeHours / 24).toFixed(1)}d`}
               </span>
             </div>
+            {/* Observational trailing-24h sleep union (additive; never a model input) */}
+            <SleepSummaryChip />
           </div>
         </div>
 
