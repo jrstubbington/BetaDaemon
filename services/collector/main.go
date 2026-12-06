@@ -163,6 +163,17 @@ func handleGoogleHealthBackfill(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// Independent sleep branch of the manual trigger: it runs even when the
+	// activity backfill fails, and an activity failure never suppresses it.
+	// The debug branch above remains steps-only (design §5.5).
+	if client.sleepCollectionEnabled() {
+		go func() {
+			if err := client.BackfillSleepSessions(7); err != nil {
+				log.Printf("[GoogleHealth] Manual sleep backfill failed: %v", err)
+			}
+		}()
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "backfill_started"})
 }

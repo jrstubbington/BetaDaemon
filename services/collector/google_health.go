@@ -100,19 +100,22 @@ type GoogleHealthClient struct {
 	// baseURL is the API root; injectable so tests can point the client at an
 	// httptest server. Defaults to healthAPIBase in NewGoogleHealthClient.
 	baseURL string
+	// Derived from the granted token scopes, never the requested scope list.
+	sleepScopeGranted bool
 }
 
 // NewGoogleHealthClient creates a client using stored OAuth2 tokens.
 func NewGoogleHealthClient(database *sql.DB) (*GoogleHealthClient, error) {
-	client, err := GetGoogleHTTPClient()
+	client, token, err := getGoogleHTTPClientAndToken()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Google HTTP client: %v", err)
 	}
 
 	return &GoogleHealthClient{
-		client:  client,
-		db:      database,
-		baseURL: healthAPIBase,
+		client:            client,
+		db:                database,
+		baseURL:           healthAPIBase,
+		sleepScopeGranted: googleTokenHasScope(token, scopeSleepReadonly),
 		// 60 requests per minute = 1 req/sec.
 		limiter: rate.NewLimiter(rate.Limit(1), 10),
 	}, nil

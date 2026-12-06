@@ -246,6 +246,8 @@ func newGoogleHealthTestClient(db *sql.DB, srv *httptest.Server) *GoogleHealthCl
 		db:      db,
 		limiter: rate.NewLimiter(rate.Limit(1000), 1000),
 		baseURL: srv.URL,
+		// Fixture clients explicitly simulate a sleep-authorized grant.
+		sleepScopeGranted: true,
 	}
 }
 

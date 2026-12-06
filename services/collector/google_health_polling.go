@@ -49,6 +49,12 @@ func StartGoogleHealthPolling() {
 
 		firstFetch := true
 		tick := 0
+		// Sleep bootstrap state is independent of the activity bootstrap flag:
+		// a failed sleep backfill retries on its own without resetting or
+		// suppressing the activity bootstrap, and vice versa (design §5.5).
+		// Keep it pending while disabled or awaiting consent; only a completed
+		// successful sleep bootstrap clears it.
+		sleepBootstrapPending := true
 
 		for {
 			// Try to create a client (requires OAuth token to be stored)
@@ -74,6 +80,16 @@ func StartGoogleHealthPolling() {
 				}
 			}
 
+			if sleepBootstrapPending && client.sleepCollectionEnabled() {
+				// Independent sleep bootstrap: same 7 Chicago days, own retry
+				// state, never part of the activity backfill's success condition.
+				if err := client.BackfillSleepSessions(7); err != nil {
+					log.Printf("[GoogleHealth] Sleep backfill failed (will retry next poll): %v", err)
+				} else {
+					sleepBootstrapPending = false
+				}
+			}
+
 			// Regular poll: rolling window over the last GOOGLE_HEALTH_POLL_LOOKBACK
 			// (default 15m), ending exactly at time.Now().
 			now := time.Now()
@@ -83,6 +99,11 @@ func StartGoogleHealthPolling() {
 				tick, window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339))
 			pollWindowFetch(client, window)
 
+			// Sleep runs after the existing activity network work so it never
+			// delays this tick's HR/steps; failures are logged independently
+			// (skipped when disabled or while waiting for sleep consent).
+			pollSleepWindowFetch(client, window)
+
 			// Every 6th tick (~30 min at the 5-min cadence), catch up on all of
 			// today (Chicago) so late-uploaded points from earlier today are recovered.
 			if tick%6 == 0 {
@@ -90,6 +111,7 @@ func StartGoogleHealthPolling() {
 				log.Printf("[GoogleHealth] Poll tick %d: querying today catch-up window %s → %s",
 					tick, catchUp.Start.Format(time.RFC3339), catchUp.End.Format(time.RFC3339))
 				pollWindowFetch(client, catchUp)
+				pollSleepWindowFetch(client, catchUp)
 			}
 
 			// Poll every 5 minutes (matching the CGM poll interval)

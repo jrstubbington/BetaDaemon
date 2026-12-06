@@ -101,5 +101,13 @@ func InitDB(filepath string) *sql.DB {
 		log.Fatalf("[TrackA] basal telemetry schema migration failed: %v", err)
 	}
 
+	// Sleep + daily-context telemetry: additive schema (sleep_context_001).
+	// Failure is logged, NOT fatal — existing HR/steps/clinical collection
+	// must keep running; only the new sleep/context feature stays unavailable
+	// until the migration succeeds (design doc §4.2).
+	if err := ApplySleepContextTelemetrySchema(db); err != nil {
+		log.Printf("[SleepContext] sleep/context telemetry schema migration failed (sleep collection unavailable): %v", err)
+	}
+
 	return db
 }
