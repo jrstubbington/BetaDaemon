@@ -1,28 +1,17 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { VitePWA } from 'vite-plugin-pwa'
 
 // https://vite.dev/config/
+//
+// PWA note: installability is provided by the static Web App Manifest
+// (public/manifest.webmanifest, linked from index.html with
+// crossorigin="use-credentials" so Chrome sends the Authentik session cookie
+// when fetching it behind ForwardAuth) plus static PNG icons in
+// public/icons/. No service worker is generated on purpose: an
+// offline-precaching SW could serve stale API/BG data.
 export default defineConfig({
   plugins: [
     react(),
-    VitePWA({
-      registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'pwa-icon.svg', 'logo.svg'],
-      manifest: {
-        name: 'BetaDaemon Dashboard',
-        short_name: 'BetaDaemon',
-        description: 'Metabolic Optimizer and Tracker',
-        theme_color: '#0f172a',
-        icons: [
-          {
-            src: 'pwa-icon.svg',
-            sizes: '192x192 512x512',
-            type: 'image/svg+xml'
-          }
-        ]
-      }
-    })
   ],
   server: {
     proxy: {
