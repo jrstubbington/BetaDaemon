@@ -421,7 +421,20 @@ export interface DoseSchedule {
   extended_waves: ExtendedWave[];
 }
 
-export interface ResultsData {
+/**
+ * Additive, non-blocking ICR-reference comparison metadata on the optimize
+ * response. Both fields are optional/nullable: older servers omit them, and
+ * the backend omits them for manual-sim / blocked runs. Display-only — they
+ * must never gate, clamp, or alter the recommended bolus.
+ */
+export interface OptimizeReferenceComparison {
+  /** IOB-adjusted ICR reference bolus in units, or null/omitted when unavailable. */
+  ref_bolus_u?: number | null;
+  /** Signed model-recommended total minus the reference, in units. */
+  delta_from_ref_u?: number | null;
+}
+
+export interface ResultsData extends OptimizeReferenceComparison {
   model_type?: string;
   delivery_mode?: 'extended_wave' | 'split_bolus';
   starting_state?: StartingStateSnapshot;

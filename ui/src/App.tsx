@@ -114,6 +114,10 @@ interface ResultsData {
     target_bg: number;
     current_bg: number;
   };
+  // Additive, non-blocking ICR-reference comparison (display-only; omitted by
+  // older servers and for manual-sim / blocked runs).
+  ref_bolus_u?: number | null;
+  delta_from_ref_u?: number | null;
 }
 
 // Sub-component for the interactive diagram

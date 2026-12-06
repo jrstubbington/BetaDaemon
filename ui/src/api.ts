@@ -159,8 +159,11 @@ export const deleteExclusion = (id: number) =>
   del<{ status: string; id: number }>(`/api/exclusions/${id}`);
 
 // ── Optimize ────────────────────────────────────────────
+// Typed with the shared response shape so the additive, non-blocking
+// ICR-reference comparison fields (ref_bolus_u / delta_from_ref_u) are
+// visible to callers. Both are optional/nullable for older servers.
 export const runOptimizer = (data: unknown) =>
-  post<any>('/api/optimize', data);
+  post<import('./types').ResultsData>('/api/optimize', data);
 
 // ── Foods & Scanner ─────────────────────────────────────
 // Portions are normalized to a non-null array so older-server responses

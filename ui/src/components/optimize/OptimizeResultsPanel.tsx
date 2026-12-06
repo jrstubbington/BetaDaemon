@@ -145,6 +145,11 @@ export interface OptimizeResultsData {
     target_bg: number;
     current_bg: number;
   };
+  // Additive, non-blocking ICR-reference comparison (display-only; omitted by
+  // older servers and for manual-sim / blocked runs). Never gates or alters
+  // the recommended plan.
+  ref_bolus_u?: number | null;
+  delta_from_ref_u?: number | null;
 }
 
 interface OptimizeResultsPanelProps {
@@ -365,6 +370,26 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   const totalOverrideU = isSplit
     ? Math.round((executeOverride.immediate + executeOverride.delayed) * 10) / 10
     : Math.round((executeOverride.immediate + executeOverride.extendedUnits + executeOverride.followUpUnits) * 10) / 10;
+
+  // Non-blocking ICR reference comparison, computed from the saved response
+  // values only (never from the edited override). Purely informational: it
+  // never gates, clamps, or alters the recommended bolus. Hidden entirely
+  // when the backend omits/nulls either field (older servers, manual-sim,
+  // blocked runs) or supplies non-finite values.
+  const refComparison = (() => {
+    const refU = results.ref_bolus_u;
+    const deltaRaw = results.delta_from_ref_u;
+    if (typeof refU !== 'number' || !Number.isFinite(refU)) return null;
+    if (typeof deltaRaw !== 'number' || !Number.isFinite(deltaRaw)) return null;
+    const delta = deltaRaw === 0 ? 0 : deltaRaw; // normalize -0
+    const sign = delta >= 0 ? '+' : '-';
+    return {
+      refText: refU.toFixed(1),
+      deltaText: `${sign}${Math.abs(delta).toFixed(1)}`,
+      // Strictly signed delta > 2.5 U (not absolute value, not >= 2.5).
+      highlighted: delta > 2.5,
+    };
+  })();
 
   const resetToRecommended = () => {
     setExecuteOverride({
@@ -657,6 +682,40 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
             <span className="opt-plan-total-val tabular-nums">{totalOverrideU.toFixed(1)} U</span>
           </div>
         </div>
+
+        {/* Non-blocking ICR reference comparison (display-only; never alters the plan) */}
+        {refComparison && (
+          <div
+            className="tabular-nums"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              padding: '0.3rem 0.6rem',
+              borderRadius: '8px',
+              marginTop: '0.45rem',
+              ...(refComparison.highlighted
+                ? {
+                    background: 'var(--status-warn-soft)',
+                    border: '1px solid var(--status-warn-border)',
+                    color: 'var(--status-warn)',
+                  }
+                : {
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }),
+            }}
+            title="IOB-adjusted ICR reference vs. the original model recommendation. Informational only — the model can legitimately recommend more or less than the reference, and this never caps or alters the plan."
+          >
+            {refComparison.highlighted && <AlertTriangle size={13} style={{ flexShrink: 0 }} />}
+            <span>
+              ICR Ref: {refComparison.refText} U ({refComparison.deltaText} U model adjustment)
+            </span>
+          </div>
+        )}
 
         {/* Inline Editable Plan Grid */}
         {!isSplit ? (
