@@ -50,6 +50,25 @@ type EnKF struct {
 	Specs             []MemberSpec
 	BaseISM           float64
 	RecentInnovations []float64
+
+	// Sparse-update gating bookkeeping (EnKF velocity safety plan §2).
+	// The filter tracks time since the last accepted glucose measurement so a
+	// single sparse fingerstick (or a long CGM gap) cannot rewrite slow
+	// hidden parameters. Two clocks are maintained: exact wall-clock
+	// observation timestamps when callers supply them, and a simulation-time
+	// counter (advanced 5 min per PredictStep) as a fallback for
+	// timeline-only callers. No real wall time is read inside the filter.
+	lastObsTime    time.Time // wall time of last accepted BG observation (zero = none yet)
+	hasPriorObs    bool      // any prior accepted BG observation (enables gap fallback)
+	simMinSinceObs float64   // simulation minutes since last accepted observation (fallback clock)
+	lastCGMObsTime time.Time // wall time of last accepted CGM observation (zero = none yet)
+	hasCGM         bool      // any prior accepted CGM observation
+	simMinSinceCGM float64   // simulation minutes since last accepted CGM observation
+	// Last-update gating result, exposed for snapshot/velocity consumers.
+	lastGapMin       float64
+	lastGapKnown     bool
+	lastSparse       bool
+	lastSparseReason string
 }
 
 // NewEnKF initializes the 15-member ensemble around champParams and startBG.
@@ -280,6 +299,12 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 
 	f.revertOnlineISM(5.0)
 	f.applyProcessNoiseAndInflation()
+
+	// Advance the simulation-time since-last-observation fallback clocks
+	// (EnKF velocity safety plan §2). Exact wall-clock observation timestamps
+	// take precedence when callers supply them via ObservationContext.
+	f.simMinSinceObs += 5.0
+	f.simMinSinceCGM += 5.0
 }
 
 // unitSymmetricTemplate returns a zero-mean, unit-std deterministic perturbation vector
@@ -510,17 +535,54 @@ type ObservationDiagnostics struct {
 	InPred80   bool    // |Innovation| <= 1.2815515655446004 * TotalStd
 	BelowP10   bool    // ObsBG < PriorP10
 	AboveP90   bool    // ObsBG > PriorP90
+
+	// Sparse-update gating diagnostics (additive; EnKF velocity safety plan §3).
+	GapMin        float64 // Minutes since the previous accepted BG observation (0 when unknown/first)
+	GapKnown      bool    // Whether GapMin reflects real timing evidence
+	SparseGated   bool    // Hidden-state gains were frozen for this update
+	SparseReason  string  // "fingerstick_only" or "long_gap" when SparseGated
+	PreISM        float64 // Ensemble mean online ISM before the update
+	PostISM       float64 // Ensemble mean online ISM after the update
+	PreEGPOffset  float64 // Ensemble mean EGP offset before the update
+	PostEGPOffset float64 // Ensemble mean EGP offset after the update
+}
+
+// ObservationContext carries exact timing and stream-mode context for one BG
+// observation so the filter can gate hidden-state updates on sparse evidence
+// (EnKF velocity safety plan §2). Zero values are safe: the filter falls back
+// to its internal simulation-time clock and causal stream classification.
+type ObservationContext struct {
+	// ObsTime is the exact observation timestamp. Zero means unknown; the
+	// filter then falls back to its simulation-time since-last-observation
+	// counter (advanced 5 minutes per PredictStep).
+	ObsTime time.Time
+	// FingerstickOnly explicitly marks the caller's stream as fingerstick-only
+	// (e.g. a known standalone meter stream). For fingerstick observations it
+	// wins over the filter's causal stream classification.
+	FingerstickOnly bool
 }
 
 // AssimilateObservation performs a deterministic Whitaker-Hamill scalar EnSRF update
 // using distinct observation operators and measurement error variances for fingerstick BGM vs CGM.
 func (f *EnKF) AssimilateObservation(obsBG float64, source string) {
-	_ = f.AssimilateObservationWithDiagnostics(obsBG, source)
+	_ = f.AssimilateObservationWithContext(obsBG, source, ObservationContext{})
 }
 
 // AssimilateObservationWithDiagnostics performs a deterministic Whitaker-Hamill scalar EnSRF
 // update and returns pre-update forecast calibration and post-update state diagnostics.
 func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string) ObservationDiagnostics {
+	return f.AssimilateObservationWithContext(obsBG, source, ObservationContext{})
+}
+
+// AssimilateObservationWithContext performs a deterministic Whitaker-Hamill scalar
+// EnSRF update with observation timing context and returns pre-update forecast
+// calibration and post-update state diagnostics. When the observation is sparse
+// (fingerstick-only stream, or an inter-observation gap > 30 minutes), the
+// glucose compartment still assimilates the measurement, but all hidden-state
+// gains (insulin action X/Xs, gut carb pool, EGP offset, online ISM) and their
+// postprocessors are frozen exactly across the update, so a single 20-40 mg/dL
+// drift over a long gap cannot slash ISM or spike EGP (plan §3).
+func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ctx ObservationContext) ObservationDiagnostics {
 	diag := ObservationDiagnostics{
 		ObsBG:  obsBG,
 		Source: source,
@@ -530,6 +592,77 @@ func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string
 	}
 	n := len(f.Models)
 	isFingerstick := source == "fingerstick"
+
+	// --- Sparse-update gating (EnKF velocity safety plan §2/§3) ---
+	// Compute the inter-observation gap BEFORE any gain application. Exact
+	// wall-clock timestamps win; the simulation-time counter is the fallback
+	// for timeline-only callers. The first observation has no measured
+	// interval: the gap stays unknown rather than inventing one.
+	gapMin, gapKnown := 0.0, false
+	if f.hasPriorObs {
+		if !f.lastObsTime.IsZero() && !ctx.ObsTime.IsZero() {
+			gapMin = ctx.ObsTime.Sub(f.lastObsTime).Minutes()
+			if gapMin < 0 {
+				gapMin = 0
+			}
+			gapKnown = true
+		} else {
+			gapMin = f.simMinSinceObs
+			gapKnown = true
+		}
+	}
+
+	// Causal fingerstick-only stream classification: a fingerstick with no
+	// accepted CGM evidence in the preceding 20 minutes is treated as
+	// fingerstick-only; one amid an established fresh CGM stream is
+	// mixed-mode and only gap-gated. An explicit caller hint wins.
+	minsSinceCGM := math.Inf(1)
+	if f.hasCGM {
+		if !f.lastCGMObsTime.IsZero() && !ctx.ObsTime.IsZero() {
+			minsSinceCGM = ctx.ObsTime.Sub(f.lastCGMObsTime).Minutes()
+			if minsSinceCGM < 0 {
+				minsSinceCGM = 0
+			}
+		} else {
+			minsSinceCGM = f.simMinSinceCGM
+		}
+	}
+	fingerstickOnly := isFingerstick && (ctx.FingerstickOnly || minsSinceCGM > 20.0)
+
+	sparse := fingerstickOnly || (gapKnown && gapMin > 30.0)
+	sparseReason := ""
+	if fingerstickOnly {
+		sparseReason = "fingerstick_only"
+	} else if sparse {
+		sparseReason = "long_gap"
+	}
+
+	// Accept the observation: reset the fallback clock and record timing
+	// metadata. Excluded/rejected readings never reach this point; a depot
+	// reset does not touch the observation clock.
+	f.hasPriorObs = true
+	f.simMinSinceObs = 0
+	if !ctx.ObsTime.IsZero() {
+		f.lastObsTime = ctx.ObsTime
+	}
+	if !isFingerstick {
+		f.hasCGM = true
+		f.simMinSinceCGM = 0
+		if !ctx.ObsTime.IsZero() {
+			f.lastCGMObsTime = ctx.ObsTime
+		}
+	}
+	f.lastGapMin = gapMin
+	f.lastGapKnown = gapKnown
+	f.lastSparse = sparse
+	f.lastSparseReason = sparseReason
+
+	diag.GapMin = gapMin
+	diag.GapKnown = gapKnown
+	diag.SparseGated = sparse
+	diag.SparseReason = sparseReason
+	diag.PreISM = f.MeanISM()
+	diag.PreEGPOffset = f.MeanEGPOffset()
 
 	// 1. Predicted observations y_f[i] = h(x_i)
 	h := make([]float64, n)
@@ -681,9 +814,37 @@ func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string
 
 	// Update augmented plant + drift state variables
 	vg := f.Models[0].Params.VG
-	updateStateIdx(stubbington.StateGp, 30.0*vg)
-	updateStateIdx(stubbington.StateGt, 0.0)
-	updateStateIdx(stubbington.StateGcgm, 30.0)
+	if sparse {
+		// Sparse-only coherent glucose level correction (plan §3): update
+		// plasma with its existing scalar gain, then translate tissue glucose
+		// by the actual plasma-mass correction times K1/K2 (mirroring the
+		// glucose anomaly translation in scaleGlucoseAnomalies) so the nominal
+		// plasma<->tissue exchange impulse cancels. The independent tissue
+		// cross-gain is NOT applied; the sensor compartment still assimilates
+		// the measurement.
+		preGp := make([]float64, n)
+		preGt := make([]float64, n)
+		for i := range preGp {
+			preGp[i] = f.Models[i].State[stubbington.StateGp]
+			preGt[i] = f.Models[i].State[stubbington.StateGt]
+		}
+		updateStateIdx(stubbington.StateGp, 30.0*vg)
+		for i, sm := range f.Models {
+			deltaGp := sm.State[stubbington.StateGp] - preGp[i]
+			if sm.Params.K2 > 0 {
+				nextGt := preGt[i] + deltaGp*sm.Params.K1/sm.Params.K2
+				if nextGt < 0 {
+					nextGt = 0
+				}
+				sm.State[stubbington.StateGt] = nextGt
+			}
+		}
+		updateStateIdx(stubbington.StateGcgm, 30.0)
+	} else {
+		updateStateIdx(stubbington.StateGp, 30.0*vg)
+		updateStateIdx(stubbington.StateGt, 0.0)
+		updateStateIdx(stubbington.StateGcgm, 30.0)
+	}
 	if isFingerstick {
 		for _, sm := range f.Models {
 			pbg := sm.GetPlasmaBG()
@@ -693,138 +854,71 @@ func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string
 			sm.State[stubbington.StateGcgm] = pbg
 		}
 	}
-	updateStateIdx(stubbington.StateX, 0.0)
-	updateStateIdx(stubbington.StateXs, 0.0)
+	if !sparse {
+		// Dense update: keep the existing EnSRF arithmetic and operation
+		// ordering intact, including parameter learning, ISM limits, and
+		// covariance floors. Under sparse updates every hidden-state gain
+		// below (insulin action X/Xs, gut carb pool, EGP offset, online ISM)
+		// and every spread-floor postprocessor is skipped so a frozen
+		// parameter cannot still change member-by-member (plan §3).
+		updateStateIdx(stubbington.StateX, 0.0)
+		updateStateIdx(stubbington.StateXs, 0.0)
 
-	var qgutMean float64
-	for _, sm := range f.Models {
-		qgutMean += sm.State[stubbington.StateQgutCarb]
-	}
-	qgutMean /= float64(n)
-	if qgutMean > 100.0 {
-		updateStateIdx(stubbington.StateQgutCarb, 0.0)
-	}
-
-	updateVarWithStats(
-		dhRaw, sRaw, innovRaw, alphaRaw,
-		func(i int) float64 { return f.Models[i].EGPOffset },
-		func(i int, v float64) {
-			if v < -1.0 {
-				v = -1.0
-			} else if v > 1.5 {
-				v = 1.5
-			}
-			f.Models[i].EGPOffset = v
-		},
-	)
-
-	baseISM := f.BaseISM
-	if baseISM <= 0 {
-		baseISM = 1.0
-	}
-	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
-	preISMMean := f.MeanISM()
-	updateVarWithStats(
-		dhRaw, sRaw, innovRaw, alphaRaw,
-		func(i int) float64 { return f.Models[i].Params.ISM },
-		func(i int, v float64) {
-			if v < minISM {
-				v = minISM
-			} else if v > maxISM {
-				v = maxISM
-			}
-			f.Models[i].SetOnlineISM(v)
-		},
-	)
-	// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
-	// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
-	maxISMShift := 0.20 * baseISM
-	if preMeanX >= 30.0 {
-		maxISMShift = 0.45 * baseISM
-	}
-	postISMMean := f.MeanISM()
-	if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
-		clampedDelta := maxISMShift
-		if delta < 0 {
-			clampedDelta = -maxISMShift
-		}
-		adj := clampedDelta - delta
+		var qgutMean float64
 		for _, sm := range f.Models {
-			v := sm.Params.ISM + adj
-			if v < minISM {
-				v = minISM
-			} else if v > maxISM {
-				v = maxISM
-			}
-			sm.SetOnlineISM(v)
+			qgutMean += sm.State[stubbington.StateQgutCarb]
 		}
-	}
+		qgutMean /= float64(n)
+		if qgutMean > 100.0 {
+			updateStateIdx(stubbington.StateQgutCarb, 0.0)
+		}
 
-	// Maintain minimum EGPOffset anomaly spread (>= 0.06 mg/kg/min, widened to 0.12 on >3-sigma fingerstick surprise)
-	var egpMean float64
-	for _, sm := range f.Models {
-		egpMean += sm.EGPOffset
-	}
-	egpMean /= float64(n)
-	var egpVar float64
-	for _, sm := range f.Models {
-		d := sm.EGPOffset - egpMean
-		egpVar += d * d
-	}
-	egpStd := math.Sqrt(egpVar / float64(n-1))
-	minEGPStd := 0.06
-	if isFingerstick && nis > 9.0 {
-		minEGPStd = 0.12
-	}
-	if egpStd < minEGPStd {
-		if egpStd > 1e-9 {
-			scale := minEGPStd / egpStd
-			for _, sm := range f.Models {
-				v := egpMean + (sm.EGPOffset-egpMean)*scale
+		updateVarWithStats(
+			dhRaw, sRaw, innovRaw, alphaRaw,
+			func(i int) float64 { return f.Models[i].EGPOffset },
+			func(i int, v float64) {
 				if v < -1.0 {
 					v = -1.0
 				} else if v > 1.5 {
 					v = 1.5
 				}
-				sm.EGPOffset = v
-			}
-		} else {
-			for i, sm := range f.Models {
-				v := egpMean + f.Specs[i].InitEGPOffset*0.4
-				if v < -1.0 {
-					v = -1.0
-				} else if v > 1.5 {
-					v = 1.5
-				}
-				sm.EGPOffset = v
-			}
-		}
-	}
+				f.Models[i].EGPOffset = v
+			},
+		)
 
-	// Maintain minimum online ISM spread so ensemble can continue adapting when insulin resistance shifts
-	ismMean := f.MeanISM()
-	var ismVar float64
-	for _, sm := range f.Models {
-		d := sm.Params.ISM - ismMean
-		ismVar += d * d
-	}
-	ismStd := math.Sqrt(ismVar / float64(n-1))
-	minISMStd := 0.12 * baseISM
-	if ismStd < minISMStd {
-		if ismStd > 1e-9 {
-			scale := minISMStd / ismStd
-			for _, sm := range f.Models {
-				v := ismMean + (sm.Params.ISM-ismMean)*scale
+		baseISM := f.BaseISM
+		if baseISM <= 0 {
+			baseISM = 1.0
+		}
+		minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+		preISMMean := f.MeanISM()
+		updateVarWithStats(
+			dhRaw, sRaw, innovRaw, alphaRaw,
+			func(i int) float64 { return f.Models[i].Params.ISM },
+			func(i int, v float64) {
 				if v < minISM {
 					v = minISM
 				} else if v > maxISM {
 					v = maxISM
 				}
-				sm.SetOnlineISM(v)
+				f.Models[i].SetOnlineISM(v)
+			},
+		)
+		// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
+		// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
+		maxISMShift := 0.20 * baseISM
+		if preMeanX >= 30.0 {
+			maxISMShift = 0.45 * baseISM
+		}
+		postISMMean := f.MeanISM()
+		if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
+			clampedDelta := maxISMShift
+			if delta < 0 {
+				clampedDelta = -maxISMShift
 			}
-		} else {
-			for i, sm := range f.Models {
-				v := ismMean + (f.Specs[i].ISMScale-1.0)*0.5*baseISM
+			adj := clampedDelta - delta
+			for _, sm := range f.Models {
+				v := sm.Params.ISM + adj
 				if v < minISM {
 					v = minISM
 				} else if v > maxISM {
@@ -833,7 +927,82 @@ func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string
 				sm.SetOnlineISM(v)
 			}
 		}
-	}
+
+		// Maintain minimum EGPOffset anomaly spread (>= 0.06 mg/kg/min, widened to 0.12 on >3-sigma fingerstick surprise)
+		var egpMean float64
+		for _, sm := range f.Models {
+			egpMean += sm.EGPOffset
+		}
+		egpMean /= float64(n)
+		var egpVar float64
+		for _, sm := range f.Models {
+			d := sm.EGPOffset - egpMean
+			egpVar += d * d
+		}
+		egpStd := math.Sqrt(egpVar / float64(n-1))
+		minEGPStd := 0.06
+		if isFingerstick && nis > 9.0 {
+			minEGPStd = 0.12
+		}
+		if egpStd < minEGPStd {
+			if egpStd > 1e-9 {
+				scale := minEGPStd / egpStd
+				for _, sm := range f.Models {
+					v := egpMean + (sm.EGPOffset-egpMean)*scale
+					if v < -1.0 {
+						v = -1.0
+					} else if v > 1.5 {
+						v = 1.5
+					}
+					sm.EGPOffset = v
+				}
+			} else {
+				for i, sm := range f.Models {
+					v := egpMean + f.Specs[i].InitEGPOffset*0.4
+					if v < -1.0 {
+						v = -1.0
+					} else if v > 1.5 {
+						v = 1.5
+					}
+					sm.EGPOffset = v
+				}
+			}
+		}
+
+		// Maintain minimum online ISM spread so ensemble can continue adapting when insulin resistance shifts
+		ismMean := f.MeanISM()
+		var ismVar float64
+		for _, sm := range f.Models {
+			d := sm.Params.ISM - ismMean
+			ismVar += d * d
+		}
+		ismStd := math.Sqrt(ismVar / float64(n-1))
+		minISMStd := 0.12 * baseISM
+		if ismStd < minISMStd {
+			if ismStd > 1e-9 {
+				scale := minISMStd / ismStd
+				for _, sm := range f.Models {
+					v := ismMean + (sm.Params.ISM-ismMean)*scale
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
+			} else {
+				for i, sm := range f.Models {
+					v := ismMean + (f.Specs[i].ISMScale-1.0)*0.5*baseISM
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
+			}
+		}
+	} // end dense (!sparse) hidden-state update
 
 	// Keep PrevBG synchronized cleanly
 	for _, sm := range f.Models {
@@ -843,6 +1012,8 @@ func (f *EnKF) AssimilateObservationWithDiagnostics(obsBG float64, source string
 	postMean, postPyy := computeObsStats()
 	diag.PostMean = postMean
 	diag.PostStd = math.Sqrt(math.Max(0.0, postPyy))
+	diag.PostISM = f.MeanISM()
+	diag.PostEGPOffset = f.MeanEGPOffset()
 	return diag
 }
 
@@ -964,6 +1135,18 @@ func (f *EnKF) Clone() *EnKF {
 		Specs:             specs,
 		BaseISM:           f.BaseISM,
 		RecentInnovations: innovs,
+		// Sparse-update gating bookkeeping (deep-copied so clones keep
+		// identical gap/stream context; EnKF velocity safety plan §2).
+		lastObsTime:      f.lastObsTime,
+		hasPriorObs:      f.hasPriorObs,
+		simMinSinceObs:   f.simMinSinceObs,
+		lastCGMObsTime:   f.lastCGMObsTime,
+		hasCGM:           f.hasCGM,
+		simMinSinceCGM:   f.simMinSinceCGM,
+		lastGapMin:       f.lastGapMin,
+		lastGapKnown:     f.lastGapKnown,
+		lastSparse:       f.lastSparse,
+		lastSparseReason: f.lastSparseReason,
 	}
 }
 

@@ -1,0 +1,151 @@
+package filter
+
+import (
+	"math"
+	"time"
+
+	"betadaemon/core/model/stubbington"
+)
+
+// Velocity source labels identifying the provenance of a dG/dt estimate
+// selected by SelectBGSlope (EnKF velocity safety plan §4).
+const (
+	// VelocitySourcePostUpdateODE: dG/dt evaluated from the post-assimilation
+	// posterior ODE derivative at the current state. This is the only
+	// trustworthy instantaneous rate after a sparse re-anchor.
+	VelocitySourcePostUpdateODE = "post_update_ode"
+	// VelocitySourceMeasuredPair: dG/dt differencing two consecutive ACCEPTED
+	// actual CGM measurements separated by a short interval (0 < dt <= 20 min).
+	VelocitySourceMeasuredPair = "measured_pair"
+	// VelocitySourceUnavailable: no trustworthy velocity evidence existed and
+	// the estimate is exactly zero.
+	VelocitySourceUnavailable = "unavailable"
+)
+
+// VelocityEstimate is the output of the shared dG/dt source selector. MgDlMin
+// is the selected plasma glucose rate in mg/dL/min; Source documents which
+// evidence produced it so call sites can log an auditable provenance.
+type VelocityEstimate struct {
+	MgDlMin     float64
+	Source      string
+	EvidenceMin float64 // measured-pair interval (minutes) when Source == VelocitySourceMeasuredPair
+}
+
+// PosteriorPlasmaSlopeMgDlMin evaluates the post-update ODE plasma glucose
+// derivative dG/dt (mg/dL/min) at the model's CURRENT state, using the pure
+// EquationsInto derivative (model/stubbington/core.go:947 convention:
+// dst[StateGp] / VG) at solver-local time zero. It never advances, mutates,
+// or clones the model. Returns ok=false when the model/state/params are
+// unusable or the derivative is non-finite; callers fall back to zero.
+func PosteriorPlasmaSlopeMgDlMin(m *stubbington.StubbingtonModel) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	state := m.GetStateVector()
+	if len(state) < stubbington.NumStates {
+		return 0, false
+	}
+	vg := m.Params.VG
+	if !(vg > 0) || math.IsNaN(vg) || math.IsInf(vg, 0) {
+		return 0, false
+	}
+	dst := make([]float64, stubbington.NumStates)
+	m.EquationsInto(0.0, state, dst)
+	rate := dst[stubbington.StateGp] / vg
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0, false
+	}
+	return rate, true
+}
+
+// MeasuredPairSlopeMgDlMin computes dG/dt from two consecutive actual BG
+// measurements. A measured pair is only valid instantaneous trend evidence
+// when both readings are finite/positive and separated by a short CGM-scale
+// interval: 0 < dt <= 20 min. Widely spaced pairs (e.g. a 140-minute
+// fingerstick gap) are NOT trend evidence — their full-gap average says
+// nothing about the present derivative. Returns ok=false when the pair is
+// unusable as evidence.
+func MeasuredPairSlopeMgDlMin(prevBG float64, prevTime time.Time, latestBG float64, latestTime time.Time) (slope, intervalMin float64, ok bool) {
+	if prevBG <= 0 || latestBG <= 0 || math.IsNaN(prevBG) || math.IsNaN(latestBG) {
+		return 0, 0, false
+	}
+	if prevTime.IsZero() || latestTime.IsZero() {
+		return 0, 0, false
+	}
+	dt := latestTime.Sub(prevTime).Minutes()
+	if math.IsNaN(dt) || dt <= 0 || dt > 20.0 {
+		return 0, 0, false
+	}
+	return (latestBG - prevBG) / dt, dt, true
+}
+
+// BGSlopeEvidence carries the causal evidence needed by the shared dG/dt
+// source selector. Both the live optimizer path (main.go RunOptimization) and
+// causal replay (replay_backtest.go buildCausalEnKFStateAt) build this from
+// the same EnKF snapshot bookkeeping so the two call sites share identical
+// logic.
+type BGSlopeEvidence struct {
+	// Mode is the live observation mode ("cgm" or "fingerstick").
+	Mode string
+	// SparseUpdate reports that the most recent EnKF assimilation was
+	// sparse-gated (fingerstick-only stream or an inter-observation gap
+	// > 30 minutes).
+	SparseUpdate bool
+	// PrevBG/PrevTime and LatestBG/LatestTime are the two most recent
+	// ACCEPTED (assimilated) actual BG measurements, in mg/dL with their
+	// observation timestamps.
+	PrevBG   float64
+	PrevTime time.Time
+	LatestBG float64
+	// LatestIsCGM reports that BOTH of the two most recent accepted readings
+	// came from the CGM stream. Mixed-source pairs (e.g. fingerstick vs CGM)
+	// are not measured-trend evidence.
+	LatestTime  time.Time
+	LatestIsCGM bool
+	// LatestAgeMin is the age of the latest accepted reading at decision time
+	// (minutes). Measured-pair evidence additionally requires the newest
+	// reading to be fresh.
+	LatestAgeMin float64
+	// Posterior is the current post-assimilation posterior model used to
+	// evaluate the ODE derivative branch. It is only read, never mutated.
+	Posterior *stubbington.StubbingtonModel
+}
+
+// SelectBGSlope picks the safest trustworthy dG/dt source per the EnKF
+// velocity safety plan §4:
+//
+//  1. Sparse / fingerstick-only re-anchor (long gap or fingerstick-only
+//     stream): use the post-update ODE plasma derivative. A widely spaced
+//     measurement pair is never differenced into a synthetic velocity spike.
+//  2. Dense CGM stream with a fresh same-stream pair separated by
+//     0 < dt <= 20 min: use the measured pair difference.
+//  3. Otherwise (e.g. 21–30 min cadence, stale/mixed-source pair): fall
+//     back to the post-update ODE derivative. Note this fallback threshold
+//     is deliberately independent of the >30 min hidden-state gating
+//     threshold.
+//
+// The returned estimate never mixes a pre-update predicted glucose with a
+// post-update assimilated glucose.
+func SelectBGSlope(ev BGSlopeEvidence) VelocityEstimate {
+	odeFallback := func() VelocityEstimate {
+		if rate, ok := PosteriorPlasmaSlopeMgDlMin(ev.Posterior); ok {
+			return VelocityEstimate{MgDlMin: rate, Source: VelocitySourcePostUpdateODE}
+		}
+		return VelocityEstimate{MgDlMin: 0, Source: VelocitySourceUnavailable}
+	}
+
+	// Sparse re-anchor or fingerstick-only mode: only the post-update ODE
+	// derivative is trustworthy; the measurement pair spans the correction.
+	if ev.SparseUpdate || ev.Mode == "fingerstick" {
+		return odeFallback()
+	}
+
+	// Dense CGM: prefer a short-interval same-stream measured pair.
+	if ev.LatestIsCGM && ev.LatestAgeMin >= 0 && ev.LatestAgeMin <= 20.0 {
+		if slope, dt, ok := MeasuredPairSlopeMgDlMin(ev.PrevBG, ev.PrevTime, ev.LatestBG, ev.LatestTime); ok {
+			return VelocityEstimate{MgDlMin: slope, Source: VelocitySourceMeasuredPair, EvidenceMin: dt}
+		}
+	}
+
+	return odeFallback()
+}

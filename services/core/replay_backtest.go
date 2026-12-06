@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"strings"
@@ -89,20 +90,20 @@ type MealReplayRecord struct {
 
 // MealReplaySummary aggregates closed-loop meal replay safety and dosing comparisons.
 type MealReplaySummary struct {
-	MealsReplayed          int     `json:"meals_replayed"`
-	SkippedExcluded        int     `json:"skipped_excluded"`
-	SkippedNoRecentBG      int     `json:"skipped_no_recent_bg"`
-	MeanActualBolusU       float64 `json:"mean_actual_bolus_u"`
-	MeanDetTotalU          float64 `json:"mean_det_total_u"`
-	MeanStochTotalU        float64 `json:"mean_stoch_total_u"`
-	MeanDetPreBolusMin     float64 `json:"mean_det_pre_bolus_min"`
-	MeanStochPreBolusMin   float64 `json:"mean_stoch_pre_bolus_min"`
-	MeanDetP10MinBG        float64 `json:"mean_det_p10_min_bg"`
-	MeanStochP10MinBG      float64 `json:"mean_stoch_p10_min_bg"`
-	DetP10Below70Count     int     `json:"det_p10_below_70_count"`
-	StochP10Below70Count   int     `json:"stoch_p10_below_70_count"`
-	GuardThrottledCount    int     `json:"guard_throttled_count"`
-	ObservedPostHypoCount  int     `json:"observed_post_hypo_count"`
+	MealsReplayed         int     `json:"meals_replayed"`
+	SkippedExcluded       int     `json:"skipped_excluded"`
+	SkippedNoRecentBG     int     `json:"skipped_no_recent_bg"`
+	MeanActualBolusU      float64 `json:"mean_actual_bolus_u"`
+	MeanDetTotalU         float64 `json:"mean_det_total_u"`
+	MeanStochTotalU       float64 `json:"mean_stoch_total_u"`
+	MeanDetPreBolusMin    float64 `json:"mean_det_pre_bolus_min"`
+	MeanStochPreBolusMin  float64 `json:"mean_stoch_pre_bolus_min"`
+	MeanDetP10MinBG       float64 `json:"mean_det_p10_min_bg"`
+	MeanStochP10MinBG     float64 `json:"mean_stoch_p10_min_bg"`
+	DetP10Below70Count    int     `json:"det_p10_below_70_count"`
+	StochP10Below70Count  int     `json:"stoch_p10_below_70_count"`
+	GuardThrottledCount   int     `json:"guard_throttled_count"`
+	ObservedPostHypoCount int     `json:"observed_post_hypo_count"`
 }
 
 // MealReplayResult holds per-meal replay records and aggregate summary statistics.
@@ -124,7 +125,7 @@ func fetchChampionParamsFromConn(conn *sql.DB) []float64 {
 		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult,
 		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0)
 		FROM patient_parameters
-		WHERE ` + validChampionWhere + `
+		WHERE `+validChampionWhere+`
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
 		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,
@@ -424,7 +425,13 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 
 			var diag filter.ObservationDiagnostics
 			if !badCGM {
-				diag = enkf.AssimilateObservationWithDiagnostics(step.BGError, src)
+				diag = enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+				if diag.SparseGated {
+					log.Printf("[EnKF-SparseUpdate] calibration t=%s src=%s gap=%.0fmin reason=%s obs=%.0f innov=%.1f ISM=%.3f->%.3f EGP=%.3f->%.3f",
+						stepTime.Format(time.RFC3339), src, diag.GapMin, diag.SparseReason,
+						diag.ObsBG, diag.Innovation,
+						diag.PreISM, diag.PostISM, diag.PreEGPOffset, diag.PostEGPOffset)
+				}
 			}
 
 			// Skip scoring the initial warm-start reading (and anything before it) so metrics stay strictly out-of-sample.
@@ -597,7 +604,10 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	medDoses, _ := fetchMedicationDosesFromConn(conn, startUTC.Add(-48*time.Hour), decisionTime.Add(time.Minute))
 	medIdx := 0
 
-	var recentMeans []float64
+	// Velocity-safety evidence tracked across accepted assimilations
+	// (EnKF velocity safety plan §4).
+	var lastAcceptedBG, prevAcceptedBG *AcceptedBGReading
+	var lastUpdateSparse bool
 	for _, step := range simHistory {
 		stepTime, _ := parseFlexibleTimestamp(step.Timestamp)
 		stepTime = stepTime.UTC()
@@ -627,7 +637,16 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		if step.HasBG && step.BGError > 0 {
 			src := normalizeBacktestBGSource(step.BGSource, mode)
 			if !(src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
-				enkf.AssimilateObservation(step.BGError, src)
+				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+				prevAcceptedBG = lastAcceptedBG
+				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
+				lastUpdateSparse = diag.SparseGated
+				if diag.SparseGated {
+					log.Printf("[EnKF-SparseUpdate] causal t=%s src=%s gap=%.0fmin reason=%s obs=%.0f innov=%.1f ISM=%.3f->%.3f EGP=%.3f->%.3f",
+						stepTime.Format(time.RFC3339), src, diag.GapMin, diag.SparseReason,
+						diag.ObsBG, diag.Innovation,
+						diag.PreISM, diag.PostISM, diag.PreEGPOffset, diag.PostEGPOffset)
+				}
 			}
 		}
 
@@ -642,11 +661,6 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 					siteResetApplied[j] = true
 				}
 			}
-		}
-		hMean, _, _, _, _ := enkf.Summary(mode)
-		recentMeans = append(recentMeans, hMean)
-		if len(recentMeans) > 4 {
-			recentMeans = recentMeans[1:]
 		}
 	}
 
@@ -681,14 +695,36 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		}
 	}
 
-	bgSlope := 0.0
-	if len(recentMeans) >= 4 {
-		bgSlope = (recentMeans[len(recentMeans)-1] - recentMeans[0]) / 15.0
+	// Shared dG/dt source selector (EnKF velocity safety plan §4): identical
+	// logic to the live optimizer path. dG/dt is never computed by
+	// differencing replayed posterior means across a measurement-update
+	// discontinuity; sparse / fingerstick-only re-anchors use the post-update
+	// ODE derivative and dense CGM uses a <=20-min same-stream measured pair.
+	postModel := enkf.PosteriorMeanModel()
+	ev := filter.BGSlopeEvidence{
+		Mode:         mode,
+		SparseUpdate: lastUpdateSparse,
+		LatestAgeMin: minsSinceLastBG,
+		Posterior:    postModel,
 	}
+	if prevAcceptedBG != nil {
+		ev.PrevBG = prevAcceptedBG.ValueMgDl
+		ev.PrevTime = prevAcceptedBG.Time
+	}
+	if lastAcceptedBG != nil {
+		ev.LatestBG = lastAcceptedBG.ValueMgDl
+		ev.LatestTime = lastAcceptedBG.Time
+		ev.LatestIsCGM = lastAcceptedBG.Source == "cgm" &&
+			prevAcceptedBG != nil && prevAcceptedBG.Source == "cgm"
+	}
+	vel := filter.SelectBGSlope(ev)
+	bgSlope := vel.MgDlMin
+	log.Printf("[MPC Velocity] causal replay source=%s slope=%.3f mg/dL/min (lastUpdateSparse=%v)",
+		vel.Source, bgSlope, lastUpdateSparse)
 
 	return &causalEnKFState{
 		EnKF:               enkf,
-		PosteriorModel:     enkf.PosteriorMeanModel(),
+		PosteriorModel:     postModel,
 		Mode:               mode,
 		EstMean:            estMean,
 		EstLow:             estLow,
@@ -740,9 +776,9 @@ func RunMealReplayBacktest(conn *sql.DB, cfg MealReplayConfig) (*MealReplayResul
 	defer rows.Close()
 
 	type rawMealRow struct {
-		ts                                     time.Time
-		name                                   string
-		carbs, fat, protein, sugar, fiber, gi  float64
+		ts                                    time.Time
+		name                                  string
+		carbs, fat, protein, sugar, fiber, gi float64
 	}
 	var meals []rawMealRow
 	for rows.Next() {

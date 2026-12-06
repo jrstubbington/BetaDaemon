@@ -106,8 +106,12 @@ func TestLogOptimizeMatchesDashboardSnapshotBitForBit(t *testing.T) {
 		handler := enableCORS(buildAPIMux())
 		now := time.Now().UTC()
 
-		// Seed recent bolus (45m ago -> clinical IOB exceeds raw ODE depot)
-		if err := LogInsulinWithTime(now.Add(-45*time.Minute), 5.04, "rapid"); err != nil {
+		// Seed recent bolus (75m ago -> clinical IOB exceeds raw ODE depot).
+		// (Age updated per the EnKF velocity safety plan: with sparse-update
+		// gating the ODE depot IOB at 45m legitimately reaches ~4.11U, so the
+		// clinical-floor fixture needs a more absorbed bolus to keep the
+		// clinical IOB the binding term: raw ODE ~2.57U < clinical ~2.99U.)
+		if err := LogInsulinWithTime(now.Add(-75*time.Minute), 5.04, "rapid"); err != nil {
 			t.Fatalf("LogInsulinWithTime: %v", err)
 		}
 		// Seed fat+carb meal (25m ago -> populates StateQsto1_Antrum & StateQsto_LipidBound)

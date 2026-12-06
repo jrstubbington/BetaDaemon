@@ -100,7 +100,11 @@ func TestEnKFOnlineISMBoundedStepAndMeanReversion(t *testing.T) {
 		t.Errorf("single +150 spike shifted MeanISM by %.4f > 0.25*BaseISM (%.4f)", shift, 0.25*enkf.BaseISM)
 	}
 
-	// 2. Two refractory highs after 8U bolus must still drive MeanISM < 0.85*BaseISM
+	// 2. Refractory highs after 8U bolus must still drive MeanISM < 0.85*BaseISM.
+	// (Cadence/source updated per the EnKF velocity safety plan risk #4: sparse
+	// fingerstick-only assimilations — like the original 35-min-apart meter
+	// checks — are now hidden-state gated, so this dense-path learning
+	// expectation is exercised with a dense 5-min CGM stream instead.)
 	enkf2 := NewEnKF(80.0, 1.0, 360.0, 395.0, baseParams, false)
 	for step := 0; step < 15; step++ {
 		bolus := 0.0
@@ -112,8 +116,8 @@ func TestEnKFOnlineISMBoundedStepAndMeanReversion(t *testing.T) {
 			ActiveInsulin: bolus,
 			TimeSinceMeal: 360.0,
 		}, t0.Add(time.Duration(step*5)*time.Minute), 0)
-		if step == 7 || step == 14 {
-			enkf2.AssimilateObservation(395.0, "fingerstick")
+		if step >= 7 {
+			enkf2.AssimilateObservation(395.0, "cgm")
 		}
 	}
 	adaptedISM := enkf2.MeanISM()

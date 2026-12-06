@@ -155,7 +155,10 @@ func TestEnKFObservationNarrowingAndDriftLearning(t *testing.T) {
 	preMean, preLow, preHigh, _, _ := enkf.Summary("fingerstick")
 	preSpread := preHigh - preLow
 
-	// Repeatedly observe BG 40 mg/dL higher than prior mean across 3 checks (30 min apart)
+	// Repeatedly observe BG 40 mg/dL higher than prior mean across checks.
+	// (Source updated per the EnKF velocity safety plan risk #4: repeated
+	// fingerstick-only checks are now hidden-state gated, so hidden EGP drift
+	// learning is exercised with a dense CGM stream at 15-minute cadence.)
 	targetObs := preMean + 40.0
 	enkf.AssimilateObservation(targetObs, "fingerstick")
 	_, postLow, postHigh, _, _ := enkf.Summary("fingerstick")
@@ -164,11 +167,11 @@ func TestEnKFObservationNarrowingAndDriftLearning(t *testing.T) {
 		t.Errorf("expected EnKF spread to narrow after fingerstick assimilation: pre=%.2f, post=%.2f", preSpread, postSpread)
 	}
 
-	for repeat := 0; repeat < 3; repeat++ {
-		for s := 0; s < 6; s++ {
+	for repeat := 0; repeat < 10; repeat++ {
+		for s := 0; s < 3; s++ {
 			enkf.PredictStep(mpc.TimeStep{BasalRateUHr: 0.75, TimeSinceMeal: 360.0}, t0.Add(time.Hour), 0)
 		}
-		enkf.AssimilateObservation(targetObs, "fingerstick")
+		enkf.AssimilateObservation(targetObs, "cgm")
 	}
 	if egpOff := enkf.MeanEGPOffset(); egpOff <= 0.05 {
 		t.Errorf("expected EnKF to learn positive hidden EGP drift after repeated high BG checks, got %.4f", egpOff)
@@ -308,6 +311,10 @@ func TestEnKFOnlineISMAdaptation(t *testing.T) {
 	enkf := filter.NewEnKF(80.0, 1.0, 360.0, 395.0, baseParams, false)
 
 	t0 := time.Date(2026, 11, 29, 22, 40, 0, 0, time.UTC)
+	// (Cadence/source updated per the EnKF velocity safety plan risk #4: the
+	// original 35-min-apart fingerstick checks are now hidden-state gated, so
+	// this dense-path ISM learning expectation is exercised with a dense
+	// 5-minute CGM stream after the 8U bolus.)
 	for step := 0; step < 15; step++ { // 75 minutes after 8U bolus
 		bolus := 0.0
 		if step == 0 {
@@ -318,8 +325,8 @@ func TestEnKFOnlineISMAdaptation(t *testing.T) {
 			ActiveInsulin: bolus,
 			TimeSinceMeal: 360.0,
 		}, t0.Add(time.Duration(step*5)*time.Minute), 0)
-		if step == 7 || step == 14 {
-			enkf.AssimilateObservation(395.0, "fingerstick")
+		if step >= 7 {
+			enkf.AssimilateObservation(395.0, "cgm")
 		}
 	}
 
@@ -339,6 +346,17 @@ func TestEnKFLearnsResistanceAndFlagsEmpiricalOcclusion(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
 		firstBGTime.Format("2006-01-02 15:04:05"), 8.4, "rapid"); err != nil {
 		t.Fatalf("insert 8.4U bolus: %v", err)
+	}
+	// (Cadence/source updated per the EnKF velocity safety plan risk #4: the
+	// original single 70-min-gap fingerstick no longer slashes ISM, so the
+	// refractory-high evidence is delivered as a dense mixed CGM+fingerstick
+	// stream — 30-min gaps — which legitimately adapts ISM while the
+	// empirical occlusion warning itself remains raw-BG/bolus based.)
+	if err := LogBGReading(now.Add(-100*time.Minute), 396.0, "cgm", "Dexcom"); err != nil {
+		t.Fatalf("LogBGReading 396: %v", err)
+	}
+	if err := LogBGReading(now.Add(-70*time.Minute), 394.0, "cgm", "Dexcom"); err != nil {
+		t.Fatalf("LogBGReading 394: %v", err)
 	}
 	if err := LogBGReading(now.Add(-60*time.Minute), 393.0, "fingerstick", "Manual"); err != nil {
 		t.Fatalf("LogBGReading 393: %v", err)

@@ -131,7 +131,16 @@ type OptimizeResponse struct {
 	OdeBaselineMgDl []float64 `json:"ode_baseline_mgdl,omitempty"`
 	// Maximum |hybrid - ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
 	LstmMaxAbsDelta float64 `json:"lstm_max_abs_delta"`
-	SensorAnomaly   bool    `json:"-"` // Internal flag, surfaced via Stability
+	// IOB-adjusted ICR/CF reference bolus for a display-only comparison:
+	// max(0, carbs/ICR + (bg - target)/CF - active_IOB). Nil when unavailable
+	// (manual simulation, blocked/HI/stale runs, or invalid settings). This
+	// is metadata only — it never constrains or caps the model recommendation.
+	RefBolusU *float64 `json:"ref_bolus_u,omitempty"`
+	// Signed difference (U) between the final recommended schedule total and
+	// ref_bolus_u. Recomputed after HTTP dose smoothing so it always matches
+	// the returned schedule.
+	DeltaFromRefU *float64 `json:"delta_from_ref_u,omitempty"`
+	SensorAnomaly bool     `json:"-"` // Internal flag, surfaced via Stability
 }
 
 func resolveDeliveryMode(requested string, sensorMode string) string {
@@ -436,7 +445,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		rawCGMBG           float64
 		histCoveredUntil   time.Time
 		estLowBG           float64
-		historyTraj        []ForecastPoint
+		// Velocity-safety evidence copied from the live snapshot (plan §4).
+		lastAcceptedBG   *AcceptedBGReading
+		prevAcceptedBG   *AcceptedBGReading
+		lastUpdateGapMin float64
+		lastUpdateSparse bool
 	)
 
 	if isStubbingtonEnKF {
@@ -471,7 +484,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		startCOB = snap.COB
 		rawODEIOB = snap.RawIOB
 		estLowBG = snap.EstLow
-		historyTraj = snap.HistoryTrajectory
+		lastAcceptedBG = snap.LastAcceptedBG
+		prevAcceptedBG = snap.PrevAcceptedBG
+		lastUpdateGapMin = snap.LastUpdateGapMin
+		lastUpdateSparse = snap.LastUpdateSparse
 		if snap.HasCalibratedChampion {
 			paramSrc = "champion"
 		}
@@ -926,11 +942,36 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		var optCtx *mpc.OptimizationContext
 		if isStubbingtonEnKF && enkf != nil {
+			// Shared dG/dt source selector (EnKF velocity safety plan §4):
+			// dG/dt is never computed by differencing a pre-update predicted
+			// glucose against a post-update assimilated glucose. Sparse /
+			// fingerstick-only re-anchors use the post-update ODE derivative;
+			// dense CGM uses a <=20-min same-stream measured pair.
 			bgSlopeMgDlMin := 0.0
-			if len(historyTraj) >= 4 {
-				nHist := len(historyTraj)
-				bgSlopeMgDlMin = (historyTraj[nHist-1].Mean - historyTraj[nHist-4].Mean) / 15.0
+			velSource := filter.VelocitySourceUnavailable
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				ev := filter.BGSlopeEvidence{
+					Mode:         startMode,
+					SparseUpdate: lastUpdateSparse,
+					LatestAgeMin: minutesSinceLastBG,
+					Posterior:    sm,
+				}
+				if prevAcceptedBG != nil {
+					ev.PrevBG = prevAcceptedBG.ValueMgDl
+					ev.PrevTime = prevAcceptedBG.Time
+				}
+				if lastAcceptedBG != nil {
+					ev.LatestBG = lastAcceptedBG.ValueMgDl
+					ev.LatestTime = lastAcceptedBG.Time
+					ev.LatestIsCGM = lastAcceptedBG.Source == "cgm" &&
+						prevAcceptedBG != nil && prevAcceptedBG.Source == "cgm"
+				}
+				vel := filter.SelectBGSlope(ev)
+				bgSlopeMgDlMin = vel.MgDlMin
+				velSource = vel.Source
 			}
+			log.Printf("[MPC Velocity] source=%s slope=%.3f mg/dL/min (lastUpdateSparse=%v lastGap=%.0fmin)",
+				velSource, bgSlopeMgDlMin, lastUpdateSparse, lastUpdateGapMin)
 			optCtx = &mpc.OptimizationContext{
 				Ensemble:           enkf.StratifiedMPCMembers(),
 				EstLowBG:           estLowBG,
@@ -1103,6 +1144,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	correctionDose = math.Round(correctionDose*10) / 10
 	clinicalTotal = math.Round(clinicalTotal*10) / 10
 
+	// IOB-adjusted ICR reference (display-only metadata; never a dose limit).
+	// Omitted for manual simulations and blocked/HI/stale runs so a lockout is
+	// not presented as a negative model adjustment (plan §5).
+	var refBolusU, deltaFromRefU *float64
+	if !req.SimulateOnly && isCoherent {
+		if ref, ok := computeICRReferenceBolus(totalCarbs, latestBG, userSettings.TargetBG, userSettings.ICR, userSettings.CF, startIOB); ok {
+			r := ref
+			refBolusU = &r
+			d := finalRecommendedTotalU(bestSchedule, bestPlan) - ref
+			deltaFromRefU = &d
+		}
+	}
+
 	resp := OptimizeResponse{
 		ModelType:    effectiveModelType,
 		DeliveryMode: effectiveDeliveryMode,
@@ -1136,6 +1190,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			TargetBG:       userSettings.TargetBG,
 			CurrentBG:      latestBG,
 		},
+		RefBolusU:     refBolusU,
+		DeltaFromRefU: deltaFromRefU,
 	}
 
 	return &resp, nil

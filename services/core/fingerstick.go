@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"strings"
@@ -35,17 +36,17 @@ type ForecastPoint struct {
 // CurrentStateResponse summarizes live metabolic state in either CGM, fingerstick,
 // or no_data mode without ever fabricating a missing 100 mg/dL reading.
 type CurrentStateResponse struct {
-	Mode               string          `json:"mode"` // "cgm", "fingerstick", "no_data"
-	LastBG             *float64        `json:"last_bg"`
-	LastBGTimestamp    string          `json:"last_bg_timestamp,omitempty"`
-	LastBGSource       string          `json:"last_bg_source,omitempty"`
-	MinutesSinceLastBG float64         `json:"minutes_since_last_bg"`
-	EstimatedBG        *float64        `json:"estimated_bg"`
-	EstimatedBGLow     *float64        `json:"estimated_bg_low"`
-	EstimatedBGHigh    *float64        `json:"estimated_bg_high"`
-	UncertaintyPM      float64         `json:"uncertainty_pm"`
-	IOB                float64         `json:"iob"`
-	COB                float64         `json:"cob"`
+	Mode                   string          `json:"mode"` // "cgm", "fingerstick", "no_data"
+	LastBG                 *float64        `json:"last_bg"`
+	LastBGTimestamp        string          `json:"last_bg_timestamp,omitempty"`
+	LastBGSource           string          `json:"last_bg_source,omitempty"`
+	MinutesSinceLastBG     float64         `json:"minutes_since_last_bg"`
+	EstimatedBG            *float64        `json:"estimated_bg"`
+	EstimatedBGLow         *float64        `json:"estimated_bg_low"`
+	EstimatedBGHigh        *float64        `json:"estimated_bg_high"`
+	UncertaintyPM          float64         `json:"uncertainty_pm"`
+	IOB                    float64         `json:"iob"`
+	COB                    float64         `json:"cob"`
 	Trend                  string          `json:"trend"`
 	NeedsFingerstick       bool            `json:"needs_fingerstick"`
 	FingerstickReason      string          `json:"fingerstick_reason"`
@@ -68,7 +69,7 @@ type NextCheck struct {
 	MinutesFromNow int     `json:"minutes_from_now"`
 	SuggestedTime  string  `json:"suggested_time"`
 	Reason         string  `json:"reason"`
-	Urgency        string  `json:"urgency"` // "high" | "medium" | "low"
+	Urgency        string  `json:"urgency"`                  // "high" | "medium" | "low"
 	VOIScore       float64 `json:"voi_score,omitempty"`      // Normalized VOI [0..100] at suggested check time
 	HypoProbPct    float64 `json:"hypo_prob_pct,omitempty"`  // P(BG < 75 mg/dL) at suggested check time [0..100]
 	InfoGainBits   float64 `json:"info_gain_bits,omitempty"` // Expected Shannon entropy reduction (bits)
@@ -313,9 +314,18 @@ func nextCheckAt(now time.Time, minutes int, reason, urgency string) NextCheck {
 	return NextCheck{
 		MinutesFromNow: minutes,
 		SuggestedTime:  now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339),
-		Reason:          reason,
-		Urgency:         urgency,
+		Reason:         reason,
+		Urgency:        urgency,
 	}
+}
+
+// AcceptedBGReading records one ACCEPTED (assimilated) actual BG observation
+// with its exact replay-bucket timestamp and normalized source, for use as
+// measured-trend evidence by the shared dG/dt velocity selector.
+type AcceptedBGReading struct {
+	Time      time.Time
+	ValueMgDl float64
+	Source    string // "fingerstick" or "cgm"
 }
 
 const liveSnapshotCacheTTL = 30 * time.Second
@@ -350,11 +360,20 @@ type LiveEnKFSnapshot struct {
 	ActualBGs             []float64
 	ResidualTimestamps    []time.Time
 	HistoryTrajectory     []ForecastPoint
-	LastSite              *SiteChangeRecord
-	LastSensor            *SensorChangeRecord
-	MedicationDoses       []MedicationDose
-	HistoryCoveredUntil   time.Time
-	Fingerprint           string
+	// Velocity-safety evidence (EnKF velocity safety plan §4): the two most
+	// recent ACCEPTED (assimilated) BG observations plus the gating metadata
+	// of the most recent assimilation, consumed by the shared dG/dt source
+	// selector in RunOptimization and causal replay.
+	LastAcceptedBG      *AcceptedBGReading
+	PrevAcceptedBG      *AcceptedBGReading
+	LastUpdateGapMin    float64
+	LastUpdateGapKnown  bool
+	LastUpdateSparse    bool
+	LastSite            *SiteChangeRecord
+	LastSensor          *SensorChangeRecord
+	MedicationDoses     []MedicationDose
+	HistoryCoveredUntil time.Time
+	Fingerprint         string
 }
 
 var (
@@ -630,6 +649,10 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	evalStates := make([]TrajectoryState, 0, len(evalHistory))
 	var simulatedBGs, actualBGs []float64
 	var residualTimestamps []time.Time
+	// Velocity-safety evidence tracked across accepted assimilations.
+	var lastAcceptedBG, prevAcceptedBG *AcceptedBGReading
+	var lastUpdateGapMin float64
+	var lastUpdateGapKnown, lastUpdateSparse bool
 
 	historyTrajectory := make([]ForecastPoint, 0, 75)
 	sixHoursAgo := now.Add(-6 * time.Hour)
@@ -717,7 +740,18 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				residualTimestamps = append(residualTimestamps, stepTime)
 			}
 			if !(src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
-				enkf.AssimilateObservation(step.BGError, src)
+				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+				prevAcceptedBG = lastAcceptedBG
+				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
+				lastUpdateGapMin = diag.GapMin
+				lastUpdateGapKnown = diag.GapKnown
+				lastUpdateSparse = diag.SparseGated
+				if diag.SparseGated {
+					log.Printf("[EnKF-SparseUpdate] t=%s src=%s gap=%.0fmin reason=%s obs=%.0f innov=%.1f levelJump=%.1f ISM=%.3f->%.3f EGP=%.3f->%.3f",
+						stepTime.Format(time.RFC3339), src, diag.GapMin, diag.SparseReason,
+						diag.ObsBG, diag.Innovation, diag.PostMean-diag.PriorMean,
+						diag.PreISM, diag.PostISM, diag.PreEGPOffset, diag.PostEGPOffset)
+				}
 			}
 		}
 
@@ -766,6 +800,17 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		iob = clinicalIOB
 	}
 	uncertaintyPM := (estHigh - estLow) / 2.0
+
+	postModel := enkf.PosteriorMeanModel()
+	if postModel != nil && mode == "fingerstick" {
+		// Align the reported estimate with the posterior model's plasma BG
+		// (quotient-of-means) so the dashboard EstimatedBG, the optimizer
+		// StartingState.BG, and the plasma-sampled CMA-ES trajectory t=0
+		// point are bit-identical by construction. The ensemble mean-of-quotients
+		// (Σ Gp_i/VG)/n and the quotient-of-means ((Σ Gp_i)/n)/VG are
+		// mathematically equal but can differ by 1 ULP of rounding.
+		estMean = postModel.GetPlasmaBG()
+	}
 	historyTrajectory = append(historyTrajectory, ForecastPoint{
 		Timestamp: now.Format(time.RFC3339),
 		Mean:      estMean,
@@ -773,7 +818,6 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		High:      estHigh,
 	})
 
-	postModel := enkf.PosteriorMeanModel()
 	if postModel != nil {
 		// Align the sensor state with the live EnKF estimate (cgm or plasma in fingerstick mode)
 		// without altering StateGp/StateGt, so physModel.GetBG() matches EstimatedBG bit-for-bit.
@@ -808,6 +852,11 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		ActualBGs:             actualBGs,
 		ResidualTimestamps:    residualTimestamps,
 		HistoryTrajectory:     historyTrajectory,
+		LastAcceptedBG:        lastAcceptedBG,
+		PrevAcceptedBG:        prevAcceptedBG,
+		LastUpdateGapMin:      lastUpdateGapMin,
+		LastUpdateGapKnown:    lastUpdateGapKnown,
+		LastUpdateSparse:      lastUpdateSparse,
 		LastSite:              lastSite,
 		LastSensor:            lastSensor,
 		MedicationDoses:       medicationDoses,
