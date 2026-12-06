@@ -47,6 +47,15 @@ type FoodItem struct {
 	PhysicalForm     string   `json:"physical_form"`
 	NutriscoreSource string   `json:"nutriscore_source,omitempty"`
 	NovaSource       string   `json:"nova_source,omitempty"`
+	// ServingCount/ServingUnit are the effective item count per base serving
+	// and its count-unit label. They are JSON null when unresolved. Values
+	// may be read-time projections inferred from ServingDesc; explicit
+	// stored values always win and are never overwritten by inference.
+	ServingCount *float64     `json:"serving_count"`
+	ServingUnit  *string      `json:"serving_unit"`
+	// Portions are the food's named portions ordered by sort_order then id.
+	// Successful responses always carry a non-nil (possibly empty) slice.
+	Portions []FoodPortion `json:"portions"`
 }
 
 // FoodUpsertRequest accepts both legacy /api/foods payloads and extended scanner metadata.
@@ -80,6 +89,16 @@ type FoodUpsertRequest struct {
 	PhysicalForm       *string  `json:"physical_form,omitempty"`
 	NutriscoreSource   *string  `json:"nutriscore_source,omitempty"`
 	NovaSource         *string  `json:"nova_source,omitempty"`
+	// ServingCount/ServingUnit use presence-aware decoding: omitted preserves
+	// the stored value on PUT (NULL on POST), explicit null clears it, and a
+	// value must be finite/positive (count) or a short nonblank label (unit).
+	ServingCount OptionalNullable[float64] `json:"serving_count"`
+	ServingUnit  OptionalNullable[string]  `json:"serving_unit"`
+	// Portions, when non-nil, is a replacement document for the food's named
+	// portions: retained IDs update in place, new rows insert, and rows
+	// omitted from the array are deleted. Omitted/null preserves the
+	// current collection; an explicit empty array removes all portions.
+	Portions *[]FoodPortionUpsertRequest `json:"portions,omitempty"`
 }
 
 // NormalizeNovaGroup returns a pointer to v when v is in [1, 4], or nil otherwise.
@@ -176,6 +195,8 @@ func EnsureSchema(db *sql.DB) error {
 		{"physical_form", `ALTER TABLE foods ADD COLUMN physical_form TEXT NOT NULL DEFAULT 'solid'`},
 		{"nutriscore_source", `ALTER TABLE foods ADD COLUMN nutriscore_source TEXT`},
 		{"nova_source", `ALTER TABLE foods ADD COLUMN nova_source TEXT`},
+		{"serving_count", `ALTER TABLE foods ADD COLUMN serving_count REAL`},
+		{"serving_unit", `ALTER TABLE foods ADD COLUMN serving_unit TEXT`},
 	}
 
 	for _, m := range migrations {
@@ -199,6 +220,13 @@ func EnsureSchema(db *sql.DB) error {
 	)`)
 	if err != nil {
 		return fmt.Errorf("create off_barcode_cache table: %w", err)
+	}
+
+	// Named portions child table, sort index, and the narrowly scoped delete
+	// trigger that keeps cleanup working without enabling connection-wide
+	// foreign-key enforcement (see portions.go).
+	if err := ensurePortionsSchema(db); err != nil {
+		return err
 	}
 
 	return nil
@@ -257,7 +285,7 @@ func (s *Store) db() (*sql.DB, error) {
 const foodSelectCols = `id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index,
 	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at,
 	nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
-	physical_form, nutriscore_source, nova_source`
+	physical_form, nutriscore_source, nova_source, serving_count, serving_unit`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -266,8 +294,8 @@ type rowScanner interface {
 func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	var f FoodItem
 	var barcode, brand, ingredients, rationale, source, updatedAt, nutriscore sql.NullString
-	var physicalForm, nutriSource, novaSource sql.NullString
-	var servingWeight, satFat, sodium sql.NullFloat64
+	var physicalForm, nutriSource, novaSource, servingUnit sql.NullString
+	var servingWeight, satFat, sodium, servingCount sql.NullFloat64
 	var giClamped, novaGroup, additivesCount sql.NullInt64
 
 	err := scanner.Scan(
@@ -278,9 +306,22 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 		&rationale, &source, &giClamped, &updatedAt,
 		&novaGroup, &nutriscore, &satFat, &additivesCount, &sodium,
 		&physicalForm, &nutriSource, &novaSource,
+		&servingCount, &servingUnit,
 	)
 	if err != nil {
 		return FoodItem{}, err
+	}
+
+	// Raw stored serving metadata only. Read-time inference is applied by
+	// applyEffectiveServing on response copies, never here: this scanner also
+	// feeds UPDATE preparation, which must not persist inferred defaults.
+	if servingCount.Valid {
+		c := servingCount.Float64
+		f.ServingCount = &c
+	}
+	if servingUnit.Valid {
+		u := servingUnit.String
+		f.ServingUnit = &u
 	}
 
 	if barcode.Valid {
@@ -343,28 +384,56 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	return f, nil
 }
 
-// ListFoods returns all foods ordered by category and name.
+// ListFoods returns all foods ordered by category and name, each hydrated
+// with its named portions and effective serving metadata.
 func (s *Store) ListFoods() ([]FoodItem, error) {
 	conn, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 
-	rows, err := conn.Query(`SELECT ` + foodSelectCols + ` FROM foods ORDER BY category ASC, name ASC`)
+	// Read transaction for a consistent parent/child snapshot. Parent rows
+	// are drained, error-checked, and explicitly closed before the child
+	// query so this is safe even on a single-connection pool.
+	tx, err := conn.Begin()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
 
+	rows, err := tx.Query(`SELECT ` + foodSelectCols + ` FROM foods ORDER BY category ASC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
 	foods := make([]FoodItem, 0)
 	for rows.Next() {
 		f, scanErr := scanFoodRow(rows)
 		if scanErr != nil {
+			rows.Close()
 			return nil, scanErr
 		}
 		foods = append(foods, f)
 	}
-	return foods, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	// One batched child query ordered by food id, sort order, id; attach by
+	// parent. Avoids N+1 lookups and SQLite parameter-count limits.
+	byFood, err := listAllPortions(tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	for i := range foods {
+		applyEffectiveServing(&foods[i], byFood[foods[i].ID])
+	}
+	return foods, nil
 }
 
 // GetFoodByID returns a single food item by primary key.
@@ -374,7 +443,21 @@ func (s *Store) GetFoodByID(id int) (*FoodItem, error) {
 		return nil, err
 	}
 
-	row := conn.QueryRow(`SELECT `+foodSelectCols+` FROM foods WHERE id = ?`, id)
+	f, err := scanFoodByID(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateFood(f); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// scanFoodByID reads one raw food row without portion hydration or serving
+// inference. It is the shared primitive for public reads and for UPDATE
+// preparation, which must never persist inferred defaults.
+func scanFoodByID(q dbQuerier, id int) (*FoodItem, error) {
+	row := q.QueryRow(`SELECT ` + foodSelectCols + ` FROM foods WHERE id = ?`, id)
 	f, err := scanFoodRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrFoodNotFound
@@ -383,6 +466,33 @@ func (s *Store) GetFoodByID(id int) (*FoodItem, error) {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// hydrateFood loads a food's named portions and applies read-time effective
+// serving resolution to the response copy. Inferred values are projections
+// only; nothing is written back to the database.
+func (s *Store) hydrateFood(f *FoodItem) error {
+	conn, err := s.db()
+	if err != nil {
+		return err
+	}
+	portions, err := listPortionsByFood(conn, f.ID)
+	if err != nil {
+		return err
+	}
+	applyEffectiveServing(f, portions)
+	return nil
+}
+
+// applyEffectiveServing attaches hydrated portions (never nil in successful
+// responses) and resolves effective serving metadata in place. Explicit
+// stored values win; description inference only fills NULL fields.
+func applyEffectiveServing(f *FoodItem, portions []FoodPortion) {
+	if portions == nil {
+		portions = make([]FoodPortion, 0)
+	}
+	f.Portions = portions
+	f.ServingCount, f.ServingUnit = ResolveServingMetadata(f.ServingDesc, f.ServingCount, f.ServingUnit)
 }
 
 // FindByBarcode looks up an existing Food Library entry matching the normalized barcode.
@@ -402,6 +512,9 @@ func (s *Store) FindByBarcode(rawBarcode string) (*FoodItem, error) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateFood(&f); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -531,16 +644,44 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		sodiumVal = sql.NullFloat64{Float64: so, Valid: true}
 	}
 
+	// Explicit serving metadata: presence-aware semantics. Omitted or null
+	// stores SQL NULL on create; a value must be finite/positive (count) or
+	// a short nonblank label (unit).
+	var servingCountVal sql.NullFloat64
+	if req.ServingCount.HasValue() {
+		if err := validateServingCount(*req.ServingCount.Value); err != nil {
+			return nil, err
+		}
+		servingCountVal = sql.NullFloat64{Float64: *req.ServingCount.Value, Valid: true}
+	}
+	var servingUnitVal sql.NullString
+	if req.ServingUnit.HasValue() {
+		unit, err := normalizeServingUnit(*req.ServingUnit.Value)
+		if err != nil {
+			return nil, err
+		}
+		servingUnitVal = nullStr(unit)
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
-	res, err := conn.Exec(`
+	// One transaction for the parent write and any child portion creation so
+	// a failed child write rolls back the whole food.
+	tx, err := conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`
 		INSERT INTO foods (
 			name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g,
 			gi_tier, glycemic_index, barcode, brand, ingredients_text, serving_weight_g,
 			gi_rationale, source, gi_clamped, updated_at,
 			nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
-			physical_form, nutriscore_source, nova_source
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			physical_form, nutriscore_source, nova_source,
+			serving_count, serving_unit
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
@@ -548,6 +689,7 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		rationaleVal, source, giClamped, nowStr,
 		novaVal, nutriscoreVal, satFatVal, additivesVal, sodiumVal,
 		physicalForm, nutriSourceVal, novaSourceVal,
+		servingCountVal, servingUnitVal,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -560,6 +702,17 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Atomically create the submitted portion collection with the parent.
+	if req.Portions != nil {
+		if err := reconcileFoodPortions(tx, int(id64), *req.Portions); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return s.GetFoodByID(int(id64))
 }
 
@@ -570,7 +723,20 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		return nil, err
 	}
 
-	existing, err := s.GetFoodByID(id)
+	tx, err := conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Read the raw stored food inside the transaction for omitted-field
+	// preservation. The public inferred accessor must not prepare an UPDATE,
+	// or read-time inference would be persisted as manual entries.
+	row := tx.QueryRow(`SELECT `+foodSelectCols+` FROM foods WHERE id = ?`, id)
+	existing, err := scanFoodRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrFoodNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -736,9 +902,41 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 	}
 	novaGroup, novaSrc = applyNovaFallback(novaGroup, novaSrc, computeNova)
 
+	// Explicit serving metadata: omitted preserves the stored value, explicit
+	// null clears it (restoring description-based inference on read), and a
+	// value must pass the same validation as create.
+	servingCount := existing.ServingCount
+	if req.ServingCount.Present {
+		if req.ServingCount.Value == nil {
+			servingCount = nil
+		} else {
+			if err := validateServingCount(*req.ServingCount.Value); err != nil {
+				return nil, err
+			}
+			v := *req.ServingCount.Value
+			servingCount = &v
+		}
+	}
+	servingUnit := existing.ServingUnit
+	if req.ServingUnit.Present {
+		if req.ServingUnit.Value == nil {
+			servingUnit = nil
+		} else {
+			unit, err := normalizeServingUnit(*req.ServingUnit.Value)
+			if err != nil {
+				return nil, err
+			}
+			if unit == "" {
+				servingUnit = nil
+			} else {
+				servingUnit = &unit
+			}
+		}
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
-	_, err = conn.Exec(`
+	_, err = tx.Exec(`
 		UPDATE foods SET
 			name = ?, category = ?, serving_desc = ?,
 			carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?,
@@ -746,7 +944,8 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			barcode = ?, brand = ?, ingredients_text = ?, serving_weight_g = ?,
 			gi_rationale = ?, source = ?, gi_clamped = ?, updated_at = ?,
 			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?, sodium_mg = ?,
-			physical_form = ?, nutriscore_source = ?, nova_source = ?
+			physical_form = ?, nutriscore_source = ?, nova_source = ?,
+			serving_count = ?, serving_unit = ?
 		WHERE id = ?`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
@@ -755,12 +954,25 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		nullStr(rationale), source, boolToInt(clamped), nowStr,
 		nullInt(novaGroup), nullStr(grade), nullFloat(satFat), nullInt(additivesCount), nullFloat(sodium),
 		physicalForm, nullStr(gradeSrc), nullStr(novaSrc),
+		nullFloat(servingCount), nullStrPtr(servingUnit),
 		id,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return nil, ErrDuplicateFood
 		}
+		return nil, err
+	}
+
+	// An explicitly provided portions array is a replacement document; an
+	// omitted or null field preserves the current collection.
+	if req.Portions != nil {
+		if err := reconcileFoodPortions(tx, id, *req.Portions); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
@@ -856,6 +1068,13 @@ func nullStr(s string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: s, Valid: true}
+}
+
+func nullStrPtr(s *string) sql.NullString {
+	if s == nil {
+		return sql.NullString{}
+	}
+	return nullStr(*s)
 }
 
 func nullFloat(f *float64) sql.NullFloat64 {

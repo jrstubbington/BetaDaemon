@@ -60,6 +60,8 @@ func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, ErrDuplicateFood):
 				writeJSONError(w, http.StatusConflict, "duplicate_food", err.Error())
+			case isInvalidFoodInput(err):
+				writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			case strings.Contains(err.Error(), "required"):
 				writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			default:
@@ -87,6 +89,8 @@ func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
 			case errors.Is(err, ErrDuplicateFood):
 				writeJSONError(w, http.StatusConflict, "duplicate_food", err.Error())
+			case isInvalidFoodInput(err):
+				writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			case strings.Contains(err.Error(), "required"):
 				writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			default:
@@ -529,6 +533,13 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		AdditivesCount:     f.AdditivesCount,
 		PhysicalForm:       f.PhysicalForm,
 	}
+}
+
+// isInvalidFoodInput reports whether err is a typed validation failure from
+// the extended food contract (portions, serving metadata).
+func isInvalidFoodInput(err error) bool {
+	var invErr *ErrInvalidFoodInput
+	return errors.As(err, &invErr)
 }
 
 func parseFoodID(r *http.Request, bodyID int) (int, error) {
