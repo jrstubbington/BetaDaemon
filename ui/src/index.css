@@ -158,6 +158,11 @@
   padding: 0;
 }
 
+/* Global horizontal-overflow guard for the app shell (mobile responsive fix A). */
+html {
+  overflow-x: hidden;
+}
+
 body {
   font-family: var(--font-body);
   background-color: var(--bg-canvas);
@@ -296,6 +301,12 @@ input[type='number'] {
 }
 
 /* ── Top Navigation & Research Dropdown ─────────────────── */
+/* Compact nav labels are desktop-hidden; the ≤768px block swaps them in so
+   bottom-bar tab text never wraps (mobile responsive fix B). */
+.nav-label-short {
+  display: none;
+}
+
 .top-nav {
   display: flex;
   align-items: center;
@@ -1449,6 +1460,7 @@ button.primary:disabled {
   gap: 0.85rem;
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 
 .dashboard-right-col {
@@ -1457,6 +1469,7 @@ button.primary:disabled {
   gap: 0.85rem;
   height: 100%;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   padding-right: 0.25rem;
 }
@@ -1780,6 +1793,9 @@ button.primary:disabled {
   font-weight: 600;
   color: var(--text-main);
   font-size: 0.8rem;
+  /* Allows the inline truncation styles to actually shrink this flex item so
+     the timestamp on the right stays visible (mobile responsive fix C4). */
+  min-width: 0;
 }
 
 .recent-time {
@@ -1950,15 +1966,45 @@ button.primary:disabled {
 
   .top-nav .tab-btn {
     flex-direction: column;
-    padding: 0.45rem 0.35rem;
+    padding: 0.4rem 0.3rem;
     min-width: 0;
     gap: 3px;
-    font-size: 0.68rem;
+    font-size: 0.65rem;
     border-radius: 9px;
+    /* Fixed height keeps all 6 tabs aligned so labels never collide
+       (mobile responsive fix B). */
+    height: 54px;
+    justify-content: center;
+    line-height: 1.15;
   }
 
   .top-nav .tab-btn span {
     margin-left: 0 !important;
+    /* Labels never wrap onto two lines inside the fixed bottom bar. */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  /* Mobile compact nav labels: long desktop labels swap for short ones so no
+     tab text wraps or clips (mobile responsive fix B). */
+  .top-nav .nav-label-full {
+    display: none;
+  }
+
+  .top-nav .nav-label-short {
+    display: block;
+  }
+
+  .nav-dropdown-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The dropdown chevron is hidden on mobile so the trigger label keeps room. */
+  .top-nav .nav-dropdown-trigger > svg:last-of-type {
+    display: none;
   }
 
   .nav-dropdown-menu {
@@ -1968,7 +2014,9 @@ button.primary:disabled {
   }
 
   .main-panel-scroll {
-    padding-bottom: 84px;
+    /* Bottom padding (pb-24 equivalent) so the fixed mobile bottom nav never
+     overlaps page content (mobile responsive fix A). */
+    padding-bottom: 96px;
     overflow-y: visible;
   }
 
@@ -1978,6 +2026,18 @@ button.primary:disabled {
 
   .dashboard-stats-row {
     grid-template-columns: 1fr;
+  }
+
+  /* Lets the status chips wrap instead of clipping "Site Age"
+     (mobile responsive fix C5). */
+  .dashboard-status-strip {
+    min-width: 0;
+  }
+
+  /* Small right margin so the rightmost x-axis timestamp doesn't clip
+     (mobile responsive fix C6). */
+  .dashboard-chart {
+    padding-right: 1.6rem;
   }
 
   .result-cards {
@@ -2564,6 +2624,9 @@ button.primary:disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* Lets the name truncate inside the flex row so the score number and status
+     badge always stay fully inside the card (mobile responsive fix C7). */
+  min-width: 0;
 }
 
 .bio-stat-subtitle {
@@ -3056,6 +3119,73 @@ button.primary:disabled {
   font-size: 0.77rem;
   color: var(--text-secondary);
   font-weight: 600;
+}
+
+/* ── Food Library mobile responsive fixes (mobile subtask) ─────────────
+   This block sits AFTER the .foodlib-* base rules above on purpose: the
+   global mobile block near the top of this file is declared before these
+   class definitions, so equal-specificity overrides there would lose the
+   cascade. Everything here is scoped to max-width: 768px only — desktop
+   layout is unchanged. */
+@media (max-width: 768px) {
+  /* Fix 1: stack the search box and the "All GI Tiers" dropdown vertically
+     so both take the full row width and nothing clips. */
+  .foodlib-search-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .foodlib-search-box {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .foodlib-search-box input {
+    min-width: 0;
+  }
+
+  .foodlib-gi-filter {
+    width: 100%;
+    flex-shrink: 0;
+  }
+
+  /* Fix 2: category filter pills scroll horizontally with touch momentum
+     instead of overflowing the catalog pane. */
+  .foodlib-category-pills {
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .foodlib-cat-pill {
+    flex-shrink: 0;
+  }
+
+  /* Fix 3: food cards wrap the badge row and macro summary cleanly below
+     the title/brand so no badge or macro text clips off the right edge. */
+  .foodlib-row {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .foodlib-row-top {
+    flex-wrap: wrap;
+  }
+
+  .foodlib-row-badges {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .foodlib-row-bottom {
+    min-width: 0;
+  }
+
+  .foodlib-row-serving,
+  .foodlib-row-macros {
+    min-width: 0;
+  }
 }
 
 .source-pill {
@@ -3871,6 +4001,9 @@ button.primary:disabled {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  /* Lets the subtitle stack below the title when the row is too narrow
+     (mobile responsive fix C3). */
+  flex-wrap: wrap;
 }
 
 .sleep-context-hint {
@@ -3881,6 +4014,9 @@ button.primary:disabled {
   text-transform: uppercase;
   color: var(--text-muted);
   opacity: 0.8;
+  /* Allow the subtitle to wrap instead of clipping (mobile responsive fix C3). */
+  white-space: normal;
+  word-break: break-word;
 }
 
 .sleep-context-toggle-row {

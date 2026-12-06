@@ -28,6 +28,15 @@ const formatExclusionReason = (reason: string) => {
   }
 };
 
+// Display-only formatter: collapses long fractional serving counts embedded in
+// meal names (e.g. "0.3333333333333333x Oats") to a clean 2-dp form ("0.33x
+// Oats"). Applied at render time only — stored event data is never modified.
+const formatServingCount = (label: string): string =>
+  label.replace(/\b\d+\.\d{3,}\b/g, (match) => {
+    const n = Number(match);
+    return Number.isFinite(n) ? String(Number(n.toFixed(2))) : match;
+  });
+
 // Unified trajectory tooltip: ONE shared-timestamp popover covering the model
 // curve, the EnKF uncertainty band, CGM, forecast, pure-ODE baseline and any
 // fingerstick near that timestamp (with live Δ = Actual − Model).
@@ -602,7 +611,7 @@ const getBGColor = (bg: number | null) => {
       if (!m.id) return;
       items.push({
         tsMs: new Date(m.timestamp).getTime(),
-        label: m.name || `${m.carbs_g}g carbs`,
+        label: formatServingCount(m.name || `${m.carbs_g}g carbs`),
         event: {
           kind: 'meal',
           id: m.id,
@@ -780,11 +789,12 @@ const getBGColor = (bg: number | null) => {
                 fontSize: '0.75rem',
                 display: 'flex',
                 alignItems: 'center',
+                flexWrap: 'wrap',
                 gap: '0.4rem',
                 textAlign: 'left',
               }}>
                 <Clock size={15} color={urgencyColor} style={{ flexShrink: 0 }} />
-                <span>
+                <span style={{ minWidth: 0, wordBreak: 'break-word' }}>
                   <strong style={{ color: urgencyColor }}>Next Check {countdown}</strong>
                   <span style={{ color: 'var(--text-muted)' }}> · {clockTime}</span>
                   <span style={{ color: 'var(--text-muted)' }}> — {nc.reason}</span>
@@ -827,18 +837,18 @@ const getBGColor = (bg: number | null) => {
               type="submit"
               disabled={loggingBG}
               className="btn-primary"
-              style={{ padding: '0.42rem 0.8rem', fontSize: '0.8rem', borderRadius: '8px' }}
+              style={{ padding: '0.42rem 0.8rem', fontSize: '0.8rem', borderRadius: '8px', flexShrink: 0 }}
             >
               {loggingBG ? 'Saving...' : 'Log BG'}
             </button>
           </form>
-          <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.45rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', marginTop: '0.45rem' }}>
             <button
               type="button"
               disabled={loggingBG}
               onClick={handleLogHighCensored}
               className="btn-danger-subtle"
-              style={{ flex: 1, padding: '0.32rem 0.5rem', fontSize: '0.73rem' }}
+              style={{ minWidth: 0, padding: '0.32rem 0.5rem', fontSize: '0.73rem' }}
             >
               Log HI (&gt;600)
             </button>
@@ -847,7 +857,7 @@ const getBGColor = (bg: number | null) => {
               disabled={loggingBG}
               onClick={() => setSiteChangeModalOpen(true)}
               className="btn-secondary"
-              style={{ flex: 1, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
+              style={{ minWidth: 0, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
             >
               Site Change
             </button>
@@ -896,7 +906,7 @@ const getBGColor = (bg: number | null) => {
                     <Droplet size={14} className="recent-icon fingerstick" />
                   )}
                   <div className="recent-info" style={{ minWidth: 0 }}>
-                    <span className="recent-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+                    <span className="recent-name" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
                     <span className="recent-time" style={{ flexShrink: 0, marginLeft: '0.4rem' }}>
                       {new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>

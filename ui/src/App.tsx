@@ -1780,10 +1780,10 @@ function App() {
           <LayoutDashboard size={17} /> <span>Dashboard</span>
         </button>
         <button type="button" className={`tab-btn ${activeTab === 'optimize' ? 'active' : ''}`} onClick={() => { setActiveTab('optimize'); setFoodLibFromOptimize(false); setResearchMenuOpen(false); }}>
-          <Zap size={17} /> <span>Log &amp; Optimize</span>
+          <Zap size={17} /> <span className="nav-label-full">Log &amp; Optimize</span><span className="nav-label-short">Log</span>
         </button>
         <button type="button" className={`tab-btn ${activeTab === 'foods' ? 'active' : ''}`} onClick={() => { setActiveTab('foods'); setFoodLibFromOptimize(false); setResearchMenuOpen(false); }}>
-          <UtensilsCrossed size={17} /> <span>Food Library</span>
+          <UtensilsCrossed size={17} /> <span className="nav-label-full">Food Library</span><span className="nav-label-short">Foods</span>
         </button>
         <button type="button" className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`} onClick={() => { setActiveTab('history'); setResearchMenuOpen(false); }}>
           <Clock size={17} /> <span>History</span>
@@ -1801,7 +1801,8 @@ function App() {
             onClick={() => setResearchMenuOpen(prev => !prev)}
           >
             <FlaskConical size={17} />
-            <span>{activeResearchItem ? `Research · ${activeResearchItem.label}` : 'Research'}</span>
+            <span className="nav-label-full">{activeResearchItem ? `Research · ${activeResearchItem.label}` : 'Research'}</span>
+            <span className="nav-label-short">Research</span>
             <ChevronDown size={14} />
           </button>
           {researchMenuOpen && (
