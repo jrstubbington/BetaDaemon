@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, ComposedChart, Line, ReferenceLine } from 'recharts';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
+import { API_BASE } from '../../api';
 
 interface AblationResult {
   id: number;
@@ -34,8 +35,6 @@ interface AblationProgress {
     deltaPct: number;
   }[];
 }
-
-const API = 'http://localhost:8080';
 
 const COLORS = {
   production: '#2dd4bf',
@@ -126,7 +125,7 @@ const AblationTab: React.FC = () => {
 
   const loadResults = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API}/api/ablation/results`, { signal });
+      const res = await fetch(`${API_BASE}/api/ablation/results`, { signal });
       if (signal?.aborted || !mountedRef.current) return;
       if (res.ok) {
         const data = await res.json();
@@ -139,7 +138,7 @@ const AblationTab: React.FC = () => {
 
   const pollProgress = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API}/api/ablation/progress`, { signal });
+      const res = await fetch(`${API_BASE}/api/ablation/progress`, { signal });
       if (signal?.aborted || !mountedRef.current) return false;
       if (res.ok) {
         const data: AblationProgress = await res.json();
@@ -205,7 +204,7 @@ const AblationTab: React.FC = () => {
       results: [],
     });
     try {
-      const url = fresh ? `${API}/api/ablation/run?fresh=true` : `${API}/api/ablation/run`;
+      const url = fresh ? `${API_BASE}/api/ablation/run?fresh=true` : `${API_BASE}/api/ablation/run`;
       const res = await fetch(url, { method: 'POST' });
       startRequestDoneRef.current = true;
       if (!res.ok) {

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ReferenceArea, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2, HeartPulse } from 'lucide-react';
-import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion } from '../../api';
+import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion, API_BASE } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWindow } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 import { SiteChangeModal } from '../modals/SiteChangeModal';
@@ -372,7 +372,7 @@ const DashboardTab: React.FC<{
       }
 
       try {
-        const siteRes = await fetch('http://localhost:8080/api/site_change/latest', { signal });
+        const siteRes = await fetch(`${API_BASE}/api/site_change/latest`, { signal });
         if (isStale()) return;
         if (siteRes.ok) {
           const siteData = await siteRes.json();
@@ -393,7 +393,7 @@ const DashboardTab: React.FC<{
       if (isStale()) return;
 
       try {
-        const sensorRes = await fetch('http://localhost:8080/api/sensor_change/latest', { signal });
+        const sensorRes = await fetch(`${API_BASE}/api/sensor_change/latest`, { signal });
         if (isStale()) return;
         if (sensorRes.ok) {
           const sensorData = await sensorRes.json();

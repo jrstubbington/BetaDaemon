@@ -10,7 +10,7 @@ import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import { GI_TIERS } from './components/FoodLibrary/giTiers';
-import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion } from './api';
+import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, API_BASE } from './api';
 import {
   convertQuantityForUnitSwitch,
   createMealBuilderRow,
@@ -558,7 +558,7 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
 
     // Fetch actual CGM
     const dur = prediction.length * 5;
-    fetch(`http://localhost:8080/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`, {
+    fetch(`${API_BASE}/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`, {
       signal: controller.signal,
     })
       .then(r => r.json())
@@ -1024,7 +1024,7 @@ function App() {
 
   const fetchForecastBand = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/predictions/past');
+      const res = await fetch(`${API_BASE}/api/predictions/past`);
       if (res.ok) {
         const data = await res.json();
         return data.forecast_band || [];
@@ -1038,7 +1038,7 @@ function App() {
   const loadHistoricalRecords = async (hours = historyHours) => {
     setIsHistoryLoading(true);
     try {
-      const res = await fetch(`http://localhost:8080/api/history?hours=${hours}`);
+      const res = await fetch(`${API_BASE}/api/history?hours=${hours}`);
       if (res.ok) {
         const data = await res.json();
         setHistoryData(data);
@@ -1107,7 +1107,7 @@ function App() {
 
   const loadFoods = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/foods');
+      const res = await fetch(`${API_BASE}/api/foods`);
       if (res.ok) {
         const data = await res.json();
         setFoods(data || []);
@@ -1119,7 +1119,7 @@ function App() {
 
   const loadLogbookEntries = async () => {
     try {
-      const r = await fetch('http://localhost:8080/api/logbook');
+      const r = await fetch(`${API_BASE}/api/logbook`);
       if (r.ok) {
         const data = await r.json();
         setLogbookEntries(data || []);
@@ -1365,7 +1365,7 @@ function App() {
         body = { units: logFormData.units, type: logFormData.type, duration_min: logFormData.duration_min || 0 };
       }
 
-      const res = await fetch(`http://localhost:8080${endpoint}`, {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -1394,7 +1394,7 @@ function App() {
 
   const fetchMeals = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/meals');
+      const res = await fetch(`${API_BASE}/api/meals`);
       if (res.ok) {
         const data = await res.json();
         setMealsList(data || []);
@@ -1446,7 +1446,7 @@ function App() {
 
       const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
 
-      const response = await fetch('http://localhost:8080/api/optimize', {
+      const response = await fetch(`${API_BASE}/api/optimize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(simData)
@@ -1520,7 +1520,7 @@ function App() {
   const loadLeaderboard = async () => {
     setIsLeaderboardLoading(true);
     try {
-      const response = await fetch(`http://localhost:8080/api/leaderboard?hours=${evalHours}`);
+      const response = await fetch(`${API_BASE}/api/leaderboard?hours=${evalHours}`);
       if (!response.ok) throw new Error('Failed to load leaderboard data');
       const data = await response.json();
       const rawScores = data.scores || [];
@@ -1554,7 +1554,7 @@ function App() {
   const loadPhysiology = async () => {
     setIsPhysiologyLoading(true);
     try {
-      const response = await fetch('http://localhost:8080/api/physiology');
+      const response = await fetch(`${API_BASE}/api/physiology`);
       if (!response.ok) throw new Error('Failed to load physiology data');
       const data = await response.json();
       setPhysiologyData(data);
@@ -2501,7 +2501,7 @@ function App() {
                                 if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
                                 if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
                                 if (logbookEditData.user_action) body.user_action = logbookEditData.user_action;
-                                fetch('http://localhost:8080/api/logbook', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
+                                fetch(`${API_BASE}/api/logbook`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
                                   .then(() => { setLogbookEditId(null); loadLogbookEntries(); });
                               }}>
                                 Save Changes

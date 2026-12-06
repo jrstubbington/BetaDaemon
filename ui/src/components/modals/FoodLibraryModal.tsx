@@ -21,6 +21,7 @@ import {
   type PortionDraft,
 } from '../FoodLibrary/foodServingForm';
 import { formatQuantityNumber } from '../../utils/mealQuantity';
+import { API_BASE } from '../../api';
 
 interface FoodLibraryModalProps {
   foods: FoodItem[];
@@ -142,7 +143,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
     const portionsChanged = editingFood != null ? portionsTouched : portionDrafts.length > 0;
 
     try {
-      const url = editingFoodId ? `http://localhost:8080/api/foods?id=${editingFoodId}` : 'http://localhost:8080/api/foods';
+      const url = editingFoodId ? `${API_BASE}/api/foods?id=${editingFoodId}` : `${API_BASE}/api/foods`;
       const method = editingFoodId ? 'PUT' : 'POST';
       const res = await fetch(url, {
         method,
@@ -189,7 +190,7 @@ const FoodLibraryModal: React.FC<FoodLibraryModalProps> = ({ foods, onClose, onF
 
   const handleDelete = async (id: number) => {
     try {
-      const res = await fetch(`http://localhost:8080/api/foods?id=${id}`, { method: 'DELETE' });
+      const res = await fetch(`${API_BASE}/api/foods?id=${id}`, { method: 'DELETE' });
       if (res.ok) {
         showNotification('Food deleted', 'success');
         onFoodsChanged();

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { DoseSchedule, SyncStatusResponse } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
+import { API_BASE } from '../../api';
 
 export interface OptimizeFoodItem {
   id: number;
@@ -470,7 +471,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       predicted_trajectory: results.bg_curve,
     };
     try {
-      const resp = await fetch('http://localhost:8080/api/logbook', {
+      const resp = await fetch(`${API_BASE}/api/logbook`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry),
@@ -533,7 +534,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       logbook_entry: logbookEntry,
     };
     try {
-      const resp = await fetch('http://localhost:8080/api/log/execute', {
+      const resp = await fetch(`${API_BASE}/api/log/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
