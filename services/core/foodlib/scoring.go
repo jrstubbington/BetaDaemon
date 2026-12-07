@@ -578,6 +578,11 @@ func resolveNutriScoreWithFallback(providedGrade, providedSource, foodSource str
 			source = NutriScoreSourceManual
 		}
 	}
+	if grade != "" && source == NutriScoreSourceComputed {
+		if refreshed := compute(); refreshed != "" {
+			grade = refreshed
+		}
+	}
 	return applyNutriScoreFallback(grade, source, compute)
 }
 

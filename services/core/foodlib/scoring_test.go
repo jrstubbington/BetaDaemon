@@ -369,4 +369,17 @@ func TestApplyFallbacks_RespectProvenance(t *testing.T) {
 			t.Fatalf("applyNovaFallback(0, %q) = (%v, %q); want (3, computed_ingredients)", src, group, novaSrc)
 		}
 	}
+
+	// resolveNutriScoreWithFallback refreshes 'computed' grades against new macros
+	// while keeping 'off' and 'manual' grades untouched.
+	grade, gradeSrc = resolveNutriScoreWithFallback("b", NutriScoreSourceComputed, "vlm_scan", func() string { return "d" })
+	if grade != "d" || gradeSrc != NutriScoreSourceComputed {
+		t.Fatalf("resolveNutriScoreWithFallback(b, computed) = (%q, %q); want (d, computed)", grade, gradeSrc)
+	}
+	for _, src := range []string{NutriScoreSourceOff, NutriScoreSourceManual} {
+		grade, gradeSrc = resolveNutriScoreWithFallback("b", src, "vlm_scan", func() string { return "d" })
+		if grade != "b" || gradeSrc != src {
+			t.Fatalf("resolveNutriScoreWithFallback(b, %q) = (%q, %q); want untouched", src, grade, gradeSrc)
+		}
+	}
 }

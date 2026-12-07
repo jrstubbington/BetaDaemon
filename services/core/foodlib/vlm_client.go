@@ -389,6 +389,7 @@ Required JSON keys:
   "fiber_g": number,
   "fat_g": number,
   "saturated_fat_g": number or null,
+  "sodium_mg": number or null,
   "protein_g": number,
   "kcal_g": number or null,
   "ingredients_text": string,
@@ -397,7 +398,7 @@ Required JSON keys:
   "is_liquid_rescue": boolean,
   "confidence": number between 0 and 1
 }
-Extract per-serving values accurately. Do not invent values not visible on the label; use 0 if a macro is 0g.`
+Extract per-serving values accurately (sodium_mg in milligrams per serving, or null if not visible on the label). Do not invent values not visible on the label; use 0 if a macro is 0g.`
 
 	rawContent, err := c.chatCompletion(ctx, systemPrompt, userParts, c.cfg.Timeout)
 	if err != nil {
@@ -450,6 +451,12 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		}
 		sf = round1(sf)
 		saturatedFatG = &sf
+	}
+
+	var sodiumMg *float64
+	if parsed.SodiumMg.Valid && parsed.SodiumMg.Value >= 0 {
+		s := round1(sanitizeNonNeg(parsed.SodiumMg.Value))
+		sodiumMg = &s
 	}
 
 	var servingWeight *float64
@@ -519,6 +526,15 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		}
 	}
 
+	physicalForm := ClassifyPhysicalForm(name, "")
+	var nutriscoreGrade, nutriscoreSource string
+	if input, ok := BuildNutriScoreInput(servingWeight, carbs, fat, protein, sugars, fiber, saturatedFatG, sodiumMg, physicalForm); ok {
+		if grade := ComputeNutriScore(input); grade != "" {
+			nutriscoreGrade = grade
+			nutriscoreSource = NutriScoreSourceComputed
+		}
+	}
+
 	return &ScannedFoodPreview{
 		Name:               name,
 		Brand:              brand,
@@ -531,6 +547,7 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		FiberG:             fiber,
 		FatG:               fat,
 		SaturatedFatG:      saturatedFatG,
+		SodiumMg:           sodiumMg,
 		ProteinG:           protein,
 		Kcal:               kcal,
 		IngredientsText:    ingredients,
@@ -541,6 +558,9 @@ Extract per-serving values accurately. Do not invent values not visible on the l
 		IsLiquidRescue:     isRescue,
 		Confidence:         math.Round(conf*100) / 100,
 		Source:             "vlm_scan",
+		NutriscoreGrade:    nutriscoreGrade,
+		NutriscoreSource:   nutriscoreSource,
+		PhysicalForm:       physicalForm,
 	}, nil
 }
 
@@ -717,6 +737,7 @@ type vlmLabelOutput struct {
 	FiberG             flexFloat `json:"fiber_g"`
 	FatG               flexFloat `json:"fat_g"`
 	SaturatedFatG      flexFloat `json:"saturated_fat_g"`
+	SodiumMg           flexFloat `json:"sodium_mg"`
 	ProteinG           flexFloat `json:"protein_g"`
 	KcalG              flexFloat `json:"kcal_g"`
 	IngredientsText    string    `json:"ingredients_text"`

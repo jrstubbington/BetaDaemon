@@ -98,7 +98,7 @@ func TestVLMClient_ScanLabelCleanAndFencedWithClamp(t *testing.T) {
 	smallJPG := makeTestJPEG(t, 200, 200)
 
 	responses := []string{
-		`{"name":"HEB Mushroom Pizza","brand":"H-E-B","serving_description":"1 pizza (450g)","serving_weight_g":450,"carbs_g":120,"sugar_g":6,"fiber_g":5,"fat_g":32,"saturated_fat_g":14.5,"protein_g":40,"ingredients_text":"Wheat flour, mozzarella cheese, mushrooms","gi_tier":"fast","gi_rationale":"Refined wheat crust.","is_liquid_rescue":false,"confidence":0.92}`,
+		`{"name":"HEB Mushroom Pizza","brand":"H-E-B","serving_description":"1 pizza (450g)","serving_weight_g":450,"carbs_g":120,"sugar_g":6,"fiber_g":5,"fat_g":32,"saturated_fat_g":14.5,"sodium_mg":1850,"protein_g":40,"ingredients_text":"Wheat flour, mozzarella cheese, mushrooms","gi_tier":"fast","gi_rationale":"Refined wheat crust.","is_liquid_rescue":false,"confidence":0.92}`,
 		"<think>reading label</think>\n```json\n{\"name\":\"Mystery Snack\",\"brand\":\"\",\"serving_description\":\"1 bar\",\"serving_weight_g\":null,\"carbs_g\":20,\"sugar_g\":35,\"fiber_g\":25,\"fat_g\":-2,\"protein_g\":3,\"ingredients_text\":\"oats\",\"gi_tier\":\"rapid\",\"gi_rationale\":\"Sweet bar\",\"is_liquid_rescue\":false,\"confidence\":1.5}\n```",
 	}
 
@@ -148,14 +148,100 @@ func TestVLMClient_ScanLabelCleanAndFencedWithClamp(t *testing.T) {
 	if preview1.SaturatedFatG == nil || *preview1.SaturatedFatG != 14.5 {
 		t.Fatalf("expected saturated_fat_g=14.5, got %v", preview1.SaturatedFatG)
 	}
+	if preview1.SodiumMg == nil || *preview1.SodiumMg != 1850 {
+		t.Fatalf("expected sodium_mg=1850, got %v", preview1.SodiumMg)
+	}
+	if preview1.NutriscoreGrade == "" || preview1.NutriscoreSource != NutriScoreSourceComputed {
+		t.Fatalf("expected computed nutriscore_grade for pizza, got grade=%q source=%q", preview1.NutriscoreGrade, preview1.NutriscoreSource)
+	}
 
-	// 2) Fenced JSON + macro bounds sanitization (sugar<=carbs, fiber<=carbs, fat>=0, confidence<=1, omitted saturated_fat_g=nil).
+	// 2) Fenced JSON + macro bounds sanitization (sugar<=carbs, fiber<=carbs, fat>=0, confidence<=1, omitted saturated_fat_g/sodium_mg=nil).
 	preview2, err := client.ScanLabel(context.Background(), smallJPG, smallJPG)
 	if err != nil {
 		t.Fatalf("ScanLabel #2 failed: %v", err)
 	}
-	if preview2.FatG != 0 || preview2.SugarG != 20 || preview2.FiberG != 20 || preview2.Confidence != 1 || preview2.SaturatedFatG != nil {
+	if preview2.FatG != 0 || preview2.SugarG != 20 || preview2.FiberG != 20 || preview2.Confidence != 1 || preview2.SaturatedFatG != nil || preview2.SodiumMg != nil || preview2.NutriscoreGrade != "" {
 		t.Fatalf("expected sanitized bounds, got %+v", preview2)
+	}
+}
+
+func TestVLMClient_ScanLabelSodiumParsingAndNutriScore(t *testing.T) {
+	smallJPG := makeTestJPEG(t, 64, 64)
+
+	cases := []struct {
+		name         string
+		sodiumField  string
+		wantNil      bool
+		wantVal      float64
+		wantWorseMin bool
+	}{
+		{
+			name:         "present positive sodium_mg parses and worsens Nutri-Score",
+			sodiumField:  `"sodium_mg":1200,`,
+			wantVal:      1200,
+			wantWorseMin: true,
+		},
+		{
+			name:        "explicit zero sodium_mg parses as 0",
+			sodiumField: `"sodium_mg":0,`,
+			wantVal:     0,
+		},
+		{
+			name:        "explicit null sodium_mg parses as nil",
+			sodiumField: `"sodium_mg":null,`,
+			wantNil:     true,
+		},
+		{
+			name:        "omitted sodium_mg parses as nil",
+			sodiumField: ``,
+			wantNil:     true,
+		},
+		{
+			name:        "negative sodium_mg parses as nil",
+			sodiumField: `"sodium_mg":-50,`,
+			wantNil:     true,
+		},
+	}
+
+	var gradesByCase = make(map[string]string)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				content := `{"name":"Savory Crackers","brand":"TestCo","serving_description":"100g","serving_weight_g":100,"carbs_g":20,"sugar_g":1,"fiber_g":4,"fat_g":2,"saturated_fat_g":0.5,` + tc.sodiumField + `"protein_g":6,"ingredients_text":"wheat flour","gi_tier":"medium","gi_rationale":"crackers","is_liquid_rescue":false,"confidence":0.9}`
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{
+						{"message": map[string]any{"content": content}},
+					},
+				})
+			}))
+			defer srv.Close()
+
+			client := NewVLMClient(VLMConfig{BaseURL: srv.URL, Model: "qwen3-vl:8b", Timeout: 5 * time.Second})
+			preview, err := client.ScanLabel(context.Background(), smallJPG, nil)
+			if err != nil {
+				t.Fatalf("ScanLabel failed: %v", err)
+			}
+			if tc.wantNil {
+				if preview.SodiumMg != nil {
+					t.Fatalf("expected sodium_mg=nil, got %v", *preview.SodiumMg)
+				}
+			} else {
+				if preview.SodiumMg == nil || *preview.SodiumMg != tc.wantVal {
+					t.Fatalf("expected sodium_mg=%v, got %v", tc.wantVal, preview.SodiumMg)
+				}
+			}
+			if preview.NutriscoreGrade == "" || preview.NutriscoreSource != NutriScoreSourceComputed {
+				t.Fatalf("expected computed nutriscore, got grade=%q source=%q", preview.NutriscoreGrade, preview.NutriscoreSource)
+			}
+			gradesByCase[tc.name] = preview.NutriscoreGrade
+		})
+	}
+
+	highSodGrade := gradesByCase["present positive sodium_mg parses and worsens Nutri-Score"]
+	zeroSodGrade := gradesByCase["explicit zero sodium_mg parses as 0"]
+	nullSodGrade := gradesByCase["explicit null sodium_mg parses as nil"]
+	if highSodGrade <= zeroSodGrade || highSodGrade <= nullSodGrade {
+		t.Fatalf("expected high sodium Nutri-Score (%q) to be strictly worse than zero (%q) and null (%q)", highSodGrade, zeroSodGrade, nullSodGrade)
 	}
 }
 
@@ -289,6 +375,13 @@ func TestVLMClient_ScanLabelRequestPayloadAndReasoningTolerance(t *testing.T) {
 	messages, ok := gotBody["messages"].([]any)
 	if !ok || len(messages) != 2 {
 		t.Fatalf("expected system+user messages in payload, got %v", gotBody["messages"])
+	}
+	sysMsg, ok := messages[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected system message object, got %T", messages[0])
+	}
+	if sysPrompt, ok := sysMsg["content"].(string); !ok || !strings.Contains(sysPrompt, `"sodium_mg"`) {
+		t.Fatalf("expected system prompt to request sodium_mg, got %v", sysMsg["content"])
 	}
 	userMsg, ok := messages[1].(map[string]any)
 	if !ok {

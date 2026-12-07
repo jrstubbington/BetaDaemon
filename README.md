@@ -112,6 +112,9 @@ Evaluated with BetaDaemon's strictly causal read-only replay harness ([`services
 
 </div>
 
+> [!NOTE]
+> **Validation Scope (`n = 1`):** BetaDaemon is currently calibrated and validated on a single male Type 1 Diabetes user (`n = 1`). Menstrual-cycle insulin-sensitivity modulation is not yet implemented or validated; it is planned as a future per-user learned phase prior.
+
 ---
 
 ## Quick Start
