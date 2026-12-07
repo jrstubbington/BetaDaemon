@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ReferenceArea, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2, HeartPulse } from 'lucide-react';
-import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion, API_BASE } from '../../api';
+import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion, fetchLatestSiteChange, fetchLatestSensorChange, errorMessage, isAbortError } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWindow } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
 import { SiteChangeModal } from '../modals/SiteChangeModal';
@@ -9,7 +9,6 @@ import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import ContextTagControl from '../shared/ContextTagControl';
 import { SleepSummaryChip } from '../shared/SleepTelemetry';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
-import { errorMessage, isAbortError } from '../../api';
 
 /**
  * One merged row on the unified 12-hour dashboard trajectory chart. Each
@@ -429,17 +428,13 @@ const DashboardTab: React.FC<{
       }
 
       try {
-        const siteRes = await fetch(`${API_BASE}/api/site_change/latest`, { signal });
+        const siteData = await fetchLatestSiteChange(signal);
         if (isStale()) return;
-        if (siteRes.ok) {
-          const siteData: { timestamp?: string } = await siteRes.json();
-          if (isStale()) return;
-          if (siteData && siteData.timestamp) {
-            const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
-            setSiteAgeHours(ageMs / (1000 * 60 * 60));
-          } else {
-            setSiteAgeHours(null);
-          }
+        if (siteData && siteData.timestamp) {
+          const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
+          setSiteAgeHours(ageMs / (1000 * 60 * 60));
+        } else {
+          setSiteAgeHours(null);
         }
       } catch (e: unknown) {
         if (!isAbortError(e)) {
@@ -450,17 +445,13 @@ const DashboardTab: React.FC<{
       if (isStale()) return;
 
       try {
-        const sensorRes = await fetch(`${API_BASE}/api/sensor_change/latest`, { signal });
+        const sensorData = await fetchLatestSensorChange(signal);
         if (isStale()) return;
-        if (sensorRes.ok) {
-          const sensorData: { timestamp?: string } = await sensorRes.json();
-          if (isStale()) return;
-          if (sensorData && sensorData.timestamp) {
-            const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
-            setSensorAgeHours(ageMs / (1000 * 60 * 60));
-          } else {
-            setSensorAgeHours(null);
-          }
+        if (sensorData && sensorData.timestamp) {
+          const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
+          setSensorAgeHours(ageMs / (1000 * 60 * 60));
+        } else {
+          setSensorAgeHours(null);
         }
       } catch (e: unknown) {
         if (!isAbortError(e)) {

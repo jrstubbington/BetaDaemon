@@ -13,7 +13,35 @@ import { attachClinicalCurveToPoints } from './components/optimize/counterfactua
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import { GI_TIERS } from './components/FoodLibrary/giTiers';
-import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, fetchClinicalSettings, saveClinicalSettingsApi, isAbortError, API_BASE, errorMessage, type CGMPoint, type LogbookEntry, type PhysiologyResponse } from './api';
+import {
+  triggerPhysiologyCalibration,
+  fetchSyncStatus,
+  fetchCurrentState,
+  deleteExclusion,
+  fetchClinicalSettings,
+  saveClinicalSettingsApi,
+  fetchCGM,
+  fetchLeaderboard,
+  fetchForecastBand,
+  fetchHistory,
+  fetchMeals as fetchMealsApi,
+  fetchFoods as fetchFoodsApi,
+  fetchLogbook,
+  logMeal,
+  logInsulin,
+  logMedication,
+  logSiteChange,
+  logSensorChange,
+  runOptimizer,
+  fetchPhysiology,
+  updateLogbookEntry,
+  isAbortError,
+  errorMessage,
+  type CGMPoint,
+  type LogbookEntry,
+  type PhysiologyResponse,
+  type LeaderboardScore,
+} from './api';
 import {
   DEFAULT_CLINICAL_SETTINGS,
   clinicalSettingsToDraft,
@@ -29,7 +57,18 @@ import {
   scaleMealComponents,
 } from './utils/mealQuantity';
 import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
-import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint, ClinicalSettings, ClinicalCounterfactual } from './types';
+import type {
+  SyncStatusResponse,
+  HistoricalData,
+  HistoricalMealEvent,
+  EditableEvent,
+  FoodItem,
+  MealBuilderRow,
+  OptimizeChartPoint,
+  ClinicalSettings,
+  TrajectoryState,
+  ResultsData,
+} from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
@@ -43,120 +82,11 @@ interface MealComponent {
   servings: number;
 }
 
-interface TrajectoryState {
-  time_min: number;
-  iob: number;
-  cob: number;
-  gut_stomach: number;
-  gut_intestine: number;
-  subq_1: number;
-  subq_2: number;
-  plasma_insulin: number;
-  x1: number;
-  x2: number;
-  x3: number;
-  q1: number;
-  q2: number;
-}
-
-interface StartingStateSnapshot {
-  mode: string;
-  bg: number;
-  iob: number;
-  cob: number;
-  raw_ode_iob: number;
-  model_type: string;
-  parameters_source: string;
-}
-
-interface ResultsData {
-  model_type?: string;
-  delivery_mode?: 'extended_wave' | 'split_bolus';
-  starting_state?: StartingStateSnapshot;
-  bolus_plan: {
-    ImmediateUnits: number;
-    DelayedUnits: number;
-    DelayMin: number;
-    PreBolusMin: number;
-  };
-  dose_schedule?: DoseSchedule;
-  schedule_breakdown?: string;
-  bg_curve: number[];
-  history: {
-    timestamp: string;
-    bg_error: number;
-    has_bg?: boolean;
-    bg_source?: string;
-    carbs_g: number;
-    fat_g: number;
-    protein_g: number;
-    fiber_g: number;
-    active_insulin: number;
-    time_sin: number;
-    time_cos: number;
-  }[];
-  states: TrajectoryState[];
-  is_coherent?: boolean;
-  coherence_reason?: string;
-  // Pure ODE (pre-LSTM-residual merge) glucose baseline across the horizon.
-  ode_baseline_mgdl?: number[];
-  // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
-  lstm_max_abs_delta: number;
-  confidence_metrics?: {
-    min_total_dose: number;
-    max_total_dose: number;
-    min_immediate_dose: number;
-    max_immediate_dose: number;
-    min_delayed_dose: number;
-    max_delayed_dose: number;
-  };
-  stability?: {
-    raw_dose: number;
-    smoothed_dose: number;
-    confidence: 'high' | 'medium' | 'low';
-    confidence_note: string;
-    variance: number;
-    is_stable: boolean;
-    sensor_anomaly: boolean;
-  };
-  clinical_recommendation?: {
-    carb_dose: number;
-    correction_dose: number;
-    total_dose: number;
-    icr: number;
-    cf: number;
-    target_bg: number;
-    current_bg: number;
-  };
-  // Additive, non-blocking ICR-reference comparison (display-only; omitted by
-  // older servers and for manual-sim / blocked runs).
-  ref_bolus_u?: number | null;
-  delta_from_ref_u?: number | null;
-  clinical_counterfactual?: ClinicalCounterfactual | null;
-}
-
 /** One row of the logbook trajectory overlay chart. */
 interface LogbookChartRow {
   time: number;
   predicted: number;
   actual?: number;
-}
-
-/** One ranked model row from the research leaderboard panel. */
-interface LeaderboardScore {
-  name: string;
-  blended_score: number;
-  correlation: number;
-  rmse: number;
-  clarke_zone_a?: number;
-  cgega_benign?: number;
-  predictions?: number[];
-}
-
-/** GET /api/leaderboard envelope used by the research panel. */
-interface LeaderboardApiResponse {
-  scores?: LeaderboardScore[];
-  actualBGs?: (number | null)[];
 }
 
 /**
@@ -614,10 +544,7 @@ const LogbookChart = ({ prediction, createdAt }: { prediction: number[], created
 
     // Fetch actual CGM
     const dur = prediction.length * 5;
-    fetch(`${API_BASE}/api/cgm?start=${encodeURIComponent(createdAt)}&duration=${dur}`, {
-      signal: controller.signal,
-    })
-      .then(r => r.json())
+    fetchCGM(createdAt, dur, controller.signal)
       .then((cgm: CGMPoint[]) => {
         if (controller.signal.aborted) return;
         // Merge CGM into nearest 5-min slots
@@ -1062,9 +989,7 @@ function App() {
     const { evalHours: hours, leaderboardSortBy: sortBy } = leaderboardQueryRef.current;
     setIsLeaderboardLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/api/leaderboard?hours=${hours}`);
-      if (!response.ok) throw new Error('Failed to load leaderboard data');
-      const data: LeaderboardApiResponse = await response.json();
+      const data = await fetchLeaderboard(hours);
       const rawScores = data.scores || [];
       const sorted = [...rawScores].sort((a, b) => {
         if (sortBy === 'blended') return b.blended_score - a.blended_score; // higher is better
@@ -1113,27 +1038,11 @@ function App() {
     return () => clearInterval(interval);
   }, [isPlaying, isFlowVisible, playbackSpeed, results]);
 
-  const fetchForecastBand = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/predictions/past`);
-      if (res.ok) {
-        const data = await res.json();
-        return data.forecast_band || [];
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return [];
-  };
-
   const loadHistoricalRecords = useCallback(async (hours: number) => {
     setIsHistoryLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/history?hours=${hours}`);
-      if (res.ok) {
-        const data = await res.json();
-        setHistoryData(data);
-      }
+      const data = await fetchHistory(hours);
+      setHistoryData(data);
     } catch (e) {
       console.error(e);
       showNotification('Failed to load historical data', 'error');
@@ -1171,11 +1080,8 @@ function App() {
   // React Compiler sees it defined before first use.
   const fetchMeals = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/meals`);
-      if (res.ok) {
-        const data = await res.json();
-        setMealsList(data || []);
-      }
+      const data = await fetchMealsApi();
+      setMealsList(data || []);
     } catch (e) {
       console.error(e);
     }
@@ -1212,11 +1118,8 @@ function App() {
 
   const loadFoods = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/foods`);
-      if (res.ok) {
-        const data = await res.json();
-        setFoods(data || []);
-      }
+      const data = await fetchFoodsApi();
+      setFoods(data || []);
     } catch (e) {
       console.error("Failed to load foods:", e);
     }
@@ -1224,11 +1127,8 @@ function App() {
 
   const loadLogbookEntries = useCallback(async () => {
     try {
-      const r = await fetch(`${API_BASE}/api/logbook`);
-      if (r.ok) {
-        const data = await r.json();
-        setLogbookEntries(data || []);
-      }
+      const data = await fetchLogbook();
+      setLogbookEntries(data || []);
     } catch {
       // ignore transient errors
     }
@@ -1448,13 +1348,9 @@ function App() {
   const handleLogSubmit = async (e: { preventDefault: () => void }) => {
     e.preventDefault();
     try {
-      let endpoint: string;
-      let body: Record<string, unknown>;
       if (logType === 'medication') {
-        endpoint = '/api/log/medication';
-        body = { medication: 'adderall_xr', dose_mg: 20.0 };
+        await logMedication({ medication: 'adderall_xr', dose_mg: 20.0 });
       } else if (logType === 'meal') {
-        endpoint = '/api/log/meal';
         let finalCarbs = formData.carbs_g;
         let finalFat = formData.fat_g;
         let finalProtein = formData.protein_g;
@@ -1494,7 +1390,7 @@ function App() {
             }
           }
         }
-        body = {
+        await logMeal({
           name: finalName || 'Unnamed Meal',
           carbs_g: finalCarbs,
           fat_g: finalFat,
@@ -1503,56 +1399,45 @@ function App() {
           fiber_g: finalFiber,
           glycemic_index: finalGI,
           ...(foodLinks ? { food_links: foodLinks, food_ids: foodIds } : {}),
-        };
+        });
       } else if (logType === 'site_change') {
-        endpoint = '/api/log/site_change';
-        body = {
-          location: logFormData.location || 'Abdomen',
-          notes: logFormData.notes || '',
-          ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
-          ...(logFormData.previous_site_failed
-            ? {
-                previous_site_failed: true,
-                failure_lookback_hours: logFormData.failure_lookback_hours > 0 ? logFormData.failure_lookback_hours : 8,
-              }
-            : {}),
-        };
+        await logSiteChange(
+          logFormData.location || 'Abdomen',
+          logFormData.notes || '',
+          {
+            ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
+            ...(logFormData.previous_site_failed
+              ? {
+                  previous_site_failed: true,
+                  failure_lookback_hours: logFormData.failure_lookback_hours > 0 ? logFormData.failure_lookback_hours : 8,
+                }
+              : {}),
+          },
+        );
       } else if (logType === 'sensor_change') {
-        endpoint = '/api/log/sensor_change';
-        body = {
-          location: logFormData.location || 'Abdomen',
-          notes: logFormData.notes || '',
-          ...(logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : {}),
-        };
+        await logSensorChange(
+          logFormData.location || 'Abdomen',
+          logFormData.notes || '',
+          logFormData.timestamp ? { timestamp: new Date(logFormData.timestamp).toISOString() } : undefined,
+        );
       } else {
-        endpoint = '/api/log/insulin';
-        body = { units: logFormData.units, type: logFormData.type, duration_min: logFormData.duration_min || 0 };
+        await logInsulin({ units: logFormData.units, type: logFormData.type, duration_min: logFormData.duration_min || 0 });
       }
 
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-
-      if (res.ok) {
-        showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
-        if (logType !== 'meal') {
-          setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
-        } else {
-          setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
-          setMealBuilderRows([]);
-        }
-        await handleEventsMutated();
-        if (results) {
-          handleSimulate(new Event('submit'));
-        }
+      showNotification(`${logType === 'site_change' ? 'Site Change' : logType === 'sensor_change' ? 'Sensor Change' : logType.charAt(0).toUpperCase() + logType.slice(1)} committed to history`, 'success');
+      if (logType !== 'meal') {
+        setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
       } else {
-        showNotification(`Failed to log ${logType}`, 'error');
+        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+        setMealBuilderRows([]);
       }
-    } catch (e) {
-      console.error(e);
-      showNotification('Command connection lost', 'error');
+      await handleEventsMutated();
+      if (results) {
+        handleSimulate(new Event('submit'));
+      }
+    } catch (err: unknown) {
+      console.error(err);
+      showNotification(errorMessage(err, `Failed to log ${logType}`), 'error');
     }
   };
 
@@ -1601,15 +1486,7 @@ function App() {
       // to the profile weight instead of sending a degenerate 0 kg to the solver.
       const simData = { ...formData, weight: resolveLogWeight(formData.weight), carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
 
-      const response = await fetch(`${API_BASE}/api/optimize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(simData)
-      });
-
-      if (!response.ok) throw new Error('Failed to fetch from API');
-
-      const data: ResultsData = await response.json();
+      const data = await runOptimizer(simData);
       setResults(data);
       setResultsStartMs(Date.now()); // Anchor the ODE baseline horizon to this run
       setCurrentTimeIndex(data.history.length); // Set to t=0
@@ -1698,9 +1575,7 @@ function App() {
   const loadPhysiology = async () => {
     setIsPhysiologyLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/api/physiology`);
-      if (!response.ok) throw new Error('Failed to load physiology data');
-      const data = await response.json();
+      const data = await fetchPhysiology();
       setPhysiologyData(data);
     } catch (err: unknown) {
       showNotification(errorMessage(err, 'Failed to load physiology data'), 'error');
@@ -2691,7 +2566,7 @@ function App() {
                                 if (logbookEditData.user_notes) body.user_notes = logbookEditData.user_notes;
                                 if (logbookEditData.outcome_notes) body.outcome_notes = logbookEditData.outcome_notes;
                                 if (logbookEditData.user_action) body.user_action = logbookEditData.user_action;
-                                fetch(`${API_BASE}/api/logbook`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) })
+                                updateLogbookEntry(body)
                                   .then(() => { setLogbookEditId(null); loadLogbookEntries(); });
                               }}>
                                 Save Changes

@@ -259,6 +259,12 @@ export interface ForecastPoint {
   high: number;
 }
 
+export interface ForecastBucket {
+  min: number;
+  max: number;
+  mean: number;
+}
+
 export interface BioStatBar {
   id: string;
   name: string;
@@ -519,6 +525,24 @@ export interface ResultsData extends OptimizeReferenceComparison {
     max_immediate_dose: number;
     min_delayed_dose: number;
     max_delayed_dose: number;
+  };
+  stability?: {
+    raw_dose: number;
+    smoothed_dose: number;
+    confidence: 'high' | 'medium' | 'low';
+    confidence_note: string;
+    variance: number;
+    is_stable: boolean;
+    sensor_anomaly: boolean;
+  };
+  clinical_recommendation?: {
+    carb_dose: number;
+    correction_dose: number;
+    total_dose: number;
+    icr: number;
+    cf: number;
+    target_bg: number;
+    current_bg: number;
   };
 }
 
@@ -1057,4 +1081,37 @@ export interface CounterfactualScorecardResponse {
   skipped_insufficient_bg: number;
   skipped_no_state: number;
   meals: CounterfactualMealRow[];
+}
+
+export interface AblationResult {
+  id: number;
+  studyId: string;
+  configName: string;
+  description: string;
+  extRef: string;
+  depth: number; // 0=reference, 1=single, 2=pair, 3=triple
+  evalRmse: number;
+  params: number[];
+  divergence: Record<string, number>;
+  predictions: number[];
+  actuals: number[];
+  cgegaOverall: number;
+  cgegaBenign: number;
+  cgegaHypo: number;
+  cgegaEu: number;
+  cgegaHyper: number;
+}
+
+export interface AblationProgress {
+  running: boolean;
+  totalConfigs: number;
+  completedNum: number;
+  currentConfig: string;
+  startedAt: string; // RFC3339 timestamp from server
+  results: {
+    configName: string;
+    rmse: number;
+    deltaRmse: number;
+    deltaPct: number;
+  }[];
 }

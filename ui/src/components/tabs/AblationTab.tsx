@@ -1,40 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, ComposedChart, Line, ReferenceLine } from 'recharts';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
-import { API_BASE } from '../../api';
-
-interface AblationResult {
-  id: number;
-  studyId: string;
-  configName: string;
-  description: string;
-  extRef: string;
-  depth: number; // 0=reference, 1=single, 2=pair, 3=triple
-  evalRmse: number;
-  params: number[];
-  divergence: Record<string, number>;
-  predictions: number[];
-  actuals: number[];
-  cgegaOverall: number;
-  cgegaBenign: number;
-  cgegaHypo: number;
-  cgegaEu: number;
-  cgegaHyper: number;
-}
-
-interface AblationProgress {
-  running: boolean;
-  totalConfigs: number;
-  completedNum: number;
-  currentConfig: string;
-  startedAt: string; // RFC3339 timestamp from server
-  results: {
-    configName: string;
-    rmse: number;
-    deltaRmse: number;
-    deltaPct: number;
-  }[];
-}
+import { fetchAblationResults, fetchAblationProgress, startAblationRun } from '../../api';
+import type { AblationProgress, AblationResult } from '../../types';
 
 /** One ΔRMSE ablation bar entry. */
 interface RmseChartEntry {
@@ -150,28 +118,20 @@ const AblationTab: React.FC = () => {
 
   const loadResults = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API_BASE}/api/ablation/results`, { signal });
-      if (signal?.aborted || !mountedRef.current) return;
-      if (res.ok) {
-        const data = await res.json();
-        if (!signal?.aborted && mountedRef.current) {
-          setResults(data || []);
-        }
+      const data = await fetchAblationResults(signal);
+      if (!signal?.aborted && mountedRef.current) {
+        setResults(data || []);
       }
     } catch { /* silent */ }
   }, []);
 
   const pollProgress = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API_BASE}/api/ablation/progress`, { signal });
+      const data = await fetchAblationProgress(signal);
       if (signal?.aborted || !mountedRef.current) return false;
-      if (res.ok) {
-        const data: AblationProgress = await res.json();
-        if (signal?.aborted || !mountedRef.current) return false;
-        setProgress(data);
-        setIsRunning(data.running);
-        return data.running;
-      }
+      setProgress(data);
+      setIsRunning(data.running);
+      return data.running;
     } catch { /* silent */ }
     return false;
   }, []);
@@ -232,16 +192,8 @@ const AblationTab: React.FC = () => {
       results: [],
     });
     try {
-      const url = fresh ? `${API_BASE}/api/ablation/run?fresh=true` : `${API_BASE}/api/ablation/run`;
-      const res = await fetch(url, { method: 'POST' });
+      await startAblationRun(fresh);
       startRequestDoneRef.current = true;
-      if (!res.ok) {
-        if (mountedRef.current) {
-          setIsStarting(false);
-          setIsRunning(false);
-        }
-        return;
-      }
       // Immediately poll to get real data
       const stillRunning = await pollProgress();
       if (!stillRunning && mountedRef.current) {

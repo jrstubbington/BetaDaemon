@@ -105,7 +105,7 @@ export interface CaseStudyHeartRateFields {
 
 export const fetchForecastBand = async (signal?: AbortSignal) => {
   try {
-    const data = await request<{ forecast_band?: import('./types').ForecastPoint[] }>('/api/predictions/past', { signal });
+    const data = await request<{ forecast_band?: import('./types').ForecastBucket[] }>('/api/predictions/past', { signal });
     return data.forecast_band || [];
   } catch (err: unknown) {
     if (isAbortError(err)) throw err;
@@ -171,6 +171,28 @@ export const logSiteChange = (
         }
       : {}),
   });
+
+export const logSensorChange = (
+  location = 'Abdomen',
+  notes = '',
+  options?: {
+    timestamp?: string;
+  }
+) =>
+  post<{ status: string }>('/api/log/sensor_change', {
+    location,
+    notes,
+    ...(options?.timestamp ? { timestamp: options.timestamp } : {}),
+  });
+
+export const fetchLatestSiteChange = (signal?: AbortSignal) =>
+  request<{ timestamp?: string }>('/api/site_change/latest', { signal });
+
+export const fetchLatestSensorChange = (signal?: AbortSignal) =>
+  request<{ timestamp?: string }>('/api/sensor_change/latest', { signal });
+
+export const executePlan = (payload: unknown) =>
+  post<StatusResponse>('/api/log/execute', payload);
 
 // ── Exclusion Windows ───────────────────────────────────
 export const fetchExclusions = (hours?: number, signal?: AbortSignal) =>
@@ -466,22 +488,24 @@ export const logInsulin = (data: unknown) =>
 
 // ── Leaderboard ─────────────────────────────────────────
 /** One ranked model row from GET /api/leaderboard. */
-export interface LeaderboardEntry {
-  model_name: string;
+export interface LeaderboardScore {
+  name: string;
+  blended_score: number;
+  correlation: number;
   rmse: number;
-  mae: number;
-  cgega_overall: number;
-  time_in_range_pct: number;
-  hypo_events: number;
+  clarke_zone_a?: number;
+  cgega_benign?: number;
+  predictions?: number[];
 }
 
 /** GET /api/leaderboard envelope. */
-export interface LeaderboardResponse {
-  rankings?: LeaderboardEntry[];
+export interface LeaderboardApiResponse {
+  scores?: LeaderboardScore[];
+  actualBGs?: (number | null)[];
 }
 
 export const fetchLeaderboard = (hours: number) =>
-  request<LeaderboardResponse>(`/api/leaderboard?hours=${hours}`);
+  request<LeaderboardApiResponse>(`/api/leaderboard?hours=${hours}`);
 
 // ── Trends & Food Insights ──────────────────────────────
 /** One 5-minute time-of-day aggregation bucket on the AGP overlay. */
@@ -870,3 +894,13 @@ export const fetchCounterfactualScorecard = (days = 14, signal?: AbortSignal) =>
 
 export const fetchMLStatus = (signal?: AbortSignal) =>
   request<import('./types').MLStatusResponse>('/api/research/ml-status', { signal });
+
+// ── Ablation ────────────────────────────────────────────
+export const fetchAblationResults = (signal?: AbortSignal) =>
+  request<import('./types').AblationResult[]>('/api/ablation/results', { signal });
+
+export const fetchAblationProgress = (signal?: AbortSignal) =>
+  request<import('./types').AblationProgress>('/api/ablation/progress', { signal });
+
+export const startAblationRun = (fresh = false) =>
+  post<StatusResponse>(fresh ? '/api/ablation/run?fresh=true' : '/api/ablation/run', {});
