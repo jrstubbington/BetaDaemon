@@ -593,14 +593,20 @@ func (c *VLMClient) chatCompletion(ctx context.Context, systemPrompt string, use
 	payload := map[string]any{
 		"model":       c.cfg.Model,
 		"temperature": 0.1,
-		// `think` is an Ollama extension accepted on its OpenAI-compatible
-		// endpoint. Qwen3-VL otherwise emits reasoning/thinking tokens that
-		// consume the whole context and latency budget; thinking is
-		// undesirable for structured label extraction, so it is disabled.
-		"think": false,
+		// `think` is a native /api/chat field that Ollama's
+		// OpenAI-compatible /v1/chat/completions endpoint ignores, so
+		// Qwen3-VL would still emit reasoning tokens that consume the
+		// context and latency budget. The OpenAI-compatible control
+		// Ollama does honour here is `reasoning_effort: "none"`, which
+		// maps to disabled thinking; `response_format` additionally
+		// guarantees the response body is a JSON object so label
+		// extraction cannot ramble into prose.
+		"reasoning_effort": "none",
 		// Bound generation so a runaway completion cannot outlive the
 		// configured client timeout.
 		"max_tokens": defaultVLMMaxTokens,
+		// Force a valid JSON object response rather than free-form text.
+		"response_format": map[string]any{"type": "json_object"},
 		"messages": []map[string]any{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userContent},

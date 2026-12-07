@@ -270,9 +270,17 @@ func TestVLMClient_ScanLabelRequestPayloadAndReasoningTolerance(t *testing.T) {
 	if gotBody["model"] != "qwen3-vl:8b" {
 		t.Fatalf("expected model in payload, got %v", gotBody["model"])
 	}
-	think, ok := gotBody["think"].(bool)
-	if !ok || think {
-		t.Fatalf("expected think:false in payload, got %v", gotBody["think"])
+	// `think` is a native /api/chat field that the OpenAI-compatible
+	// /v1/chat/completions endpoint ignores; it must never come back.
+	if _, stillPresent := gotBody["think"]; stillPresent {
+		t.Fatalf("expected `think` to be absent from payload, got %v", gotBody["think"])
+	}
+	if effort, ok := gotBody["reasoning_effort"].(string); !ok || effort != "none" {
+		t.Fatalf("expected reasoning_effort:\"none\" in payload, got %v", gotBody["reasoning_effort"])
+	}
+	respFormat, ok := gotBody["response_format"].(map[string]any)
+	if !ok || respFormat["type"] != "json_object" {
+		t.Fatalf("expected response_format:{\"type\":\"json_object\"} in payload, got %v", gotBody["response_format"])
 	}
 	maxTokens, ok := gotBody["max_tokens"].(float64)
 	if !ok || int(maxTokens) != defaultVLMMaxTokens {
