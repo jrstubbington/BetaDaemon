@@ -8,6 +8,8 @@ package main
 import (
 	"database/sql"
 	"testing"
+
+	"betadaemon/pkg/dbschema"
 )
 
 func TestSleepContextSchemaAdditiveIdempotentPreservesLegacy(t *testing.T) {
@@ -30,15 +32,15 @@ func TestSleepContextSchemaAdditiveIdempotentPreservesLegacy(t *testing.T) {
 	}
 
 	// First apply creates everything; re-apply is a strict no-op.
-	if err := ApplySleepContextTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(db); err != nil {
 		t.Fatalf("first apply: %v", err)
 	}
-	if err := ApplySleepContextTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(db); err != nil {
 		t.Fatalf("re-apply: %v", err)
 	}
 
 	// Expected objects exist exactly once.
-	for _, name := range expectedSleepContextObjects() {
+	for _, name := range dbschema.ExpectedSleepContextObjects() {
 		var count int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&count); err != nil {
 			t.Fatalf("check %s: %v", name, err)
@@ -52,15 +54,15 @@ func TestSleepContextSchemaAdditiveIdempotentPreservesLegacy(t *testing.T) {
 	// untouched.
 	var checksum string
 	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		sleepContextMigrationID).Scan(&checksum); err != nil {
+		dbschema.SleepContextMigrationID).Scan(&checksum); err != nil {
 		t.Fatalf("ledger read: %v", err)
 	}
-	if checksum != sleepContextTelemetryChecksum() {
-		t.Errorf("ledger checksum = %s, want %s", checksum, sleepContextTelemetryChecksum())
+	if checksum != dbschema.SleepContextTelemetryChecksum() {
+		t.Errorf("ledger checksum = %s, want %s", checksum, dbschema.SleepContextTelemetryChecksum())
 	}
 	var basalLedgerRows int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		basalTelemetryMigrationID).Scan(&basalLedgerRows); err != nil {
+		dbschema.BasalTelemetryMigrationID).Scan(&basalLedgerRows); err != nil {
 		t.Fatalf("basal ledger read: %v", err)
 	}
 	if basalLedgerRows != 0 {
@@ -109,26 +111,26 @@ func TestSleepContextSchemaRefusesIncompatibleExistingTable(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE sleep_sessions (id INTEGER PRIMARY KEY, rate REAL)`); err != nil {
 		t.Fatalf("seed incompatible table: %v", err)
 	}
-	if err := ApplySleepContextTelemetrySchema(db); err == nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(db); err == nil {
 		t.Fatal("expected adoption refusal for incompatible sleep_sessions, got nil")
 	}
 }
 
 func TestSleepContextSchemaNilHandle(t *testing.T) {
-	if err := ApplySleepContextTelemetrySchema(nil); err == nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(nil); err == nil {
 		t.Error("ApplySleepContextTelemetrySchema(nil) = nil error, want error")
 	}
-	if ready, err := SleepContextTelemetrySchemaReady(nil); err == nil || ready {
+	if ready, err := dbschema.SleepContextTelemetrySchemaReady(nil); err == nil || ready {
 		t.Errorf("SleepContextTelemetrySchemaReady(nil) = (%v, %v), want (false, error)", ready, err)
 	}
 }
 
 func TestSleepContextSchemaReadyHelper(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplySleepContextTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(db); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	ready, err := SleepContextTelemetrySchemaReady(db)
+	ready, err := dbschema.SleepContextTelemetrySchemaReady(db)
 	if err != nil || !ready {
 		t.Errorf("ready = %v, err = %v after apply; want true, nil", ready, err)
 	}
@@ -144,11 +146,11 @@ func TestSleepContextSchemaInitDBIntegration(t *testing.T) {
 	defer db.Close()
 	init := InitDB(":memory:")
 	defer init.Close()
-	ready, err := SleepContextTelemetrySchemaReady(init)
+	ready, err := dbschema.SleepContextTelemetrySchemaReady(init)
 	if err != nil || !ready {
 		t.Fatalf("sleep schema ready after InitDB = %v, err = %v; want true, nil", ready, err)
 	}
-	basalReady, err := BasalTelemetrySchemaReady(init)
+	basalReady, err := dbschema.BasalTelemetrySchemaReady(init)
 	if err != nil || !basalReady {
 		t.Errorf("basal schema ready after InitDB = %v, err = %v; want true, nil", basalReady, err)
 	}

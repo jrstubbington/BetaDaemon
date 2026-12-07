@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # BetaDaemon ML service (FastAPI + CPU-only PyTorch).
-# Build context: services/ml (set by docker compose).
+# Build from the REPOSITORY ROOT so the shared root .dockerignore applies:
+#   docker build -f deploy/docker/ml.Dockerfile -t betadaemon-ml:latest .
 #
 # MODEL_DIR: directory where trainer.py persists/loads model.pt.
 # Default here is /models; docker-compose overrides it to /data/models so the
@@ -17,7 +18,7 @@ WORKDIR /app
 
 # Install dependencies from pinned requirements.txt as the single source of truth.
 # Install the pinned CPU-only PyTorch wheel first to avoid pulling multi-GB CUDA wheels.
-COPY requirements.txt ./
+COPY services/ml/requirements.txt ./
 RUN torch_spec="$(grep -i '^torch==' requirements.txt)" \
     && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "$torch_spec" \
     && grep -vi '^torch' requirements.txt > /tmp/reqs.txt \
@@ -28,7 +29,7 @@ RUN torch_spec="$(grep -i '^torch==' requirements.txt)" \
 RUN mkdir -p /models
 
 # Application code (features.py, main.py, trainer.py, model/lstm.py, ...).
-COPY . .
+COPY services/ml/ ./
 
 EXPOSE 8000
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

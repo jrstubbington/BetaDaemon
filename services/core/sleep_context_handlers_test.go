@@ -11,10 +11,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // doRawRequest sends a literal string body (for trailing-JSON/oversize cases
@@ -657,7 +658,7 @@ func TestSleepContextSchemaAppliedByConfigureDBAndIdempotent(t *testing.T) {
 	setupTestDB(t)
 
 	// configureDB (via setupTestDB) must have applied the migration.
-	ready, err := SleepContextTelemetrySchemaReady(db)
+	ready, err := dbschema.SleepContextTelemetrySchemaReady(db)
 	if err != nil || !ready {
 		t.Fatalf("sleep schema ready after configureDB = %v, err = %v; want true, nil", ready, err)
 	}
@@ -667,7 +668,7 @@ func TestSleepContextSchemaAppliedByConfigureDBAndIdempotent(t *testing.T) {
 		VALUES ('illness', '2026-12-05T06:00:00.000000000Z', '2026-12-05T14:00:00.000000000Z', '2026-12-05T14:00:00.000000000Z')`); err != nil {
 		t.Fatalf("seed tag: %v", err)
 	}
-	if err := ApplySleepContextTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(db); err != nil {
 		t.Fatalf("re-apply: %v", err)
 	}
 	var id int
@@ -680,7 +681,7 @@ func TestSleepContextSchemaAppliedByConfigureDBAndIdempotent(t *testing.T) {
 	}
 	var ledgerRows int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		sleepContextMigrationID).Scan(&ledgerRows); err != nil {
+		dbschema.SleepContextMigrationID).Scan(&ledgerRows); err != nil {
 		t.Fatalf("ledger read: %v", err)
 	}
 	if ledgerRows != 1 {
@@ -688,30 +689,20 @@ func TestSleepContextSchemaAppliedByConfigureDBAndIdempotent(t *testing.T) {
 	}
 }
 
-// TestSleepContextSchemaParityWithCollector asserts the core DDL constant is
-// byte-identical to the collector's, so both services can safely share one
-// SQLite file (design §4.2 step 5).
-func TestSleepContextSchemaParityWithCollector(t *testing.T) {
-	src, err := os.ReadFile("../collector/sleep_context_schema.go")
-	if err != nil {
-		t.Fatalf("read collector schema source: %v", err)
+// TestSleepContextSchemaSharedChecksumWithConfigureDB asserts that configureDB
+// records the shared dbschema.SleepContextTelemetryChecksum() under
+// dbschema.SleepContextMigrationID, ensuring core and collector share one DDL.
+func TestSleepContextSchemaSharedChecksumWithConfigureDB(t *testing.T) {
+	setupTestDB(t)
+	var recorded string
+	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`,
+		dbschema.SleepContextMigrationID).Scan(&recorded); err != nil {
+		t.Fatalf("read ledger checksum: %v", err)
 	}
-	const marker = "sleepContextTelemetryDDL = `"
-	i := strings.Index(string(src), marker)
-	if i < 0 {
-		t.Fatalf("collector DDL marker not found")
+	if dbschema.SleepContextTelemetryDDL == "" || dbschema.SleepContextTelemetryChecksum() == "" {
+		t.Fatal("shared sleep/context DDL and checksum must not be empty")
 	}
-	start := i + len(marker)
-	j := strings.Index(string(src)[start:], "`")
-	if j < 0 {
-		t.Fatalf("collector DDL terminator not found")
-	}
-	collectorDDL := string(src)[start : start+j]
-	if collectorDDL != sleepContextTelemetryDDL {
-		t.Errorf("core and collector sleep/context DDL differ:\ncore len=%d\ncollector len=%d",
-			len(sleepContextTelemetryDDL), len(collectorDDL))
-	}
-	if sleepContextTelemetryChecksum() == "" {
-		t.Error("checksum must not be empty")
+	if recorded != dbschema.SleepContextTelemetryChecksum() {
+		t.Errorf("configureDB recorded checksum %q, want shared %q", recorded, dbschema.SleepContextTelemetryChecksum())
 	}
 }

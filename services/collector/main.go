@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 type BGReading struct {
@@ -45,7 +47,7 @@ func main() {
 		log.Fatalf("Failed to create data directory: %v", err)
 	}
 
-	dbPath := getDBPath()
+	dbPath := dbschema.GetDBPath()
 	db = InitDB(dbPath)
 	defer db.Close()
 

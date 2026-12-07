@@ -106,7 +106,7 @@ Responsible for external data ingestion and manual logging. Runs as a standalone
 | `dexcom.go` | Dexcom Share API client — polls CGM readings every 5 min |
 | `glooko.go`, `glooko_polling.go`, `glooko_sync.go`, `glooko_basal_store.go` | Glooko API client, polling loop, deduplicated bolus/basal sync, and basal telemetry persistence |
 | `google_auth.go`, `google_health.go`, `google_health_polling.go`, `google_health_sleep.go`, `sleep_store.go` | Google OAuth2 routes and observational activity, heart-rate, and sleep session ingestion |
-| `db.go`, `basal_schema.go`, `sleep_context_schema.go`, `db_path.go` | SQLite schema/WAL initialization, additive versioned telemetry migrations, and DB path resolution |
+| `db.go` (plus shared `pkg/dbschema/`) | SQLite schema/WAL initialization; additive versioned telemetry migrations and DB path resolution live in shared `betadaemon/pkg/dbschema` |
 
 ---
 

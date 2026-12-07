@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // sleepContextCanonicalLayout matches CanonicalUTC output exactly.
@@ -124,7 +126,7 @@ func ReadSleepSessionsRange(ctx context.Context, conn *sql.DB, start, end time.T
 
 	query := `SELECT ` + sleepSessionColumns + ` FROM sleep_sessions
 		WHERE start_utc < ? AND end_utc > ?`
-	args := []interface{}{CanonicalUTC(end), CanonicalUTC(start)}
+	args := []interface{}{dbschema.CanonicalUTC(end), dbschema.CanonicalUTC(start)}
 	if source != "" {
 		query += ` AND source = ?`
 		args = append(args, source)
@@ -186,8 +188,8 @@ type SleepSummary struct {
 //     exceed their union.
 func SummarizeSleepSessions(sessions []SleepSession, start, end time.Time) (SleepSummary, error) {
 	summary := SleepSummary{
-		StartUTC:      CanonicalUTC(start),
-		EndUTC:        CanonicalUTC(end),
+		StartUTC:      dbschema.CanonicalUTC(start),
+		EndUTC:        dbschema.CanonicalUTC(end),
 		DurationBasis: "session_intervals",
 		Sessions:      []SleepSession{},
 	}
@@ -274,7 +276,7 @@ func SummarizeSleepSessions(sessions []SleepSession, start, end time.Time) (Slee
 	summary.TotalMin = &totalMin
 	summary.OverlapDeduplicated = unmergedNs > unionNs
 	latestEnd := time.Unix(0, latestClippedEndNs).UTC()
-	latestEndStr := CanonicalUTC(latestEnd)
+	latestEndStr := dbschema.CanonicalUTC(latestEnd)
 	summary.LatestEndUTC = &latestEndStr
 	summary.Sessions = overlapping
 	return summary, nil

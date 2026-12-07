@@ -1,4 +1,4 @@
-package main
+package dbschema
 
 // Track A — Reliable 5-Minute Basal Telemetry: additive, versioned, reversible schema.
 //
@@ -18,10 +18,8 @@ package main
 //     their rows). The optional destructive downgrade is `DropBasalTelemetrySchema`
 //     (operator-invoked only, never automatic; export new data first).
 //
-// This file intentionally duplicates services/collector/basal_schema.go (same DDL and
-// checksum): collector and core are separate main-package modules, so neither can import
-// the other, and Track A adds no shared module (see plan §6 A1). Tests in both packages
-// assert the two initializers produce an identical object set and ledger checksum.
+// Shared across both betadaemon/core and betadaemon/collector via betadaemon/pkg/dbschema
+// so both services share one single-source-of-truth DDL and checksum.
 
 import (
 	"context"
@@ -33,8 +31,8 @@ import (
 	"time"
 )
 
-// basalTelemetryMigrationID identifies the single Track A V1 migration.
-const basalTelemetryMigrationID = "track_a_001"
+// BasalTelemetryMigrationID identifies the single Track A V1 migration.
+const BasalTelemetryMigrationID = "track_a_001"
 
 // basalTelemetryCanonicalTimeLayout is fixed-width UTC with nine fractional digits.
 const basalTelemetryCanonicalTimeLayout = "2006-01-02T15:04:05.000000000"
@@ -47,13 +45,13 @@ func CanonicalUTC(t time.Time) string {
 	return t.UTC().Format(basalTelemetryCanonicalTimeLayout) + "Z"
 }
 
-// basalTelemetryDDL is the exact V1 DDL. Checksummed by basalTelemetryChecksum.
+// BasalTelemetryDDL is the exact V1 DDL. Checksummed by BasalTelemetryChecksum.
 // Time integers are signed Unix nanoseconds in UTC; canonical text uses
 // CanonicalUTC. All comparisons/identities use integers so SQLite second-level
 // string truncation can never merge distinct events.
 // The data tables are CREATE IF NOT EXISTS so an interrupted first apply can be
 // resumed; the ledger itself is guarded by the migration pre-check.
-const basalTelemetryDDL = `
+const BasalTelemetryDDL = `
 CREATE TABLE IF NOT EXISTS basal_telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     record_type TEXT NOT NULL CHECK (record_type IN ('event','bucket')),
@@ -153,14 +151,14 @@ CREATE INDEX IF NOT EXISTS idx_sync_attempts_stream
     ON sync_range_attempts(source, subject_key, device_key, stream, started_at_utc_ns);
 `
 
-// basalTelemetryChecksum returns the hex sha256 of the exact DDL above.
-func basalTelemetryChecksum() string {
-	sum := sha256.Sum256([]byte(basalTelemetryDDL))
+// BasalTelemetryChecksum returns the hex sha256 of the exact DDL above.
+func BasalTelemetryChecksum() string {
+	sum := sha256.Sum256([]byte(BasalTelemetryDDL))
 	return hex.EncodeToString(sum[:])
 }
 
-// expectedBasalTelemetryObjects is the object set (tables + indexes) V1 must create.
-func expectedBasalTelemetryObjects() []string {
+// ExpectedBasalTelemetryObjects is the object set (tables + indexes) V1 must create.
+func ExpectedBasalTelemetryObjects() []string {
 	return []string{
 		"telemetry_schema_migrations",
 		"basal_telemetry",
@@ -262,7 +260,7 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 		}
 	}()
 
-	wantChecksum := basalTelemetryChecksum()
+	wantChecksum := BasalTelemetryChecksum()
 
 	// Ledger table itself is created-if-absent; everything else is gated on the ledger.
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS telemetry_schema_migrations (
@@ -276,7 +274,7 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 	var ledgerChecksum string
 	err = conn.QueryRowContext(ctx,
 		`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		basalTelemetryMigrationID).Scan(&ledgerChecksum)
+		BasalTelemetryMigrationID).Scan(&ledgerChecksum)
 
 	needCreate := false
 	switch {
@@ -284,7 +282,7 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 		// Already applied: verify the recorded checksum matches this binary's DDL.
 		if ledgerChecksum != wantChecksum {
 			return fmt.Errorf("basal telemetry schema: migration %s recorded checksum %s does not match this binary (%s); refusing to run against an incompatible schema",
-				basalTelemetryMigrationID, ledgerChecksum, wantChecksum)
+				BasalTelemetryMigrationID, ledgerChecksum, wantChecksum)
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		needCreate = true
@@ -300,7 +298,7 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 			return fmt.Errorf("basal telemetry schema: inspect sqlite_master: %w", err)
 		}
 		anyDataObject := false
-		for _, name := range expectedBasalTelemetryObjects()[1:] { // skip the ledger itself
+		for _, name := range ExpectedBasalTelemetryObjects()[1:] { // skip the ledger itself
 			if objects[name] {
 				anyDataObject = true
 				break
@@ -315,12 +313,12 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 				return errors.New("basal telemetry schema: basal_telemetry exists without a matching ledger row and does not match the V1 column set; refusing adoption")
 			}
 		}
-		if _, err := conn.ExecContext(ctx, basalTelemetryDDL); err != nil {
+		if _, err := conn.ExecContext(ctx, BasalTelemetryDDL); err != nil {
 			return fmt.Errorf("basal telemetry schema: apply track_a_001 DDL: %w", err)
 		}
 		if _, err := conn.ExecContext(ctx,
 			`INSERT INTO telemetry_schema_migrations (migration_id, checksum, applied_at_utc_ns) VALUES (?, ?, ?)`,
-			basalTelemetryMigrationID, wantChecksum, time.Now().UTC().UnixNano()); err != nil {
+			BasalTelemetryMigrationID, wantChecksum, time.Now().UTC().UnixNano()); err != nil {
 			return fmt.Errorf("basal telemetry schema: record ledger row: %w", err)
 		}
 	}
@@ -330,7 +328,7 @@ func ApplyBasalTelemetrySchema(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("basal telemetry schema: verify objects: %w", err)
 	}
-	for _, name := range expectedBasalTelemetryObjects() {
+	for _, name := range ExpectedBasalTelemetryObjects() {
 		if !objects[name] {
 			return fmt.Errorf("basal telemetry schema: expected object %q missing after migration", name)
 		}
@@ -350,7 +348,7 @@ func BasalTelemetrySchemaReady(db *sql.DB) (bool, error) {
 	}
 	var count int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		basalTelemetryMigrationID).Scan(&count); err != nil {
+		BasalTelemetryMigrationID).Scan(&count); err != nil {
 		return false, err
 	}
 	return count == 1, nil
@@ -398,7 +396,7 @@ func DropBasalTelemetrySchema(db *sql.DB) error {
 		}
 	}
 	if _, err := conn.ExecContext(ctx,
-		`DELETE FROM telemetry_schema_migrations WHERE migration_id = ?`, basalTelemetryMigrationID); err != nil {
+		`DELETE FROM telemetry_schema_migrations WHERE migration_id = ?`, BasalTelemetryMigrationID); err != nil {
 		return fmt.Errorf("basal telemetry schema downgrade: remove ledger row: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {

@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // sleepSessionRow is a full snapshot of one stored sleep_sessions row.
@@ -111,7 +113,7 @@ func TestSleepStoreIdempotentResync(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("row count after first sync = %d, want 3", len(rows))
 	}
-	wantAudit := CanonicalUTC(now)
+	wantAudit := dbschema.CanonicalUTC(now)
 	for i, r := range rows {
 		if r.CreatedAt != wantAudit || r.UpdatedAt != wantAudit {
 			t.Errorf("row %d audit = created %s updated %s, want %s/%s", i, r.CreatedAt, r.UpdatedAt, wantAudit, wantAudit)
@@ -163,8 +165,8 @@ func TestSleepStoreIdempotentResync(t *testing.T) {
 	if got.CreatedAt != rows[0].CreatedAt {
 		t.Errorf("corrected row created_at = %s, want %s (preserved)", got.CreatedAt, rows[0].CreatedAt)
 	}
-	if got.UpdatedAt != CanonicalUTC(later) {
-		t.Errorf("corrected row updated_at = %s, want %s", got.UpdatedAt, CanonicalUTC(later))
+	if got.UpdatedAt != dbschema.CanonicalUTC(later) {
+		t.Errorf("corrected row updated_at = %s, want %s", got.UpdatedAt, dbschema.CanonicalUTC(later))
 	}
 	if !got.DeepMin.Valid || got.DeepMin.Float64 != 45 {
 		t.Errorf("corrected deep_min = %+v, want 45", got.DeepMin)
@@ -209,8 +211,8 @@ func TestSleepStoreExternalIdentityBoundsCorrection(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("row count after bounds correction = %d, want 1", len(rows))
 	}
-	if rows[0].EndUTC != CanonicalUTC(corrected.EndUTC) {
-		t.Errorf("corrected end_utc = %s, want %s", rows[0].EndUTC, CanonicalUTC(corrected.EndUTC))
+	if rows[0].EndUTC != dbschema.CanonicalUTC(corrected.EndUTC) {
+		t.Errorf("corrected end_utc = %s, want %s", rows[0].EndUTC, dbschema.CanonicalUTC(corrected.EndUTC))
 	}
 	if !rows[0].ExternalID.Valid || rows[0].ExternalID.String != id {
 		t.Errorf("external_id = %+v, want %q", rows[0].ExternalID, id)

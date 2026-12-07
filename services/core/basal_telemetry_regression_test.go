@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"betadaemon/pkg/dbschema"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -28,7 +29,7 @@ import (
 // leading/internal/trailing gaps were dropped, reporting 10 covered + 5 unknown.
 func TestTrackAIntegrateUnknownDurationCountsAllGaps(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	winStart := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -74,7 +75,7 @@ func TestTrackAIntegrateUnknownDurationCountsAllGaps(t *testing.T) {
 // leading gap as unknown (no support before the first span).
 func TestTrackAIntegrateLeadingGapOnly(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	winStart := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -137,7 +138,7 @@ func seedBoundedTelemetryEvent(t *testing.T, db *sql.DB, ts time.Time, rate *flo
 // known current zero.
 func TestTrackACurrentRateInvalidQualityNotKnownZero(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -160,7 +161,7 @@ func TestTrackACurrentRateInvalidQualityNotKnownZero(t *testing.T) {
 
 	// Same row with KNOWN quality passes the zero through unchanged.
 	db2 := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db2); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db2); err != nil {
 		t.Fatal(err)
 	}
 	seedBoundedTelemetryEvent(t, db2, now, &zero, "known", &vu)

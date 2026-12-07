@@ -58,6 +58,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // googleHealthSleepEnabled gates network sleep collection (default ON).
@@ -570,7 +572,7 @@ func (c *GoogleHealthClient) FetchAndStoreSleepSessions(since, until time.Time) 
 			stats.Invalid++
 			if invalidLogged < 3 {
 				log.Printf("[GoogleHealth] Sleep invalid session: end %s is after the fetch upper bound %s (unfinished; deferred)",
-					CanonicalUTC(session.EndUTC), CanonicalUTC(query.End))
+					dbschema.CanonicalUTC(session.EndUTC), dbschema.CanonicalUTC(query.End))
 			}
 			invalidLogged++
 			continue

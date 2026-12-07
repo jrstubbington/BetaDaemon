@@ -28,6 +28,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // contextTagValidationError marks a client-input problem so handlers can map
@@ -166,7 +168,7 @@ func ReadContextTagsRange(ctx context.Context, conn *sql.DB, start, end time.Tim
 
 	query := `SELECT ` + contextTagColumns + ` FROM context_tags
 		WHERE start_utc < ? AND (end_utc IS NULL OR end_utc > ?)`
-	args := []interface{}{CanonicalUTC(end), CanonicalUTC(start)}
+	args := []interface{}{dbschema.CanonicalUTC(end), dbschema.CanonicalUTC(start)}
 	if tag != "" {
 		query += ` AND tag = ?`
 		args = append(args, tag)
@@ -228,7 +230,7 @@ func CreateContextTag(ctx context.Context, conn *sql.DB, input ContextTagInput, 
 
 	var endArg interface{}
 	if end != nil {
-		endArg = CanonicalUTC(*end)
+		endArg = dbschema.CanonicalUTC(*end)
 	}
 	var notesArg interface{}
 	if notes != nil {
@@ -238,12 +240,12 @@ func CreateContextTag(ctx context.Context, conn *sql.DB, input ContextTagInput, 
 	if input.Severity != nil {
 		severityArg = *input.Severity
 	}
-	nowUTC := CanonicalUTC(now)
+	nowUTC := dbschema.CanonicalUTC(now)
 
 	res, err := conn.ExecContext(ctx, `INSERT INTO context_tags
 		(tag, severity, start_utc, end_utc, notes, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		input.Tag, severityArg, CanonicalUTC(input.StartUTC), endArg, notesArg, nowUTC, nowUTC)
+		input.Tag, severityArg, dbschema.CanonicalUTC(input.StartUTC), endArg, notesArg, nowUTC, nowUTC)
 	if err != nil {
 		return nil, fmt.Errorf("context tag insert: %w", err)
 	}
@@ -436,14 +438,14 @@ func PatchContextTag(ctx context.Context, conn *sql.DB, id int, fields map[strin
 	// preserves updated_at.
 	changed := tag != existing.Tag ||
 		!sameContextTagInt(severity, existing.Severity) ||
-		CanonicalUTC(start) != existing.StartUTC ||
+		dbschema.CanonicalUTC(start) != existing.StartUTC ||
 		!sameContextTagTimePtr(end, existing.EndUTC) ||
 		!sameContextTagStringPtr(notes, existing.Notes)
 
 	if changed {
 		var endArg interface{}
 		if end != nil {
-			endArg = CanonicalUTC(*end)
+			endArg = dbschema.CanonicalUTC(*end)
 		}
 		var notesArg interface{}
 		if notes != nil {
@@ -456,7 +458,7 @@ func PatchContextTag(ctx context.Context, conn *sql.DB, id int, fields map[strin
 		if _, err := tx.ExecContext(ctx, `UPDATE context_tags SET
 			tag = ?, severity = ?, start_utc = ?, end_utc = ?, notes = ?, updated_at = ?
 			WHERE id = ?`,
-			tag, severityArg, CanonicalUTC(start), endArg, notesArg, CanonicalUTC(now), id); err != nil {
+			tag, severityArg, dbschema.CanonicalUTC(start), endArg, notesArg, dbschema.CanonicalUTC(now), id); err != nil {
 			return nil, fmt.Errorf("context tag patch: update: %w", err)
 		}
 	}
@@ -511,5 +513,5 @@ func sameContextTagTimePtr(end *time.Time, stored *string) bool {
 	if end == nil || stored == nil {
 		return end == nil && stored == nil
 	}
-	return CanonicalUTC(*end) == *stored
+	return dbschema.CanonicalUTC(*end) == *stored
 }

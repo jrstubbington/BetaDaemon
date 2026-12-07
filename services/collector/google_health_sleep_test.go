@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // sleepFragmentedFixture: two non-overlapping night fragments plus one
@@ -318,9 +320,9 @@ func TestSleepMillisBoundsAndDurationStages(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("stored row count = %d, want 1", len(rows))
 	}
-	if rows[0].StartUTC != CanonicalUTC(start) || rows[0].EndUTC != CanonicalUTC(end) {
+	if rows[0].StartUTC != dbschema.CanonicalUTC(start) || rows[0].EndUTC != dbschema.CanonicalUTC(end) {
 		t.Errorf("millis bounds = %s..%s, want %s..%s",
-			rows[0].StartUTC, rows[0].EndUTC, CanonicalUTC(start), CanonicalUTC(end))
+			rows[0].StartUTC, rows[0].EndUTC, dbschema.CanonicalUTC(start), dbschema.CanonicalUTC(end))
 	}
 	if rows[0].DurationMin != 360 {
 		t.Errorf("duration_min = %v, want 360", rows[0].DurationMin)

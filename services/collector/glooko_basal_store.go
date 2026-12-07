@@ -30,6 +30,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // BasalTelemetryEvent is one parsed provider basal source event.
@@ -312,7 +314,7 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			sourceEventID:     e.ProviderEvent,
 			eventType:         e.EventType,
 			tsNs:              tsNs,
-			timestampUTC:      CanonicalUTC(e.Timestamp),
+			timestampUTC:      dbschema.CanonicalUTC(e.Timestamp),
 			rawTimestamp:      rawTs,
 			timezoneName:      tz,
 			normalizerVersion: basalNormalizerVersion,
@@ -323,7 +325,7 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			quality:           "known",
 			coverageNs:        0,
 			provenanceJSON:    string(prov),
-			payloadHash:       basalTelemetryPayloadHash("event", "scheduled", basalEventIdentityKey(e), CanonicalUTC(e.Timestamp), &rate, &vu),
+			payloadHash:       basalTelemetryPayloadHash("event", "scheduled", basalEventIdentityKey(e), dbschema.CanonicalUTC(e.Timestamp), &rate, &vu),
 			sourceUpdatedNs:   nil,
 		}
 		ins, upd, _, err := upsertBasalTelemetryRecord(ctx, tx.ExecContext, tx.QueryRowContext, rec, nowNs)
@@ -429,7 +431,7 @@ func (c *GlookoClient) deriveBuckets(stream StreamKey, start, end time.Time, eve
 	}
 
 	var out []basalTelemetryRecord
-	bucketNs := int64(BasalBucketNs)
+	bucketNs := int64(dbschema.BasalBucketNs)
 	endNs := end.UTC().UnixNano()
 	firstBucket := start.UTC().Truncate(5 * time.Minute)
 
@@ -510,7 +512,7 @@ func (c *GlookoClient) deriveBuckets(stream StreamKey, start, end time.Time, eve
 			sourceEventID:     nil,
 			eventType:         "derived_bucket",
 			tsNs:              bucketStart,
-			timestampUTC:      CanonicalUTC(b.UTC()),
+			timestampUTC:      dbschema.CanonicalUTC(b.UTC()),
 			rawTimestamp:      nil,
 			timezoneName:      "UTC",
 			normalizerVersion: basalNormalizerVersion,
@@ -521,7 +523,7 @@ func (c *GlookoClient) deriveBuckets(stream StreamKey, start, end time.Time, eve
 			quality:           quality,
 			coverageNs:        coveredNs,
 			provenanceJSON:    fmt.Sprintf(`{"kind":"derived_schedule_bucket","derivation_version":%q,"note":"schedule-derived estimate; NOT verified pump delivery"}`, basalNormalizerVersion),
-			payloadHash:       basalTelemetryPayloadHash("bucket", "derived_schedule", fmt.Sprintf("%d", bucketStart), CanonicalUTC(b.UTC()), floatPtrOrNil(rate), &bucketEnd),
+			payloadHash:       basalTelemetryPayloadHash("bucket", "derived_schedule", fmt.Sprintf("%d", bucketStart), dbschema.CanonicalUTC(b.UTC()), floatPtrOrNil(rate), &bucketEnd),
 		}
 		out = append(out, rec)
 	}

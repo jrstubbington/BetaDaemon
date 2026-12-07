@@ -14,6 +14,7 @@ import (
 	"betadaemon/core/foodlib"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
+	"betadaemon/pkg/dbschema"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -25,7 +26,7 @@ var (
 )
 
 func init() {
-	dbPath = getDBPath()
+	dbPath = dbschema.GetDBPath()
 }
 
 func InitDB() {
@@ -376,7 +377,7 @@ func configureDB(conn *sql.DB) {
 	// Track A: additive, versioned, reversible basal telemetry schema (shadow
 	// collection). Unlike the legacy statements above, this migration is checked:
 	// a readiness failure must surface as an error alert, never silently "no data".
-	if err := ApplyBasalTelemetrySchema(conn); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(conn); err != nil {
 		log.Printf("[TrackA] basal telemetry schema migration failed (strict telemetry readers unavailable): %v", err)
 	}
 
@@ -385,7 +386,7 @@ func configureDB(conn *sql.DB) {
 	// failure is logged and leaves only the new sleep/context endpoints
 	// unavailable (they report 503); it must never masquerade as empty
 	// telemetry or disable existing clinical endpoints.
-	if err := ApplySleepContextTelemetrySchema(conn); err != nil {
+	if err := dbschema.ApplySleepContextTelemetrySchema(conn); err != nil {
 		log.Printf("[SleepContext] sleep/context schema migration failed (sleep/context endpoints unavailable): %v", err)
 	}
 }

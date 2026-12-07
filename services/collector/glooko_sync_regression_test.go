@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // --- D1: reconcile horizon vs bootstrap lookback -------------------------------
@@ -37,7 +39,7 @@ import (
 // Defect evidence: a configured 30-day horizon actually started at ~9 days.
 func TestTrackAReconcileInitUsesConfiguredHorizon(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -93,7 +95,7 @@ func TestTrackAReconcileInitUsesConfiguredHorizon(t *testing.T) {
 //     trailing horizon is revisited (never resumed from the old sweep edge).
 func TestTrackAReconcileSweepCompletionAndReset(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -264,7 +266,7 @@ func TestTrackALegacyFetchURLHasNoDuplicatedParams(t *testing.T) {
 // pages=0, http=0 was recorded for such a response.
 func TestTrackAFailedRangeRetainsDiagnostics(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -347,7 +349,7 @@ func TestTrackAFailedRangeRetainsDiagnostics(t *testing.T) {
 // hard-coded 15-minute default must not override the configuration.
 func TestTrackAConfiguredCarryBoundsDerivation(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()

@@ -6,13 +6,12 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"betadaemon/pkg/dbschema"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -76,16 +75,16 @@ func TestTrackAMigrationIsAdditiveIdempotentAndPreservesLegacy(t *testing.T) {
 	before := legacyBasalTuples(t, db)
 
 	// First apply creates everything.
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("first apply: %v", err)
 	}
 	// Re-apply is a strict no-op.
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("re-apply: %v", err)
 	}
 
 	// Expected Track A objects exist.
-	for _, name := range expectedBasalTelemetryObjects() {
+	for _, name := range dbschema.ExpectedBasalTelemetryObjects() {
 		var count int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&count); err != nil {
 			t.Fatalf("check %s: %v", name, err)
@@ -97,11 +96,11 @@ func TestTrackAMigrationIsAdditiveIdempotentAndPreservesLegacy(t *testing.T) {
 
 	// Ledger row records this binary's checksum.
 	var checksum string
-	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`, basalTelemetryMigrationID).Scan(&checksum); err != nil {
+	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`, dbschema.BasalTelemetryMigrationID).Scan(&checksum); err != nil {
 		t.Fatalf("ledger read: %v", err)
 	}
-	if checksum != basalTelemetryChecksum() {
-		t.Errorf("ledger checksum = %s, want %s", checksum, basalTelemetryChecksum())
+	if checksum != dbschema.BasalTelemetryChecksum() {
+		t.Errorf("ledger checksum = %s, want %s", checksum, dbschema.BasalTelemetryChecksum())
 	}
 
 	// Legacy rows byte-identical.
@@ -123,7 +122,7 @@ func TestTrackAMigrationRefusesIncompatibleExistingTable(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE basal_telemetry (id INTEGER PRIMARY KEY, rate REAL)`); err != nil {
 		t.Fatalf("seed incompatible table: %v", err)
 	}
-	err := ApplyBasalTelemetrySchema(db)
+	err := dbschema.ApplyBasalTelemetrySchema(db)
 	if err == nil {
 		t.Fatal("expected adoption refusal for incompatible basal_telemetry, got nil")
 	}
@@ -274,10 +273,9 @@ func TestTrackASchemaEquivalenceCollectorAndCoreInit(t *testing.T) {
 		t.Fatalf("core pinned DDL apply: %v", err)
 	}
 
-	// The pinned core DDL must be byte-identical to the collector DDL.
-	if pinnedCoreBasalTelemetryDDL != basalTelemetryDDL {
-		t.Fatalf("pinned core DDL differs from collector basalTelemetryDDL (checksums %s vs %s)",
-			pinnedChecksum(t, pinnedCoreBasalTelemetryDDL), pinnedChecksum(t, basalTelemetryDDL))
+	// The pinned core DDL must be byte-identical to the shared dbschema DDL.
+	if pinnedCoreBasalTelemetryDDL != dbschema.BasalTelemetryDDL {
+		t.Fatalf("pinned core DDL differs from shared dbschema.BasalTelemetryDDL")
 	}
 
 	listObjects := func(db *sql.DB) map[string]bool {
@@ -307,19 +305,12 @@ func TestTrackASchemaEquivalenceCollectorAndCoreInit(t *testing.T) {
 	}
 }
 
-// pinnedChecksum returns the hex sha256 of a pinned DDL string (test-only).
-func pinnedChecksum(t *testing.T, ddl string) string {
-	t.Helper()
-	sum := sha256.Sum256([]byte(ddl))
-	return hex.EncodeToString(sum[:])
-}
-
 func TestTrackADowngradeDropsOnlyTrackAObjects(t *testing.T) {
 	db := newTrackATestFileDB(t)
 	seedLegacyBasalRows(t, db)
 	before := legacyBasalTuples(t, db)
 
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	// Insert some telemetry data to prove the drop is explicit, not incidental.
@@ -341,13 +332,13 @@ func TestTrackADowngradeDropsOnlyTrackAObjects(t *testing.T) {
 	}
 
 	// Destructive downgrade (operator-invoked; export prerequisite documented).
-	if err := DropBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.DropBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("downgrade: %v", err)
 	}
 	// All data objects and indexes are dropped; the ledger ROW is removed.
 	// The ledger TABLE itself may remain (plan A1 step 6: keep the ledger if
 	// other migrations could use it), with zero track_a_001 rows.
-	for _, name := range expectedBasalTelemetryObjects()[1:] { // skip ledger table
+	for _, name := range dbschema.ExpectedBasalTelemetryObjects()[1:] { // skip ledger table
 		var count int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&count); err != nil {
 			t.Fatalf("check %s: %v", name, err)
@@ -357,7 +348,7 @@ func TestTrackADowngradeDropsOnlyTrackAObjects(t *testing.T) {
 		}
 	}
 	var ledgerRows int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`, basalTelemetryMigrationID).Scan(&ledgerRows); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`, dbschema.BasalTelemetryMigrationID).Scan(&ledgerRows); err != nil {
 		t.Fatalf("ledger row check: %v", err)
 	}
 	if ledgerRows != 0 {
@@ -369,22 +360,22 @@ func TestTrackADowngradeDropsOnlyTrackAObjects(t *testing.T) {
 		t.Fatalf("legacy rows changed by downgrade: %d -> %d", len(before), len(after))
 	}
 	// Re-apply works after rollback configuration is cleared.
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("re-apply after downgrade: %v", err)
 	}
 }
 
 func TestTrackAReadyHelper(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	ready, err := BasalTelemetrySchemaReady(db)
+	ready, err := dbschema.BasalTelemetrySchemaReady(db)
 	if err == nil {
 		// No schema yet: query fails because the ledger table is absent.
 		_ = ready
 	}
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	ready, err = BasalTelemetrySchemaReady(db)
+	ready, err = dbschema.BasalTelemetrySchemaReady(db)
 	if err != nil || !ready {
 		t.Errorf("ready = %v, err = %v after apply; want true, nil", ready, err)
 	}

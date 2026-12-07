@@ -17,6 +17,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 func trackATestStream() StreamKey {
@@ -55,7 +57,7 @@ func basalTelemetryCount(t *testing.T, db *sql.DB, where string, args ...interfa
 // and 151 seconds offsets — including a zero-rate transition — all survive.
 func TestTrackANearbyEventsWithin150SecondsBothSurvive(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -108,7 +110,7 @@ func TestTrackANearbyEventsWithin150SecondsBothSurvive(t *testing.T) {
 // NULL rate and explicit partial quality.
 func TestTrackAWeightedMidBucketChange(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -161,7 +163,7 @@ func TestTrackAWeightedMidBucketChange(t *testing.T) {
 // forward-fill beyond the configured max carry.
 func TestTrackAUnboundedCarryBoundedTo15Minutes(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -199,7 +201,7 @@ func TestTrackAUnboundedCarryBoundedTo15Minutes(t *testing.T) {
 // overlapping range, creates no duplicate rows and no additive insulin.
 func TestTrackAReplayIdempotency(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -240,7 +242,7 @@ func TestTrackAReplayIdempotency(t *testing.T) {
 // event ID updates the existing row and recomputes affected buckets.
 func TestTrackACorrectionUpdatesSameIdentity(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -280,7 +282,7 @@ func TestTrackACorrectionUpdatesSameIdentity(t *testing.T) {
 // rejected loudly (no silent range expansion), and nothing is persisted.
 func TestTrackAOutOfRangeEventRejected(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -305,7 +307,7 @@ func TestTrackAOutOfRangeEventRejected(t *testing.T) {
 // rejected range, never a silent zero.
 func TestTrackAUnknownRateIsNotZero(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -361,7 +363,7 @@ func newSyntheticGraphServer(t *testing.T, payload string) *httptest.Server {
 // C-overlap rather than jumping to the latest 24h window.
 func TestTrackAOutageRecoveryResumesFromCommittedCursor(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -416,7 +418,7 @@ func TestTrackAOutageRecoveryResumesFromCommittedCursor(t *testing.T) {
 // failed attempt recorded; the retry then succeeds exactly once.
 func TestTrackAMidPageFailureDoesNotAdvanceCursor(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()
@@ -480,7 +482,7 @@ func TestTrackAMidPageFailureDoesNotAdvanceCursor(t *testing.T) {
 // cycle without cursor regression.
 func TestTrackAOverlappingCycleRepairsLateArrival(t *testing.T) {
 	db := newTrackATestFileDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sk := trackATestStream()

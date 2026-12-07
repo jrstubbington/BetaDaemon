@@ -23,12 +23,15 @@ RUN apk add --no-cache gcc musl-dev
 
 ENV GOWORK=off CGO_ENABLED=1
 
-WORKDIR /src
+# Copy shared local module referenced via `replace betadaemon/pkg/dbschema => ../../pkg/dbschema`
+COPY pkg/dbschema/ /src/pkg/dbschema/
+
+WORKDIR /src/services/collector
 
 COPY services/collector/go.mod services/collector/go.sum ./
 RUN go mod download
 
-COPY services/collector/ .
+COPY services/collector/ ./
 RUN go build -trimpath -ldflags="-s -w" -o /out/betadaemon_collector .
 
 FROM alpine:3.20

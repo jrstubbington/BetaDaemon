@@ -166,8 +166,9 @@ betadaemon/
 │   │   └── replay_backtest.go  # Causal read-only calibration & closed-loop meal backtester
 │   ├── collector/              # Dexcom Share, Glooko & Google Health (activity/sleep) ingestion
 │   └── ml/                     # 13-feature PyTorch Residual LSTM & LODO offline_eval.py
+├── pkg/dbschema/               # Shared Go SQLite DB path & versioned telemetry migrations
 ├── ui/                         # React + TypeScript + Vite Command Center dashboard
-├── deploy/docker/              # Production Dockerfiles & nginx SPA/API reverse-proxy config
+├── deploy/docker/              # Production Dockerfiles (core, collector, ui, ml) & nginx config
 ├── docs/                       # Historical safety audits, feature designs & UI assets
 └── papers/                     # LaTeX ODE inventory, JDST manuscript & 300-DPI figure scripts
 ```

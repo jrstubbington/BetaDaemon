@@ -36,6 +36,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // maxSleepContextBodyBytes bounds POST/PATCH bodies (design §6.2).
@@ -90,7 +92,7 @@ func sleepContextDB(w http.ResponseWriter) *sql.DB {
 		writeJSONError(w, http.StatusServiceUnavailable, "sleep/context telemetry unavailable: database not ready")
 		return nil
 	}
-	ready, err := SleepContextTelemetrySchemaReady(conn)
+	ready, err := dbschema.SleepContextTelemetrySchemaReady(conn)
 	if err != nil || !ready {
 		writeJSONError(w, http.StatusServiceUnavailable, "sleep/context telemetry unavailable: schema not ready")
 		return nil
@@ -167,8 +169,8 @@ func handleGetSleepSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = []SleepSession{}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"start_utc": CanonicalUTC(start),
-		"end_utc":   CanonicalUTC(end),
+		"start_utc": dbschema.CanonicalUTC(start),
+		"end_utc":   dbschema.CanonicalUTC(end),
 		"sessions":  sessions,
 	})
 }
@@ -239,8 +241,8 @@ func handleContextTagsCollection(w http.ResponseWriter, r *http.Request) {
 			tags = []ContextTag{}
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"start_utc":    CanonicalUTC(start),
-			"end_utc":      CanonicalUTC(end),
+			"start_utc":    dbschema.CanonicalUTC(start),
+			"end_utc":      dbschema.CanonicalUTC(end),
 			"context_tags": tags,
 		})
 	case http.MethodPost:

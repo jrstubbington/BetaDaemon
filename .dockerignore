@@ -1,6 +1,5 @@
-# Build contexts: repo root (core, collector, ui via deploy/docker/*.Dockerfile)
-# and services/ml (ml). Root patterns keep the root context lean;
-# services/ml/.dockerignore trims the ml context further.
+# Build context: repo root for all deploy/docker/*.Dockerfile builds.
+# Keep patterns tight so Go, UI, and ML image layers stay lean.
 # NOTE: deploy/ must stay IN the context — deploy/docker/ui.Dockerfile COPYs
 # deploy/docker/nginx.conf from the repo root.
 
@@ -59,5 +58,3 @@ junit-*.xml
 # Local scratch / research trees not needed for builds
 scratch/
 docs/
-ml/
-deployments/

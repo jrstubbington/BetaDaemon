@@ -73,7 +73,7 @@ endif
 
 ML_PYTHON := $(if $(wildcard services/ml/venv/bin/python),services/ml/venv/bin/python,python3)
 
-.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-core test-collector test-ui test-ml test-all pull-prod-db
+.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-dbschema test-core test-collector test-ui test-ml test-all pull-prod-db
 
 backend:
 	cd services/core && $(GO_BIN) run .
@@ -94,7 +94,11 @@ build:
 test:
 	$(MAKE) test-core
 
-test-core:
+test-dbschema:
+	cd pkg/dbschema && $(GO_TEST_ENV) $(GO) vet ./...
+	cd pkg/dbschema && $(GO_TEST_ENV) $(GO) test -count=1 ./...
+
+test-core: test-dbschema
 	cd services/core && $(GO_TEST_ENV) $(GO) vet ./...
 	cd services/core && $(GO_TEST_ENV) $(TEST_CORE_RUNNER) $(CORE_PKGS)
 

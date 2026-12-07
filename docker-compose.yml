@@ -10,7 +10,8 @@ services:
   core:
     build:
       context: .
-      dockerfile: services/core/Dockerfile
+      dockerfile: deploy/docker/core.Dockerfile
+      target: standalone
     image: betadaemon-core:latest
     restart: unless-stopped
     environment:
@@ -25,7 +26,7 @@ services:
       ml:
         condition: service_healthy
     healthcheck:
-      # curl ships in the core runtime image (services/core/Dockerfile stage 3)
+      # curl ships in the core runtime image (deploy/docker/core.Dockerfile)
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
@@ -36,8 +37,8 @@ services:
 
   ml:
     build:
-      context: ./services/ml
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: deploy/docker/ml.Dockerfile
     image: betadaemon-ml:latest
     restart: unless-stopped
     environment:

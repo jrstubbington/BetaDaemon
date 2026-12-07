@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // SyncStreamStatus summarizes freshness and health for one external telemetry feed.
@@ -432,7 +434,7 @@ func buildBasalTelemetryStreamStatus(conn *sql.DB, now time.Time) SyncStreamStat
 		DailyBucketsNominal: basalExpectedBucketsPerDay,
 	}
 
-	ready, err := BasalTelemetrySchemaReady(conn)
+	ready, err := dbschema.BasalTelemetrySchemaReady(conn)
 	if err != nil || !ready {
 		stream.Status = "error"
 		stream.DataKind = "unavailable"

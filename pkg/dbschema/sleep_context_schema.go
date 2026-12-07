@@ -1,14 +1,9 @@
-package main
+package dbschema
 
-// Sleep + daily-context telemetry: additive, versioned schema (core half).
+// Sleep + daily-context telemetry: additive, versioned schema.
 //
-// This migration (sleep_context_001) mirrors the collector's
-// sleep_context_schema.go byte-identically: collector and core are separate
-// main-package modules that cannot import each other, so the DDL contract is
-// intentionally duplicated (the same idiom Track A uses for basal_schema.go).
-// Both services share one SQLite file, so the DDL constant, migration ID, and
-// checksum MUST stay identical; core tests assert parity against the
-// collector's source file.
+// Shared across both betadaemon/core and betadaemon/collector via betadaemon/pkg/dbschema
+// so both services share one single-source-of-truth DDL and checksum.
 //
 // GUARDRAILS (docs/SLEEP_CONTEXT_TELEMETRY_DESIGN.md §1/§4):
 //   - Additive only: CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS.
@@ -37,16 +32,15 @@ import (
 	"time"
 )
 
-// sleepContextMigrationID identifies the single sleep/context V1 migration.
-const sleepContextMigrationID = "sleep_context_001"
+// SleepContextMigrationID identifies the single sleep/context V1 migration.
+const SleepContextMigrationID = "sleep_context_001"
 
-// sleepContextTelemetryDDL is the exact V1 DDL (design doc §4.1), byte-identical
-// to services/collector/sleep_context_schema.go. Checksummed by
-// sleepContextTelemetryChecksum and recorded in the shared migration ledger.
-// Objects are CREATE IF NOT EXISTS so an interrupted first apply (by either
-// service) can be resumed; the ledger row itself is guarded by the migration
-// pre-check.
-const sleepContextTelemetryDDL = `
+// SleepContextTelemetryDDL is the exact V1 DDL (design doc §4.1).
+// Checksummed by SleepContextTelemetryChecksum and recorded in the shared
+// migration ledger. Objects are CREATE IF NOT EXISTS so an interrupted first
+// apply (by either service) can be resumed; the ledger row itself is guarded by
+// the migration pre-check.
+const SleepContextTelemetryDDL = `
 CREATE TABLE IF NOT EXISTS sleep_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL CHECK (source IN ('google_health','manual')),
@@ -89,14 +83,14 @@ CREATE INDEX IF NOT EXISTS idx_context_tags_tag_range
     ON context_tags(tag, start_utc, end_utc);
 `
 
-// sleepContextTelemetryChecksum returns the hex sha256 of the exact DDL above.
-func sleepContextTelemetryChecksum() string {
-	sum := sha256.Sum256([]byte(sleepContextTelemetryDDL))
+// SleepContextTelemetryChecksum returns the hex sha256 of the exact DDL above.
+func SleepContextTelemetryChecksum() string {
+	sum := sha256.Sum256([]byte(SleepContextTelemetryDDL))
 	return hex.EncodeToString(sum[:])
 }
 
-// expectedSleepContextObjects is the object set (tables + indexes) V1 creates.
-func expectedSleepContextObjects() []string {
+// ExpectedSleepContextObjects is the object set (tables + indexes) V1 creates.
+func ExpectedSleepContextObjects() []string {
 	return []string{
 		"sleep_sessions",
 		"context_tags",
@@ -190,7 +184,7 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 		}
 	}()
 
-	wantChecksum := sleepContextTelemetryChecksum()
+	wantChecksum := SleepContextTelemetryChecksum()
 
 	// The ledger table is shared with the Track A migration and is created
 	// if absent with its unchanged schema; only this migration's own row is
@@ -206,7 +200,7 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 	var ledgerChecksum string
 	err = conn.QueryRowContext(ctx,
 		`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		sleepContextMigrationID).Scan(&ledgerChecksum)
+		SleepContextMigrationID).Scan(&ledgerChecksum)
 
 	needCreate := false
 	switch {
@@ -214,7 +208,7 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 		// Already applied: verify the recorded checksum matches this binary's DDL.
 		if ledgerChecksum != wantChecksum {
 			return fmt.Errorf("sleep context schema: migration %s recorded checksum %s does not match this binary (%s); refusing to run against an incompatible schema",
-				sleepContextMigrationID, ledgerChecksum, wantChecksum)
+				SleepContextMigrationID, ledgerChecksum, wantChecksum)
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		needCreate = true
@@ -232,7 +226,7 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 			return fmt.Errorf("sleep context schema: inspect sqlite_master: %w", err)
 		}
 		anyDataObject := false
-		for _, name := range expectedSleepContextObjects() {
+		for _, name := range ExpectedSleepContextObjects() {
 			if objects[name] {
 				anyDataObject = true
 				break
@@ -255,12 +249,12 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 				}
 			}
 		}
-		if _, err := conn.ExecContext(ctx, sleepContextTelemetryDDL); err != nil {
-			return fmt.Errorf("sleep context schema: apply %s DDL: %w", sleepContextMigrationID, err)
+		if _, err := conn.ExecContext(ctx, SleepContextTelemetryDDL); err != nil {
+			return fmt.Errorf("sleep context schema: apply %s DDL: %w", SleepContextMigrationID, err)
 		}
 		if _, err := conn.ExecContext(ctx,
 			`INSERT INTO telemetry_schema_migrations (migration_id, checksum, applied_at_utc_ns) VALUES (?, ?, ?)`,
-			sleepContextMigrationID, wantChecksum, time.Now().UTC().UnixNano()); err != nil {
+			SleepContextMigrationID, wantChecksum, time.Now().UTC().UnixNano()); err != nil {
 			return fmt.Errorf("sleep context schema: record ledger row: %w", err)
 		}
 	}
@@ -271,7 +265,7 @@ func ApplySleepContextTelemetrySchema(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("sleep context schema: verify objects: %w", err)
 	}
-	for _, name := range expectedSleepContextObjects() {
+	for _, name := range ExpectedSleepContextObjects() {
 		if !objects[name] {
 			return fmt.Errorf("sleep context schema: expected object %q missing after migration", name)
 		}
@@ -293,7 +287,7 @@ func SleepContextTelemetrySchemaReady(db *sql.DB) (bool, error) {
 	}
 	var count int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM telemetry_schema_migrations WHERE migration_id = ?`,
-		sleepContextMigrationID).Scan(&count); err != nil {
+		SleepContextMigrationID).Scan(&count); err != nil {
 		return false, err
 	}
 	return count == 1, nil

@@ -26,6 +26,7 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.work.sum
+            pkg/dbschema/go.sum
             services/core/go.sum
             services/collector/go.sum
 
@@ -95,6 +96,7 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.work.sum
+            pkg/dbschema/go.sum
             services/core/go.sum
             services/collector/go.sum
 

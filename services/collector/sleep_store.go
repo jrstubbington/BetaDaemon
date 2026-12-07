@@ -33,6 +33,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 // NormalizedSleepSession is one provider-neutral, UTC-normalized sleep
@@ -82,8 +84,8 @@ func sleepSessionPayloadHash(session NormalizedSleepSession) (string, error) {
 		Domain:      "sleep_v1",
 		Source:      session.Source,
 		ExternalID:  session.ExternalID,
-		StartUTC:    CanonicalUTC(session.StartUTC),
-		EndUTC:      CanonicalUTC(session.EndUTC),
+		StartUTC:    dbschema.CanonicalUTC(session.StartUTC),
+		EndUTC:      dbschema.CanonicalUTC(session.EndUTC),
 		DurationMin: normalizeSleepNegativeZero(session.DurationMin),
 		DeepMin:     normalizeSleepNullableNegativeZero(session.DeepMin),
 		LightMin:    normalizeSleepNullableNegativeZero(session.LightMin),
@@ -147,9 +149,9 @@ func nullableSleepBool(v *bool) interface{} {
 // an unknown external identity may acquire the verified identity later; a
 // session without identity never clears an existing one (COALESCE).
 func upsertSleepSession(ctx context.Context, tx *sql.Tx, session NormalizedSleepSession, now time.Time) (written bool, err error) {
-	startUTC := CanonicalUTC(session.StartUTC)
-	endUTC := CanonicalUTC(session.EndUTC)
-	nowUTC := CanonicalUTC(now)
+	startUTC := dbschema.CanonicalUTC(session.StartUTC)
+	endUTC := dbschema.CanonicalUTC(session.EndUTC)
+	nowUTC := dbschema.CanonicalUTC(now)
 
 	// Interval-keyed preflight (the required UNIQUE(source, start_utc, end_utc)).
 	var boundsID int64

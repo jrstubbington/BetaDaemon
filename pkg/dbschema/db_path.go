@@ -1,15 +1,17 @@
-package main
+package dbschema
 
 import (
 	"os"
 	"path/filepath"
 )
 
-func getDBPath() string {
+// GetDBPath resolves the shared SQLite database file path.
+// BETADAEMON_DB_PATH takes precedence; otherwise it walks up from the
+// working directory looking for go.work and returns <root>/data/betadaemon.db.
+func GetDBPath() string {
 	if env := os.Getenv("BETADAEMON_DB_PATH"); env != "" {
 		return env
 	}
-	// Attempt to find the project root by looking for go.mod
 	dir, err := os.Getwd()
 	if err == nil {
 		for {
@@ -23,6 +25,5 @@ func getDBPath() string {
 			dir = parent
 		}
 	}
-	// Fallback
 	return "../../data/betadaemon.db"
 }

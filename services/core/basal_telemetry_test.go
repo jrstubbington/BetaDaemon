@@ -5,13 +5,12 @@ package main
 // Disposable temp DBs only; no production data; explicit clocks.
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"betadaemon/pkg/dbschema"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -40,10 +39,10 @@ func TestTrackACoreMigrationAdditiveAndLegacyPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatalf("re-apply: %v", err)
 	}
 
@@ -66,15 +65,15 @@ func TestTrackACoreMigrationAdditiveAndLegacyPreserved(t *testing.T) {
 // TestTrackACoreChecksumMatchesPlanConstant: the ledger must record this exact DDL.
 func TestTrackACoreChecksumMatchesPlanConstant(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	var checksum string
-	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`, basalTelemetryMigrationID).Scan(&checksum); err != nil {
+	if err := db.QueryRow(`SELECT checksum FROM telemetry_schema_migrations WHERE migration_id = ?`, dbschema.BasalTelemetryMigrationID).Scan(&checksum); err != nil {
 		t.Fatal(err)
 	}
-	if checksum != basalTelemetryChecksum() {
-		t.Errorf("ledger checksum %s != binary checksum %s", checksum, basalTelemetryChecksum())
+	if checksum != dbschema.BasalTelemetryChecksum() {
+		t.Errorf("ledger checksum %s != binary checksum %s", checksum, dbschema.BasalTelemetryChecksum())
 	}
 }
 
@@ -202,7 +201,7 @@ func TestTrackACoreSchemaEquivalenceWithCollectorDDL(t *testing.T) {
 	)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyBasalTelemetrySchema(coreDB); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(coreDB); err != nil {
 		t.Fatalf("core apply: %v", err)
 	}
 
@@ -226,11 +225,8 @@ func TestTrackACoreSchemaEquivalenceWithCollectorDDL(t *testing.T) {
 	}
 
 	// DDL byte-identity (same sha256): collector and core share the exact DDL.
-	coreSum := sha256.Sum256([]byte(basalTelemetryDDL))
-	pinnedSum := sha256.Sum256([]byte(pinnedCollectorBasalTelemetryDDL))
-	if hex.EncodeToString(coreSum[:]) != hex.EncodeToString(pinnedSum[:]) {
-		t.Fatalf("core DDL sha256 %s != pinned collector DDL sha256 %s (DDL drifted)",
-			hex.EncodeToString(coreSum[:]), hex.EncodeToString(pinnedSum[:]))
+	if dbschema.BasalTelemetryDDL != pinnedCollectorBasalTelemetryDDL {
+		t.Fatalf("shared dbschema.BasalTelemetryDDL differs from pinned collector DDL")
 	}
 
 	listObjects := func(db *sql.DB) map[string]bool {
@@ -258,7 +254,7 @@ func TestTrackACoreSchemaEquivalenceWithCollectorDDL(t *testing.T) {
 			t.Errorf("object %s missing in collector pinned DDL output", name)
 		}
 	}
-	for _, name := range expectedBasalTelemetryObjects() {
+	for _, name := range dbschema.ExpectedBasalTelemetryObjects() {
 		if !coreObjs[name] {
 			t.Errorf("expected Track A object %s missing from core initializer output", name)
 		}
@@ -302,7 +298,7 @@ func seedTelemetryEvent(t *testing.T, db *sql.DB, ts time.Time, rate *float64, q
 // for NULL quality rows and a known 0.0 for explicit suspensions — never conflated.
 func TestTrackAUnknownRateIsNULLNotZero(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -332,7 +328,7 @@ func TestTrackAUnknownRateIsNULLNotZero(t *testing.T) {
 // passes known zero through unchanged.
 func TestTrackACurrentRateValidityWindow(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -366,7 +362,7 @@ func TestTrackACurrentRateValidityWindow(t *testing.T) {
 // supported time; unknown duration is explicit and never zero-filled.
 func TestTrackAIntegrationBoundedAndWeighted(t *testing.T) {
 	db := newTrackACoreTestDB(t)
-	if err := ApplyBasalTelemetrySchema(db); err != nil {
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
@@ -498,7 +494,7 @@ func TestTrackABasalCoverageCounting(t *testing.T) {
 		ts := dayStart.Add(offset)
 		coverage := int64(0)
 		if quality == "known" {
-			coverage = int64(BasalBucketNs) // fully-known buckets carry full coverage
+			coverage = int64(dbschema.BasalBucketNs) // fully-known buckets carry full coverage
 		}
 		if _, err := conn.Exec(`INSERT INTO basal_telemetry
 			(record_type, source, subject_key, device_key, stream, data_kind, identity_key,
@@ -623,7 +619,7 @@ func TestBasalTelemetryStateMatrix(t *testing.T) {
 	stateFor := func(seed func(db *sql.DB)) SyncStreamStatus {
 		t.Helper()
 		db := newTrackACoreTestDB(t)
-		if err := ApplyBasalTelemetrySchema(db); err != nil {
+		if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 		seed(db)
