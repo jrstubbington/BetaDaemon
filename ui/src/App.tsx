@@ -16,7 +16,6 @@ import LogbookChart from './components/history/LogbookChart';
 import { attachClinicalCurveToPoints } from './components/optimize/counterfactualHelpers';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
-import { GI_TIERS } from './components/FoodLibrary/giTiers';
 import {
   triggerPhysiologyCalibration,
   fetchSyncStatus,
@@ -71,6 +70,8 @@ import type {
   ResultsData,
 } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
+import SimulationSettingsModal from './components/modals/SimulationSettingsModal';
+import FastAddModal from './components/modals/FastAddModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
@@ -394,7 +395,6 @@ function App() {
       });
     }
   }
-  const [fastAddSearchQuery, setFastAddSearchQuery] = useState('');
 
   // Leaderboard State
   const [leaderboardData, setLeaderboardData] = useState<LeaderboardScore[] | null>(null);
@@ -2911,63 +2911,15 @@ function App() {
       </div>
 
       {isSimulationSettingsOpen && (
-        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsSimulationSettingsOpen(false)}>
-          <div className="modal-content" style={{ maxWidth: '480px' }}>
-            <div className="modal-header">
-              <h2>Simulation Settings</h2>
-              <button type="button" onClick={() => setIsSimulationSettingsOpen(false)} className="modal-close"><X size={18} /></button>
-            </div>
-
-            <div className="controls-form">
-              <div className="input-group">
-                <label>Infusion Site</label>
-                <select name="infusion_site" value={formData.infusion_site} onChange={handleInputChange}>
-                  <option value="Abdomen">Abdomen</option>
-                  <option value="Arm">Arm</option>
-                  <option value="Leg">Leg / Buttocks</option>
-                </select>
-              </div>
-              <div className="input-group">
-                <label>Model Selection</label>
-                <select name="model_type" value={formData.model_type} onChange={handleInputChange}>
-                  <option value="stubbington">Stubbington-Padova</option>
-                  <option value="uva_padova_baseline">UVA/Padova — Dalla Man (2014)</option>
-                  <option value="hovorka">Hovorka (2004)</option>
-                </select>
-              </div>
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <label style={{ margin: 0 }}>Manual Simulation Mode</label>
-                <input
-                  type="checkbox"
-                  name="simulate_only"
-                  checked={formData.simulate_only}
-                  onChange={handleInputChange}
-                  style={{ width: 'auto' }}
-                />
-              </div>
-              {formData.simulate_only && (
-                <div className="input-group">
-                  <label style={{ color: 'var(--status-warn)' }}>Manual Insulin (Units)</label>
-                  <input type="number" name="manual_bolus" value={formData.manual_bolus} onChange={handleInputChange} step="0.1" style={{ borderColor: 'var(--status-warn-border)' }} />
-                </div>
-              )}
-              <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <label style={{ margin: 0 }}>Enable LSTM Predictions</label>
-                <input
-                  type="checkbox"
-                  name="enable_lstm"
-                  checked={formData.enable_lstm}
-                  onChange={handleInputChange}
-                  style={{ width: 'auto' }}
-                />
-              </div>
-            </div>
-
-            <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" className="primary" onClick={() => setIsSimulationSettingsOpen(false)}>Done</button>
-            </div>
-          </div>
-        </div>
+        <SimulationSettingsModal
+          infusionSite={formData.infusion_site}
+          modelType={formData.model_type}
+          simulateOnly={formData.simulate_only}
+          manualBolus={formData.manual_bolus}
+          enableLstm={formData.enable_lstm}
+          onChange={handleInputChange}
+          onClose={() => setIsSimulationSettingsOpen(false)}
+        />
       )}
 
       {notification && (
@@ -2995,67 +2947,18 @@ function App() {
       )}
 
       {isFastAddModalOpen && (
-        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setIsFastAddModalOpen(false)}>
-          <div className="modal-content" style={{ width: '95%', maxWidth: '880px' }}>
-            <div className="modal-header" style={{ borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.85rem' }}>
-              <h2>Fast Add Menu</h2>
-              <button type="button" onClick={() => setIsFastAddModalOpen(false)} className="modal-close"><X size={18} /></button>
-            </div>
-
-            <div style={{ marginBottom: '1.25rem' }}>
-              <input
-                type="text"
-                placeholder="Search foods or categories..."
-                value={fastAddSearchQuery}
-                onChange={e => setFastAddSearchQuery(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '9px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.92rem' }}
-              />
-            </div>
-
-            {foods.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>No foods in library. Add foods using the Food Library button first.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                {Object.entries(foods.filter(f => f.name.toLowerCase().includes(fastAddSearchQuery.toLowerCase()) || f.category.toLowerCase().includes(fastAddSearchQuery.toLowerCase())).reduce((acc, f) => {
-                  const cat = f.category || 'Uncategorized';
-                  if (!acc[cat]) acc[cat] = [];
-                  acc[cat].push(f);
-                  return acc;
-                }, {} as Record<string, FoodItem[]>)).sort((a, b) => a[0].localeCompare(b[0])).map(([category, catFoods]) => (
-                  <div key={category}>
-                    <h3 style={{ margin: '0 0 0.75rem 0', color: 'var(--text-main)', fontSize: '0.95rem', fontFamily: 'var(--font-title)', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.4rem' }}>{category}</h3>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.75rem' }}>
-                      {catFoods.map(f => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          className="fast-add-food-btn"
-                          onClick={() => {
-                            if (modalContext === 'log') {
-                              setMealComponents(prev => [...prev, { foodId: f.id, servings: 1 }]);
-                            } else {
-                              addMealBuilderRow(f.id);
-                            }
-                            showNotification(`Added ${f.name} to meal`, 'success');
-                          }}
-                        >
-                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.94rem' }}>{f.name}{f.gi_tier && (() => { const tier = GI_TIERS.find(t => t.value === f.gi_tier); return tier ? <span style={{ marginLeft: '0.4rem', fontSize: '0.78rem' }} title={tier.label}>{tier.badge}</span> : null; })()}</span>
-                          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{f.serving_desc}</span>
-                          <div className="tabular-nums" style={{ display: 'flex', gap: '0.5rem', marginTop: '0.35rem', fontSize: '0.78rem', width: '100%', justifyContent: 'space-between' }}>
-                            <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>C: {f.carbs_g}g</span>
-                            <span style={{ color: 'var(--text-muted)' }}>P: {f.protein_g}g</span>
-                            <span style={{ color: 'var(--text-muted)' }}>Fib: {f.fiber_g}g</span>
-                            <span style={{ color: 'var(--text-muted)' }}>F: {f.fat_g}g</span>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <FastAddModal
+          foods={foods}
+          onSelectFood={(f) => {
+            if (modalContext === 'log') {
+              setMealComponents(prev => [...prev, { foodId: f.id, servings: 1 }]);
+            } else {
+              addMealBuilderRow(f.id);
+            }
+            showNotification(`Added ${f.name} to meal`, 'success');
+          }}
+          onClose={() => setIsFastAddModalOpen(false)}
+        />
       )}
     </div>
   );
