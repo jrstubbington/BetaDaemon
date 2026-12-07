@@ -68,7 +68,7 @@ func TestGlookoBolusDeduplicationAcrossDST(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := NewGlookoClient()
-			if c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": tt.raw, "insulinDelivered": tt.units}, "deliveredBolus") {
+			if res := c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": tt.raw, "insulinDelivered": tt.units}, "deliveredBolus", nil); res.Parsed && res.Inserted {
 				t.Error("synced bolus duplicated an existing manual dose")
 			}
 			assertGlookoRowCount(t, db, "insulin_doses", 1)
@@ -138,9 +138,9 @@ func TestGlookoBolusDeduplicationWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := NewGlookoClient()
-			inserted := c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6}, "deliveredBolus")
-			if inserted != (seconds > 300) {
-				t.Errorf("inserted = %v at %ds separation, want %v", inserted, seconds, seconds > 300)
+			res := c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6}, "deliveredBolus", nil)
+			if res.Inserted != (seconds > 300) {
+				t.Errorf("inserted = %v at %ds separation, want %v", res.Inserted, seconds, seconds > 300)
 			}
 			wantCount := 1
 			if seconds > 300 {
@@ -159,7 +159,7 @@ func TestGlookoSyncLeavesExistingShiftedRowsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewGlookoClient()
-	if c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6}, "deliveredBolus") {
+	if res := c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6}, "deliveredBolus", nil); res.Parsed && res.Inserted {
 		t.Error("synced bolus duplicated the correct manual row")
 	}
 	assertGlookoRowCount(t, db, "insulin_doses", 2)

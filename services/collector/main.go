@@ -34,6 +34,11 @@ type Meal struct {
 var db *sql.DB
 
 func main() {
+	// Load the repository root .env BEFORE any feature flags (e.g.
+	// GLOOKO_BASAL_TELEMETRY) or credentials are read. Idempotent: later
+	// godotenv calls in Authenticate are harmless no-ops.
+	loadDotenv()
+
 	// Ensure data directory exists
 	err := os.MkdirAll("../../data", 0755)
 	if err != nil {

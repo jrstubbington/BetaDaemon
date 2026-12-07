@@ -30,6 +30,17 @@ type SyncStreamStatus struct {
 	DailyBucketsKnown    int     `json:"daily_buckets_known"`         // known 5-min buckets today
 	DailyBucketsExpected int     `json:"daily_buckets_expected"`      // elapsed expected buckets today (≤288)
 	DailyBucketsNominal  int     `json:"daily_buckets_nominal"`       // 288 for a full UTC day
+
+	// Machine-readable sync-health states for UI branching. These supplement
+	// (never replace) Status/Detail/AgeLabel above, which stay authoritative
+	// for older consumers; State/CollectionState are omitted when the legacy
+	// status enum fully describes the stream.
+	State              string `json:"state,omitempty"`            // "disabled" | "attempted_failed" | "successful_empty" | "successful_with_events" | "scheduled_only" | "observed"
+	CollectionState    string `json:"collection_state,omitempty"` // collector pipeline outcome, independent of legacy basal_rates rows
+	HasLegacyScheduled bool   `json:"has_legacy_scheduled"`       // legacy basal_rates rows exist (programmed schedule — NOT telemetry, NOT delivered insulin)
+	DeliveryVerified   bool   `json:"delivery_verified"`          // delivered insulin verified; programmed/scheduled basal never satisfies this
+	ObservedAt         string `json:"observed_at,omitempty"`      // collector "Glooko observed a bolus" marker time (RFC3339)
+	ObservedState      string `json:"observed_state,omitempty"`   // "observed_recent" (≤24h) or "observed_stale" (>24h)
 }
 
 // SyncAlert describes an actionable sync dropout, token expiration, or data mismatch.
@@ -166,6 +177,7 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 
 	// 2. Omnipod / Glooko pump feed — BOLUS ONLY (Track A A5: decoupled from basal).
 	// A recent bolus must never mask a broken basal stream, and vice versa.
+	// Manual-typed doses are never counted as Glooko-delivered (type filter below).
 	pumpStream := SyncStreamStatus{ID: "glooko_pump", Name: "Omnipod Boluses", AgeMinutes: -1, AgeLabel: "Never"}
 	bolusTS, hasPumpBolus := queryLatestTimestamp(conn,
 		`SELECT timestamp FROM insulin_doses WHERE LOWER(COALESCE(type,'')) = 'deliveredbolus' ORDER BY datetime(timestamp) DESC LIMIT 1`)
@@ -178,6 +190,7 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 		pumpStream.LastSyncAt = bolusTS.Format(time.RFC3339)
 		pumpStream.AgeMinutes = math.Round(ageMin*10.0) / 10.0
 		pumpStream.AgeLabel = formatSyncAge(ageMin)
+		pumpStream.DeliveryVerified = true // stored deliveredBolus rows are pump-delivered insulin records
 		if ageMin <= 24*60.0 {
 			pumpStream.Status = "ok"
 			pumpStream.Detail = "Pump boluses synced"
@@ -194,6 +207,34 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 	} else {
 		pumpStream.Status = "never"
 		pumpStream.Detail = "No automated pump bolus sync yet (basal reported separately)"
+	}
+
+	// 2a. Collector observed marker (additive feed-observation health): the
+	// collector upserts a PII-free sync_stream_state row whenever Glooko
+	// observed a delivered bolus that the dedupe window suppressed (e.g. it
+	// matched a manually logged dose). The marker proves feed observation
+	// ONLY — it never creates, reclassifies, or verifies a dose, and the
+	// manual-typed doses excluded above stay excluded.
+	observedTS, hasObserved := queryGlookoBolusObservedMarker(conn)
+	if hasObserved {
+		pumpStream.State = "observed"
+		pumpStream.ObservedAt = observedTS.Format(time.RFC3339)
+		obsAge := now.Sub(observedTS)
+		if obsAge < 0 {
+			obsAge = 0
+		}
+		pumpStream.ObservedState = "observed_recent"
+		if obsAge > 24*time.Hour {
+			pumpStream.ObservedState = "observed_stale"
+		}
+		if !hasPumpBolus {
+			// Surface the observation instead of a bare "Never": the feed saw a
+			// bolus; dedupe correctly avoided duplicating an existing row.
+			obsAgeMin := obsAge.Minutes()
+			pumpStream.AgeMinutes = math.Round(obsAgeMin*10.0) / 10.0
+			pumpStream.AgeLabel = formatSyncAge(obsAgeMin)
+			pumpStream.Detail = fmt.Sprintf("Glooko feed observed a bolus %s (deduped against an existing entry — no separate dose stored)", pumpStream.AgeLabel)
+		}
 	}
 	resp.Streams = append(resp.Streams, pumpStream)
 
@@ -446,6 +487,26 @@ func buildBasalTelemetryStreamStatus(conn *sql.DB, now time.Time) SyncStreamStat
 		lastEvent = time.Unix(0, evNs.Int64).UTC()
 	}
 
+	// Legacy scheduled-basal rows (basal_rates) are programmed-schedule records,
+	// NOT telemetry and NOT delivered insulin: they can never make this stream
+	// healthy, but they do mean schedule data exists. A missing legacy table is
+	// normal on fresh installs, so this probe is lenient.
+	hasLegacyScheduled := false
+	var legacyRows int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM basal_rates`).Scan(&legacyRows); err == nil && legacyRows > 0 {
+		hasLegacyScheduled = true
+	}
+
+	// Any stored telemetry record (event or bucket) for this stream — separates
+	// a successful-but-empty sync from one with actual coverage.
+	var telemetryRecords int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM basal_telemetry
+		WHERE source='glooko' AND stream='scheduledBasal'`).Scan(&telemetryRecords); err != nil {
+		stream.Status = "error"
+		stream.Detail = fmt.Sprintf("basal telemetry record count query failed: %v", err)
+		return stream
+	}
+
 	// Daily coverage: distinct fully-known derived bucket starts in today's UTC day.
 	dayStart := now.UTC().Truncate(24 * time.Hour)
 	dayEnd := dayStart.Add(24 * time.Hour)
@@ -486,6 +547,33 @@ func buildBasalTelemetryStreamStatus(conn *sql.DB, now time.Time) SyncStreamStat
 	}
 	stream.DailyBucketsKnown = known
 	stream.DailyBucketsExpected = expectedElapsed
+
+	// Machine-readable collection state: what the collector pipeline achieved,
+	// independent of legacy basal_rates rows. DeliveryVerified stays false in
+	// every state — programmed/scheduled basal is never delivered insulin, so
+	// even successful_with_events never claims verified delivery.
+	switch {
+	case anySuccess && telemetryRecords > 0:
+		stream.State = "successful_with_events"
+		stream.CollectionState = "successful_with_events"
+	case anySuccess:
+		stream.State = "successful_empty"
+		stream.CollectionState = "successful_empty"
+	case anyAttempt:
+		stream.State = "attempted_failed"
+		stream.CollectionState = "attempted_failed"
+	default:
+		stream.State = "disabled"
+		stream.CollectionState = "disabled"
+	}
+	stream.HasLegacyScheduled = hasLegacyScheduled
+	stream.DeliveryVerified = false
+	if hasLegacyScheduled && !anySuccess {
+		// Legacy schedule rows exist with no telemetry success: the display
+		// state is scheduled-only, while CollectionState keeps the raw
+		// pipeline outcome (disabled vs attempted_failed).
+		stream.State = "scheduled_only"
+	}
 
 	if !lastEvent.IsZero() {
 		ageMin := now.Sub(lastEvent).Minutes()
@@ -537,5 +625,40 @@ func buildBasalTelemetryStreamStatus(conn *sql.DB, now time.Time) SyncStreamStat
 		stream.Detail = fmt.Sprintf("Schedule-derived basal buckets synced (%d/%d today, committed through %s) — not verified pump delivery",
 			known, expectedElapsed, committedStr)
 	}
+
+	// Scheduled-only display (exact wording): legacy programmed-schedule rows
+	// exist and no delivered/scheduled telemetry sync has ever succeeded.
+	// Schedule data is real coverage information, so a bare "Never" would
+	// misrepresent it — but delivered basal remains unverified, which the
+	// label states explicitly and never claims otherwise.
+	if hasLegacyScheduled && !anySuccess {
+		stream.AgeLabel = basalScheduledOnlyUnverifiedLabel
+		stream.Detail = basalScheduledOnlyUnverifiedLabel
+	}
 	return stream
+}
+
+// basalScheduledOnlyUnverifiedLabel is the exact display wording for legacy
+// scheduled-basal coverage without telemetry success: the programmed schedule
+// exists, delivered basal was never verified.
+const basalScheduledOnlyUnverifiedLabel = "Scheduled only — delivery unverified"
+
+// queryGlookoBolusObservedMarker reads the collector's PII-free observed marker
+// (source='glooko', stream='deliveredBolus', constant 'legacy-poll' subject and
+// device keys, mode='live'). The marker proves Glooko observed at least one
+// delivered bolus that the ±300s/±0.2U dedupe suppressed — feed observation
+// ONLY, never a stored dose. A missing marker or a missing sync_stream_state
+// table yields (zero, false): the marker is an additive overlay, never a gate.
+func queryGlookoBolusObservedMarker(conn *sql.DB) (time.Time, bool) {
+	if conn == nil {
+		return time.Time{}, false
+	}
+	var ns sql.NullInt64
+	err := conn.QueryRow(`SELECT last_success_utc_ns FROM sync_stream_state
+		WHERE source='glooko' AND stream='deliveredBolus'
+		  AND subject_key='legacy-poll' AND device_key='legacy-poll' AND mode='live'`).Scan(&ns)
+	if err != nil || !ns.Valid || ns.Int64 <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(0, ns.Int64).UTC(), true
 }

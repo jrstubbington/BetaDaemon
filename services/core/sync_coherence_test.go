@@ -186,3 +186,115 @@ func TestSyncStatusDetection(t *testing.T) {
 		t.Errorf("expected 4 sync streams in JSON response, got %d: %+v", len(decoded.Streams), decoded.Streams)
 	}
 }
+
+// TestPumpObservedMarkerSurfacesWithoutReclassifyingDoses: the collector's
+// PII-free observed marker (sync_stream_state 'legacy-poll' deliveredBolus
+// row) surfaces as additive feed-observation health on the pump stream. A
+// manual-typed dose is never counted as a Glooko-delivered bolus, the marker
+// never creates or reclassifies a dose row, and it never verifies delivery.
+func TestPumpObservedMarkerSurfacesWithoutReclassifyingDoses(t *testing.T) {
+	conn := setupTestSyncCoherenceDB(t)
+	defer conn.Close()
+
+	dbMu.Lock()
+	oldDB := db
+	db = conn
+	dbMu.Unlock()
+	t.Cleanup(func() {
+		dbMu.Lock()
+		db = oldDB
+		dbMu.Unlock()
+	})
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	// Manual-typed dose only: must never satisfy the Glooko-delivered query.
+	if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 7.6, 'rapid')`,
+		now.Add(-30*time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	// Collector observed marker: Glooko observed the same bolus; dedupe
+	// suppressed the duplicate, so only the PII-free marker records it.
+	if _, err := conn.Exec(`INSERT INTO sync_stream_state
+		(source, subject_key, device_key, stream, mode, range_floor_utc_ns, committed_until_utc_ns,
+		 last_success_utc_ns, last_error_code, last_error_message, version)
+		VALUES ('glooko','legacy-poll','legacy-poll','deliveredBolus','live',0,0,?,'','',1)`,
+		now.Add(-30*time.Minute).UTC().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := GetSyncStatus(now)
+	var pump *SyncStreamStatus
+	for i := range resp.Streams {
+		if resp.Streams[i].ID == "glooko_pump" {
+			pump = &resp.Streams[i]
+		}
+	}
+	if pump == nil {
+		t.Fatal("glooko_pump stream missing")
+	}
+	// The manual dose is not reclassified: no deliveredBolus row exists, so the
+	// compat status remains "never".
+	if pump.Status != "never" {
+		t.Errorf("pump status = %q, want never (manual-typed dose must not count as Glooko-delivered)", pump.Status)
+	}
+	if pump.State != "observed" {
+		t.Errorf("pump State = %q, want observed (marker present)", pump.State)
+	}
+	if pump.ObservedAt == "" {
+		t.Error("pump ObservedAt empty, want the marker time surfaced")
+	}
+	if pump.ObservedState != "observed_recent" {
+		t.Errorf("pump ObservedState = %q, want observed_recent (marker 30m old)", pump.ObservedState)
+	}
+	if pump.AgeLabel == "" || pump.AgeLabel == "Never" {
+		t.Errorf("pump AgeLabel = %q, want the observation age surfaced instead of Never", pump.AgeLabel)
+	}
+	if pump.DeliveryVerified {
+		t.Error("pump DeliveryVerified = true; the marker proves observation only, never delivery")
+	}
+	// The marker must not create or reclassify any dose row.
+	var deliveredRows int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM insulin_doses WHERE LOWER(COALESCE(type,'')) = 'deliveredbolus'`).Scan(&deliveredRows); err != nil {
+		t.Fatal(err)
+	}
+	if deliveredRows != 0 {
+		t.Errorf("deliveredBolus rows = %d, want 0 (marker must not create dose rows)", deliveredRows)
+	}
+
+	// A stale marker (>24h) is qualified as observed_stale.
+	if _, err := conn.Exec(`UPDATE sync_stream_state SET last_success_utc_ns = ? WHERE stream='deliveredBolus'`,
+		now.Add(-48*time.Hour).UTC().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	respStale := GetSyncStatus(now)
+	for i := range respStale.Streams {
+		if respStale.Streams[i].ID == "glooko_pump" {
+			if respStale.Streams[i].ObservedState != "observed_stale" {
+				t.Errorf("ObservedState = %q, want observed_stale for a 48h-old marker", respStale.Streams[i].ObservedState)
+			}
+		}
+	}
+
+	// With a stored deliveredBolus row the stream is ok, delivery is verified
+	// by the stored pump record, and the marker stays informational.
+	if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 5.0, 'deliveredBolus')`,
+		now.Add(-2*time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	respStored := GetSyncStatus(now)
+	for i := range respStored.Streams {
+		if respStored.Streams[i].ID != "glooko_pump" {
+			continue
+		}
+		p := respStored.Streams[i]
+		if p.Status != "ok" {
+			t.Errorf("pump status = %q, want ok with a stored deliveredBolus row", p.Status)
+		}
+		if !p.DeliveryVerified {
+			t.Error("pump DeliveryVerified = false with a stored deliveredBolus row, want true")
+		}
+		if p.ObservedAt == "" {
+			t.Error("pump ObservedAt empty, want the marker preserved alongside stored rows")
+		}
+	}
+}

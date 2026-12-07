@@ -536,3 +536,142 @@ func TestTrackABasalCoverageCounting(t *testing.T) {
 		t.Errorf("DataKind = %s, want derived_schedule", stream.DataKind)
 	}
 }
+
+// --- Sync-health state model: legacy scheduled-only + state matrix ----------
+
+// seedBasalStreamStateRow inserts one scheduledBasal stream-state row with
+// optional attempt/success timestamps (nil = NULL). The committed cursor tracks
+// the success time when present so the live lag stays small.
+func seedBasalStreamStateRow(t *testing.T, db *sql.DB, floor time.Time, attempt, success *time.Time) {
+	t.Helper()
+	var a, s interface{}
+	if attempt != nil {
+		a = attempt.UTC().UnixNano()
+	}
+	if success != nil {
+		s = success.UTC().UnixNano()
+	}
+	committed := floor
+	if success != nil {
+		committed = *success
+	}
+	if _, err := db.Exec(`INSERT INTO sync_stream_state
+		(source, subject_key, device_key, stream, mode, range_floor_utc_ns, committed_until_utc_ns,
+		 last_attempt_utc_ns, last_success_utc_ns, version)
+		VALUES ('glooko','acct','urn:glooko:device:unknown:acct','scheduledBasal','live',?,?,?,?,1)`,
+		floor.UTC().UnixNano(), committed.UTC().UnixNano(), a, s); err != nil {
+		t.Fatalf("seed basal stream state: %v", err)
+	}
+}
+
+// TestBasalLegacyScheduledRowsDisplayScheduledOnly: three legacy basal_rates
+// rows with NO telemetry success display the exact scheduled-only wording
+// (programmed schedule exists, delivery unverified) — never a bare "Never" —
+// while the compat Status stays "never" and delivery is never claimed.
+func TestBasalLegacyScheduledRowsDisplayScheduledOnly(t *testing.T) {
+	conn, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	configureDB(conn)
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	// Three legacy programmed-schedule rows, no telemetry anywhere.
+	for i := 1; i <= 3; i++ {
+		if _, err := conn.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, 1.1)`,
+			now.Add(-time.Duration(i)*time.Hour).UTC().Format("2006-01-02 15:04:05")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stream := buildBasalTelemetryStreamStatus(conn, now)
+	if stream.State != "scheduled_only" {
+		t.Errorf("State = %q, want scheduled_only (legacy rows, no telemetry success)", stream.State)
+	}
+	if stream.CollectionState != "disabled" {
+		t.Errorf("CollectionState = %q, want disabled (no attempts recorded)", stream.CollectionState)
+	}
+	if !stream.HasLegacyScheduled {
+		t.Error("HasLegacyScheduled = false, want true (3 legacy basal_rates rows)")
+	}
+	if stream.DeliveryVerified {
+		t.Error("DeliveryVerified = true, want false (scheduled is never delivered insulin)")
+	}
+	// Exact display wording, pinned literally so wording drift fails here.
+	if stream.AgeLabel != "Scheduled only — delivery unverified" {
+		t.Errorf("AgeLabel = %q, want exact scheduled-only wording", stream.AgeLabel)
+	}
+	if stream.Detail != "Scheduled only — delivery unverified" {
+		t.Errorf("Detail = %q, want exact scheduled-only wording", stream.Detail)
+	}
+	// Compat: no telemetry success ever recorded, so the legacy enum says never.
+	if stream.Status != "never" {
+		t.Errorf("Status = %q, want never (compat field; no telemetry success)", stream.Status)
+	}
+}
+
+// TestBasalTelemetryStateMatrix: the four machine states are distinct —
+// disabled (never attempted), attempted_failed (attempts, no success),
+// successful_empty (success, no records), successful_with_events (success
+// with records) — and none of them claims delivered basal.
+func TestBasalTelemetryStateMatrix(t *testing.T) {
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	floor := now.Add(-2 * time.Hour)
+
+	stateFor := func(seed func(db *sql.DB)) SyncStreamStatus {
+		t.Helper()
+		db := newTrackACoreTestDB(t)
+		if err := ApplyBasalTelemetrySchema(db); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		seed(db)
+		return buildBasalTelemetryStreamStatus(db, now)
+	}
+
+	// disabled: feature off / never attempted (no state rows, no records).
+	s := stateFor(func(*sql.DB) {})
+	if s.State != "disabled" || s.CollectionState != "disabled" {
+		t.Errorf("disabled: State=%q CollectionState=%q, want disabled/disabled", s.State, s.CollectionState)
+	}
+	if s.HasLegacyScheduled || s.DeliveryVerified {
+		t.Errorf("disabled: HasLegacyScheduled=%v DeliveryVerified=%v, want false/false", s.HasLegacyScheduled, s.DeliveryVerified)
+	}
+	if s.AgeLabel != "Never" {
+		t.Errorf("disabled: AgeLabel=%q, want Never (no legacy rows to show)", s.AgeLabel)
+	}
+
+	// attempted_failed: attempts recorded, no success ever.
+	attempt := now.Add(-10 * time.Minute)
+	s = stateFor(func(db *sql.DB) { seedBasalStreamStateRow(t, db, floor, &attempt, nil) })
+	if s.State != "attempted_failed" || s.CollectionState != "attempted_failed" {
+		t.Errorf("attempted_failed: State=%q CollectionState=%q, want attempted_failed/attempted_failed", s.State, s.CollectionState)
+	}
+	if s.Status != "never" {
+		t.Errorf("attempted_failed: Status=%q, want never (no success recorded)", s.Status)
+	}
+
+	// successful_empty: success recorded, zero telemetry records.
+	success := now.Add(-10 * time.Minute)
+	s = stateFor(func(db *sql.DB) { seedBasalStreamStateRow(t, db, floor, &success, &success) })
+	if s.State != "successful_empty" || s.CollectionState != "successful_empty" {
+		t.Errorf("successful_empty: State=%q CollectionState=%q, want successful_empty/successful_empty", s.State, s.CollectionState)
+	}
+	if s.DataKind != "derived_schedule" {
+		t.Errorf("successful_empty: DataKind=%q, want derived_schedule", s.DataKind)
+	}
+
+	// successful_with_events: success plus a stored scheduled event.
+	one := 1.1
+	s = stateFor(func(db *sql.DB) {
+		seedBasalStreamStateRow(t, db, floor, &success, &success)
+		seedTelemetryEvent(t, db, now.Add(-1*time.Hour), &one, "known", nil)
+	})
+	if s.State != "successful_with_events" || s.CollectionState != "successful_with_events" {
+		t.Errorf("successful_with_events: State=%q CollectionState=%q, want successful_with_events/successful_with_events", s.State, s.CollectionState)
+	}
+	if s.DeliveryVerified {
+		t.Error("successful_with_events: DeliveryVerified=true; schedule-derived coverage never verifies delivery")
+	}
+}

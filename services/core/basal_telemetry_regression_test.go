@@ -379,3 +379,92 @@ func TestTrackALegacyCurrentBasalRateFallbackOnlyForUnknown(t *testing.T) {
 		t.Errorf("GetCurrentBasalRateUHr() = %v with 1.05 recorded, want 1.05", got)
 	}
 }
+
+// --- Scheduled-only display vs attempted-failed alert ----------------------------
+
+// TestBasalAttemptedFailedWithLegacyRowsStillAlerts: legacy scheduled rows
+// change the DISPLAY to the exact scheduled-only wording, but never silence
+// the attempted-but-never-succeeded error alert (D7 invariant) and never
+// claim delivered basal.
+func TestBasalAttemptedFailedWithLegacyRowsStillAlerts(t *testing.T) {
+	conn, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	configureDB(conn)
+
+	// Swap the global DB handle (not parallel-safe).
+	dbMu.Lock()
+	oldDB := db
+	db = conn
+	dbMu.Unlock()
+	t.Cleanup(func() {
+		dbMu.Lock()
+		db = oldDB
+		dbMu.Unlock()
+	})
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	// One legacy programmed-schedule row (schedule data exists).
+	if _, err := conn.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, 1.1)`,
+		now.Add(-1*time.Hour).UTC().Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatal(err)
+	}
+	// Attempted (last_attempt set) but NEVER successful (last_success NULL).
+	if _, err := conn.Exec(`INSERT INTO sync_stream_state
+		(source, subject_key, device_key, stream, mode, range_floor_utc_ns, committed_until_utc_ns,
+		 last_attempt_utc_ns, last_success_utc_ns, last_error_code, last_error_message, version)
+		VALUES ('glooko','acct','urn:glooko:device:unknown:acct','scheduledBasal','live',?,?,?,NULL,'basal_range_error','graph http status 401',1)`,
+		now.Add(-24*time.Hour).UTC().UnixNano(), now.Add(-24*time.Hour).UTC().UnixNano(),
+		now.Add(-2*time.Minute).UTC().UnixNano()); err != nil {
+		t.Fatalf("seed attempted-never-succeeded state: %v", err)
+	}
+
+	resp := GetSyncStatus(now)
+	var basal *SyncStreamStatus
+	for i := range resp.Streams {
+		if resp.Streams[i].ID == "glooko_basal" {
+			basal = &resp.Streams[i]
+		}
+	}
+	if basal == nil {
+		t.Fatal("glooko_basal stream missing")
+	}
+	if basal.State != "scheduled_only" {
+		t.Errorf("State = %q, want scheduled_only (legacy rows, no telemetry success)", basal.State)
+	}
+	if basal.CollectionState != "attempted_failed" {
+		t.Errorf("CollectionState = %q, want attempted_failed (pipeline outcome preserved)", basal.CollectionState)
+	}
+	if !basal.HasLegacyScheduled {
+		t.Error("HasLegacyScheduled = false, want true")
+	}
+	if basal.DeliveryVerified {
+		t.Error("DeliveryVerified = true; scheduled-only coverage never verifies delivery")
+	}
+	// Exact display wording, pinned literally.
+	if basal.AgeLabel != "Scheduled only — delivery unverified" {
+		t.Errorf("AgeLabel = %q, want exact scheduled-only wording", basal.AgeLabel)
+	}
+	if basal.Detail != "Scheduled only — delivery unverified" {
+		t.Errorf("Detail = %q, want exact scheduled-only wording", basal.Detail)
+	}
+	// D7 invariant: legacy rows must NOT silence the failure alert.
+	var alert *SyncAlert
+	for i := range resp.Alerts {
+		if resp.Alerts[i].Code == "basal_telemetry_never_succeeded" {
+			alert = &resp.Alerts[i]
+		}
+	}
+	if alert == nil {
+		t.Fatalf("legacy rows silenced the never-succeeded alert; alerts=%+v", resp.Alerts)
+	}
+	if alert.Severity != "error" {
+		t.Errorf("alert severity = %q, want error", alert.Severity)
+	}
+	if resp.OverallStatus != "alert" {
+		t.Errorf("overall status = %q, want alert (attempted-but-never-succeeded still degrades health)", resp.OverallStatus)
+	}
+}

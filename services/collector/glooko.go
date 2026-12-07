@@ -3,15 +3,19 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata" // Keep IANA DST rules available in minimal collector images.
 
@@ -19,6 +23,31 @@ import (
 )
 
 const glookoBaseURL = "https://my.glooko.com"
+
+// dotenvOnce makes the root .env load idempotent: the first caller (collector
+// startup, before any feature flags are read) performs the load; later calls
+// (e.g. Authenticate) are harmless no-ops. godotenv never overrides variables
+// that are already set in the real environment.
+var dotenvOnce sync.Once
+
+// dotenvPath preserves the existing service-relative root .env convention;
+// never hardcode machine-specific absolute paths here.
+const dotenvPath = "../../.env"
+
+// loadDotenv loads the repository root .env exactly once per process. It is
+// called at collector startup so feature flags such as GLOOKO_BASAL_TELEMETRY
+// are honored when set only via dotenv (not exported in the environment).
+func loadDotenv() {
+	dotenvOnce.Do(func() {
+		loadDotenvFrom(dotenvPath)
+	})
+}
+
+// loadDotenvFrom loads a specific dotenv file. Split out so tests can verify
+// the load-order contract with synthetic temp files instead of the real .env.
+func loadDotenvFrom(path string) {
+	_ = godotenv.Load(path)
+}
 
 // Cache the location's rules, not a fixed offset: the event date determines CST/CDT.
 var glookoPumpLocation, glookoPumpLocationErr = time.LoadLocation("America/Chicago")
@@ -41,7 +70,9 @@ func NewGlookoClient() *GlookoClient {
 }
 
 func (c *GlookoClient) Authenticate() error {
-	_ = godotenv.Load("../../.env")
+	// Harmless no-op after the startup load; kept so direct library use
+	// (tests, diagnostics) still picks up credentials from the root .env.
+	loadDotenv()
 	username := os.Getenv("GLOOKO_USERNAME")
 	password := os.Getenv("GLOOKO_PASSWORD")
 
@@ -181,26 +212,36 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 	}
 
 	// ---- Parse Delivered Boluses (user-triggered) ----
-	insertedBoluses := 0
+	diag := bolusDiagnostics{}
 	if boluses, ok := seriesMap["deliveredBolus"].([]interface{}); ok {
+		diag.SeriesPresent = 1
 		for _, bRaw := range boluses {
+			diag.PointsSeen++
 			bMap, ok := bRaw.(map[string]interface{})
 			if !ok {
+				diag.InvalidUnits++ // non-object graph point: contract failure
 				continue
 			}
 
 			// Glooko aggregates boluses that occur close together into a single graph point,
 			// hiding the individual boluses inside 'tooltipData'. We must unfold them.
 			if tooltipData, ok := bMap["tooltipData"].([]interface{}); ok && len(tooltipData) > 0 {
+				diag.TooltipChildren += len(tooltipData)
+				anyChildParsed := false
 				for _, tooltipRaw := range tooltipData {
-					if c.parseAndInsertBolus(db, tooltipRaw, "deliveredBolus") {
-						insertedBoluses++
+					res := c.parseAndInsertBolus(db, tooltipRaw, "deliveredBolus", &diag)
+					if res.Parsed {
+						anyChildParsed = true
 					}
 				}
-			} else {
-				if c.parseAndInsertBolus(db, bRaw, "deliveredBolus") {
-					insertedBoluses++
+				// Fall back to the parent graph point ONLY when no child parsed
+				// at all. If any child parsed (even if deduped), the parent is
+				// the same aggregate and must not be double-counted.
+				if !anyChildParsed {
+					c.parseAndInsertBolus(db, bRaw, "deliveredBolus", &diag)
 				}
+			} else {
+				c.parseAndInsertBolus(db, bRaw, "deliveredBolus", &diag)
 			}
 		}
 	}
@@ -263,7 +304,10 @@ func (c *GlookoClient) FetchInsulinData(db *sql.DB) error {
 		}
 	}
 
-	log.Printf("[Glooko] Synced: %d boluses, %d basal rate entries", insertedBoluses, insertedBasal)
+	log.Printf("[Glooko] Synced: %d boluses, %d basal rate entries", diag.Inserted, insertedBasal)
+	log.Printf("[Glooko] bolus diagnostics: series_present=%d points_seen=%d tooltip_children=%d parsed=%d invalid_timestamp=%d invalid_units=%d duplicates=%d inserted=%d db_errors=%d",
+		diag.SeriesPresent, diag.PointsSeen, diag.TooltipChildren, diag.Parsed,
+		diag.InvalidTimestamp, diag.InvalidUnits, diag.Duplicates, diag.Inserted, diag.DBErrors)
 	return nil
 }
 
@@ -296,26 +340,127 @@ func (c *GlookoClient) parseGlookoTimestamp(timestampStr string) time.Time {
 	return parsedTime.UTC()
 }
 
-// parseAndInsertBolus parses a single bolus entry from Glooko and inserts it into the DB.
-func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, defaultType string) bool {
+// bolusParseResult distinguishes "parsed but suppressed (deduped)" from
+// "failed the payload contract" so the caller can decide whether falling back
+// to the parent graph point is safe (never double-count a parsed child).
+type bolusParseResult struct {
+	Parsed   bool // payload satisfied the bolus contract (timestamp + units)
+	Inserted bool // a new insulin_doses row was actually written
+}
+
+// bolusDiagnostics aggregates per-poll bolus counters. Counts only — never
+// patient IDs, timestamps, units, or raw payloads.
+type bolusDiagnostics struct {
+	SeriesPresent    int // 1 when the deliveredBolus series was present
+	PointsSeen       int // graph points observed in the series
+	TooltipChildren  int // tooltipData entries observed
+	Parsed           int // entries that satisfied the bolus contract
+	InvalidTimestamp int // entries rejected for a missing/invalid timestamp
+	InvalidUnits     int // entries rejected for missing/invalid/non-positive units
+	Duplicates       int // parsed entries suppressed by dedupe or unique conflict
+	Inserted         int // new insulin_doses rows actually written
+	DBErrors         int // database read/write failures
+}
+
+// parseBolusUnits extracts a positive, finite insulin dose from the
+// insulinDelivered field, which Glooko encodes inconsistently: JSON numbers,
+// json.Number, integer types, or numeric strings (e.g. "1.25"). NaN, Inf,
+// non-numeric, and <= 0 values are rejected.
+func parseBolusUnits(raw interface{}) (float64, bool) {
+	var units float64
+	switch v := raw.(type) {
+	case float64:
+		units = v
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		units = parsed
+	case int:
+		units = float64(v)
+	case int64:
+		units = float64(v)
+	case int32:
+		units = float64(v)
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, false
+		}
+		units = parsed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(units) || math.IsInf(units, 0) || units <= 0 {
+		return 0, false
+	}
+	return units, true
+}
+
+// markGlookoBolusObserved records — without any PII — that Glooko observed at
+// least one delivered bolus that the ±300s/±0.2U dedupe suppressed. It reuses
+// the existing sync_stream_state table (always created by the Track A schema
+// migration) with a constant, patient-independent key so the core/UI layer can
+// surface "bolus seen recently" from last_success_utc_ns. Idempotent: repeated
+// calls only advance last_success_utc_ns.
+func markGlookoBolusObserved(db *sql.DB, now time.Time) error {
+	if db == nil {
+		return fmt.Errorf("bolus observed marker: nil db")
+	}
+	_, err := db.Exec(`
+		INSERT INTO sync_stream_state
+			(source, subject_key, device_key, stream, mode,
+			 range_floor_utc_ns, committed_until_utc_ns, last_success_utc_ns,
+			 last_error_code, last_error_message, version)
+		VALUES ('glooko', 'legacy-poll', 'legacy-poll', 'deliveredBolus', 'live', 0, 0, ?, '', '', 0)
+		ON CONFLICT (source, subject_key, device_key, stream, mode) DO UPDATE SET
+			last_success_utc_ns = excluded.last_success_utc_ns,
+			last_error_code = '',
+			last_error_message = '',
+			version = sync_stream_state.version + 1
+	`, now.UTC().UnixNano())
+	return err
+}
+
+// parseAndInsertBolus parses a single bolus entry from Glooko and inserts it
+// into the DB. The returned result distinguishes a deduped-but-valid entry
+// (Parsed=true, Inserted=false) from a contract failure (Parsed=false), and
+// diag (when non-nil) accumulates PII-free counters for the poll summary.
+func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, defaultType string, diag *bolusDiagnostics) bolusParseResult {
 	b, ok := bRaw.(map[string]interface{})
 	if !ok {
-		return false
+		if diag != nil {
+			diag.InvalidUnits++
+		}
+		return bolusParseResult{}
 	}
 
 	timestampStr, _ := b["timestamp"].(string)
 	if timestampStr == "" {
-		return false
+		if diag != nil {
+			diag.InvalidTimestamp++
+		}
+		return bolusParseResult{}
 	}
 
 	parsedTime := c.parseGlookoTimestamp(timestampStr)
 	if parsedTime.IsZero() {
-		return false
+		if diag != nil {
+			diag.InvalidTimestamp++
+		}
+		return bolusParseResult{}
 	}
 
-	units, _ := b["insulinDelivered"].(float64)
-	if units <= 0 {
-		return false
+	units, ok := parseBolusUnits(b["insulinDelivered"])
+	if !ok {
+		if diag != nil {
+			diag.InvalidUnits++
+		}
+		return bolusParseResult{}
+	}
+	if diag != nil {
+		diag.Parsed++
 	}
 
 	bolusType := defaultType
@@ -326,20 +471,59 @@ func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, default
 	// Deduplication check: Is there a dose within 5 minutes (300s) and 0.2U?
 	var exists int
 	err := db.QueryRow(`
-		SELECT 1 FROM insulin_doses 
+		SELECT 1 FROM insulin_doses
 		WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
 		AND abs(units - ?) <= 0.2
 		LIMIT 1
 	`, parsedTime.Unix(), units).Scan(&exists)
 
 	if err == nil {
-		// Found a matching dose — skip
-		return false
+		// Found a matching dose — skip, but record that Glooko observed a
+		// delivered bolus (idempotent marker, no PII).
+		if diag != nil {
+			diag.Duplicates++
+		}
+		if markerErr := markGlookoBolusObserved(db, time.Now().UTC()); markerErr != nil && diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		if diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
 	}
 
-	_, err = db.Exec(
+	result, err := db.Exec(
 		"INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
 		parsedTime, units, bolusType,
 	)
-	return err == nil
+	if err != nil {
+		if diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		if diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
+	}
+	if affected == 0 {
+		// Unique conflict: a concurrent writer already stored this dose.
+		if diag != nil {
+			diag.Duplicates++
+		}
+		if markerErr := markGlookoBolusObserved(db, time.Now().UTC()); markerErr != nil && diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
+	}
+	if diag != nil {
+		diag.Inserted++
+	}
+	return bolusParseResult{Parsed: true, Inserted: true}
 }

@@ -676,6 +676,20 @@ export interface LogFormData {
   type: string;
 }
 
+export type SyncStreamState =
+  | 'disabled'
+  | 'attempted_failed'
+  | 'successful_empty'
+  | 'successful_with_events'
+  | 'scheduled_only'
+  | 'observed';
+
+export type SyncCollectionState =
+  | 'disabled'
+  | 'attempted_failed'
+  | 'successful_empty'
+  | 'successful_with_events';
+
 export interface SyncStreamStatus {
   id: string;
   name: string;
@@ -684,6 +698,18 @@ export interface SyncStreamStatus {
   age_minutes: number;
   age_label: string;
   detail: string;
+  /** Machine-readable state the sync-health UI branches on (omitted when the legacy status enum is authoritative). */
+  state?: SyncStreamState;
+  /** Collector pipeline outcome for the basal telemetry stream, independent of legacy basal_rates rows. */
+  collection_state?: SyncCollectionState;
+  /** Legacy basal_rates rows exist (programmed schedule records — not telemetry, not delivered insulin). */
+  has_legacy_scheduled?: boolean;
+  /** True only when delivered insulin is verified; programmed/scheduled basal never satisfies this. */
+  delivery_verified?: boolean;
+  /** Collector's PII-free "Glooko observed a bolus" marker time (RFC3339). */
+  observed_at?: string;
+  /** Qualifies observed_at: 'observed_recent' (<=24h) or 'observed_stale' (>24h). */
+  observed_state?: string;
 }
 
 export interface SyncAlert {

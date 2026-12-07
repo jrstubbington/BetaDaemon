@@ -20,6 +20,7 @@ import {
 import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
+import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from './heartRate';
 import './index.css';
@@ -1806,24 +1807,28 @@ function App() {
                 </div>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: syncStatus.alerts.length ? '0.85rem' : 0 }}>
-                {syncStatus.streams.map(st => (
-                  <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.45rem 0.6rem', borderRadius: '8px', background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)' }}>
-                    <div>
-                      <div style={{ fontWeight: 600 }}>{st.name}</div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{st.detail}</div>
+                {syncStatus.streams.map(st => {
+                  const pres = presentSyncStream(st);
+                  return (
+                    <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', padding: '0.45rem 0.6rem', borderRadius: '8px', background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600 }}>{st.name}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{pres.detail}</div>
+                      </div>
+                      <span
+                        className="tabular-nums"
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          textAlign: 'right',
+                          color: syncToneColor(pres.tone),
+                        }}
+                      >
+                        {pres.label}
+                      </span>
                     </div>
-                    <span
-                      className="tabular-nums"
-                      style={{
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        color: st.status === 'ok' ? 'var(--status-ok)' : st.status === 'stale' ? 'var(--status-warn)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {st.age_label}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               {syncStatus.alerts.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.65rem' }}>
