@@ -13,6 +13,14 @@ import {
 } from 'lucide-react';
 import { fetchEndoReport, errorMessage } from '../../api';
 import type { EndoAGPPoint, EndoHourlyAGP, EndoReportResponse } from '../../types';
+import {
+  BestDayCard,
+  DeltaBadgePill,
+  EventSummaryStrip,
+  TimeOfDayCard,
+  WeekdayWeekendCard,
+} from './EndoSummarySections';
+import { formatMealDisplayName } from './endoReportHelpers';
 
 const shiftDateISO = (isoDate: string, deltaDays: number): string => {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -470,6 +478,7 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
   };
 
   const k = report?.kpis;
+  const prior = report?.prior_comparison;
   const estTir = report?.estimated_tir;
   const useEstimatedTir = Boolean(
     estTir?.available &&
@@ -853,7 +862,17 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                                 <span className="endo-tir-target">Target {row.target}</span>
                               </div>
                               <div className="endo-tir-row-val">
-                                <strong>{row.pct.toFixed(1)}%</strong>
+                                <div className="endo-tir-val-top">
+                                  <strong>{row.pct.toFixed(1)}%</strong>
+                                  {!useEstimatedTir && row.key === 'in_range' && prior && (
+                                    <DeltaBadgePill
+                                      delta={prior.tir_pct_delta}
+                                      unit="%"
+                                      decimals={1}
+                                      polarity="higher_good"
+                                    />
+                                  )}
+                                </div>
                                 {useEstimatedTir && estTir && row.key === 'in_range' ? (
                                   <span className="endo-tir-hours">
                                     p10–90: {estTir.tir_low_pct.toFixed(0)}–{estTir.tir_high_pct.toFixed(0)}%
@@ -866,6 +885,30 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                           ))}
                         </div>
                       </div>
+
+                      {!useEstimatedTir && prior && (prior.tar_total_pct_delta != null || prior.tbr_total_pct_delta != null) && (
+                        <div className="endo-prior-tir-row">
+                          <span className="endo-muted-small">
+                            vs. prior {report.period.days}d ({prior.prior_start_date} to {prior.prior_end_date}):
+                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+                            <DeltaBadgePill
+                              delta={prior.tar_total_pct_delta}
+                              unit="%"
+                              decimals={1}
+                              polarity="lower_good"
+                              label="TAR"
+                            />
+                            <DeltaBadgePill
+                              delta={prior.tbr_total_pct_delta}
+                              unit="%"
+                              decimals={1}
+                              polarity="lower_good"
+                              label="TBR"
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {useEstimatedTir && estTir && (
                         <div
@@ -900,9 +943,19 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                 <div className="endo-kpi-grid">
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Mean Glucose</span>
-                    <span className="endo-kpi-value">
-                      {k.mean_bg > 0 ? `${k.mean_bg.toFixed(0)} mg/dL` : '—'}
-                    </span>
+                    <div className="endo-kpi-val-row">
+                      <span className="endo-kpi-value">
+                        {k.mean_bg > 0 ? `${k.mean_bg.toFixed(0)} mg/dL` : '—'}
+                      </span>
+                      {k.mean_bg > 0 && prior && (
+                        <DeltaBadgePill
+                          delta={prior.mean_bg_delta}
+                          unit=" mg/dL"
+                          decimals={0}
+                          polarity="lower_good"
+                        />
+                      )}
+                    </div>
                     <span className="endo-kpi-sub">
                       {k.sd_bg > 0 ? `SD ±${k.sd_bg.toFixed(0)} mg/dL` : 'Insufficient points'}
                       {k.hi_count > 0 ? ` • ${k.hi_count} HI` : ''}
@@ -911,14 +964,24 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">GMI (Est. A1C)</span>
-                    <span
-                      className="endo-kpi-value"
-                      style={{
-                        color: k.gmi_reliable ? 'var(--accent-primary)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {k.gmi_reliable && k.gmi > 0 ? `${k.gmi.toFixed(1)}%` : '—'}
-                    </span>
+                    <div className="endo-kpi-val-row">
+                      <span
+                        className="endo-kpi-value"
+                        style={{
+                          color: k.gmi_reliable ? 'var(--accent-primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {k.gmi_reliable && k.gmi > 0 ? `${k.gmi.toFixed(1)}%` : '—'}
+                      </span>
+                      {k.gmi_reliable && k.gmi > 0 && prior && (
+                        <DeltaBadgePill
+                          delta={prior.gmi_delta}
+                          unit="%"
+                          decimals={2}
+                          polarity="lower_good"
+                        />
+                      )}
+                    </div>
                     <span className="endo-kpi-sub">
                       {k.gmi_reliable ? 'Sufficient data (>=3d)' : 'Needs >=14 checks & >=3d'}
                     </span>
@@ -926,18 +989,28 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Variability (CV%)</span>
-                    <span
-                      className="endo-kpi-value"
-                      style={{
-                        color: !k.cv_reliable
-                          ? 'var(--text-muted)'
-                          : k.cv_pct <= 36
-                          ? '#10b981'
-                          : '#f59e0b',
-                      }}
-                    >
-                      {k.cv_reliable && k.cv_pct > 0 ? `${k.cv_pct.toFixed(1)}%` : '—'}
-                    </span>
+                    <div className="endo-kpi-val-row">
+                      <span
+                        className="endo-kpi-value"
+                        style={{
+                          color: !k.cv_reliable
+                            ? 'var(--text-muted)'
+                            : k.cv_pct <= 36
+                            ? '#10b981'
+                            : '#f59e0b',
+                        }}
+                      >
+                        {k.cv_reliable && k.cv_pct > 0 ? `${k.cv_pct.toFixed(1)}%` : '—'}
+                      </span>
+                      {k.cv_reliable && k.cv_pct > 0 && prior && (
+                        <DeltaBadgePill
+                          delta={prior.cv_pct_delta}
+                          unit="%"
+                          decimals={1}
+                          polarity="lower_good"
+                        />
+                      )}
+                    </div>
                     <span className="endo-kpi-sub">
                       {k.cv_reliable ? 'Target <=36% stable' : 'Needs >=10 checks & >=2d'}
                     </span>
@@ -945,9 +1018,19 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Total Daily Insulin</span>
-                    <span className="endo-kpi-value" style={{ color: '#0284c7' }}>
-                      {k.avg_daily_tdd_u > 0 ? `${k.avg_daily_tdd_u.toFixed(1)}U` : '—'}
-                    </span>
+                    <div className="endo-kpi-val-row">
+                      <span className="endo-kpi-value" style={{ color: '#0284c7' }}>
+                        {k.avg_daily_tdd_u > 0 ? `${k.avg_daily_tdd_u.toFixed(1)}U` : '—'}
+                      </span>
+                      {k.avg_daily_tdd_u > 0 && prior && (
+                        <DeltaBadgePill
+                          delta={prior.avg_daily_tdd_u_delta}
+                          unit="U"
+                          decimals={1}
+                          polarity="neutral"
+                        />
+                      )}
+                    </div>
                     <span className="endo-kpi-sub">
                       Basal {k.avg_daily_basal_u.toFixed(1)}U ({k.basal_pct.toFixed(0)}%) • Bolus{' '}
                       {k.avg_daily_bolus_u.toFixed(1)}U
@@ -956,14 +1039,24 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Avg Daily Carbs</span>
-                    <span
-                      className="endo-kpi-value"
-                      style={{
-                        color: k.total_meals_logged > 0 ? '#d97706' : 'var(--text-muted)',
-                      }}
-                    >
-                      {k.total_meals_logged > 0 ? `${k.avg_daily_carbs_g.toFixed(0)}g` : 'Not logged'}
-                    </span>
+                    <div className="endo-kpi-val-row">
+                      <span
+                        className="endo-kpi-value"
+                        style={{
+                          color: k.total_meals_logged > 0 ? '#d97706' : 'var(--text-muted)',
+                        }}
+                      >
+                        {k.total_meals_logged > 0 ? `${k.avg_daily_carbs_g.toFixed(0)}g` : 'Not logged'}
+                      </span>
+                      {k.total_meals_logged > 0 && prior && (
+                        <DeltaBadgePill
+                          delta={prior.avg_daily_carbs_g_delta}
+                          unit="g"
+                          decimals={0}
+                          polarity="neutral"
+                        />
+                      )}
+                    </div>
                     <span className="endo-kpi-sub">
                       {k.total_meals_logged} meals • {k.total_boluses_logged} boluses
                     </span>
@@ -987,6 +1080,14 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                 </div>
               </div>
             </div>
+
+            {k.total_readings > 0 && report.event_summary && (
+              <EventSummaryStrip events={report.event_summary} />
+            )}
+
+            {report.best_day && (
+              <BestDayCard bestDay={report.best_day} theme={theme} />
+            )}
 
             {/* Section 2: Full-Width Vector SVG 24-Hour AGP Chart */}
             <div className="glass-panel endo-section endo-print-card">
@@ -1085,6 +1186,14 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                 })}
               </div>
             </div>
+
+            {k.total_readings > 0 && report.time_of_day && report.time_of_day.length > 0 && (
+              <TimeOfDayCard blocks={report.time_of_day} />
+            )}
+
+            {report.weekday_weekend && (
+              <WeekdayWeekendCard data={report.weekday_weekend} />
+            )}
 
             {/* Section 4: Adaptive Daily Log (starts Page 2 in print when >3 days) */}
             <div
@@ -1252,7 +1361,7 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                                     >
                                       <Utensils size={10} style={{ color: 'var(--text-muted)' }} />
                                       <span>
-                                        {m.time} &bull; <strong>{m.carbs_g.toFixed(0)}g</strong> ({m.name})
+                                        {m.time} &bull; <strong>{m.carbs_g.toFixed(0)}g</strong> ({formatMealDisplayName(m.name)})
                                       </span>
                                     </div>
                                   ))}

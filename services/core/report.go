@@ -173,17 +173,103 @@ type EndoProfile struct {
 	DiscoveredICR float64 `json:"discovered_icr"` // Model-discovered ICR (g/U)
 }
 
+// EndoSparklinePoint represents one point in a 24-hour trajectory sparkline for a single day.
+type EndoSparklinePoint struct {
+	Hour        int     `json:"hour"`
+	MinuteOfDay int     `json:"minute_of_day"`
+	Value       float64 `json:"value"`
+	Count       int     `json:"count"`
+}
+
+// EndoBestDay summarizes the highest-TIR qualifying day within the reporting window.
+type EndoBestDay struct {
+	Date           string               `json:"date"`
+	DayLabel       string               `json:"day_label"`
+	ReadingCount   int                  `json:"reading_count"`
+	CGMCoveragePct float64              `json:"cgm_coverage_pct"`
+	TIRPct         float64              `json:"tir_pct"`
+	MeanBG         float64              `json:"mean_bg"`
+	CVPct          float64              `json:"cv_pct"`
+	TotalCarbsG    float64              `json:"total_carbs_g"`
+	TotalBolusU    float64              `json:"total_bolus_u"`
+	TotalBasalU    float64              `json:"total_basal_u"`
+	TotalInsulinU  float64              `json:"total_insulin_u"`
+	Trajectory     []EndoSparklinePoint `json:"trajectory"`
+}
+
+// EndoPeriodComparison contains signed deltas (current - prior) against an equal-length prior window.
+type EndoPeriodComparison struct {
+	PriorStartDate     string   `json:"prior_start_date"`
+	PriorEndDate       string   `json:"prior_end_date"`
+	PriorDataMode      string   `json:"prior_data_mode"`
+	PriorReadings      int      `json:"prior_readings"`
+	TIRPctDelta        *float64 `json:"tir_pct_delta,omitempty"`
+	TARTotalPctDelta   *float64 `json:"tar_total_pct_delta,omitempty"`
+	TBRTotalPctDelta   *float64 `json:"tbr_total_pct_delta,omitempty"`
+	MeanBGDelta        *float64 `json:"mean_bg_delta,omitempty"`
+	GMIDelta           *float64 `json:"gmi_delta,omitempty"`
+	CVPctDelta         *float64 `json:"cv_pct_delta,omitempty"`
+	AvgDailyTDDUDelta  *float64 `json:"avg_daily_tdd_u_delta,omitempty"`
+	AvgDailyCarbsDelta *float64 `json:"avg_daily_carbs_g_delta,omitempty"`
+}
+
+// EndoTimeOfDayBlock aggregates glycemic control metrics for one 6-hour clock block.
+type EndoTimeOfDayBlock struct {
+	Key          string  `json:"key"`
+	Label        string  `json:"label"`
+	TimeRange    string  `json:"time_range"`
+	ReadingCount int     `json:"reading_count"`
+	MeanBG       float64 `json:"mean_bg"`
+	TIRPct       float64 `json:"tir_pct"`
+	TARPct       float64 `json:"tar_pct"`
+	TBRPct       float64 `json:"tbr_pct"`
+}
+
+// EndoDayGroupStats aggregates glycemic and intake metrics across a subset of calendar days.
+type EndoDayGroupStats struct {
+	WindowDays       int     `json:"window_days"`
+	ActiveDays       int     `json:"active_days"`
+	ReadingCount     int     `json:"reading_count"`
+	MealCount        int     `json:"meal_count"`
+	BolusCount       int     `json:"bolus_count"`
+	TIRPct           float64 `json:"tir_pct"`
+	MeanBG           float64 `json:"mean_bg"`
+	AvgDailyCarbsG   float64 `json:"avg_daily_carbs_g"`
+	AvgDailyBolusU   float64 `json:"avg_daily_bolus_u"`
+	AvgDailyBasalU   float64 `json:"avg_daily_basal_u"`
+	AvgDailyInsulinU float64 `json:"avg_daily_insulin_u"`
+}
+
+// EndoWeekdayWeekend compares weekday (Mon-Fri) and weekend (Sat-Sun) glycemic patterns.
+type EndoWeekdayWeekend struct {
+	Weekday EndoDayGroupStats `json:"weekday"`
+	Weekend EndoDayGroupStats `json:"weekend"`
+}
+
+// EndoEventSummary counts distinct hypoglycemic, severe hyperglycemic, and rebound-high episodes.
+type EndoEventSummary struct {
+	Low70Count       int `json:"low_70_count"`
+	Low54Count       int `json:"low_54_count"`
+	High250Count     int `json:"high_250_count"`
+	ReboundHighCount int `json:"rebound_high_count"`
+}
+
 // EndoReportResponse is the complete JSON payload returned by GET /api/report/endo.
 type EndoReportResponse struct {
-	Period             EndoReportPeriod  `json:"period"`
-	KPIs               EndoKPIs          `json:"kpis"`
-	Profile            EndoProfile       `json:"profile"`
-	EstimatedTIR       *EndoEstimatedTIR `json:"estimated_tir,omitempty"`
-	EstimatedAGPHourly []EndoHourlyAGP   `json:"estimated_agp_hourly,omitempty"`
-	AGPHourly          []EndoHourlyAGP   `json:"agp_hourly"`
-	FingerstickPoints  []EndoAGPPoint    `json:"fingerstick_points"`
-	DailyLog           []EndoDailyLog    `json:"daily_log"`
-	Insights           []EndoInsight     `json:"insights"`
+	Period             EndoReportPeriod      `json:"period"`
+	KPIs               EndoKPIs              `json:"kpis"`
+	Profile            EndoProfile           `json:"profile"`
+	EstimatedTIR       *EndoEstimatedTIR     `json:"estimated_tir,omitempty"`
+	EstimatedAGPHourly []EndoHourlyAGP       `json:"estimated_agp_hourly,omitempty"`
+	AGPHourly          []EndoHourlyAGP       `json:"agp_hourly"`
+	FingerstickPoints  []EndoAGPPoint        `json:"fingerstick_points"`
+	DailyLog           []EndoDailyLog        `json:"daily_log"`
+	Insights           []EndoInsight         `json:"insights"`
+	BestDay            *EndoBestDay          `json:"best_day,omitempty"`
+	PriorComparison    *EndoPeriodComparison `json:"prior_comparison,omitempty"`
+	TimeOfDay          []EndoTimeOfDayBlock  `json:"time_of_day"`
+	WeekdayWeekend     *EndoWeekdayWeekend   `json:"weekday_weekend,omitempty"`
+	EventSummary       EndoEventSummary      `json:"event_summary"`
 }
 
 type rawBGEvent struct {
@@ -307,6 +393,12 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 	dailyLog := buildDailyLogs(bgEvents, mealEvents, bolusEvents, allSites, startLocal, endLocal)
 	insights := generateClinicalInsights(kpis, bgEvents, mealEvents, allSites, dataMode, isCalibrated)
 
+	bestDay := computeBestDay(bgEvents, mealEvents, bolusEvents, basalChanges, dataMode, kpis.CGMActivePct, loc)
+	priorComparison := computePriorComparison(conn, kpis, basalChanges, startLocal, windowDays, loc)
+	timeOfDay := computeTimeOfDayBreakdown(bgEvents)
+	weekdayWeekend := computeWeekdayWeekend(bgEvents, mealEvents, bolusEvents, basalChanges, startLocal, endLocal, dataMode)
+	eventSummary := computeEventSummary(bgEvents)
+
 	var estTIR *EndoEstimatedTIR
 	var estAGP []EndoHourlyAGP
 	if dataMode == "fingerstick" || (dataMode == "hybrid" && kpis.CGMActivePct < 50.0) {
@@ -335,6 +427,11 @@ func BuildEndoReport(days int, startParam, endParam string, tzOffsetMin int, now
 		FingerstickPoints:  fsPoints,
 		DailyLog:           dailyLog,
 		Insights:           insights,
+		BestDay:            bestDay,
+		PriorComparison:    priorComparison,
+		TimeOfDay:          timeOfDay,
+		WeekdayWeekend:     weekdayWeekend,
+		EventSummary:       eventSummary,
 	}, nil
 }
 
@@ -1430,14 +1527,589 @@ func round1(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}
-	return math.Round(v*10.0) / 10.0
+	r := math.Round(v*10.0) / 10.0
+	if r == 0 {
+		return 0
+	}
+	return r
 }
 
 func round2(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}
-	return math.Round(v*100.0) / 100.0
+	r := math.Round(v*100.0) / 100.0
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
+func ptrDelta(v float64) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	if v == 0 {
+		v = 0
+	}
+	return &v
+}
+
+func computeBestDay(
+	bgs []rawBGEvent,
+	meals []rawMealEvent,
+	boluses []rawBolusEvent,
+	basals []rawBasalChange,
+	dataMode string,
+	cgmActivePct float64,
+	loc *time.Location,
+) *EndoBestDay {
+	if len(bgs) == 0 {
+		return nil
+	}
+
+	type dayStats struct {
+		date        string
+		dayLabel    string
+		dayStart    time.Time
+		bgs         []rawBGEvent
+		numericVals []float64
+		cgmCount    int
+		totalCount  int
+		inRange     int
+		totalCarbs  float64
+		totalBolus  float64
+	}
+
+	daysMap := make(map[string]*dayStats)
+	getOrCreate := func(localT time.Time) *dayStats {
+		key := localT.Format("2006-01-02")
+		if d, ok := daysMap[key]; ok {
+			return d
+		}
+		d := &dayStats{
+			date:     key,
+			dayLabel: localT.Format("Mon, Jan 2"),
+			dayStart: time.Date(localT.Year(), localT.Month(), localT.Day(), 0, 0, 0, 0, loc),
+		}
+		daysMap[key] = d
+		return d
+	}
+
+	for _, b := range bgs {
+		d := getOrCreate(b.local)
+		d.bgs = append(d.bgs, b)
+		d.totalCount++
+		if b.source == "fingerstick_hi" {
+			continue
+		}
+		if b.source != "fingerstick" {
+			d.cgmCount++
+		}
+		d.numericVals = append(d.numericVals, b.value)
+		if b.value >= 70.0 && b.value <= 180.0 {
+			d.inRange++
+		}
+	}
+
+	for _, m := range meals {
+		if d, ok := daysMap[m.local.Format("2006-01-02")]; ok {
+			d.totalCarbs += m.carbs
+		}
+	}
+	for _, bo := range boluses {
+		if d, ok := daysMap[bo.local.Format("2006-01-02")]; ok {
+			d.totalBolus += bo.units
+		}
+	}
+
+	cgmActive := dataMode == "cgm" || (dataMode == "hybrid" && cgmActivePct >= 50.0)
+
+	type candidate struct {
+		stats  *dayStats
+		tir    float64
+		mean   float64
+		cv     float64
+		hasCV  bool
+	}
+
+	var best *candidate
+	for _, d := range daysMap {
+		if len(d.numericVals) == 0 {
+			continue
+		}
+		if cgmActive {
+			if d.cgmCount < 144 {
+				continue
+			}
+		} else if d.totalCount < 4 {
+			continue
+		}
+
+		tir := 100.0 * float64(d.inRange) / float64(d.totalCount)
+		var sum float64
+		for _, v := range d.numericVals {
+			sum += v
+		}
+		mean := sum / float64(len(d.numericVals))
+
+		var cv float64
+		hasCV := len(d.numericVals) >= 2 && mean > 0
+		if hasCV {
+			var sq float64
+			for _, v := range d.numericVals {
+				diff := v - mean
+				sq += diff * diff
+			}
+			sd := math.Sqrt(sq / float64(len(d.numericVals)-1))
+			cv = 100.0 * sd / mean
+		}
+
+		cand := &candidate{
+			stats: d,
+			tir:   tir,
+			mean:  mean,
+			cv:    cv,
+			hasCV: hasCV,
+		}
+		if best == nil {
+			best = cand
+			continue
+		}
+
+		const eps = 1e-9
+		if cand.tir > best.tir+eps {
+			best = cand
+		} else if math.Abs(cand.tir-best.tir) <= eps {
+			if cand.hasCV && best.hasCV && math.Abs(cand.cv-best.cv) > eps {
+				if cand.cv < best.cv {
+					best = cand
+				}
+			} else {
+				candDist := math.Abs(cand.mean - 115.0)
+				bestDist := math.Abs(best.mean - 115.0)
+				if candDist < bestDist-eps {
+					best = cand
+				} else if math.Abs(candDist-bestDist) <= eps && cand.stats.date > best.stats.date {
+					best = cand
+				}
+			}
+		}
+	}
+
+	if best == nil {
+		return nil
+	}
+
+	d := best.stats
+	type hourBucket struct {
+		sumVal float64
+		sumMin float64
+		count  int
+	}
+	var buckets [24]hourBucket
+	for _, b := range d.bgs {
+		if b.source == "fingerstick_hi" {
+			continue
+		}
+		h := b.local.Hour()
+		if h >= 0 && h < 24 {
+			buckets[h].sumVal += b.value
+			buckets[h].sumMin += float64(h*60 + b.local.Minute())
+			buckets[h].count++
+		}
+	}
+
+	trajectory := make([]EndoSparklinePoint, 0, 24)
+	for h := 0; h < 24; h++ {
+		if buckets[h].count == 0 {
+			continue
+		}
+		cnt := float64(buckets[h].count)
+		trajectory = append(trajectory, EndoSparklinePoint{
+			Hour:        h,
+			MinuteOfDay: int(math.Round(buckets[h].sumMin / cnt)),
+			Value:       round1(buckets[h].sumVal / cnt),
+			Count:       buckets[h].count,
+		})
+	}
+
+	dayStartUTC := d.dayStart.UTC()
+	dayEndUTC := d.dayStart.AddDate(0, 0, 1).UTC()
+	totalBasalU := round2(integrateDailyBasal(basals, dayStartUTC, dayEndUTC))
+	totalBolusU := round2(d.totalBolus)
+	totalInsulinU := round2(totalBolusU + totalBasalU)
+	cgmCoveragePct := round1(math.Min(100.0, 100.0*float64(d.cgmCount)/288.0))
+
+	return &EndoBestDay{
+		Date:           d.date,
+		DayLabel:       d.dayLabel,
+		ReadingCount:   d.totalCount,
+		CGMCoveragePct: cgmCoveragePct,
+		TIRPct:         round1(best.tir),
+		MeanBG:         round1(best.mean),
+		CVPct:          round1(best.cv),
+		TotalCarbsG:    round1(d.totalCarbs),
+		TotalBolusU:    totalBolusU,
+		TotalBasalU:    totalBasalU,
+		TotalInsulinU:  totalInsulinU,
+		Trajectory:     trajectory,
+	}
+}
+
+func computePriorComparison(
+	conn *sql.DB,
+	currKPIs EndoKPIs,
+	basals []rawBasalChange,
+	startLocal time.Time,
+	windowDays int,
+	loc *time.Location,
+) *EndoPeriodComparison {
+	if windowDays <= 0 {
+		return nil
+	}
+	priorStartLocal := startLocal.AddDate(0, 0, -windowDays)
+	priorEndLocal := startLocal
+	priorStartUTC := priorStartLocal.UTC()
+	priorEndUTC := priorEndLocal.UTC()
+	priorStartStr := priorStartUTC.Format("2006-01-02 15:04:05")
+	priorEndStr := priorEndUTC.Format("2006-01-02 15:04:05")
+
+	priorBGs := queryReportBGs(conn, priorStartStr, priorEndStr, loc)
+	priorMeals := queryReportMeals(conn, priorStartStr, priorEndStr, loc)
+	priorBoluses := deduplicateBoluses(queryReportBoluses(conn, priorStartStr, priorEndStr, loc))
+
+	if len(priorBGs) == 0 && len(priorMeals) == 0 && len(priorBoluses) == 0 {
+		return nil
+	}
+
+	priorMode := classifyReportDataMode(priorBGs)
+	priorKPIs := computeEndoKPIs(priorBGs, priorMeals, priorBoluses, basals, priorStartUTC, priorEndUTC, windowDays, priorMode)
+
+	comp := &EndoPeriodComparison{
+		PriorStartDate: priorStartLocal.Format("2006-01-02"),
+		PriorEndDate:   priorEndLocal.Add(-time.Second).Format("2006-01-02"),
+		PriorDataMode:  priorMode,
+		PriorReadings:  priorKPIs.TotalReadings,
+	}
+
+	hasAnyDelta := false
+	if currKPIs.TotalReadings > 0 && priorKPIs.TotalReadings > 0 {
+		comp.TIRPctDelta = ptrDelta(round1(currKPIs.TIRPct - priorKPIs.TIRPct))
+		comp.TARTotalPctDelta = ptrDelta(round1(currKPIs.TARTotalPct - priorKPIs.TARTotalPct))
+		comp.TBRTotalPctDelta = ptrDelta(round1(currKPIs.TBRTotalPct - priorKPIs.TBRTotalPct))
+		hasAnyDelta = true
+		if currKPIs.MeanBG > 0 && priorKPIs.MeanBG > 0 {
+			comp.MeanBGDelta = ptrDelta(round1(currKPIs.MeanBG - priorKPIs.MeanBG))
+		}
+	}
+	if currKPIs.GMIReliable && priorKPIs.GMIReliable && currKPIs.GMI > 0 && priorKPIs.GMI > 0 {
+		comp.GMIDelta = ptrDelta(round2(currKPIs.GMI - priorKPIs.GMI))
+		hasAnyDelta = true
+	}
+	if currKPIs.CVReliable && priorKPIs.CVReliable && currKPIs.CVPct > 0 && priorKPIs.CVPct > 0 {
+		comp.CVPctDelta = ptrDelta(round1(currKPIs.CVPct - priorKPIs.CVPct))
+		hasAnyDelta = true
+	}
+	if currKPIs.AvgDailyTDDU > 0 && priorKPIs.AvgDailyTDDU > 0 {
+		comp.AvgDailyTDDUDelta = ptrDelta(round2(currKPIs.AvgDailyTDDU - priorKPIs.AvgDailyTDDU))
+		hasAnyDelta = true
+	}
+	if currKPIs.TotalMealsLogged > 0 && priorKPIs.TotalMealsLogged > 0 {
+		comp.AvgDailyCarbsDelta = ptrDelta(round1(currKPIs.AvgDailyCarbsG - priorKPIs.AvgDailyCarbsG))
+		hasAnyDelta = true
+	}
+
+	if !hasAnyDelta {
+		return nil
+	}
+	return comp
+}
+
+func computeTimeOfDayBreakdown(bgs []rawBGEvent) []EndoTimeOfDayBlock {
+	blocks := []EndoTimeOfDayBlock{
+		{Key: "overnight", Label: "Overnight", TimeRange: "00:00–06:00"},
+		{Key: "morning", Label: "Morning", TimeRange: "06:00–12:00"},
+		{Key: "afternoon", Label: "Afternoon", TimeRange: "12:00–18:00"},
+		{Key: "evening", Label: "Evening", TimeRange: "18:00–24:00"},
+	}
+
+	type acc struct {
+		numericSum   float64
+		numericCount int
+		tbr          int
+		tir          int
+		tar          int
+	}
+	var accs [4]acc
+
+	for _, b := range bgs {
+		h := b.local.Hour()
+		idx := h / 6
+		if idx < 0 || idx > 3 {
+			continue
+		}
+		blocks[idx].ReadingCount++
+		if b.source == "fingerstick_hi" {
+			accs[idx].tar++
+			continue
+		}
+		accs[idx].numericSum += b.value
+		accs[idx].numericCount++
+		switch {
+		case b.value < 70.0:
+			accs[idx].tbr++
+		case b.value <= 180.0:
+			accs[idx].tir++
+		default:
+			accs[idx].tar++
+		}
+	}
+
+	for i := 0; i < 4; i++ {
+		if accs[i].numericCount > 0 {
+			blocks[i].MeanBG = round1(accs[i].numericSum / float64(accs[i].numericCount))
+		}
+		if blocks[i].ReadingCount > 0 {
+			tot := float64(blocks[i].ReadingCount)
+			blocks[i].TBRPct = round1(100.0 * float64(accs[i].tbr) / tot)
+			blocks[i].TIRPct = round1(100.0 * float64(accs[i].tir) / tot)
+			blocks[i].TARPct = round1(100.0 * float64(accs[i].tar) / tot)
+		}
+	}
+
+	return blocks
+}
+
+func computeWeekdayWeekend(
+	bgs []rawBGEvent,
+	meals []rawMealEvent,
+	boluses []rawBolusEvent,
+	basals []rawBasalChange,
+	startLocal, endLocal time.Time,
+	dataMode string,
+) *EndoWeekdayWeekend {
+	if len(bgs) == 0 && len(meals) == 0 && len(boluses) == 0 {
+		return nil
+	}
+
+	type groupAcc struct {
+		stats        EndoDayGroupStats
+		activeDays   map[string]bool
+		bgActiveDays map[string]bool
+		numericSum   float64
+		numericCount int
+		tirCount     int
+		totalCarbs   float64
+		totalBolus   float64
+		totalBasal   float64
+	}
+	makeAcc := func() *groupAcc {
+		return &groupAcc{
+			activeDays:   make(map[string]bool),
+			bgActiveDays: make(map[string]bool),
+		}
+	}
+	wkday := makeAcc()
+	wkend := makeAcc()
+
+	pickGroup := func(localT time.Time) *groupAcc {
+		wd := localT.Weekday()
+		if wd == time.Saturday || wd == time.Sunday {
+			return wkend
+		}
+		return wkday
+	}
+
+	for d := startLocal; d.Before(endLocal); d = d.AddDate(0, 0, 1) {
+		g := pickGroup(d)
+		g.stats.WindowDays++
+		g.totalBasal += integrateDailyBasal(basals, d.UTC(), d.AddDate(0, 0, 1).UTC())
+	}
+
+	for _, b := range bgs {
+		g := pickGroup(b.local)
+		dayKey := b.local.Format("2006-01-02")
+		g.activeDays[dayKey] = true
+		g.bgActiveDays[dayKey] = true
+		g.stats.ReadingCount++
+		if b.source == "fingerstick_hi" {
+			continue
+		}
+		g.numericSum += b.value
+		g.numericCount++
+		if b.value >= 70.0 && b.value <= 180.0 {
+			g.tirCount++
+		}
+	}
+
+	for _, m := range meals {
+		g := pickGroup(m.local)
+		g.activeDays[m.local.Format("2006-01-02")] = true
+		g.stats.MealCount++
+		g.totalCarbs += m.carbs
+	}
+
+	for _, bo := range boluses {
+		g := pickGroup(bo.local)
+		g.activeDays[bo.local.Format("2006-01-02")] = true
+		g.stats.BolusCount++
+		g.totalBolus += bo.units
+	}
+
+	finalize := func(g *groupAcc) EndoDayGroupStats {
+		s := g.stats
+		s.ActiveDays = len(g.activeDays)
+		if s.ReadingCount > 0 {
+			s.TIRPct = round1(100.0 * float64(g.tirCount) / float64(s.ReadingCount))
+		}
+		if g.numericCount > 0 {
+			s.MeanBG = round1(g.numericSum / float64(g.numericCount))
+		}
+
+		denom := float64(s.WindowDays)
+		if dataMode == "fingerstick" || dataMode == "empty" {
+			if s.ActiveDays > 0 {
+				denom = float64(s.ActiveDays)
+			}
+		} else if len(g.bgActiveDays) > 0 && len(g.bgActiveDays) < s.WindowDays {
+			denom = float64(len(g.bgActiveDays))
+		}
+		if denom < 1 {
+			denom = 1
+		}
+
+		if s.ActiveDays > 0 {
+			s.AvgDailyCarbsG = round1(g.totalCarbs / denom)
+			s.AvgDailyBolusU = round2(g.totalBolus / denom)
+			if s.WindowDays > 0 {
+				s.AvgDailyBasalU = round2(g.totalBasal / float64(s.WindowDays))
+			}
+			s.AvgDailyInsulinU = round2(s.AvgDailyBolusU + s.AvgDailyBasalU)
+		}
+		return s
+	}
+
+	return &EndoWeekdayWeekend{
+		Weekday: finalize(wkday),
+		Weekend: finalize(wkend),
+	}
+}
+
+type bgEpisode struct {
+	start time.Time
+	end   time.Time
+	nadir float64
+}
+
+func detectBGEpisodes(bgs []rawBGEvent, trigger func(rawBGEvent) bool) []bgEpisode {
+	const maxGap = 60 * time.Minute
+	const minRecovery = 15 * time.Minute
+
+	var episodes []bgEpisode
+	inEp := false
+	var ep bgEpisode
+	var lastTriggerTS time.Time
+	hasRecoveryStart := false
+	var recoveryStartTS time.Time
+
+	closeEp := func() {
+		if inEp {
+			episodes = append(episodes, ep)
+			inEp = false
+			hasRecoveryStart = false
+		}
+	}
+
+	for _, b := range bgs {
+		if inEp {
+			if b.ts.Sub(lastTriggerTS) > maxGap || (hasRecoveryStart && b.ts.Sub(recoveryStartTS) >= minRecovery) {
+				closeEp()
+			}
+		}
+
+		triggered := trigger(b)
+		if !inEp {
+			if triggered {
+				inEp = true
+				ep = bgEpisode{start: b.ts, end: b.ts, nadir: b.value}
+				lastTriggerTS = b.ts
+				hasRecoveryStart = false
+			}
+			continue
+		}
+
+		if triggered {
+			ep.end = b.ts
+			lastTriggerTS = b.ts
+			hasRecoveryStart = false
+			if b.source != "fingerstick_hi" && b.value < ep.nadir {
+				ep.nadir = b.value
+			}
+		} else {
+			if !hasRecoveryStart {
+				hasRecoveryStart = true
+				recoveryStartTS = b.ts
+			}
+		}
+	}
+
+	closeEp()
+	return episodes
+}
+
+func computeEventSummary(bgs []rawBGEvent) EndoEventSummary {
+	if len(bgs) == 0 {
+		return EndoEventSummary{}
+	}
+
+	lows := detectBGEpisodes(bgs, func(b rawBGEvent) bool {
+		return b.source != "fingerstick_hi" && b.value < 70.0
+	})
+	highs := detectBGEpisodes(bgs, func(b rawBGEvent) bool {
+		return b.source == "fingerstick_hi" || b.value > 250.0
+	})
+
+	low54Count := 0
+	for _, ep := range lows {
+		if ep.nadir < 54.0 {
+			low54Count++
+		}
+	}
+
+	reboundCount := 0
+	bgIdx := 0
+	for i, ep := range lows {
+		winEnd := ep.end.Add(3 * time.Hour)
+		if i+1 < len(lows) && lows[i+1].start.Before(winEnd) {
+			winEnd = lows[i+1].start
+		}
+		for bgIdx < len(bgs) && !bgs[bgIdx].ts.After(ep.end) {
+			bgIdx++
+		}
+		for j := bgIdx; j < len(bgs); j++ {
+			b := bgs[j]
+			if !b.ts.Before(winEnd) && b.ts.After(ep.end.Add(3*time.Hour)) {
+				break
+			}
+			if i+1 < len(lows) && !b.ts.Before(lows[i+1].start) {
+				break
+			}
+			if b.ts.After(ep.end) && !b.ts.After(ep.end.Add(3*time.Hour)) {
+				if b.source == "fingerstick_hi" || b.value > 180.0 {
+					reboundCount++
+					break
+				}
+			}
+		}
+	}
+
+	return EndoEventSummary{
+		Low70Count:       len(lows),
+		Low54Count:       low54Count,
+		High250Count:     len(highs),
+		ReboundHighCount: reboundCount,
+	}
 }
 
 type richReportMeal struct {

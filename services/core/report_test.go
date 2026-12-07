@@ -334,3 +334,300 @@ func TestEndoReportEstimatedTIRGapCap(t *testing.T) {
 		t.Errorf("expected 12h gap not to be bridged, got %+v", report.EstimatedTIR)
 	}
 }
+
+func TestEndoReportBestDayCGMAndSparseFingerstick(t *testing.T) {
+	// 1. CGM-active window: day 1 has only 10 CGM readings (100% TIR) -> ineligible (<144);
+	//    day 2 has 150 CGM readings (80% TIR) -> eligible; day 3 has 150 CGM readings (90% TIR) -> winner.
+	setupTestDB(t)
+
+	day1 := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
+	day3 := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 10; i++ {
+		if err := LogBGReading(day1.Add(time.Duration(i*5)*time.Minute), 110.0, "cgm", ""); err != nil {
+			t.Fatalf("day1 BG: %v", err)
+		}
+	}
+	for i := 0; i < 150; i++ {
+		val := 120.0
+		if i >= 120 {
+			val = 205.0 // 80% TIR
+		}
+		if err := LogBGReading(day2.Add(time.Duration(i*5)*time.Minute), val, "cgm", ""); err != nil {
+			t.Fatalf("day2 BG: %v", err)
+		}
+	}
+	for i := 0; i < 150; i++ {
+		val := 115.0
+		if i >= 135 {
+			val = 195.0 // 90% TIR
+		}
+		if err := LogBGReading(day3.Add(time.Duration(i*5)*time.Minute), val, "cgm", ""); err != nil {
+			t.Fatalf("day3 BG: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, protein_g, fat_g) VALUES (?, ?, ?, ?, ?)`,
+		day3.Add(12*time.Hour).Format(time.RFC3339), "Lunch", 64.0, 25.0, 12.0); err != nil {
+		t.Fatalf("insert meal: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)`,
+		day3.Add(12*time.Hour).Format(time.RFC3339), 5.5, "rapid"); err != nil {
+		t.Fatalf("insert bolus: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		day1.Add(-24*time.Hour).Format("2006-01-02 15:04:05"), 1.0); err != nil {
+		t.Fatalf("insert basal: %v", err)
+	}
+
+	report, err := BuildEndoReport(3, "2026-11-20", "2026-11-22", 0, day3.Add(23*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport CGM: %v", err)
+	}
+	if report.BestDay == nil {
+		t.Fatalf("expected BestDay to be populated in CGM mode")
+	}
+	if report.BestDay.Date != "2026-11-22" {
+		t.Errorf("BestDay.Date = %q, want 2026-11-22 (skipped <144 CGM day1)", report.BestDay.Date)
+	}
+	if report.BestDay.TIRPct != 90.0 {
+		t.Errorf("BestDay.TIRPct = %.1f, want 90.0", report.BestDay.TIRPct)
+	}
+	if report.BestDay.TotalCarbsG != 64.0 || report.BestDay.TotalBolusU != 5.5 || report.BestDay.TotalBasalU != 24.0 || report.BestDay.TotalInsulinU != 29.5 {
+		t.Errorf("unexpected BestDay totals: %+v", report.BestDay)
+	}
+	if len(report.BestDay.Trajectory) == 0 {
+		t.Errorf("expected non-empty BestDay.Trajectory")
+	}
+
+	// 2. Fingerstick-only window: >=4 checks qualifies; tie-break by lower CV%.
+	setupTestDB(t)
+	fsDay1 := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC) // 3 checks -> ineligible
+	fsDay2 := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC) // 4 checks, 100% TIR, wider swing
+	fsDay3 := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC) // 4 checks, 100% TIR, tighter CV
+
+	for i := 0; i < 3; i++ {
+		_ = LogBGReading(fsDay1.Add(time.Duration(i*3)*time.Hour), 115.0, "fingerstick", "Manual")
+	}
+	for i, v := range []float64{80, 170, 85, 165} {
+		_ = LogBGReading(fsDay2.Add(time.Duration(i*3)*time.Hour), v, "fingerstick", "Manual")
+	}
+	for i, v := range []float64{110, 120, 115, 118} {
+		_ = LogBGReading(fsDay3.Add(time.Duration(i*3)*time.Hour), v, "fingerstick", "Manual")
+	}
+
+	fsReport, err := BuildEndoReport(3, "2026-11-24", "2026-11-26", 0, fsDay3.Add(14*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport fingerstick: %v", err)
+	}
+	if fsReport.BestDay == nil || fsReport.BestDay.Date != "2026-11-26" {
+		t.Fatalf("expected BestDay 2026-11-26 (tighter CV tie-break), got %+v", fsReport.BestDay)
+	}
+	if len(fsReport.BestDay.Trajectory) != 4 {
+		t.Errorf("expected 4 trajectory points on fingerstick best day, got %d", len(fsReport.BestDay.Trajectory))
+	}
+
+	// 3. No qualifying days -> BestDay == nil
+	setupTestDB(t)
+	_ = LogBGReading(fsDay1, 120.0, "fingerstick", "Manual")
+	_ = LogBGReading(fsDay1.Add(4*time.Hour), 125.0, "fingerstick", "Manual")
+	noBestReport, err := BuildEndoReport(1, "2026-11-24", "2026-11-24", 0, fsDay1.Add(6*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport no-qualifying: %v", err)
+	}
+	if noBestReport.BestDay != nil {
+		t.Errorf("expected BestDay == nil when <4 readings in fingerstick mode, got %+v", noBestReport.BestDay)
+	}
+}
+
+func TestEndoReportPriorPeriodComparison(t *testing.T) {
+	setupTestDB(t)
+
+	// Window: 2026-11-15 to 2026-11-21 (7 days)
+	// Prior window: 2026-11-08 to 2026-11-14 (7 days)
+	currDay := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+
+	// Basal schedule exists before prior window: must NOT fabricate prior comparison when prior window has 0 events.
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05"), 1.0); err != nil {
+		t.Fatalf("insert basal: %v", err)
+	}
+
+	// Current window: 4 readings (3 in-range 100, 1 high 200 -> 75% TIR, mean 125)
+	for i, v := range []float64{100, 100, 100, 200} {
+		if err := LogBGReading(currDay.Add(time.Duration(i)*time.Hour), v, "fingerstick", "Manual"); err != nil {
+			t.Fatalf("curr BG: %v", err)
+		}
+	}
+
+	emptyPriorRep, err := BuildEndoReport(7, "2026-11-15", "2026-11-21", 0, currDay.Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport empty prior: %v", err)
+	}
+	if emptyPriorRep.PriorComparison != nil {
+		t.Fatalf("expected PriorComparison == nil when prior window has no events, got %+v", emptyPriorRep.PriorComparison)
+	}
+
+	// Now add 2 readings in prior window: 100 and 220 -> 50% TIR, mean 160, GMI/CV unreliable (<14 / <10 pts)
+	priorDay := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	for i, v := range []float64{100, 220} {
+		if err := LogBGReading(priorDay.Add(time.Duration(i)*time.Hour), v, "fingerstick", "Manual"); err != nil {
+			t.Fatalf("prior BG: %v", err)
+		}
+	}
+
+	compRep, err := BuildEndoReport(7, "2026-11-15", "2026-11-21", 0, currDay.Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport with prior: %v", err)
+	}
+	pc := compRep.PriorComparison
+	if pc == nil {
+		t.Fatalf("expected PriorComparison to be non-nil")
+	}
+	if pc.PriorStartDate != "2026-11-08" || pc.PriorEndDate != "2026-11-14" {
+		t.Errorf("unexpected prior dates: %s to %s", pc.PriorStartDate, pc.PriorEndDate)
+	}
+	if pc.TIRPctDelta == nil || *pc.TIRPctDelta != 25.0 {
+		t.Errorf("TIRPctDelta = %v, want +25.0", pc.TIRPctDelta)
+	}
+	if pc.TARTotalPctDelta == nil || *pc.TARTotalPctDelta != -25.0 {
+		t.Errorf("TARTotalPctDelta = %v, want -25.0", pc.TARTotalPctDelta)
+	}
+	if pc.TBRTotalPctDelta == nil || *pc.TBRTotalPctDelta != 0.0 {
+		t.Errorf("TBRTotalPctDelta = %v, want 0.0", pc.TBRTotalPctDelta)
+	}
+	if pc.MeanBGDelta == nil || *pc.MeanBGDelta != -35.0 {
+		t.Errorf("MeanBGDelta = %v, want -35.0", pc.MeanBGDelta)
+	}
+	if pc.GMIDelta != nil || pc.CVPctDelta != nil || pc.AvgDailyCarbsDelta != nil {
+		t.Errorf("expected unreliable GMI/CV/carbs deltas to be nil, got gmi=%v cv=%v carbs=%v",
+			pc.GMIDelta, pc.CVPctDelta, pc.AvgDailyCarbsDelta)
+	}
+}
+
+func TestEndoReportTimeOfDayAndWeekdayWeekend(t *testing.T) {
+	setupTestDB(t)
+
+	// Use CST (tz_offset=360 -> UTC-6).
+	// 2026-11-27 is Friday (weekday), 2026-11-28 is Saturday (weekend).
+	// Construct timestamps in UTC that map to specific CST local hours:
+	//   02:00 CST on Fri Nov 27 = 08:00 UTC Nov 27 (Overnight, Weekday)
+	//   09:00 CST on Fri Nov 27 = 15:00 UTC Nov 27 (Morning, Weekday)
+	//   15:00 CST on Fri Nov 27 = 21:00 UTC Nov 27 (Afternoon, Weekday)
+	//   20:00 CST on Fri Nov 27 = 02:00 UTC Nov 28 (Evening, Weekday!)
+	entries := []struct {
+		utc time.Time
+		val float64
+		src string
+	}{
+		{time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC), 65.0, "fingerstick"},     // Overnight TBR
+		{time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC), 120.0, "fingerstick"},   // Morning TIR
+		{time.Date(2026, 11, 27, 21, 0, 0, 0, time.UTC), 210.0, "fingerstick"},   // Afternoon TAR
+		{time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC), 600.0, "fingerstick_hi"}, // Evening TAR (HI)
+	}
+	for _, e := range entries {
+		if err := LogBGReading(e.utc, e.val, e.src, "Manual"); err != nil {
+			t.Fatalf("LogBGReading: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO meals (timestamp, name, carbs_g, protein_g, fat_g) VALUES (?, ?, ?, ?, ?)`,
+		time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC).Format(time.RFC3339), "Breakfast", 45.0, 15.0, 10.0); err != nil {
+		t.Fatalf("insert meal: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05"), 1.0); err != nil {
+		t.Fatalf("insert basal: %v", err)
+	}
+
+	report, err := BuildEndoReport(2, "2026-11-27", "2026-11-28", 360, time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("BuildEndoReport: %v", err)
+	}
+
+	if len(report.TimeOfDay) != 4 {
+		t.Fatalf("len(TimeOfDay) = %d, want 4", len(report.TimeOfDay))
+	}
+	if report.TimeOfDay[0].Key != "overnight" || report.TimeOfDay[0].TBRPct != 100.0 || report.TimeOfDay[0].MeanBG != 65.0 {
+		t.Errorf("unexpected Overnight block: %+v", report.TimeOfDay[0])
+	}
+	if report.TimeOfDay[1].Key != "morning" || report.TimeOfDay[1].TIRPct != 100.0 || report.TimeOfDay[1].MeanBG != 120.0 {
+		t.Errorf("unexpected Morning block: %+v", report.TimeOfDay[1])
+	}
+	if report.TimeOfDay[2].Key != "afternoon" || report.TimeOfDay[2].TARPct != 100.0 || report.TimeOfDay[2].MeanBG != 210.0 {
+		t.Errorf("unexpected Afternoon block: %+v", report.TimeOfDay[2])
+	}
+	if report.TimeOfDay[3].Key != "evening" || report.TimeOfDay[3].ReadingCount != 1 || report.TimeOfDay[3].TARPct != 100.0 || report.TimeOfDay[3].MeanBG != 0 {
+		t.Errorf("unexpected Evening block (HI excluded from MeanBG): %+v", report.TimeOfDay[3])
+	}
+
+	ww := report.WeekdayWeekend
+	if ww == nil {
+		t.Fatalf("expected WeekdayWeekend to be populated")
+	}
+	// All 4 readings + meal fell on local Friday Nov 27; Saturday Nov 28 has 0 events.
+	if ww.Weekday.ReadingCount != 4 || ww.Weekday.TIRPct != 25.0 || ww.Weekday.AvgDailyCarbsG != 45.0 || ww.Weekday.AvgDailyInsulinU != 24.0 {
+		t.Errorf("unexpected Weekday stats: %+v", ww.Weekday)
+	}
+	if ww.Weekend.ReadingCount != 0 || ww.Weekend.ActiveDays != 0 || ww.Weekend.AvgDailyInsulinU != 0 {
+		t.Errorf("expected empty Weekend not to fabricate basal insulin, got %+v", ww.Weekend)
+	}
+}
+
+func TestEndoReportHypoHyperAndReboundEvents(t *testing.T) {
+	setupTestDB(t)
+
+	base := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+	seq := []struct {
+		min int
+		val float64
+		src string
+	}{
+		// Hypo episode 1: starts at 0m (62), jitters to 71 at +5m, drops to 50 (<54) at +10m, recovers at +20m (85) and +35m (95)
+		{0, 62.0, "cgm"},
+		{5, 71.0, "cgm"},
+		{10, 50.0, "cgm"},
+		{20, 85.0, "cgm"},
+		{35, 95.0, "cgm"},
+		// Rebound high from episode 1 at +90m (80m after episode end=10m -> within 3h)
+		{90, 210.0, "cgm"},
+		// Severe high >250 episode 1 at +120m and +125m
+		{120, 265.0, "cgm"},
+		{125, 270.0, "cgm"},
+		// Recovery from severe high
+		{150, 175.0, "cgm"},
+		{165, 165.0, "cgm"},
+		// Hypo episode 2 at +300m (64, NOT <54), recovers at +310m (90)
+		{300, 64.0, "cgm"},
+		{310, 90.0, "cgm"},
+		{330, 110.0, "cgm"},
+		// High at +510m (200m after episode 2 end=300m -> >3h, NOT a rebound)
+		{510, 195.0, "cgm"},
+		// Severe high >250 episode 2 via fingerstick_hi
+		{600, 600.0, "fingerstick_hi"},
+	}
+
+	for _, s := range seq {
+		if err := LogBGReading(base.Add(time.Duration(s.min)*time.Minute), s.val, s.src, ""); err != nil {
+			t.Fatalf("LogBGReading min=%d: %v", s.min, err)
+		}
+	}
+
+	report, err := BuildEndoReport(2, "2026-11-25", "2026-11-26", 0, base.Add(12*time.Hour))
+	if err != nil {
+		t.Fatalf("BuildEndoReport: %v", err)
+	}
+
+	ev := report.EventSummary
+	if ev.Low70Count != 2 {
+		t.Errorf("Low70Count = %d, want 2", ev.Low70Count)
+	}
+	if ev.Low54Count != 1 {
+		t.Errorf("Low54Count = %d, want 1", ev.Low54Count)
+	}
+	if ev.High250Count != 2 {
+		t.Errorf("High250Count = %d, want 2", ev.High250Count)
+	}
+	if ev.ReboundHighCount != 1 {
+		t.Errorf("ReboundHighCount = %d, want 1", ev.ReboundHighCount)
+	}
+}

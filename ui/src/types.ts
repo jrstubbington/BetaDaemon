@@ -639,6 +639,80 @@ export interface EndoProfile {
   discovered_icr: number;
 }
 
+export interface EndoSparklinePoint {
+  hour: number;
+  minute_of_day: number;
+  value: number;
+  count: number;
+}
+
+export interface EndoBestDay {
+  date: string;
+  day_label: string;
+  reading_count: number;
+  cgm_coverage_pct: number;
+  tir_pct: number;
+  mean_bg: number;
+  cv_pct: number;
+  total_carbs_g: number;
+  total_bolus_u: number;
+  total_basal_u: number;
+  total_insulin_u: number;
+  trajectory: EndoSparklinePoint[];
+}
+
+export interface EndoPeriodComparison {
+  prior_start_date: string;
+  prior_end_date: string;
+  prior_data_mode: string;
+  prior_readings: number;
+  tir_pct_delta?: number | null;
+  tar_total_pct_delta?: number | null;
+  tbr_total_pct_delta?: number | null;
+  mean_bg_delta?: number | null;
+  gmi_delta?: number | null;
+  cv_pct_delta?: number | null;
+  avg_daily_tdd_u_delta?: number | null;
+  avg_daily_carbs_g_delta?: number | null;
+}
+
+export interface EndoTimeOfDayBlock {
+  key: 'overnight' | 'morning' | 'afternoon' | 'evening' | string;
+  label: string;
+  time_range: string;
+  reading_count: number;
+  mean_bg: number;
+  tir_pct: number;
+  tar_pct: number;
+  tbr_pct: number;
+}
+
+export interface EndoDayGroupStats {
+  window_days: number;
+  active_days: number;
+  reading_count: number;
+  meal_count: number;
+  bolus_count: number;
+  tir_pct: number;
+  mean_bg: number;
+  avg_daily_carbs_g: number;
+  avg_daily_bolus_u: number;
+  avg_daily_basal_u: number;
+  avg_daily_insulin_u: number;
+}
+
+export interface EndoWeekdayWeekend {
+  weekday: EndoDayGroupStats;
+  weekend: EndoDayGroupStats;
+}
+
+export interface EndoEventSummary {
+  low_70_count: number;
+  low_54_count: number;
+  high_250_count: number;
+  rebound_high_count: number;
+}
+
 export interface EndoReportResponse {
   period: EndoReportPeriod;
   kpis: EndoKPIs;
@@ -649,6 +723,11 @@ export interface EndoReportResponse {
   fingerstick_points: EndoAGPPoint[];
   daily_log: EndoDailyLog[];
   insights: EndoInsight[];
+  best_day?: EndoBestDay | null;
+  prior_comparison?: EndoPeriodComparison | null;
+  time_of_day?: EndoTimeOfDayBlock[];
+  weekday_weekend?: EndoWeekdayWeekend | null;
+  event_summary?: EndoEventSummary;
 }
 
 export interface FormData {
