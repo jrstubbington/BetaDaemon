@@ -138,6 +138,25 @@ describe('presentSyncStream pump feed observation', () => {
     expect(p.detail).toContain('deduped');
   });
 
+  it('renders a legacy "Never" observed payload with the Observed label', () => {
+    const p = presentSyncStream({ ...pump, age_minutes: -1, age_label: 'Never' });
+    expect(p.label).toBe('Observed');
+    expect(p.tone).toBe('warn');
+  });
+
+  it('renders a recent marker-driven refresh with an ok tone and the dedupe detail', () => {
+    const p = presentSyncStream({
+      ...pump,
+      status: 'ok',
+      detail: 'Glooko observed a bolus 30m ago that was deduped against an existing entry (no separate dose stored)',
+      delivery_verified: true,
+    });
+    expect(p.label).toBe('30m ago');
+    expect(p.tone).toBe('ok');
+    expect(p.detail).toContain('deduped');
+    expect(p.detail).toContain('no separate dose stored');
+  });
+
   it('keeps normal rendering for observed streams with stored boluses', () => {
     const p = presentSyncStream({
       ...pump,
@@ -147,6 +166,34 @@ describe('presentSyncStream pump feed observation', () => {
     });
     expect(p.label).toBe('30m ago');
     expect(p.tone).toBe('ok');
+  });
+
+  it('renders an observed_stale marker with a warn tone', () => {
+    const p = presentSyncStream({
+      ...pump,
+      status: 'stale',
+      age_minutes: 2880,
+      age_label: '2d ago',
+      observed_state: 'observed_stale',
+      detail: 'No pump bolus sync for 2d ago',
+    });
+    expect(p.label).toBe('2d ago');
+    expect(p.tone).toBe('warn');
+  });
+
+  it('renders a stale observed stream without observed_state as warn (defensive)', () => {
+    const p = presentSyncStream({
+      id: 'glooko_pump',
+      name: 'Omnipod Boluses',
+      status: 'stale',
+      age_minutes: 2880,
+      age_label: '2d ago',
+      detail: 'No pump bolus sync for 2d ago',
+      state: 'observed',
+      observed_at: '2026-12-01T18:00:00Z',
+    });
+    expect(p.label).toBe('2d ago');
+    expect(p.tone).toBe('warn');
   });
 });
 

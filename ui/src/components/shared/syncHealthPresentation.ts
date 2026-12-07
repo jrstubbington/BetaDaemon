@@ -93,17 +93,29 @@ export function presentSyncStream(stream: SyncStreamStatus): SyncStreamPresentat
         tone: stream.status === 'ok' ? 'ok' : 'warn',
         detail: stream.detail,
       };
-    case 'observed':
+    case 'observed': {
+      // The marker proves feed observation only (dedupe suppressed the stored
+      // row); it is not a stored or verified dose. The label stays the
+      // effective age (or 'Observed' for legacy "Never" payloads) and the
+      // tone follows the observation state, never conflating
+      // observed_recent/observed_stale with the status enum.
+      const label = stream.age_label === 'Never' ? 'Observed' : stream.age_label;
       if (stream.status === 'never') {
-        // The marker proves feed observation only (dedupe suppressed the
-        // stored row); it is not a stored or verified dose.
-        return {
-          label: stream.age_label === 'Never' ? 'Observed' : stream.age_label,
-          tone: 'warn',
-          detail: stream.detail,
-        };
+        // Legacy marker-only payloads: surface the observation instead of a
+        // bare "Never", with the cautionary tone.
+        return { label, tone: 'warn', detail: stream.detail };
+      }
+      if (stream.observed_state === 'observed_stale' || (stream.observed_state === undefined && stream.status === 'stale')) {
+        // Stale feed observation (or a stale status without the qualifier)
+        // keeps the cautionary tone.
+        return { label, tone: 'warn', detail: stream.detail };
+      }
+      if (stream.observed_state === 'observed_recent') {
+        // Recent feed observation: the Go detail already explains the dedupe.
+        return { label, tone: 'ok', detail: stream.detail };
       }
       break;
+    }
   }
 
   return presentByStatus(stream);

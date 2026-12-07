@@ -709,7 +709,7 @@ export interface SyncStreamStatus {
   /** Collector's PII-free "Glooko observed a bolus" marker time (RFC3339). */
   observed_at?: string;
   /** Qualifies observed_at: 'observed_recent' (<=24h) or 'observed_stale' (>24h). */
-  observed_state?: string;
+  observed_state?: 'observed_recent' | 'observed_stale';
 }
 
 export interface SyncAlert {

@@ -182,18 +182,56 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 	bolusTS, hasPumpBolus := queryLatestTimestamp(conn,
 		`SELECT timestamp FROM insulin_doses WHERE LOWER(COALESCE(type,'')) = 'deliveredbolus' ORDER BY datetime(timestamp) DESC LIMIT 1`)
 
-	if hasPumpBolus {
-		ageMin := now.Sub(bolusTS).Minutes()
+	// 2a. Collector observed marker (additive feed-observation health): the
+	// collector upserts a PII-free sync_stream_state row whenever Glooko
+	// observed a delivered bolus that the dedupe window suppressed (e.g. it
+	// matched a manually logged dose). The marker proves feed observation
+	// ONLY — it never creates, reclassifies, or verifies a dose, and the
+	// manual-typed doses excluded above stay excluded.
+	observedTS, hasObserved := queryGlookoBolusObservedMarker(conn)
+
+	// Effective timestamp: the more recent of the stored deliveredBolus row
+	// and the observed marker drives AgeMinutes/AgeLabel/LastSyncAt and the
+	// Status/alert decision. Without this, a poll where every bolus was
+	// deduped against a manually logged dose leaves a months-old stored
+	// bolus anchoring the stream as stale even though the feed was observed
+	// minutes ago. sourceObserved records which input won so the detail
+	// stays truthful about provenance.
+	var effectiveTS time.Time
+	var sourceObserved bool
+	switch {
+	case hasPumpBolus && (!hasObserved || !observedTS.After(bolusTS)):
+		effectiveTS = bolusTS
+	case hasObserved:
+		effectiveTS, sourceObserved = observedTS, true
+	}
+
+	if hasPumpBolus || hasObserved {
+		ageMin := now.Sub(effectiveTS).Minutes()
 		if ageMin < 0 {
 			ageMin = 0
 		}
-		pumpStream.LastSyncAt = bolusTS.Format(time.RFC3339)
+		pumpStream.LastSyncAt = effectiveTS.Format(time.RFC3339)
 		pumpStream.AgeMinutes = math.Round(ageMin*10.0) / 10.0
 		pumpStream.AgeLabel = formatSyncAge(ageMin)
-		pumpStream.DeliveryVerified = true // stored deliveredBolus rows are pump-delivered insulin records
+		// Invariant: DeliveryVerified is tied to STORED deliveredBolus rows
+		// only — the observed marker never creates, reclassifies, or
+		// verifies a dose.
+		if hasPumpBolus {
+			pumpStream.DeliveryVerified = true // stored deliveredBolus rows are pump-delivered insulin records
+		}
 		if ageMin <= 24*60.0 {
 			pumpStream.Status = "ok"
-			pumpStream.Detail = "Pump boluses synced"
+			switch {
+			case !sourceObserved:
+				pumpStream.Detail = "Pump boluses synced"
+			case hasPumpBolus:
+				// The marker won over a stored bolus: the observed bolus was
+				// deduped against an existing entry — no new dose was stored.
+				pumpStream.Detail = fmt.Sprintf("Glooko observed a bolus %s that was deduped against an existing entry (no separate dose stored)", pumpStream.AgeLabel)
+			default:
+				pumpStream.Detail = fmt.Sprintf("Glooko feed observed a bolus %s (deduped against an existing entry — no separate dose stored)", pumpStream.AgeLabel)
+			}
 		} else {
 			pumpStream.Status = "stale"
 			pumpStream.Detail = fmt.Sprintf("No pump bolus sync for %s", pumpStream.AgeLabel)
@@ -209,13 +247,9 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 		pumpStream.Detail = "No automated pump bolus sync yet (basal reported separately)"
 	}
 
-	// 2a. Collector observed marker (additive feed-observation health): the
-	// collector upserts a PII-free sync_stream_state row whenever Glooko
-	// observed a delivered bolus that the dedupe window suppressed (e.g. it
-	// matched a manually logged dose). The marker proves feed observation
-	// ONLY — it never creates, reclassifies, or verifies a dose, and the
-	// manual-typed doses excluded above stay excluded.
-	observedTS, hasObserved := queryGlookoBolusObservedMarker(conn)
+	// Marker overlay fields stay exactly as today whenever hasObserved: they
+	// describe the observation itself and are never conflated with Status.
+	// Threshold unchanged: strictly > 24h is observed_stale.
 	if hasObserved {
 		pumpStream.State = "observed"
 		pumpStream.ObservedAt = observedTS.Format(time.RFC3339)
@@ -226,14 +260,6 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 		pumpStream.ObservedState = "observed_recent"
 		if obsAge > 24*time.Hour {
 			pumpStream.ObservedState = "observed_stale"
-		}
-		if !hasPumpBolus {
-			// Surface the observation instead of a bare "Never": the feed saw a
-			// bolus; dedupe correctly avoided duplicating an existing row.
-			obsAgeMin := obsAge.Minutes()
-			pumpStream.AgeMinutes = math.Round(obsAgeMin*10.0) / 10.0
-			pumpStream.AgeLabel = formatSyncAge(obsAgeMin)
-			pumpStream.Detail = fmt.Sprintf("Glooko feed observed a bolus %s (deduped against an existing entry — no separate dose stored)", pumpStream.AgeLabel)
 		}
 	}
 	resp.Streams = append(resp.Streams, pumpStream)

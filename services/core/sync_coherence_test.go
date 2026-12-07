@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -232,10 +233,12 @@ func TestPumpObservedMarkerSurfacesWithoutReclassifyingDoses(t *testing.T) {
 	if pump == nil {
 		t.Fatal("glooko_pump stream missing")
 	}
-	// The manual dose is not reclassified: no deliveredBolus row exists, so the
-	// compat status remains "never".
-	if pump.Status != "never" {
-		t.Errorf("pump status = %q, want never (manual-typed dose must not count as Glooko-delivered)", pump.Status)
+	// The manual dose is not reclassified: no deliveredBolus row exists. The
+	// effective-timestamp rule drives the status from the recent observed
+	// marker (feed observed 30m ago), so the stream reports "ok" — while
+	// delivery stays unverified because no stored deliveredBolus row exists.
+	if pump.Status != "ok" {
+		t.Errorf("pump status = %q, want ok (recent observed marker drives the effective timestamp)", pump.Status)
 	}
 	if pump.State != "observed" {
 		t.Errorf("pump State = %q, want observed (marker present)", pump.State)
@@ -296,5 +299,153 @@ func TestPumpObservedMarkerSurfacesWithoutReclassifyingDoses(t *testing.T) {
 		if p.ObservedAt == "" {
 			t.Error("pump ObservedAt empty, want the marker preserved alongside stored rows")
 		}
+	}
+}
+
+// TestPumpObservedMarkerRefreshesStaleBolusStream: the Omnipod bolus stream's
+// age/status must anchor on the MORE RECENT of the stored deliveredBolus row
+// and the collector's observed marker, so a poll where every bolus was
+// deduped against a manually logged dose cannot leave a months-old stored
+// bolus reporting the stream as stale. Invariants proven per case:
+//   - DeliveryVerified stays tied to STORED deliveredBolus rows only — the
+//     marker never verifies delivery;
+//   - the status computation is read-only: no insulin_doses row is created,
+//     inserted, or deleted;
+//   - observed_recent vs observed_stale stay distinguishable in the payload
+//     and are never conflated with status.
+func TestPumpObservedMarkerRefreshesStaleBolusStream(t *testing.T) {
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name                 string
+		storedBolusAge       time.Duration // 0 => no stored deliveredBolus row
+		markerAge            time.Duration // 0 => no observed marker
+		wantStatus           string
+		wantAgeLabel         string
+		wantObservedState    string // "" => expect ObservedState absent
+		wantDeliveryVerified bool
+		wantPumpStaleAlert   bool
+	}{
+		{
+			name:                 "recent marker refreshes a 134-day-old stored bolus",
+			storedBolusAge:       134 * 24 * time.Hour,
+			markerAge:            30 * time.Minute,
+			wantStatus:           "ok",
+			wantAgeLabel:         "30m ago",
+			wantObservedState:    "observed_recent",
+			wantDeliveryVerified: true,
+			wantPumpStaleAlert:   false,
+		},
+		{
+			name:                 "48h-old marker keeps the stream stale with a refresh-tone label",
+			storedBolusAge:       134 * 24 * time.Hour,
+			markerAge:            48 * time.Hour,
+			wantStatus:           "stale",
+			wantAgeLabel:         "2d ago",
+			wantObservedState:    "observed_stale",
+			wantDeliveryVerified: true,
+			wantPumpStaleAlert:   true,
+		},
+		{
+			name:                 "stored bolus newer than the marker wins",
+			storedBolusAge:       20 * time.Minute,
+			markerAge:            2 * time.Hour,
+			wantStatus:           "ok",
+			wantAgeLabel:         "20m ago",
+			wantObservedState:    "observed_recent",
+			wantDeliveryVerified: true,
+			wantPumpStaleAlert:   false,
+		},
+		{
+			name:                 "marker only (no stored bolus) retains the observation overlay",
+			markerAge:            30 * time.Minute,
+			wantStatus:           "ok",
+			wantAgeLabel:         "30m ago",
+			wantObservedState:    "observed_recent",
+			wantDeliveryVerified: false,
+			wantPumpStaleAlert:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := setupTestSyncCoherenceDB(t)
+			defer conn.Close()
+
+			dbMu.Lock()
+			oldDB := db
+			db = conn
+			dbMu.Unlock()
+			t.Cleanup(func() {
+				dbMu.Lock()
+				db = oldDB
+				dbMu.Unlock()
+			})
+
+			wantDoseRows := 0
+			if tc.storedBolusAge > 0 {
+				if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 5.0, 'deliveredBolus')`,
+					now.Add(-tc.storedBolusAge).Format(time.RFC3339)); err != nil {
+					t.Fatal(err)
+				}
+				wantDoseRows = 1
+			}
+			if tc.markerAge > 0 {
+				if _, err := conn.Exec(`INSERT INTO sync_stream_state
+					(source, subject_key, device_key, stream, mode, range_floor_utc_ns, committed_until_utc_ns,
+					 last_success_utc_ns, last_error_code, last_error_message, version)
+					VALUES ('glooko','legacy-poll','legacy-poll','deliveredBolus','live',0,0,?,'','',1)`,
+					now.Add(-tc.markerAge).UTC().UnixNano()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			resp := GetSyncStatus(now)
+			var pump *SyncStreamStatus
+			for i := range resp.Streams {
+				if resp.Streams[i].ID == "glooko_pump" {
+					pump = &resp.Streams[i]
+				}
+			}
+			if pump == nil {
+				t.Fatal("glooko_pump stream missing")
+			}
+			if pump.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q", pump.Status, tc.wantStatus)
+			}
+			if pump.AgeLabel != tc.wantAgeLabel {
+				t.Errorf("age_label = %q, want %q", pump.AgeLabel, tc.wantAgeLabel)
+			}
+			if strings.Contains(pump.AgeLabel, "134d") {
+				t.Errorf("age_label = %q must not anchor on the 134-day-old stored bolus", pump.AgeLabel)
+			}
+			if pump.ObservedState != tc.wantObservedState {
+				t.Errorf("observed_state = %q, want %q", pump.ObservedState, tc.wantObservedState)
+			}
+			if pump.DeliveryVerified != tc.wantDeliveryVerified {
+				t.Errorf("delivery_verified = %v, want %v (verified only by stored deliveredBolus rows, never by the marker)", pump.DeliveryVerified, tc.wantDeliveryVerified)
+			}
+			var pumpStale bool
+			for _, a := range resp.Alerts {
+				if a.Code == "pump_stale" {
+					pumpStale = true
+				}
+			}
+			if pumpStale != tc.wantPumpStaleAlert {
+				t.Errorf("pump_stale alert present = %v, want %v", pumpStale, tc.wantPumpStaleAlert)
+			}
+			// Read-only invariant: the status computation must not create,
+			// insert, or delete insulin_doses rows.
+			var doseRows, deliveredRows int
+			if err := conn.QueryRow(`SELECT COUNT(*) FROM insulin_doses`).Scan(&doseRows); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.QueryRow(`SELECT COUNT(*) FROM insulin_doses WHERE LOWER(COALESCE(type,'')) = 'deliveredbolus'`).Scan(&deliveredRows); err != nil {
+				t.Fatal(err)
+			}
+			if doseRows != wantDoseRows || deliveredRows != wantDoseRows {
+				t.Errorf("insulin_doses rows = %d (deliveredBolus = %d), want exactly %d (marker must not create dose rows)", doseRows, deliveredRows, wantDoseRows)
+			}
+		})
 	}
 }
