@@ -3,7 +3,7 @@ stages:
   - build
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Test stage: three parallel verification jobs (core, collector, UI).
+# Test stage: four parallel verification jobs (core, collector, UI, ML).
 # ─────────────────────────────────────────────────────────────────────────────
 
 .go-test:
@@ -68,7 +68,8 @@ test-ml:
   before_script:
     - pip install --no-cache-dir numpy==2.2.6
   script:
-    - make test-ml
+    - python3 services/ml/offline_eval.py --self-test
+    - python3 -m unittest discover -s services/ml -p "test_*.py" -v
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Build stage: Kaniko image builds, main branch only, after tests pass.
