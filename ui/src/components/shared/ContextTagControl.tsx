@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StickyNote, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, StickyNote, X } from 'lucide-react';
 import { fetchContextTags, createContextTag, patchContextTag } from '../../api';
 import type { ContextTag, ContextTagKind } from '../../api';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
+import useMediaQuery from '../../hooks/useMediaQuery';
+import { resolveContextCollapsed } from './contextCollapse';
 
 // Observational daily-context quick tags. Display-only annotations: creating or
 // ending a tag never triggers replay, optimization, exclusion windows, or any
@@ -41,12 +43,26 @@ const isActiveNow = (tag: ContextTag, nowMs: number): boolean => {
 
 const ContextTagControl: React.FC<{
   showNotification?: (msg: string, type: 'success' | 'error') => void;
-}> = ({ showNotification }) => {
+  // Enables the mobile-only collapsible card behavior: default-collapsed below
+  // the 640px breakpoint with a tappable header/chevron; desktop stays
+  // expanded and non-interactive exactly as before.
+  collapsible?: boolean;
+}> = ({ showNotification, collapsible = false }) => {
   const [activeTags, setActiveTags] = useState<ContextTag[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [severity, setSeverity] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [mutating, setMutating] = useState<boolean>(false);
+  // Mobile-only progressive disclosure. `null` means "use the breakpoint
+  // default" (collapsed on mobile), so the default-collapsed behavior applies
+  // only on mobile widths while an explicit tap still wins until then.
+  const isMobileViewport = useMediaQuery('(max-width: 639px)');
+  const [collapsedOverride, setCollapsedOverride] = useState<boolean | null>(null);
+  const collapseEnabled = collapsible && isMobileViewport;
+  const contextCollapsed = resolveContextCollapsed(collapsible, isMobileViewport, collapsedOverride);
+  const toggleCollapsed = useCallback(() => {
+    setCollapsedOverride((prev) => !resolveContextCollapsed(collapsible, isMobileViewport, prev));
+  }, [collapsible, isMobileViewport]);
   const isDocumentVisible = useDocumentVisible();
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
@@ -168,12 +184,38 @@ const ContextTagControl: React.FC<{
 
   return (
     <div className="glass-panel sleep-context-panel">
-      <h3 className="sleep-context-title">
+      <h3
+        className="sleep-context-title"
+        onClick={collapseEnabled ? toggleCollapsed : undefined}
+        onKeyDown={
+          collapseEnabled
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleCollapsed();
+                }
+              }
+            : undefined
+        }
+        role={collapseEnabled ? 'button' : undefined}
+        tabIndex={collapseEnabled ? 0 : undefined}
+        aria-expanded={collapseEnabled ? !contextCollapsed : undefined}
+        title={collapseEnabled ? (contextCollapsed ? 'Expand Context' : 'Collapse Context') : undefined}
+        style={collapseEnabled ? { cursor: 'pointer', userSelect: 'none' } : undefined}
+      >
         <StickyNote size={14} color="var(--status-info)" />
         <span>Context</span>
         <span className="sleep-context-hint">observational · no model effect</span>
+        {collapseEnabled &&
+          (contextCollapsed ? (
+            <ChevronRight size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+          ) : (
+            <ChevronDown size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+          ))}
       </h3>
 
+      {!contextCollapsed && (
+        <>
       <div className="sleep-context-toggle-row">
         {CONTEXT_TAG_OPTIONS.map(({ kind, label }) => {
           const isActive = activeKinds.has(kind);
@@ -253,6 +295,8 @@ const ContextTagControl: React.FC<{
       )}
 
       {loadError && <div className="sleep-context-error">{loadError}</div>}
+        </>
+      )}
     </div>
   );
 };

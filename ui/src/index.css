@@ -1752,6 +1752,12 @@ button.primary:disabled {
 .dashboard-recent {
   padding: 0.95rem 1rem;
   border: 1px solid var(--border-subtle);
+  /* Fill the remaining left-rail height on desktop (moved here from an inline
+     style so the mobile block at the end of this file can override it). */
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .recent-list {
@@ -1936,6 +1942,7 @@ button.primary:disabled {
     padding: 0.65rem;
     height: auto;
     min-height: 100vh;
+    overflow: visible;
     display: flex;
     flex-direction: column;
   }
@@ -1957,19 +1964,20 @@ button.primary:disabled {
     overflow: visible;
     background: var(--bg-elevated);
     z-index: 1000;
+    transform: translateZ(0);
     border-radius: 14px 14px 0 0;
     border-top: 1px solid var(--border-strong);
     box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.28);
-    padding: 0.45rem 0.4rem;
+    padding: 0.45rem 0.25rem;
     justify-content: space-between;
   }
 
   .top-nav .tab-btn {
     flex-direction: column;
-    padding: 0.4rem 0.3rem;
+    padding: 0.4rem 0.15rem;
     min-width: 0;
     gap: 3px;
-    font-size: 0.65rem;
+    font-size: 0.62rem;
     border-radius: 9px;
     /* Fixed height keeps all 6 tabs aligned so labels never collide
        (mobile responsive fix B). */
@@ -1980,10 +1988,9 @@ button.primary:disabled {
 
   .top-nav .tab-btn span {
     margin-left: 0 !important;
-    /* Labels never wrap onto two lines inside the fixed bottom bar. */
+    /* Labels never wrap onto two lines inside the fixed bottom bar, and never
+       truncate: all 6 tabs fit fully at 375px (mobile responsive fix C). */
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     max-width: 100%;
   }
 
@@ -2925,7 +2932,7 @@ button.primary:disabled {
 
 @media (max-width: 980px) {
   .foodlib-split-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
 }
@@ -2933,6 +2940,7 @@ button.primary:disabled {
 .foodlib-catalog-pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
@@ -3029,6 +3037,7 @@ button.primary:disabled {
   flex-direction: column;
   gap: 0.42rem;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   padding-right: 0.2rem;
@@ -3178,13 +3187,24 @@ button.primary:disabled {
     min-width: 0;
   }
 
-  .foodlib-row-bottom {
-    min-width: 0;
+  .foodlib-row-name,
+  .foodlib-row-serving {
+    overflow-wrap: break-word;
   }
 
-  .foodlib-row-serving,
+  /* Macros wrap onto their own full-width flex line below the title/badges
+     and serving text, so "C / F / P / Fib" never clips off the right edge. */
+  .foodlib-row-bottom {
+    min-width: 0;
+    row-gap: 0.14rem;
+  }
+
   .foodlib-row-macros {
     min-width: 0;
+    flex-basis: 100%;
+    flex-grow: 0;
+    max-width: 100%;
+    white-space: normal;
   }
 }
 
@@ -3332,6 +3352,84 @@ button.primary:disabled {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+}
+
+/* Grid children shrink instead of forcing the inspector pane wide, so the
+   Nutrition Facts card wraps rather than clipping at narrow widths. */
+.foodlib-inspector-left,
+.foodlib-inspector-right {
+  min-width: 0;
+}
+
+/* Mobile (<640px) food detail bottom sheet: overlays the catalog instead of
+   rendering the inspector below the (up to 72-item) list. z-index sits above
+   the fixed bottom nav (1000) so no sheet content is trapped behind it. */
+.foodlib-detail-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 1100;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.foodlib-detail-sheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: 88vh;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+}
+
+.foodlib-detail-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.72rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.foodlib-detail-sheet-title {
+  font-family: var(--font-title);
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--text-main);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.foodlib-detail-sheet-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0.2rem;
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 8px;
+  transition: color 0.15s;
+}
+
+.foodlib-detail-sheet-close:hover {
+  color: var(--text-main);
+}
+
+.foodlib-detail-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.9rem 1rem;
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom));
 }
 
 .foodlib-detail-card {
@@ -3535,6 +3633,57 @@ button.primary:disabled {
   height: 8px;
   border-radius: 999px;
   display: inline-block;
+}
+
+/* Narrow-viewport integrity: min-width: 0 lets flex children shrink and wrap
+   so labels and values ("1 Burger", "% Daily Value*") stay fully visible at
+   375px instead of forcing the card wider than the inspector pane/sheet. */
+.fda-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fda-serving-row {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fda-serving-row > span,
+.fda-serving-value {
+  min-width: 0;
+}
+
+.fda-serving-value {
+  text-align: right;
+  overflow-wrap: break-word;
+}
+
+.fda-calories-row {
+  min-width: 0;
+}
+
+.fda-row {
+  min-width: 0;
+}
+
+.fda-row-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: break-word;
+}
+
+.fda-dv {
+  flex-shrink: 0;
+}
+
+.fda-macro-legend {
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: 0.25rem;
+}
+
+.fda-macro-legend > span {
+  min-width: 0;
 }
 
 /* GI Audit Modal & Alerts */
@@ -4142,4 +4291,200 @@ button.primary:disabled {
   font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* ── Dashboard mobile hierarchy (mobile-first responsive subtask 2) ─────────
+   Scoped to max-width: 639px only — desktop layout is unchanged. This block
+   sits at the END of the file on purpose: the base dashboard rules and the
+   768px mobile block above are declared earlier, so these equal-specificity
+   overrides win the cascade below 640px. */
+@media (max-width: 639px) {
+  /* Flatten the two desktop columns into a single ordered flex flow: the
+     column wrappers become layout-transparent so each card can be positioned
+     independently via `order`. */
+  .dashboard-split-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    height: auto;
+    overflow: visible;
+  }
+
+  .dashboard-left-col,
+  .dashboard-right-col {
+    display: contents;
+  }
+
+  /* Mobile vertical hierarchy: hero BG → IOB/COB + summary pills → Glucose
+     Trajectory chart → logging actions → observability (Context, Recent
+     Activity, Live Telemetry). The chart is reachable without scrolling past
+     any observability controls. */
+  .bg-hero-card { order: 1; }
+  .dashboard-top-bar { order: 2; }
+  .dashboard-chart { order: 3; }
+  .dashboard-fingerstick-log { order: 4; }
+  .dashboard-quick-actions-strip { order: 5; }
+  .sleep-context-panel { order: 6; }
+  .dashboard-recent { order: 7; }
+  .bio-stats-panel { order: 8; }
+
+  /* No flex growth inside the flattened auto-height column flow. */
+  .dashboard-recent {
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+
+  /* IOB/COB become a clean 2-column row… */
+  .dashboard-top-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.6rem;
+  }
+
+  .dashboard-triad-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    flex: none;
+    min-width: 0;
+  }
+
+  .dash-stat-compact {
+    min-width: 0;
+  }
+
+  /* …and the summary pills (Avg BG, TIR, Site Age, Sensor, Sleep) move into
+     a full-width card BELOW the IOB/COB row, wrapping cleanly with no
+     horizontal overflow at 375px. */
+  .dashboard-status-strip {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .status-chip {
+    max-width: 100%;
+  }
+
+  /* Compact mobile header so brand, Sync Notice, Profile, and theme toggle
+     fit inside 375-390px without pushing the theme toggle off-screen. */
+  .header {
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .header-brand {
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
+  .header-logo {
+    height: 28px;
+    width: 28px;
+    flex-shrink: 0;
+  }
+
+  .header h1 {
+    font-size: 1.05rem;
+  }
+
+  .header-subtitle {
+    font-size: 0.54rem;
+    letter-spacing: 0.08em;
+  }
+
+  .header-actions {
+    gap: 0.32rem;
+    flex-shrink: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .header-utility-btn {
+    padding: 0.32rem 0.52rem;
+    font-size: 0.72rem;
+    gap: 0.3rem;
+    white-space: nowrap;
+  }
+
+  .theme-toggle {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+  }
+}
+
+/* ── Log tab mobile ergonomics (mobile-first responsive subtask 3) ─────────
+   Styles for the meal Log form's compact weight control and the mobile
+   action bar. Visibility is JS-gated in App.tsx via useMediaQuery
+   (max-width: 639px), so these rules only ever apply to markup that is
+   rendered on mobile; the desktop form is unchanged. */
+
+/* Collapsed weight chip / expanded inline editor row. */
+.log-weight-collapse {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.log-weight-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.32rem 0.6rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.log-weight-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.log-weight-chip .tabular-nums {
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+.log-weight-done {
+  flex-shrink: 0;
+}
+
+/* Mobile submit actions: rendered above Recent Logged Meals so users never
+   scroll past meal history to log or optimize. Buttons split the row evenly
+   and can shrink, so nothing overflows at 375px. */
+.log-mobile-actions {
+  display: flex;
+  gap: 0.6rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 0.75rem;
+}
+
+.log-mobile-actions button.primary {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-top: 0;
+  padding: 0.72rem 0.9rem;
+  font-size: 0.88rem;
+  border-radius: 10px;
+}
+
+.log-mobile-actions button.btn-secondary {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0.72rem 0.9rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
 }

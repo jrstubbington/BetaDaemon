@@ -2,7 +2,9 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { Layers } from 'lucide-react';
 import { fetchTrends, isAbortError, type TrendOverlayData } from '../../api';
+import useMediaQuery from '../../hooks/useMediaQuery';
 import FoodInsightsSection from './FoodInsightsSection';
+import { agpTicksForViewport } from './agpTicks';
 
 /** Fields of one AGP chart row the custom tooltip reads. */
 interface TrendTooltipDatum {
@@ -94,6 +96,9 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
   const [showDayTraces, setShowDayTraces] = useState(true);
   const [showPredictions, setShowPredictions] = useState(true);
   const trendsAbortRef = useRef<AbortController | null>(null);
+  // App-wide mobile breakpoint (< 640px): thins AGP X-axis ticks to 6-hour
+  // boundaries so HH:MM labels never collide on 375px-wide screens.
+  const isMobileViewport = useMediaQuery('(max-width: 639px)');
 
   const loadTrends = useCallback(async (signal?: AbortSignal) => {
     const controller = signal ? null : new AbortController();
@@ -224,6 +229,12 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
     return { chartData: built, isSparse: sparse };
   }, [trendData, showDayTraces, showPredictions]);
 
+  // Explicit tick array (not CSS clipping): Recharts never renders skipped labels.
+  const agpTicks = useMemo(
+    () => agpTicksForViewport(isMobileViewport, chartData.map((entry) => entry.label)),
+    [isMobileViewport, chartData]
+  );
+
   // Overall stats across all blocks
   const overallStats = useMemo(() => {
     if (!trendData?.event_summary) return null;
@@ -320,7 +331,7 @@ const TrendsTab: React.FC<TrendsTabProps> = ({ theme, showNotification }) => {
                   dataKey="label"
                   stroke={theme === 'dark' ? '#475569' : '#94a3b8'}
                   fontSize={11}
-                  interval={23}
+                  ticks={agpTicks}
                   tickFormatter={(val) => val}
                 />
                 <YAxis

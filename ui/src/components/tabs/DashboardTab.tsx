@@ -865,7 +865,7 @@ const getBGColor = (bg: number | null) => {
         </div>
 
         {/* Inline Fingerstick BG Logger */}
-        <div className="glass-panel" style={{ padding: '0.8rem 0.95rem' }}>
+        <div className="glass-panel dashboard-fingerstick-log" style={{ padding: '0.8rem 0.95rem' }}>
           <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontFamily: 'var(--font-title)', color: 'var(--text-main)' }}>
             <Droplet size={14} color="var(--status-info)" />
             <span>Log Fingerstick BG</span>
@@ -940,11 +940,13 @@ const getBGColor = (bg: number | null) => {
           </button>
         </div>
 
-        {/* Observational daily-context quick tags (additive; never affects model/replay) */}
-        <ContextTagControl showNotification={notify} />
+        {/* Observational daily-context quick tags (additive; never affects model/replay).
+            Collapsible on mobile (<640px, collapsed by default) so the trajectory
+            chart stays reachable without scrolling past observability controls. */}
+        <ContextTagControl showNotification={notify} collapsible />
 
         {/* Recent Activity */}
-        <div className="dashboard-recent glass-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div className="dashboard-recent glass-panel">
           <h3>Recent Activity</h3>
           <div className="recent-list custom-scroll" style={{ overflowY: 'auto', flex: 1 }}>
             {recentEvents.map((item) => {

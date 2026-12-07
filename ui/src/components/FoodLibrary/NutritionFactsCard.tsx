@@ -46,7 +46,7 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
         <div className="fda-title">Nutrition Facts</div>
         <div className="fda-serving-row">
           <span>Serving size</span>
-          <strong className="tabular-nums">
+          <strong className="fda-serving-value tabular-nums">
             {food.serving_desc || '1 serving'}
             {food.serving_weight_g && food.serving_weight_g > 0 ? ` (${food.serving_weight_g}g)` : ''}
           </strong>
@@ -67,7 +67,7 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
 
       <div className="fda-rows">
         <div className="fda-row fda-row-major">
-          <span>
+          <span className="fda-row-label">
             <strong>Total Fat</strong> <span className="tabular-nums">{fmtG(fat)}</span>
           </span>
           <span className="fda-dv tabular-nums">{dvFat}%</span>
@@ -75,7 +75,7 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
 
         {satFat != null && (
           <div className="fda-row fda-row-sub">
-            <span>
+            <span className="fda-row-label">
               Saturated Fat <span className="tabular-nums">{fmtG(satFat)}</span>
             </span>
             <span className="fda-dv tabular-nums">{dvSatFat}%</span>
@@ -84,7 +84,7 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
 
         {sodiumMg != null && (
           <div className="fda-row fda-row-major">
-            <span>
+            <span className="fda-row-label">
               <strong>Sodium</strong> <span className="tabular-nums">{Math.round(sodiumMg)} mg</span>
             </span>
             <span className="fda-dv tabular-nums">{dvSodium}%</span>
@@ -92,28 +92,28 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
         )}
 
         <div className="fda-row fda-row-major">
-          <span>
+          <span className="fda-row-label">
             <strong>Total Carbohydrate</strong> <span className="tabular-nums">{fmtG(carbs)}</span>
           </span>
           <span className="fda-dv tabular-nums">{dvCarbs}%</span>
         </div>
 
         <div className="fda-row fda-row-sub">
-          <span>
+          <span className="fda-row-label">
             Dietary Fiber <span className="tabular-nums">{fmtG(fiber)}</span>
           </span>
           <span className="fda-dv tabular-nums">{dvFiber}%</span>
         </div>
 
         <div className="fda-row fda-row-sub">
-          <span>
+          <span className="fda-row-label">
             Total Sugars <span className="tabular-nums">{fmtG(sugar)}</span>
           </span>
           <span className="fda-dv tabular-nums">—</span>
         </div>
 
         <div className="fda-row fda-row-major fda-row-last">
-          <span>
+          <span className="fda-row-label">
             <strong>Protein</strong> <span className="tabular-nums">{fmtG(protein)}</span>
           </span>
           <span className="fda-dv tabular-nums">{dvProtein}%</span>

@@ -1,22 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Barcode,
   DatabaseZap,
-  Edit3,
   Plus,
   Search,
   ShieldAlert,
-  ShieldCheck,
-  Trash2,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { backfillFoodScores, deleteFood, errorMessage } from '../../api';
 import type { FoodItem } from '../../types';
+import useMediaQuery from '../../hooks/useMediaQuery';
+import FoodDetailPanel from './FoodDetailPanel';
 import GIAuditModal from './GIAuditModal';
-import NutritionFactsCard from './NutritionFactsCard';
 import ScanAddFoodModal from './ScanAddFoodModal';
+import {
+  opensDetailSheetOnSelect,
+  shouldRenderDetailSheet,
+  shouldRenderInlineInspector,
+  type FoodDetailPresentationState,
+} from './foodDetailPresentation';
 import {
   EST_SOURCE_TOOLTIP,
   EST_SOURCE_TOOLTIP_NOVA,
@@ -55,6 +58,11 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
   const [editingFood, setEditingFood] = useState<FoodItem | null>(null);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
+
+  // Mobile (<640px) presentation: tapping a food opens the detail as a
+  // bottom-sheet overlay instead of rendering it below the catalog list.
+  const isMobileViewport = useMediaQuery('(max-width: 639px)');
+  const [detailSheetOpen, setDetailSheetOpen] = useState(false);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -96,6 +104,34 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
     () => filteredFoods.find((f) => f.id === selectedFoodId) || null,
     [filteredFoods, selectedFoodId]
   );
+
+  // Desktop renders the detail inline; clear any stale sheet flag when the
+  // viewport leaves mobile so the overlay never re-appears on a later
+  // shrink. Render-phase adjustment guarded by the previous viewport flag,
+  // mirroring the filtered-list selection guard above.
+  const [prevIsMobileViewport, setPrevIsMobileViewport] = useState(isMobileViewport);
+  if (prevIsMobileViewport !== isMobileViewport) {
+    setPrevIsMobileViewport(isMobileViewport);
+    if (!isMobileViewport) setDetailSheetOpen(false);
+  }
+
+  // Escape dismisses the mobile detail sheet, matching modal conventions.
+  useEffect(() => {
+    if (!detailSheetOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDetailSheetOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [detailSheetOpen]);
+
+  // Shared presentation state: inline inspector (desktop) vs bottom sheet
+  // overlay (mobile). Selection state is preserved across both.
+  const detailState: FoodDetailPresentationState = {
+    isMobileViewport,
+    hasSelectedFood: selectedFood != null,
+    isSheetOpen: detailSheetOpen,
+  };
 
   const handleDelete = async (food: FoodItem) => {
     if (!window.confirm(`Delete "${food.name}" from Food Library?`)) return;
@@ -263,7 +299,10 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                     key={f.id}
                     type="button"
                     className={`foodlib-row ${isSelected ? 'selected' : ''}`}
-                    onClick={() => setSelectedFoodId(f.id)}
+                    onClick={() => {
+                      setSelectedFoodId(f.id);
+                      if (opensDetailSheetOnSelect(isMobileViewport)) setDetailSheetOpen(true);
+                    }}
                   >
                     <div className="foodlib-row-top">
                       <div className="foodlib-row-title-wrap">
@@ -317,222 +356,81 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
           </div>
         </section>
 
-        {/* Right Pane: Food Inspector */}
-        <section className="foodlib-inspector-pane custom-scroll" aria-label="Food inspector">
-          {!selectedFood ? (
-            <div className="foodlib-inspector-empty">
-              <UtensilsCrossed size={42} style={{ opacity: 0.2 }} />
-              <h3 style={{ margin: '0.6rem 0 0.25rem', fontFamily: 'var(--font-title)' }}>
-                Select a Food to Inspect
-              </h3>
-              <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                Choose any item on the left or click Scan / Add Food to import via barcode or label photo.
-              </p>
-            </div>
-          ) : (
-            <div className="foodlib-inspector-content">
-              <div className="foodlib-inspector-head">
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <h3 className="foodlib-inspector-title">{selectedFood.name}</h3>
-                    {(() => {
-                      const src = formatSourceLabel(selectedFood.source);
-                      return (
-                        <span className={`source-pill source-pill-${src.tone}`}>{src.full}</span>
-                      );
-                    })()}
-                  </div>
-                  <div className="foodlib-inspector-sub">
-                    {selectedFood.brand ? <strong>{selectedFood.brand} · </strong> : null}
-                    <span>{selectedFood.category || 'Uncategorized'}</span>
-                    {selectedFood.barcode && (
-                      <span className="tabular-nums" style={{ marginLeft: '0.55rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-                        <Barcode size={13} /> {selectedFood.barcode}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="foodlib-inspector-actions">
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => onAddToMealBuilder(selectedFood)}
-                  >
-                    <Plus size={14} /> Add to Meal Builder
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => {
-                      setEditingFood(selectedFood);
-                      setScanModalOpen(true);
-                    }}
-                  >
-                    <Edit3 size={14} /> Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger-subtle"
-                    onClick={() => handleDelete(selectedFood)}
-                    aria-label={`Delete ${selectedFood.name}`}
-                  >
-                    <Trash2 size={14} /> Delete
-                  </button>
-                </div>
+        {/* Right Pane: Food Inspector — inline on desktop; on mobile (<640px)
+            the detail renders in the bottom-sheet overlay below instead. */}
+        {shouldRenderInlineInspector(detailState) && (
+          <section className="foodlib-inspector-pane custom-scroll" aria-label="Food inspector">
+            {!selectedFood ? (
+              <div className="foodlib-inspector-empty">
+                <UtensilsCrossed size={42} style={{ opacity: 0.2 }} />
+                <h3 style={{ margin: '0.6rem 0 0.25rem', fontFamily: 'var(--font-title)' }}>
+                  Select a Food to Inspect
+                </h3>
+                <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                  Choose any item on the left or click Scan / Add Food to import via barcode or label photo.
+                </p>
               </div>
-
-              <div className="foodlib-inspector-body">
-                <div className="foodlib-inspector-left">
-                  <NutritionFactsCard food={selectedFood} />
-                </div>
-
-                <div className="foodlib-inspector-right">
-                  {/* Glycemic Behavior Card */}
-                  {(() => {
-                    const tierMeta = getGITierMeta(selectedFood.gi_tier);
-                    const effectiveGI =
-                      selectedFood.glycemic_index > 0 ? selectedFood.glycemic_index : tierMeta.gi;
-                    return (
-                      <div className="foodlib-detail-card">
-                        <div className="foodlib-detail-card-head">
-                          <span>Glycemic Behavior</span>
-                          {selectedFood.gi_clamped && (
-                            <span
-                              className="gi-pill"
-                              style={{
-                                color: 'var(--status-warn)',
-                                borderColor: 'var(--status-warn-border)',
-                                background: 'var(--status-warn-soft)',
-                              }}
-                            >
-                              <ShieldCheck size={12} /> Clamped for fat/macro load
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="foodlib-gi-summary">
-                          <span
-                            className="gi-pill gi-pill-lg"
-                            style={{ color: tierMeta.color, borderColor: tierMeta.color }}
-                          >
-                            {tierMeta.badge} {tierMeta.shortLabel}
-                          </span>
-                          <span className="tabular-nums foodlib-gi-number">
-                            {effectiveGI > 0 ? `GI ${effectiveGI}` : 'Auto (from macros)'}
-                          </span>
-                        </div>
-
-                        <p className="foodlib-rationale-text">
-                          {selectedFood.gi_rationale
-                            ? selectedFood.gi_rationale
-                            : tierMeta.examples
-                            ? `Typical profile: ${tierMeta.examples}.`
-                            : 'Glycemic speed will be inferred dynamically from macronutrient composition.'}
-                        </p>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Ingredients & Metadata Card */}
-                  <div className="foodlib-detail-card">
-                    <div className="foodlib-detail-card-head">
-                      <span>Ingredients &amp; Provenance</span>
-                      {selectedFood.updated_at && (
-                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                          Updated {selectedFood.updated_at.slice(0, 10)}
-                        </span>
-                      )}
-                    </div>
-
-                    {selectedFood.ingredients_text ? (
-                      <p className="foodlib-ingredients-text">{selectedFood.ingredients_text}</p>
-                    ) : (
-                      <p className="foodlib-ingredients-empty">
-                        No ingredients recorded yet. Edit this food or scan its package label to capture ingredients.
-                      </p>
-                    )}
-
-                    <div className="foodlib-meta-grid tabular-nums">
-                      <div>
-                        <span>Barcode</span>
-                        <strong>{selectedFood.barcode || '—'}</strong>
-                      </div>
-                      <div>
-                        <span>Brand</span>
-                        <strong>{selectedFood.brand || '—'}</strong>
-                      </div>
-                      <div>
-                        <span>Serving Weight</span>
-                        <strong>
-                          {selectedFood.serving_weight_g && selectedFood.serving_weight_g > 0
-                            ? `${selectedFood.serving_weight_g} g`
-                            : '—'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>NOVA Group</span>
-                        <strong
-                          title={
-                            isNovaComputed(selectedFood.nova_source)
-                              ? EST_SOURCE_TOOLTIP_NOVA
-                              : undefined
-                          }
-                        >
-                          {selectedFood.nova_group ? `NOVA ${selectedFood.nova_group}` : '—'}
-                          {isNovaComputed(selectedFood.nova_source) && (
-                            <span className="quality-pill-est">est.</span>
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>Nutri-Score</span>
-                        <strong
-                          title={
-                            isNutriScoreComputed(selectedFood.nutriscore_source)
-                              ? EST_SOURCE_TOOLTIP
-                              : undefined
-                          }
-                        >
-                          {selectedFood.nutriscore_grade
-                            ? selectedFood.nutriscore_grade.toUpperCase()
-                            : '—'}
-                          {isNutriScoreComputed(selectedFood.nutriscore_source) && (
-                            <span className="quality-pill-est">est.</span>
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>Physical Form</span>
-                        <strong>
-                          {(selectedFood.physical_form || 'solid').replace('_', '-')}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>Sodium</span>
-                        <strong>
-                          {selectedFood.sodium_mg != null
-                            ? `${selectedFood.sodium_mg} mg`
-                            : '—'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>Sat Fat / Additives</span>
-                        <strong>
-                          {selectedFood.saturated_fat_g != null
-                            ? `${selectedFood.saturated_fat_g}g`
-                            : '—'}{' '}
-                          / {selectedFood.additives_count != null ? selectedFood.additives_count : '—'}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
+            ) : (
+              <FoodDetailPanel
+                food={selectedFood}
+                onAddToMealBuilder={onAddToMealBuilder}
+                onEdit={(f) => {
+                  setEditingFood(f);
+                  setScanModalOpen(true);
+                }}
+                onDelete={handleDelete}
+              />
+            )}
+          </section>
+        )}
       </div>
+
+      {/* Mobile (<640px): tapping a food opens the detail in a dismissible
+          bottom-sheet overlay instead of rendering it below the (up to
+          72-item) catalog. Close via the X button, backdrop tap, or Escape;
+          the body scrolls and the sheet sits above the fixed bottom nav.
+          Closing preserves the selected-food state. */}
+      {shouldRenderDetailSheet(detailState) && (
+        <div
+          className="foodlib-detail-sheet-backdrop"
+          onClick={() => setDetailSheetOpen(false)}
+        >
+          <div
+            className="foodlib-detail-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Food details"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="foodlib-detail-sheet-head">
+              <span className="foodlib-detail-sheet-title">
+                {selectedFood?.name ?? 'Food Details'}
+              </span>
+              <button
+                type="button"
+                className="foodlib-detail-sheet-close"
+                onClick={() => setDetailSheetOpen(false)}
+                aria-label="Close food details"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="foodlib-detail-sheet-body custom-scroll">
+              {selectedFood && (
+                <FoodDetailPanel
+                  food={selectedFood}
+                  onAddToMealBuilder={onAddToMealBuilder}
+                  onEdit={(f) => {
+                    setEditingFood(f);
+                    setScanModalOpen(true);
+                  }}
+                  onDelete={handleDelete}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {scanModalOpen && (
         <ScanAddFoodModal
@@ -544,8 +442,12 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
           onSaved={async (saved) => {
             await onFoodsChanged();
             setSelectedFoodId(saved.id);
+            if (opensDetailSheetOnSelect(isMobileViewport)) setDetailSheetOpen(true);
           }}
-          onSelectExisting={(existing) => setSelectedFoodId(existing.id)}
+          onSelectExisting={(existing) => {
+            setSelectedFoodId(existing.id);
+            if (opensDetailSheetOnSelect(isMobileViewport)) setDetailSheetOpen(true);
+          }}
           showNotification={showNotification}
         />
       )}

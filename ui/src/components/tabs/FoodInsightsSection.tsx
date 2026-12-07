@@ -15,7 +15,9 @@ import {
 import { AlertCircle, RefreshCw, Sparkles, Utensils } from 'lucide-react';
 import { fetchFoodCorrelations, isAbortError } from '../../api';
 import type { FoodCorrelationsResponse } from '../../types';
-import { getNovaMeta, getNutriscoreMeta } from '../FoodLibrary/giTiers';
+import useMediaQuery from '../../hooks/useMediaQuery';
+import { getNutriscoreMeta } from '../FoodLibrary/giTiers';
+import { formatSignedMgdl, surpriseRowViewModel } from './surpriseLeaderboard';
 
 interface FoodInsightsSectionProps {
   theme: string;
@@ -27,6 +29,9 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
   const [data, setData] = useState<FoodCorrelationsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
+  // App-wide mobile breakpoint (< 640px): the surprise leaderboard stacks
+  // into cards instead of a 5-column table so nothing overflows at 375px.
+  const isMobileViewport = useMediaQuery('(max-width: 639px)');
 
   const loadInsights = useCallback(
     async (signal?: AbortSignal) => {
@@ -79,11 +84,6 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
     border: '1px solid var(--border-color)',
     borderRadius: '8px',
     fontSize: '0.78rem',
-  };
-
-  const formatSigned = (val: number): string => {
-    const sign = val > 0 ? '+' : '';
-    return `${sign}${val.toFixed(1)}`;
   };
 
   return (
@@ -189,6 +189,65 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
             <Utensils size={26} style={{ opacity: 0.25, marginBottom: '0.4rem' }} />
             <div>No linked meals with 0–4h post-meal BG readings in this window yet.</div>
           </div>
+        ) : isMobileViewport ? (
+          <div className="tabular-nums" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+            {data.surprise_leaderboard.slice(0, 12).map((row) => {
+              const vm = surpriseRowViewModel(row);
+              return (
+                <div
+                  key={vm.foodId}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '10px',
+                    padding: '0.7rem 0.8rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.4rem',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{vm.foodName}</div>
+                    {vm.brand && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{vm.brand}</div>}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <strong style={{ color: vm.surpriseColor }}>{vm.surpriseLabel}</strong>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{vm.rmseLabel}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.9rem', flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                    <span>
+                      Logs: <b style={{ color: 'var(--text-main)' }}>{vm.logsLabel}</b>
+                    </span>
+                    <span>
+                      Sat Fat: <b style={{ color: 'var(--text-main)' }}>{vm.satFatLabel}</b>
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {vm.novaPill ? (
+                      <span
+                        className="quality-pill"
+                        title={vm.novaPill.label}
+                        style={{ color: vm.novaPill.color, background: vm.novaPill.bg, borderColor: vm.novaPill.border }}
+                      >
+                        {vm.novaPill.short}
+                      </span>
+                    ) : (
+                      <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>—</span>
+                    )}
+                    {vm.nutriscorePill && (
+                      <span
+                        className="quality-pill"
+                        title={vm.nutriscorePill.label}
+                        style={{ color: vm.nutriscorePill.color, background: vm.nutriscorePill.bg, borderColor: vm.nutriscorePill.border }}
+                      >
+                        {vm.nutriscorePill.short}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
@@ -203,58 +262,46 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
               </thead>
               <tbody>
                 {data.surprise_leaderboard.slice(0, 12).map((row) => {
-                  const novaMeta = getNovaMeta(row.nova_group);
-                  const nutriMeta = getNutriscoreMeta(row.nutriscore_grade);
-                  const surpriseColor =
-                    row.mean_surprise_mgdl >= 10
-                      ? '#ef4444'
-                      : row.mean_surprise_mgdl <= -10
-                      ? '#0ea5e9'
-                      : '#10b981';
-
+                  const vm = surpriseRowViewModel(row);
                   return (
-                    <tr key={row.food_id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <tr key={vm.foodId} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                       <td style={{ padding: '0.5rem' }}>
-                        <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{row.food_name}</div>
-                        {row.brand && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{row.brand}</div>}
+                        <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{vm.foodName}</div>
+                        {vm.brand && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{vm.brand}</div>}
                       </td>
                       <td style={{ padding: '0.5rem' }}>
-                        <span>{row.sample_count}</span>
-                        {row.low_sample && (
+                        <span>{vm.sampleCount}</span>
+                        {vm.lowSample && (
                           <span style={{ marginLeft: '0.35rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
                             (low n)
                           </span>
                         )}
                       </td>
                       <td style={{ padding: '0.5rem' }}>
-                        <strong style={{ color: surpriseColor }}>{formatSigned(row.mean_surprise_mgdl)} mg/dL</strong>
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          RMSE {row.rmse_mgdl.toFixed(1)} · {row.observation_count} pts
-                        </div>
+                        <strong style={{ color: vm.surpriseColor }}>{vm.surpriseLabel}</strong>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{vm.rmseLabel}</div>
                       </td>
-                      <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>
-                        {row.saturated_fat_g != null ? `${row.saturated_fat_g.toFixed(1)}g` : '—'}
-                      </td>
+                      <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>{vm.satFatLabel}</td>
                       <td style={{ padding: '0.5rem' }}>
                         <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
-                          {novaMeta ? (
+                          {vm.novaPill ? (
                             <span
                               className="quality-pill"
-                              title={novaMeta.label}
-                              style={{ color: novaMeta.color, background: novaMeta.bg, borderColor: novaMeta.border }}
+                              title={vm.novaPill.label}
+                              style={{ color: vm.novaPill.color, background: vm.novaPill.bg, borderColor: vm.novaPill.border }}
                             >
-                              {novaMeta.short}
+                              {vm.novaPill.short}
                             </span>
                           ) : (
                             <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>—</span>
                           )}
-                          {nutriMeta && (
+                          {vm.nutriscorePill && (
                             <span
                               className="quality-pill"
-                              title={nutriMeta.label}
-                              style={{ color: nutriMeta.color, background: nutriMeta.bg, borderColor: nutriMeta.border }}
+                              title={vm.nutriscorePill.label}
+                              style={{ color: vm.nutriscorePill.color, background: vm.nutriscorePill.bg, borderColor: vm.nutriscorePill.border }}
                             >
-                              {nutriMeta.short}
+                              {vm.nutriscorePill.short}
                             </span>
                           )}
                         </div>
@@ -329,7 +376,7 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
                 </div>
                 <div style={{ color: 'var(--text-muted)', marginTop: '0.15rem' }}>
                   {b.meal_count > 0
-                    ? `${formatSigned(b.mean_residual_mgdl)} mg/dL · MAE ${b.mae_mgdl.toFixed(1)}`
+                    ? `${formatSignedMgdl(b.mean_residual_mgdl)} mg/dL · MAE ${b.mae_mgdl.toFixed(1)}`
                     : 'No samples yet'}
                 </div>
               </div>
@@ -376,7 +423,7 @@ const FoodInsightsSection: React.FC<FoodInsightsSectionProps> = ({ theme, showNo
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.79rem', fontWeight: 600 }}>
                     <span>{b.label}</span>
                     <span style={{ color: b.meal_count > 0 ? barColor : 'var(--text-muted)' }}>
-                      {b.meal_count > 0 ? `${formatSigned(b.mean_late_residual_mgdl)} mg/dL` : 'No data'}
+                      {b.meal_count > 0 ? `${formatSignedMgdl(b.mean_late_residual_mgdl)} mg/dL` : 'No data'}
                     </span>
                   </div>
                   <div

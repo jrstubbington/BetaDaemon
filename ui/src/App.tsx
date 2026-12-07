@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse, Scale } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
@@ -17,11 +17,13 @@ import {
   resolveMealComponents,
   scaleMealComponents,
 } from './utils/mealQuantity';
+import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
 import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
+import useMediaQuery from './hooks/useMediaQuery';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from './heartRate';
 import './index.css';
 
@@ -655,7 +657,7 @@ function App() {
   const [theme, setTheme] = useState('dark');
   const [formData, setFormData] = useState({
     name: '',
-    weight: 81.87,
+    weight: PROFILE_WEIGHT_KG,
     carbs_g: 0.0,
     sugar_g: 0.0,
     fat_g: 0.0,
@@ -686,6 +688,12 @@ function App() {
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
   const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
   const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
+  // Mobile Log-tab ergonomics (responsive subtask 3): below 640px the weight
+  // input collapses behind a compact chip (defaulting to the profile weight)
+  // and the submit actions move above the meal history. Matches the 639px
+  // breakpoint convention used across the app.
+  const isMobileViewport = useMediaQuery('(max-width: 639px)');
+  const [weightEditorOpen, setWeightEditorOpen] = useState(false);
   const [logFormData, setLogFormData] = useState({
     name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
     units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '',
@@ -1540,7 +1548,10 @@ function App() {
         finalGlycemicIndex = mealTotals.effectiveGI;
       }
 
-      const simData = { ...formData, carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
+      // Weight always resolves to a positive value: the mobile-collapsed field
+      // (or a cleared input, which the shared handler coerces to 0) falls back
+      // to the profile weight instead of sending a degenerate 0 kg to the solver.
+      const simData = { ...formData, weight: resolveLogWeight(formData.weight), carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
 
       const response = await fetch(`${API_BASE}/api/optimize`, {
         method: 'POST',
@@ -1782,7 +1793,7 @@ function App() {
                 position: 'absolute',
                 top: '115%',
                 right: 0,
-                width: '340px',
+                width: 'min(340px, calc(100vw - 1.5rem))',
                 padding: '1rem',
                 zIndex: 1000,
                 boxShadow: 'var(--shadow-elevated)',
@@ -1886,7 +1897,7 @@ function App() {
           >
             <FlaskConical size={17} />
             <span className="nav-label-full">{activeResearchItem ? `Research · ${activeResearchItem.label}` : 'Research'}</span>
-            <span className="nav-label-short">Research</span>
+            <span className="nav-label-short">Lab</span>
             <ChevronDown size={14} />
           </button>
           {researchMenuOpen && (
@@ -2082,10 +2093,32 @@ function App() {
                       </div>
                     </div>
 
-                    <div className="input-group">
-                      <label>Weight (kg)</label>
-                      <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
-                    </div>
+                    {isMobileViewport ? (
+                      <div className="log-weight-collapse">
+                        {weightEditorOpen ? (
+                          <>
+                            <div className="input-group" style={{ flex: 1, minWidth: 0 }}>
+                              <label>Weight (kg)</label>
+                              <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" inputMode="decimal" />
+                            </div>
+                            <button type="button" className="btn-ghost log-weight-done" onClick={() => setWeightEditorOpen(false)}>
+                              <ChevronDown size={14} /> Done
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" className="log-weight-chip" onClick={() => setWeightEditorOpen(true)}>
+                            <Scale size={13} />
+                            <span>Weight</span>
+                            <span className="tabular-nums">{resolveLogWeight(formData.weight)} kg</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="input-group">
+                        <label>Weight (kg)</label>
+                        <input type="number" name="weight" value={formData.weight} onChange={handleInputChange} step="0.1" />
+                      </div>
+                    )}
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.15rem' }}>
                       <h3 style={{ margin: 0, color: 'var(--text-main)', fontSize: '0.96rem', fontFamily: 'var(--font-title)' }}>Meal Builder</h3>
@@ -2200,6 +2233,19 @@ function App() {
                       )}
                     </div>
 
+                    {isMobileViewport && (
+                      <div className="log-mobile-actions">
+                        <button type="submit" className="primary" disabled={isLoading || !mealBuilderValid}>
+                          {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
+                        </button>
+                        <button type="button" className="btn-secondary" disabled={!mealBuilderValid} onClick={() => {
+                            handleLogSubmit(new Event('submit'));
+                          }}>
+                          Log Meal Only
+                        </button>
+                      </div>
+                    )}
+
                     <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '0.75rem' }}>
                       <h3 style={{ fontSize: '0.9rem', marginBottom: '0.55rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)' }}>Recent Logged Meals</h3>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
@@ -2223,16 +2269,18 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="optimize-sidebar-footer">
-                    <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading || !mealBuilderValid}>
-                      {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
-                    </button>
-                    <button type="button" className="btn-secondary" style={{ flex: 1 }} disabled={!mealBuilderValid} onClick={() => {
-                        handleLogSubmit(new Event('submit'));
-                    }}>
-                      Log Meal Only
-                    </button>
-                  </div>
+                  {!isMobileViewport && (
+                    <div className="optimize-sidebar-footer">
+                      <button type="submit" className="primary" style={{ flex: 1 }} disabled={isLoading || !mealBuilderValid}>
+                        {isLoading ? 'Processing...' : formData.simulate_only ? 'Run Simulation' : 'Run Optimizer'}
+                      </button>
+                      <button type="button" className="btn-secondary" style={{ flex: 1 }} disabled={!mealBuilderValid} onClick={() => {
+                          handleLogSubmit(new Event('submit'));
+                        }}>
+                        Log Meal Only
+                      </button>
+                    </div>
+                  )}
                 </form>
               ) : (
                 <form onSubmit={handleLogSubmit} className="optimize-meal-form">
