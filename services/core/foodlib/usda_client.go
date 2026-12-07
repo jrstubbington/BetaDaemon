@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -268,6 +269,8 @@ type usdaSearchFood struct {
 
 type usdaFoodMeasure struct {
 	DisseminationText string    `json:"disseminationText"`
+	Modifier          string    `json:"modifier"`
+	MeasureUnitName   string    `json:"measureUnitName"`
 	GramWeight        flexFloat `json:"gramWeight"`
 	Rank              int       `json:"rank"`
 }
@@ -462,56 +465,105 @@ func normalizeUSDAFood(f usdaSearchFood, requestedBarcode string) USDAFoodRecord
 	}
 }
 
-func resolveUSDAServing(f usdaSearchFood) (*float64, string) {
-	hh := strings.TrimSpace(f.HouseholdServingFullText)
-	if f.ServingSize.Valid && f.ServingSize.Value > 0 {
-		unit := strings.ToLower(strings.TrimSpace(f.ServingSizeUnit))
-		weight := f.ServingSize.Value
-		suffix := ""
-		switch unit {
-		case "", "g", "grm", "gram", "grams":
-			suffix = "g"
-		case "ml", "mlt", "milliliter", "milliliters":
-			suffix = "ml"
-		case "oz", "oza", "ounce", "ounces":
-			weight *= 28.3495
-			suffix = "g"
-		case "fl oz", "fl_oz", "floz":
-			weight *= 29.5735
-			suffix = "ml"
-		}
-		if suffix != "" && !math.IsNaN(weight) && !math.IsInf(weight, 0) && weight > 0 {
-			w := round1(weight)
-			desc := formatServingWithHousehold(hh, w, suffix)
-			return &w, desc
-		}
-	}
+var genericMetricMeasureRe = regexp.MustCompile(`(?i)^\s*(?:1|100)(?:\.0+)?\s*(?:g|grm|gram|grams|ml|mlt|milliliter|milliliters)\s*$`)
 
+func isGenericMetricMeasure(text string) bool {
+	return genericMetricMeasureRe.MatchString(strings.TrimSpace(text))
+}
+
+func isUnusableMeasureText(text string) bool {
+	t := strings.TrimSpace(text)
+	return t == "" || strings.EqualFold(t, "Quantity not specified") || strings.EqualFold(t, "Undetermined")
+}
+
+func measureLabel(m usdaFoodMeasure) string {
+	if !isUnusableMeasureText(m.DisseminationText) {
+		return strings.TrimSpace(m.DisseminationText)
+	}
+	if !isUnusableMeasureText(m.Modifier) {
+		return strings.TrimSpace(m.Modifier)
+	}
+	return ""
+}
+
+func selectHouseholdMeasure(measures []usdaFoodMeasure) (*usdaFoodMeasure, string) {
 	var bestMeasure *usdaFoodMeasure
-	for i := range f.FoodMeasures {
-		m := &f.FoodMeasures[i]
+	var bestLabel string
+	for i := range measures {
+		m := &measures[i]
 		if !m.GramWeight.Valid || m.GramWeight.Value <= 0 {
 			continue
 		}
-		text := strings.TrimSpace(m.DisseminationText)
-		if text == "" || strings.EqualFold(text, "Quantity not specified") || strings.EqualFold(text, "Undetermined") {
+		label := measureLabel(*m)
+		if label == "" || isGenericMetricMeasure(label) {
 			continue
 		}
 		if bestMeasure == nil {
 			bestMeasure = m
+			bestLabel = label
 			continue
 		}
 		if m.Rank > 0 && (bestMeasure.Rank <= 0 || m.Rank < bestMeasure.Rank) {
 			bestMeasure = m
+			bestLabel = label
 		}
 	}
-	if bestMeasure != nil {
-		w := round1(bestMeasure.GramWeight.Value)
-		desc := formatServingWithHousehold(strings.TrimSpace(bestMeasure.DisseminationText), w, "g")
-		return &w, desc
+	return bestMeasure, bestLabel
+}
+
+func resolveUSDABrandedServing(f usdaSearchFood) (*float64, string, bool) {
+	hh := strings.TrimSpace(f.HouseholdServingFullText)
+	if !f.ServingSize.Valid || f.ServingSize.Value <= 0 {
+		return nil, "", false
+	}
+	unit := strings.ToLower(strings.TrimSpace(f.ServingSizeUnit))
+	weight := f.ServingSize.Value
+	suffix := ""
+	switch unit {
+	case "", "g", "grm", "gram", "grams":
+		suffix = "g"
+	case "ml", "mlt", "milliliter", "milliliters":
+		suffix = "ml"
+	case "oz", "oza", "ounce", "ounces":
+		weight *= 28.3495
+		suffix = "g"
+	case "fl oz", "fl_oz", "floz":
+		weight *= 29.5735
+		suffix = "ml"
+	}
+	if suffix != "" && !math.IsNaN(weight) && !math.IsInf(weight, 0) && weight > 0 {
+		w := round1(weight)
+		desc := formatServingWithHousehold(hh, w, suffix)
+		return &w, desc, true
+	}
+	return nil, "", false
+}
+
+func resolveUSDAServing(f usdaSearchFood) (*float64, string) {
+	hh := strings.TrimSpace(f.HouseholdServingFullText)
+	isBranded := strings.EqualFold(strings.TrimSpace(f.DataType), "Branded")
+
+	if isBranded {
+		if w, desc, ok := resolveUSDABrandedServing(f); ok {
+			return w, desc
+		}
+		if bestMeasure, label := selectHouseholdMeasure(f.FoodMeasures); bestMeasure != nil {
+			w := round1(bestMeasure.GramWeight.Value)
+			return &w, formatServingWithHousehold(label, w, "g")
+		}
+	} else {
+		// SR Legacy / Foundation foods: prefer a real household foodMeasures entry
+		// over generic "100 g" / servingSize defaults.
+		if bestMeasure, label := selectHouseholdMeasure(f.FoodMeasures); bestMeasure != nil {
+			w := round1(bestMeasure.GramWeight.Value)
+			return &w, formatServingWithHousehold(label, w, "g")
+		}
+		if w, desc, ok := resolveUSDABrandedServing(f); ok {
+			return w, desc
+		}
 	}
 
-	// Foundation / SR Legacy records without an explicit portion measure report per 100g.
+	// Foundation / SR Legacy records without an explicit household portion report per 100g.
 	w := 100.0
 	if hh != "" {
 		return &w, formatServingWithHousehold(hh, w, "g")

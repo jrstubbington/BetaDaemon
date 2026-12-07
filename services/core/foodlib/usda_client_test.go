@@ -720,3 +720,138 @@ func TestHandlers_USDASearchAndErrorResponses(t *testing.T) {
 		t.Fatalf("expected 503 when USDA disabled, got %d body=%s", disRec.Code, disRec.Body.String())
 	}
 }
+
+func TestUSDAClient_SRLegacyAndFoundationPortionScaling(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"totalHits": 4,
+			"foods": [
+				{
+					"fdcId": 4101,
+					"description": "Fast foods, submarine sandwich, cold cut on white bread",
+					"dataType": "SR Legacy",
+					"foodCategory": "Fast Foods",
+					"servingSize": 100,
+					"servingSizeUnit": "g",
+					"foodMeasures": [
+						{"disseminationText": "100 g", "gramWeight": 100, "rank": 1},
+						{"disseminationText": "1 sandwich", "gramWeight": 290, "rank": 2}
+					],
+					"foodNutrients": [
+						{"nutrientId": 1008, "nutrientNumber": "208", "unitName": "KCAL", "value": 200},
+						{"nutrientId": 1005, "nutrientNumber": "205", "unitName": "G", "value": 20.0},
+						{"nutrientId": 2000, "nutrientNumber": "269", "unitName": "G", "value": 3.0},
+						{"nutrientId": 1079, "nutrientNumber": "291", "unitName": "G", "value": 1.0},
+						{"nutrientId": 1004, "nutrientNumber": "204", "unitName": "G", "value": 8.0},
+						{"nutrientId": 1258, "nutrientNumber": "606", "unitName": "G", "value": 2.5},
+						{"nutrientId": 1003, "nutrientNumber": "203", "unitName": "G", "value": 12.0},
+						{"nutrientId": 1093, "nutrientNumber": "307", "unitName": "MG", "value": 500}
+					]
+				},
+				{
+					"fdcId": 4102,
+					"description": "Baked muffin, blueberry",
+					"dataType": "SR Legacy",
+					"foodCategory": "Baked Products",
+					"foodMeasures": [
+						{"disseminationText": "1 cup", "gramWeight": 240, "rank": 2},
+						{"disseminationText": "1 piece", "gramWeight": 85, "rank": 1}
+					],
+					"foodNutrients": [
+						{"nutrientId": 1008, "nutrientNumber": "208", "unitName": "KCAL", "value": 300},
+						{"nutrientId": 1005, "nutrientNumber": "205", "unitName": "G", "value": 50.0},
+						{"nutrientId": 1004, "nutrientNumber": "204", "unitName": "G", "value": 10.0},
+						{"nutrientId": 1003, "nutrientNumber": "203", "unitName": "G", "value": 5.0}
+					]
+				},
+				{
+					"fdcId": 4103,
+					"description": "Oats, steel cut, empty measures",
+					"dataType": "Foundation",
+					"foodMeasures": [],
+					"foodNutrients": [
+						{"nutrientId": 1008, "nutrientNumber": "208", "unitName": "KCAL", "value": 370},
+						{"nutrientId": 1005, "nutrientNumber": "205", "unitName": "G", "value": 66.0},
+						{"nutrientId": 1004, "nutrientNumber": "204", "unitName": "G", "value": 7.0},
+						{"nutrientId": 1003, "nutrientNumber": "203", "unitName": "G", "value": 13.0}
+					]
+				},
+				{
+					"fdcId": 4104,
+					"description": "Plain grains, unusable measures only",
+					"dataType": "SR Legacy",
+					"foodMeasures": [
+						{"disseminationText": "Quantity not specified", "gramWeight": 150, "rank": 1},
+						{"disseminationText": "100 g", "gramWeight": 100, "rank": 2},
+						{"disseminationText": "1 sandwich", "gramWeight": 0, "rank": 3}
+					],
+					"foodNutrients": [
+						{"nutrientId": 1008, "nutrientNumber": "208", "unitName": "KCAL", "value": 350},
+						{"nutrientId": 1005, "nutrientNumber": "205", "unitName": "G", "value": 70.0},
+						{"nutrientId": 1004, "nutrientNumber": "204", "unitName": "G", "value": 2.0},
+						{"nutrientId": 1003, "nutrientNumber": "203", "unitName": "G", "value": 10.0}
+					]
+				}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewUSDAClient(USDAConfig{BaseURL: srv.URL, APIKey: "test-key"}, nil)
+	records, _, err := client.SearchFoods(context.Background(), "sandwich", []string{"Foundation", "SR Legacy"}, 10)
+	if err != nil {
+		t.Fatalf("SearchFoods failed: %v", err)
+	}
+	if len(records) != 4 {
+		t.Fatalf("expected 4 records, got %d", len(records))
+	}
+
+	// 1. 290g sandwich beats generic "100 g" (rank 1) and scales all 100g nutrients by 2.9x.
+	sandwich := records[0].Product
+	if sandwich.ServingDescription != "1 sandwich (290g)" || sandwich.ServingWeightG == nil || *sandwich.ServingWeightG != 290 {
+		t.Fatalf("expected 1 sandwich (290g), got desc=%q weight=%v", sandwich.ServingDescription, sandwich.ServingWeightG)
+	}
+	if sandwich.CarbsG != 58 || sandwich.SugarG != 8.7 || sandwich.FiberG != 2.9 || sandwich.FatG != 23.2 || sandwich.ProteinG != 34.8 {
+		t.Fatalf("unexpected 2.9x scaled macros: %+v", sandwich)
+	}
+	if sandwich.SaturatedFatG == nil || *sandwich.SaturatedFatG != 7.3 {
+		t.Fatalf("expected saturated_fat_g=7.3 (2.5*2.9=7.25 -> 7.3), got %v", sandwich.SaturatedFatG)
+	}
+	if sandwich.SodiumMg == nil || *sandwich.SodiumMg != 1450 {
+		t.Fatalf("expected sodium_mg=1450 (500*2.9), got %v", sandwich.SodiumMg)
+	}
+	if sandwich.Kcal == nil || *sandwich.Kcal != 580 {
+		t.Fatalf("expected kcal=580 (200*2.9), got %v", sandwich.Kcal)
+	}
+	if issues := SanityCheckOFFProduct(sandwich); len(issues) != 0 {
+		t.Fatalf("expected clean sanity check for sandwich, got %+v", issues)
+	}
+
+	// 2. Rank 1 "1 piece" (85g) beats Rank 2 "1 cup" (240g) and scales by 0.85x.
+	muffin := records[1].Product
+	if muffin.ServingDescription != "1 piece (85g)" || muffin.ServingWeightG == nil || *muffin.ServingWeightG != 85 {
+		t.Fatalf("expected 1 piece (85g), got desc=%q weight=%v", muffin.ServingDescription, muffin.ServingWeightG)
+	}
+	if muffin.CarbsG != 42.5 || muffin.FatG != 8.5 || muffin.ProteinG != 4.3 || muffin.Kcal == nil || *muffin.Kcal != 255 {
+		t.Fatalf("unexpected 0.85x scaled muffin macros: %+v", muffin)
+	}
+
+	// 3. Empty foodMeasures falls back to 100g.
+	empty := records[2].Product
+	if empty.ServingDescription != "100g" || empty.ServingWeightG == nil || *empty.ServingWeightG != 100 {
+		t.Fatalf("expected 100g fallback for empty foodMeasures, got desc=%q weight=%v", empty.ServingDescription, empty.ServingWeightG)
+	}
+	if empty.CarbsG != 66 || empty.FatG != 7 || empty.ProteinG != 13 || empty.Kcal == nil || *empty.Kcal != 370 {
+		t.Fatalf("unexpected 1.0x macros for empty foodMeasures: %+v", empty)
+	}
+
+	// 4. Only unusable/generic measures falls back to 100g.
+	unusable := records[3].Product
+	if unusable.ServingDescription != "100g" || unusable.ServingWeightG == nil || *unusable.ServingWeightG != 100 {
+		t.Fatalf("expected 100g fallback for unusable measures, got desc=%q weight=%v", unusable.ServingDescription, unusable.ServingWeightG)
+	}
+	if unusable.CarbsG != 70 || unusable.FatG != 2 || unusable.ProteinG != 10 || unusable.Kcal == nil || *unusable.Kcal != 350 {
+		t.Fatalf("unexpected 1.0x macros for unusable measures: %+v", unusable)
+	}
+}
