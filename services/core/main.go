@@ -140,7 +140,9 @@ type OptimizeResponse struct {
 	// ref_bolus_u. Recomputed after HTTP dose smoothing so it always matches
 	// the returned schedule.
 	DeltaFromRefU *float64 `json:"delta_from_ref_u,omitempty"`
-	SensorAnomaly bool     `json:"-"` // Internal flag, surfaced via Stability
+	// Simulated 100%-upfront clinical baseline trajectory from the same starting state.
+	ClinicalCounterfactual *ClinicalCounterfactual `json:"clinical_counterfactual,omitempty"`
+	SensorAnomaly          bool                    `json:"-"` // Internal flag, surfaced via Stability
 }
 
 func resolveDeliveryMode(requested string, sensorMode string) string {
@@ -1157,6 +1159,15 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 	}
 
+	var clinicalCF *ClinicalCounterfactual
+	if isCoherent {
+		clinicalCF = runClinicalCounterfactual(
+			physModel, startMode, horizonMin, bgSched,
+			totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+			latestBG, startIOB, userSettings,
+		)
+	}
+
 	resp := OptimizeResponse{
 		ModelType:    effectiveModelType,
 		DeliveryMode: effectiveDeliveryMode,
@@ -1190,8 +1201,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			TargetBG:       userSettings.TargetBG,
 			CurrentBG:      latestBG,
 		},
-		RefBolusU:     refBolusU,
-		DeltaFromRefU: deltaFromRefU,
+		RefBolusU:              refBolusU,
+		DeltaFromRefU:          deltaFromRefU,
+		ClinicalCounterfactual: clinicalCF,
 	}
 
 	return &resp, nil
@@ -2244,6 +2256,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/exclusions/{id}", handleExclusionByID)
 	mux.HandleFunc("/api/insights/food-correlations", handleFoodCorrelations)
 	mux.HandleFunc("/api/research/enkf-residuals", handleEnKFResiduals)
+	mux.HandleFunc("/api/research/counterfactual", handleResearchCounterfactual)
 	mux.HandleFunc("/api/research/ml-status", handleResearchMLStatus)
 
 	// Sleep + daily-context telemetry (observational only; design doc §6.2).

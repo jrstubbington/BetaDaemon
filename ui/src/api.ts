@@ -861,9 +861,12 @@ export const fetchClinicalSettings = (signal?: AbortSignal) =>
 export const saveClinicalSettingsApi = (settings: import('./types').ClinicalSettings) =>
   put<import('./types').ClinicalSettings>('/api/settings', settings);
 
-// ── Research: EnKF Residuals & Residual LSTM Status ─────
+// ── Research: EnKF Residuals, Counterfactual & ML Status ──
 export const fetchEnKFResiduals = (days = 14, signal?: AbortSignal) =>
   request<import('./types').EnKFResidualBreakdownResponse>(`/api/research/enkf-residuals?days=${days}`, { signal });
+
+export const fetchCounterfactualScorecard = (days = 14, signal?: AbortSignal) =>
+  request<import('./types').CounterfactualScorecardResponse>(`/api/research/counterfactual?days=${days}`, { signal });
 
 export const fetchMLStatus = (signal?: AbortSignal) =>
   request<import('./types').MLStatusResponse>('/api/research/ml-status', { signal });

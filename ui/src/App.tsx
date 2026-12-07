@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse, Scale } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse, Scale, GitCompareArrows } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
 import EnKFResidualsTab from './components/tabs/EnKFResidualsTab';
+import CounterfactualTab from './components/tabs/CounterfactualTab';
 import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
+import { attachClinicalCurveToPoints } from './components/optimize/counterfactualHelpers';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import { GI_TIERS } from './components/FoodLibrary/giTiers';
@@ -27,7 +29,7 @@ import {
   scaleMealComponents,
 } from './utils/mealQuantity';
 import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
-import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint, ClinicalSettings } from './types';
+import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint, ClinicalSettings, ClinicalCounterfactual } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
@@ -130,6 +132,7 @@ interface ResultsData {
   // older servers and for manual-sim / blocked runs).
   ref_bolus_u?: number | null;
   delta_from_ref_u?: number | null;
+  clinical_counterfactual?: ClinicalCounterfactual | null;
 }
 
 /** One row of the logbook trajectory overlay chart. */
@@ -687,7 +690,7 @@ function App() {
   const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
   const [chartData, setChartData] = useState<OptimizeChartPoint[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report' | 'residuals'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report' | 'residuals' | 'counterfactual'>('dashboard');
   const [historySubTab, setHistorySubTab] = useState<'events' | 'logbook'>('events');
   const [researchMenuOpen, setResearchMenuOpen] = useState(false);
   const researchMenuRef = useRef<HTMLDivElement>(null);
@@ -1651,7 +1654,12 @@ function App() {
         };
       }).filter((p): p is OptimizeChartPoint => p !== null);
 
-      setChartData([...historyData, tZero, ...predictedData]);
+      setChartData(
+        attachClinicalCurveToPoints(
+          [...historyData, tZero, ...predictedData],
+          data.clinical_counterfactual?.trajectory
+        )
+      );
     } catch (err) {
       console.error(err);
       showNotification('Solver execution failed', 'error');
@@ -1723,6 +1731,7 @@ function App() {
   const researchTabs = [
     { id: 'leaderboard' as const, label: 'Ranks', icon: <TrendingUp size={15} /> },
     { id: 'residuals' as const, label: 'Residuals & ML', icon: <Activity size={15} /> },
+    { id: 'counterfactual' as const, label: 'Counterfactual', icon: <GitCompareArrows size={15} /> },
     { id: 'casestudies' as const, label: 'Case Studies', icon: <FlaskConical size={15} /> },
     { id: 'ablation' as const, label: 'Ablation', icon: <BarChart3 size={15} /> },
     { id: 'report' as const, label: 'Endo Report', icon: <FileText size={15} /> },
@@ -1734,6 +1743,7 @@ function App() {
     activeTab === 'foods' ||
     activeTab === 'physiology' ||
     activeTab === 'residuals' ||
+    activeTab === 'counterfactual' ||
     activeTab === 'casestudies' ||
     activeTab === 'ablation' ||
     activeTab === 'report' ||
@@ -3442,6 +3452,8 @@ function App() {
             </div>
           ) : activeTab === 'residuals' ? (
             <EnKFResidualsTab showNotification={showNotification} />
+          ) : activeTab === 'counterfactual' ? (
+            <CounterfactualTab showNotification={showNotification} />
           ) : activeTab === 'casestudies' ? (
             <CaseStudiesTab theme={theme} />
           ) : activeTab === 'ablation' ? (

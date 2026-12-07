@@ -5353,3 +5353,467 @@ button.primary:disabled {
     font-size: 1.05rem;
   }
 }
+
+/* ── In Silico Counterfactual (Live Callout & Lab Scorecard) ────────────── */
+.opt-cf-callout {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  margin-bottom: 0.65rem;
+  padding: 0.42rem 0.68rem;
+  border-radius: 8px;
+  background: var(--bg-inset);
+  border: 1px dashed var(--border-subtle);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.opt-cf-title {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.opt-cf-metric {
+  font-weight: 700;
+}
+
+.opt-cf-metric.good {
+  color: var(--status-ok);
+}
+
+.opt-cf-metric.warn {
+  color: var(--status-warn);
+}
+
+.opt-cf-metric.neutral {
+  color: var(--text-main);
+}
+
+.opt-cf-sep {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+
+.opt-cf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.44rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.opt-cf-badge.good {
+  background: var(--status-ok-soft);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok);
+}
+
+.opt-cf-badge.warn {
+  background: var(--status-crit-soft);
+  border: 1px solid var(--status-crit-border);
+  color: var(--status-crit);
+}
+
+.cf-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.cf-baseline-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.cf-baseline-note code {
+  font-size: 0.73rem;
+  padding: 0.08rem 0.32rem;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  color: var(--text-main);
+}
+
+.cf-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.cf-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.85rem 0.95rem;
+  min-width: 0;
+}
+
+.cf-kpi-label {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.cf-kpi-value {
+  font-family: var(--font-title);
+  font-size: 1.38rem;
+  font-weight: 800;
+  color: var(--text-main);
+  line-height: 1.15;
+}
+
+.cf-kpi-value.tone-good,
+.cf-cell-delta.tone-good {
+  color: var(--status-ok);
+}
+
+.cf-kpi-value.tone-bad,
+.cf-cell-delta.tone-bad {
+  color: var(--status-crit);
+}
+
+.cf-kpi-value.tone-neutral,
+.cf-cell-delta.tone-neutral {
+  color: var(--text-main);
+}
+
+.cf-kpi-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.cf-wtl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.cf-wtl-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.cf-wtl-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.cf-wtl-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.cf-wtl-stat.win {
+  color: var(--status-ok);
+}
+
+.cf-wtl-stat.tie {
+  color: var(--text-muted);
+}
+
+.cf-wtl-stat.loss {
+  color: var(--status-crit);
+}
+
+.cf-wtl-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-color);
+}
+
+.cf-wtl-seg.win {
+  background: #10b981;
+}
+
+.cf-wtl-seg.tie {
+  background: #94a3b8;
+}
+
+.cf-wtl-seg.loss {
+  background: #ef4444;
+}
+
+.cf-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.cf-filter-pill {
+  padding: 0.32rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.cf-filter-pill.active {
+  background: var(--accent-primary-soft, rgba(20, 184, 166, 0.15));
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.cf-filter-pill.active.tone-win {
+  background: var(--status-ok-soft);
+  border-color: var(--status-ok-border);
+  color: var(--status-ok);
+}
+
+.cf-filter-pill.active.tone-loss {
+  background: var(--status-crit-soft);
+  border-color: var(--status-crit-border);
+  color: var(--status-crit);
+}
+
+.cf-skip-summary {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.cf-meal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.cf-meal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-left-width: 4px;
+  min-width: 0;
+}
+
+.cf-meal-card.outcome-win {
+  border-left-color: #10b981;
+}
+
+.cf-meal-card.outcome-tie {
+  border-left-color: #94a3b8;
+}
+
+.cf-meal-card.outcome-loss {
+  border-left-color: #ef4444;
+}
+
+.cf-meal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.cf-meal-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.cf-meal-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cf-meal-name {
+  margin: 0;
+  font-family: var(--font-title);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.cf-meal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.4rem;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.cf-meal-outcome-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.2rem;
+}
+
+.cf-outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cf-outcome-badge.outcome-win {
+  background: var(--status-ok-soft);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok);
+}
+
+.cf-outcome-badge.outcome-tie {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.cf-outcome-badge.outcome-loss {
+  background: var(--status-crit-soft);
+  border: 1px solid var(--status-crit-border);
+  color: var(--status-crit);
+}
+
+.cf-outcome-reason {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.cf-hypo-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 700;
+}
+
+.cf-hypo-pill.good {
+  background: var(--status-ok-soft);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok);
+}
+
+.cf-hypo-pill.bad {
+  background: var(--status-crit-soft);
+  border: 1px solid var(--status-crit-border);
+  color: var(--status-crit);
+}
+
+.cf-meal-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.cf-meal-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 9px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-color);
+  min-width: 0;
+}
+
+.cf-cell-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.cf-cell-values {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+}
+
+.cf-cell-values strong {
+  font-size: 0.94rem;
+  color: var(--text-main);
+}
+
+.cf-cell-vs {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.cf-cell-delta {
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+
+.cf-cell-sub {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.cf-empty-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+@media (max-width: 960px) {
+  .cf-kpi-grid,
+  .cf-meal-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .cf-kpi-grid,
+  .cf-meal-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  .cf-kpi-card {
+    padding: 0.65rem 0.72rem;
+  }
+
+  .cf-kpi-value {
+    font-size: 1.15rem;
+  }
+
+  .cf-meal-card {
+    padding: 0.7rem 0.75rem;
+  }
+
+  .cf-meal-outcome-wrap {
+    align-items: flex-start;
+  }
+
+  .opt-cf-callout {
+    font-size: 0.71rem;
+    padding: 0.38rem 0.55rem;
+  }
+}

@@ -470,6 +470,14 @@ export interface OptimizeReferenceComparison {
   delta_from_ref_u?: number | null;
 }
 
+export interface ClinicalCounterfactual {
+  bolus_u: number;
+  trajectory: number[];
+  peak_bg: number;
+  min_bg: number;
+  tir_pct: number;
+}
+
 export interface ResultsData extends OptimizeReferenceComparison {
   model_type?: string;
   delivery_mode?: 'extended_wave' | 'split_bolus';
@@ -483,6 +491,7 @@ export interface ResultsData extends OptimizeReferenceComparison {
   dose_schedule?: DoseSchedule;
   schedule_breakdown?: string;
   bg_curve: number[];
+  clinical_counterfactual?: ClinicalCounterfactual | null;
   history: {
     timestamp: string;
     bg_error: number;
@@ -513,7 +522,7 @@ export interface ResultsData extends OptimizeReferenceComparison {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'foods' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report' | 'residuals';
+export type TabId = 'dashboard' | 'optimize' | 'foods' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report' | 'residuals' | 'counterfactual';
 
 export interface EndoReportPeriod {
   start_date: string;
@@ -929,6 +938,7 @@ export interface OptimizeChartPoint {
   time: number;
   history_bg?: number | null;
   predicted_bg?: number;
+  clinical_bg?: number;
   pred_min?: number;
   pred_max?: number;
   pred_mean?: number;
@@ -991,4 +1001,60 @@ export interface MLStatusResponse {
   lookback_days: number;
   longest_continuous_hours: number;
   training_ready: boolean;
+}
+
+export type CounterfactualOutcome = 'win' | 'tie' | 'loss';
+
+export interface CounterfactualMealRow {
+  id: number;
+  meal_time: string;
+  decision_time: string;
+  meal_name: string;
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  starting_bg: number;
+  starting_iob: number;
+  mode: string;
+  actual_bolus_u: number;
+  recommended_bolus_u: number;
+  recommended_prebolus_min: number;
+  recommended_delayed_u: number;
+  clinical_bolus_u: number;
+  obs_count: number;
+  sparse_obs: boolean;
+  actual_peak_bg: number;
+  clinical_peak_bg: number;
+  peak_delta_mg_dl: number;
+  actual_min_bg: number;
+  clinical_min_bg: number;
+  min_delta_mg_dl: number;
+  actual_tir_pct: number;
+  clinical_tir_pct: number;
+  tir_delta_pct: number;
+  hypo_avoided: boolean;
+  hypo_incurred: boolean;
+  outcome: CounterfactualOutcome;
+  outcome_reason: string;
+}
+
+export interface CounterfactualScorecardResponse {
+  days: number;
+  window_start: string;
+  window_end: string;
+  baseline_label: string;
+  icr: number;
+  cf: number;
+  target_bg: number;
+  meals_evaluated: number;
+  avg_peak_delta_mg_dl: number | null;
+  avg_tir_delta_pct: number | null;
+  hypos_avoided: number;
+  wins: number;
+  ties: number;
+  losses: number;
+  skipped_excluded: number;
+  skipped_insufficient_bg: number;
+  skipped_no_state: number;
+  meals: CounterfactualMealRow[];
 }

@@ -26,9 +26,10 @@ import {
   Play,
   Pause,
 } from 'lucide-react';
-import type { DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
+import type { ClinicalCounterfactual, DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
 import { API_BASE } from '../../api';
+import { formatCounterfactualDelta, summarizeLiveCounterfactual } from './counterfactualHelpers';
 
 export interface OptimizeFoodItem {
   id: number;
@@ -151,6 +152,7 @@ export interface OptimizeResultsData {
   // the recommended plan.
   ref_bolus_u?: number | null;
   delta_from_ref_u?: number | null;
+  clinical_counterfactual?: ClinicalCounterfactual | null;
 }
 
 interface OptimizeResultsPanelProps {
@@ -587,6 +589,11 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
     const validCount = pastPoints.filter((p) => p.history_bg != null && p.history_bg > 0).length;
     return validCount < pastPoints.length * 0.5;
   }, [results.starting_state, chartData]);
+
+  const liveCF = useMemo(
+    () => summarizeLiveCounterfactual(results.bg_curve, results.clinical_counterfactual),
+    [results.bg_curve, results.clinical_counterfactual]
+  );
 
   return (
     <div className="opt-results-scroll custom-scroll">
@@ -1225,14 +1232,14 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                     : 'Simulated glycemic response under insulin bolus plan'}
                 </span>
               </div>
-              {parsedSchedule && (parsedSchedule.chartWaves.length > 0 || parsedSchedule.chartBoluses.length > 0) && (
+              {(liveCF || (parsedSchedule && (parsedSchedule.chartWaves.length > 0 || parsedSchedule.chartBoluses.length > 0))) && (
                 <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
-                  {parsedSchedule.chartBoluses.length > 0 && (
+                  {parsedSchedule && parsedSchedule.chartBoluses.length > 0 && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                       <span style={{ width: '10px', height: '2px', background: '#14b8a6', display: 'inline-block' }} /> Bolus Marker
                     </span>
                   )}
-                  {parsedSchedule.chartWaves.length > 0 && (
+                  {parsedSchedule && parsedSchedule.chartWaves.length > 0 && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                       <span
                         style={{
@@ -1247,9 +1254,59 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                       Extended Wave
                     </span>
                   )}
+                  {liveCF && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                      <span
+                        style={{
+                          width: '14px',
+                          height: '0',
+                          borderTop: '2px dashed #94a3b8',
+                          display: 'inline-block',
+                        }}
+                      />{' '}
+                      {liveCF.bolusLabel}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
+
+            {liveCF && (
+              <div className="opt-cf-callout tabular-nums" aria-label="In silico counterfactual comparison">
+                <span className="opt-cf-title">
+                  vs. Clinical ({liveCF.bolusU.toFixed(1)}U upfront):
+                </span>
+                <span
+                  className={`opt-cf-metric ${
+                    liveCF.peakDelta <= -5 ? 'good' : liveCF.peakDelta >= 5 ? 'warn' : 'neutral'
+                  }`}
+                >
+                  Peak {formatCounterfactualDelta(liveCF.peakDelta, ' mg/dL')}
+                </span>
+                <span className="opt-cf-sep">·</span>
+                <span
+                  className={`opt-cf-metric ${
+                    liveCF.nadirDelta >= 5 ? 'good' : liveCF.nadirDelta <= -5 ? 'warn' : 'neutral'
+                  }`}
+                >
+                  Nadir {formatCounterfactualDelta(liveCF.nadirDelta, ' mg/dL')}
+                </span>
+                <span className="opt-cf-sep">·</span>
+                <span
+                  className={`opt-cf-metric ${
+                    liveCF.tirDelta >= 2 ? 'good' : liveCF.tirDelta <= -2 ? 'warn' : 'neutral'
+                  }`}
+                >
+                  TIR {formatCounterfactualDelta(liveCF.tirDelta, '%')}
+                </span>
+                {liveCF.hypoAvoided && (
+                  <span className="opt-cf-badge good">Hypo avoided</span>
+                )}
+                {liveCF.hypoIncurred && (
+                  <span className="opt-cf-badge warn">Nadir &lt;70</span>
+                )}
+              </div>
+            )}
 
             <div className="chart-container" style={{ flex: 1, minHeight: '300px', height: '100%', marginTop: 0 }}>
               <ResponsiveContainer width="100%" height="100%">
@@ -1324,6 +1381,20 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                     isAnimationActive={false}
                     connectNulls={false}
                   />
+                  {liveCF && (
+                    <Line
+                      type="monotone"
+                      dataKey="clinical_bg"
+                      stroke="#94a3b8"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                      strokeOpacity={0.85}
+                      dot={false}
+                      name={liveCF.bolusLabel}
+                      isAnimationActive={false}
+                      connectNulls={true}
+                    />
+                  )}
                   <Line
                     type="monotone"
                     dataKey="predicted_bg"
