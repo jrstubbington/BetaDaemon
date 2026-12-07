@@ -4,23 +4,37 @@ stages:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Test stage: four parallel verification jobs (core, collector, UI, ML).
+# Path-based rules skip untouched services on pushes; manual ("web") and
+# scheduled pipelines always run all jobs.
 # ─────────────────────────────────────────────────────────────────────────────
 
 .go-test:
   image: golang:1.26
   variables:
     GOPATH: $CI_PROJECT_DIR/.go
+    GOCACHE: $CI_PROJECT_DIR/.go-build-cache
   cache:
-    key: go-modules
+    key: go-1.26-cache
     paths:
       - .go/pkg/mod/
+      - .go/bin/
+      - .go-build-cache/
   before_script:
-    - go install gotest.tools/gotestsum@latest
-    - export PATH="$(go env GOPATH)/bin:$PATH"
+    - export PATH="$GOPATH/bin:$PATH"
+    - command -v gotestsum >/dev/null 2>&1 || go install gotest.tools/gotestsum@latest
 
 test-core:
   extends: .go-test
   stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
+    - changes:
+        - services/core/**/*
+        - pkg/dbschema/**/*
+        - go.work
+        - go.work.sum
+        - Makefile
+        - .gitlab-ci.yml
   script:
     - make test-core
   artifacts:
@@ -33,6 +47,15 @@ test-core:
 test-collector:
   extends: .go-test
   stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
+    - changes:
+        - services/collector/**/*
+        - pkg/dbschema/**/*
+        - go.work
+        - go.work.sum
+        - Makefile
+        - .gitlab-ci.yml
   script:
     - make test-collector
   artifacts:
@@ -51,6 +74,12 @@ test-ui:
     key: npm-cache
     paths:
       - .npm/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
+    - changes:
+        - ui/**/*
+        - Makefile
+        - .gitlab-ci.yml
   before_script:
     - npm ci --prefix ui
   script:
@@ -65,14 +94,26 @@ test-ui:
 test-ml:
   image: python:3.12-slim
   stage: test
+  variables:
+    PIP_CACHE_DIR: $CI_PROJECT_DIR/.pip-cache
+  cache:
+    key: ml-pip-cache
+    paths:
+      - .pip-cache/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
+    - changes:
+        - services/ml/**/*
+        - .gitlab-ci.yml
   before_script:
-    - pip install --no-cache-dir numpy==2.2.6
+    - pip install numpy==2.2.6
   script:
     - python3 services/ml/offline_eval.py --self-test
     - python3 -m unittest discover -s services/ml -p "test_*.py" -v
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Build stage: Kaniko image builds, main branch only, after tests pass.
+# Build stage: Kaniko image builds, main branch only, with registry layer
+# caching and per-service needs/path filtering.
 # Kaniko builds unprivileged images without DinD (Kubernetes-runner safe).
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -81,55 +122,107 @@ test-ml:
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
-  needs:
-    - test-core
-    - test-collector
-    - test-ui
-    - test-ml
   before_script:
-    - mkdir -p /kaniko
+    - mkdir -p /kaniko/.docker
     - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
 
 build-core:
   extends: .kaniko
+  needs:
+    - job: test-core
+      optional: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule")'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - services/core/**/*
+        - pkg/dbschema/**/*
+        - deploy/docker/core.Dockerfile
+        - .dockerignore
+        - .gitlab-ci.yml
   script:
     - >
       /kaniko/executor
       --context "$CI_PROJECT_DIR"
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/core.Dockerfile"
       --target api
+      --cache=true
+      --cache-repo="$CI_REGISTRY_IMAGE/cache"
+      --cache-ttl=168h
       --destination "$CI_REGISTRY_IMAGE/core:$CI_COMMIT_SHORT_SHA"
       --destination "$CI_REGISTRY_IMAGE/core:latest"
 
 build-collector:
   extends: .kaniko
+  needs:
+    - job: test-collector
+      optional: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule")'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - services/collector/**/*
+        - pkg/dbschema/**/*
+        - deploy/docker/collector.Dockerfile
+        - .dockerignore
+        - .gitlab-ci.yml
   script:
     - >
       /kaniko/executor
       --context "$CI_PROJECT_DIR"
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/collector.Dockerfile"
+      --cache=true
+      --cache-repo="$CI_REGISTRY_IMAGE/cache"
+      --cache-ttl=168h
       --destination "$CI_REGISTRY_IMAGE/collector:$CI_COMMIT_SHORT_SHA"
       --destination "$CI_REGISTRY_IMAGE/collector:latest"
 
 build-ui:
   extends: .kaniko
+  needs:
+    - job: test-ui
+      optional: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule")'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - ui/**/*
+        - deploy/docker/ui.Dockerfile
+        - deploy/docker/nginx.conf
+        - .dockerignore
+        - .gitlab-ci.yml
   script:
     - >
       /kaniko/executor
       --context "$CI_PROJECT_DIR"
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/ui.Dockerfile"
+      --cache=true
+      --cache-repo="$CI_REGISTRY_IMAGE/cache"
+      --cache-ttl=168h
       --destination "$CI_REGISTRY_IMAGE/ui:$CI_COMMIT_SHORT_SHA"
       --destination "$CI_REGISTRY_IMAGE/ui:latest"
 
 # ML service: build context is repo root (matching deploy/docker/*.Dockerfile).
 build-ml:
   extends: .kaniko
+  needs:
+    - job: test-ml
+      optional: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule")'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - services/ml/**/*
+        - deploy/docker/ml.Dockerfile
+        - .dockerignore
+        - .gitlab-ci.yml
   script:
     - >
       /kaniko/executor
       --context "$CI_PROJECT_DIR"
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/ml.Dockerfile"
+      --cache=true
+      --cache-repo="$CI_REGISTRY_IMAGE/cache"
+      --cache-ttl=168h
       --destination "$CI_REGISTRY_IMAGE/ml:$CI_COMMIT_SHORT_SHA"
       --destination "$CI_REGISTRY_IMAGE/ml:latest"
