@@ -24,7 +24,7 @@ export interface FoodItem {
   ingredients_text?: string;
   serving_weight_g?: number | null;
   gi_rationale?: string;
-  source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  source?: 'manual' | 'openfoodfacts' | 'usda_fdc' | 'vlm_scan' | string;
   gi_clamped?: boolean;
   updated_at?: string;
   nova_group?: number | null;
@@ -83,7 +83,7 @@ export interface FoodUpsertPayload {
   ingredients_text?: string;
   serving_weight_g?: number | null;
   gi_rationale?: string;
-  source?: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  source?: 'manual' | 'openfoodfacts' | 'usda_fdc' | 'vlm_scan' | string;
   gi_clamped?: boolean;
   nova_group?: number | null;
   nutriscore_grade?: string;
@@ -116,6 +116,24 @@ export interface ScannerHealthResponse {
   vlm_model: string;
   vlm_model_available: boolean;
   off_enabled: boolean;
+  usda_enabled?: boolean;
+  usda_status?: 'configured' | 'demo_key' | 'disabled' | string;
+  usda_using_demo_key?: boolean;
+}
+
+export type USDASearchDataType = 'all' | 'foundation' | 'branded';
+
+export interface USDASearchResult {
+  fdc_id: number;
+  data_type: string;
+  preview: ScannedFoodPreview;
+}
+
+export interface USDASearchResponse {
+  query: string;
+  total_hits: number;
+  results: USDASearchResult[];
+  using_demo_key: boolean;
 }
 
 export interface ScannedFoodPreview {
@@ -139,7 +157,7 @@ export interface ScannedFoodPreview {
   gi_clamped: boolean;
   is_liquid_rescue: boolean;
   confidence: number;
-  source: 'manual' | 'openfoodfacts' | 'vlm_scan' | string;
+  source: 'manual' | 'openfoodfacts' | 'usda_fdc' | 'vlm_scan' | string;
   cached?: boolean;
   existing_food?: FoodItem | null;
   nova_group?: number | null;

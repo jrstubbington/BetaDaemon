@@ -135,6 +135,8 @@ func NormalizeSource(src string) string {
 	switch strings.ToLower(strings.TrimSpace(src)) {
 	case "openfoodfacts":
 		return "openfoodfacts"
+	case "usda_fdc", "usda", "usda fdc":
+		return "usda_fdc"
 	case "vlm_scan":
 		return "vlm_scan"
 	default:
@@ -220,6 +222,15 @@ func EnsureSchema(db *sql.DB) error {
 	)`)
 	if err != nil {
 		return fmt.Errorf("create off_barcode_cache table: %w", err)
+	}
+
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS usda_barcode_cache (
+		barcode TEXT PRIMARY KEY,
+		payload_json TEXT NOT NULL,
+		fetched_at TEXT NOT NULL
+	)`)
+	if err != nil {
+		return fmt.Errorf("create usda_barcode_cache table: %w", err)
 	}
 
 	// Named portions child table, sort index, and the narrowly scoped delete
@@ -1013,6 +1024,25 @@ func (s *Store) DeleteFood(id int) error {
 
 // GetOFFCache returns a cached Open Food Facts JSON payload if it exists and is within ttl.
 func (s *Store) GetOFFCache(rawBarcode string, ttl time.Duration) (string, bool, error) {
+	return s.getBarcodeCache("off_barcode_cache", rawBarcode, ttl)
+}
+
+// PutOFFCache upserts a raw Open Food Facts JSON response for the given barcode.
+func (s *Store) PutOFFCache(rawBarcode, payloadJSON string, fetchedAt time.Time) error {
+	return s.putBarcodeCache("off_barcode_cache", rawBarcode, payloadJSON, fetchedAt)
+}
+
+// GetUSDACache returns a cached USDA FoodData Central JSON payload if it exists and is within ttl.
+func (s *Store) GetUSDACache(rawBarcode string, ttl time.Duration) (string, bool, error) {
+	return s.getBarcodeCache("usda_barcode_cache", rawBarcode, ttl)
+}
+
+// PutUSDACache upserts a raw USDA FoodData Central JSON response for the given barcode.
+func (s *Store) PutUSDACache(rawBarcode, payloadJSON string, fetchedAt time.Time) error {
+	return s.putBarcodeCache("usda_barcode_cache", rawBarcode, payloadJSON, fetchedAt)
+}
+
+func (s *Store) getBarcodeCache(table, rawBarcode string, ttl time.Duration) (string, bool, error) {
 	barcode := NormalizeBarcode(rawBarcode)
 	if barcode == "" {
 		return "", false, nil
@@ -1023,7 +1053,7 @@ func (s *Store) GetOFFCache(rawBarcode string, ttl time.Duration) (string, bool,
 	}
 
 	var payload, fetchedAtStr string
-	err = conn.QueryRow(`SELECT payload_json, fetched_at FROM off_barcode_cache WHERE barcode = ?`, barcode).Scan(&payload, &fetchedAtStr)
+	err = conn.QueryRow(fmt.Sprintf(`SELECT payload_json, fetched_at FROM %s WHERE barcode = ?`, table), barcode).Scan(&payload, &fetchedAtStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -1041,8 +1071,7 @@ func (s *Store) GetOFFCache(rawBarcode string, ttl time.Duration) (string, bool,
 	return payload, true, nil
 }
 
-// PutOFFCache upserts a raw Open Food Facts JSON response for the given barcode.
-func (s *Store) PutOFFCache(rawBarcode, payloadJSON string, fetchedAt time.Time) error {
+func (s *Store) putBarcodeCache(table, rawBarcode, payloadJSON string, fetchedAt time.Time) error {
 	barcode := NormalizeBarcode(rawBarcode)
 	if barcode == "" {
 		return fmt.Errorf("barcode is required")
@@ -1052,12 +1081,12 @@ func (s *Store) PutOFFCache(rawBarcode, payloadJSON string, fetchedAt time.Time)
 		return err
 	}
 	ts := fetchedAt.UTC().Format(time.RFC3339)
-	_, err = conn.Exec(`
-		INSERT INTO off_barcode_cache (barcode, payload_json, fetched_at)
+	_, err = conn.Exec(fmt.Sprintf(`
+		INSERT INTO %s (barcode, payload_json, fetched_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(barcode) DO UPDATE SET
 			payload_json = excluded.payload_json,
-			fetched_at = excluded.fetched_at`,
+			fetched_at = excluded.fetched_at`, table),
 		barcode, payloadJSON, ts,
 	)
 	return err

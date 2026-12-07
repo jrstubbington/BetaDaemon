@@ -47,6 +47,7 @@ describe('getGITierMeta', () => {
 describe('formatSourceLabel', () => {
   it.each([
     ['openfoodfacts', 'OFF', 'Open Food Facts', 'off'],
+    ['usda_fdc', 'USDA FDC', 'USDA FDC', 'usda'],
     ['vlm_scan', 'VLM', 'Local VLM Scan', 'vlm'],
     ['manual', 'Manual', 'Manual Entry', 'manual'],
     [undefined, 'Manual', 'Manual Entry', 'manual'],

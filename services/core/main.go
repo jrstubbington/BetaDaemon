@@ -2173,7 +2173,7 @@ func buildAPIMux() *http.ServeMux {
 		foodStore,
 		foodlib.NewOFFClientFromEnv(foodStore),
 		foodlib.NewVLMClientFromEnv(),
-	)
+	).WithUSDA(foodlib.NewUSDAClientFromEnv(foodStore))
 	foodHandler.RegisterRoutes(mux)
 
 	mux.HandleFunc("/api/meals", func(w http.ResponseWriter, r *http.Request) {

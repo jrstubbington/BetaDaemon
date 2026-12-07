@@ -3510,12 +3510,19 @@ button.primary:disabled {
   border: 1px solid var(--border-subtle);
   background: var(--bg-inset);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .source-pill-off {
   color: var(--status-info);
   border-color: var(--status-info-border);
   background: var(--status-info-soft);
+}
+
+.source-pill-usda {
+  color: var(--status-ok);
+  border-color: var(--status-ok-border);
+  background: var(--status-ok-soft);
 }
 
 .source-pill-vlm {
@@ -4050,6 +4057,119 @@ button.primary:disabled {
 }
 
 /* Scanner & Review Modal */
+.scanner-tab-nav .tab-btn {
+  flex-direction: row;
+  padding: 0.52rem 0.65rem;
+  white-space: nowrap;
+}
+
+.scanner-lookup-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.scanner-lookup-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.scanner-lookup-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.scanner-usda-filters {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.scanner-usda-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 330px;
+  overflow-y: auto;
+  min-width: 0;
+  padding-right: 0.15rem;
+}
+
+.scanner-usda-row {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 0.65rem 0.78rem;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: var(--text-main);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.scanner-usda-row:hover {
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+}
+
+.scanner-usda-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.scanner-usda-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .scanner-tab-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .scanner-tab-nav .tab-btn {
+    padding: 0.48rem 0.45rem;
+    font-size: 0.76rem;
+    justify-content: center;
+  }
+
+  .scanner-lookup-row {
+    flex-wrap: wrap;
+  }
+
+  .scanner-lookup-row input {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .scanner-lookup-row button {
+    flex: 1 1 0;
+  }
+
+  .scanner-usda-row-top {
+    flex-wrap: wrap;
+  }
+}
+
 .scanner-tab-body,
 .scanner-review-form {
   display: flex;

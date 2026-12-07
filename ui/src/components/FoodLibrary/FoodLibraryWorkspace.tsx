@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Database,
   DatabaseZap,
   Plus,
   Search,
@@ -13,7 +14,7 @@ import type { FoodItem } from '../../types';
 import useMediaQuery from '../../hooks/useMediaQuery';
 import FoodDetailPanel from './FoodDetailPanel';
 import GIAuditModal from './GIAuditModal';
-import ScanAddFoodModal from './ScanAddFoodModal';
+import ScanAddFoodModal, { type ScannerTab } from './ScanAddFoodModal';
 import {
   opensDetailSheetOnSelect,
   shouldRenderDetailSheet,
@@ -55,6 +56,8 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
   const [selectedFoodId, setSelectedFoodId] = useState<number | null>(null);
 
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [scanModalInitialTab, setScanModalInitialTab] = useState<ScannerTab>('barcode');
+  const [scanModalInitialQuery, setScanModalInitialQuery] = useState('');
   const [editingFood, setEditingFood] = useState<FoodItem | null>(null);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
@@ -209,6 +212,8 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
             className="primary"
             onClick={() => {
               setEditingFood(null);
+              setScanModalInitialTab('barcode');
+              setScanModalInitialQuery('');
               setScanModalOpen(true);
             }}
           >
@@ -275,17 +280,33 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
             {filteredFoods.length === 0 ? (
               <div className="foodlib-empty-list">
                 <p>No foods match your filter.</p>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSelectedCategory('ALL');
-                    setSelectedGITier('ALL');
-                  }}
-                >
-                  Reset Filters
-                </button>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                  {searchQuery.trim() && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => {
+                        setEditingFood(null);
+                        setScanModalInitialTab('usda');
+                        setScanModalInitialQuery(searchQuery.trim());
+                        setScanModalOpen(true);
+                      }}
+                    >
+                      <Database size={14} /> Search USDA FDC
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedCategory('ALL');
+                      setSelectedGITier('ALL');
+                    }}
+                  >
+                    Reset Filters
+                  </button>
+                </div>
               </div>
             ) : (
               filteredFoods.map((f) => {
@@ -435,9 +456,13 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
       {scanModalOpen && (
         <ScanAddFoodModal
           editingFood={editingFood}
+          initialTab={scanModalInitialTab}
+          initialUsdaQuery={scanModalInitialQuery}
           onClose={() => {
             setScanModalOpen(false);
             setEditingFood(null);
+            setScanModalInitialTab('barcode');
+            setScanModalInitialQuery('');
           }}
           onSaved={async (saved) => {
             await onFoodsChanged();

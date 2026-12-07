@@ -4,7 +4,7 @@ import { describeSanityIssue, sanityIssuesSummary } from './offSanity';
 
 describe('describeSanityIssue', () => {
   it.each([
-    ['barcode_not_found', 'Barcode not found in Open Food Facts.'],
+    ['barcode_not_found', 'Barcode not found in Open Food Facts or USDA FDC.'],
     ['missing_serving_size', 'Serving size is missing or invalid.'],
     ['sugars_exceed_carbs', 'Sugars exceed total carbohydrates.'],
     ['fiber_exceeds_carbs', 'Fiber exceeds total carbohydrates.'],

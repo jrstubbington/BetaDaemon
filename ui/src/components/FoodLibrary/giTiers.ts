@@ -91,10 +91,14 @@ export const getGITierMeta = (tier?: string): GITierOption => {
   return found ?? GI_TIERS[0];
 };
 
-export const formatSourceLabel = (source?: string): { short: string; full: string; tone: 'off' | 'vlm' | 'manual' } => {
+export const formatSourceLabel = (
+  source?: string
+): { short: string; full: string; tone: 'off' | 'usda' | 'vlm' | 'manual' } => {
   switch (source) {
     case 'openfoodfacts':
       return { short: 'OFF', full: 'Open Food Facts', tone: 'off' };
+    case 'usda_fdc':
+      return { short: 'USDA FDC', full: 'USDA FDC', tone: 'usda' };
     case 'vlm_scan':
       return { short: 'VLM', full: 'Local VLM Scan', tone: 'vlm' };
     default:

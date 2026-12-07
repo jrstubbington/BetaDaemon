@@ -228,6 +228,22 @@ export const backfillFoodScores = () =>
 export const fetchScannerHealth = () =>
   request<import('./types').ScannerHealthResponse>('/api/scanner/health');
 
+export const searchUSDAFoods = (
+  query: string,
+  dataType: import('./types').USDASearchDataType = 'all',
+  limit = 15,
+  signal?: AbortSignal
+) => {
+  const qs = new URLSearchParams({
+    q: query.trim(),
+    data_type: dataType,
+    limit: String(limit),
+  });
+  return request<import('./types').USDASearchResponse>(`/api/scanner/usda/search?${qs.toString()}`, {
+    signal,
+  });
+};
+
 /**
  * Structured barcode-lookup failure carrying the OFF sanity-gate fields the
  * backend attaches to non-2xx bodies (e.g. 404 product_not_found with

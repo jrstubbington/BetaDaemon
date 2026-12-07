@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Cpu,
   Crop,
+  Database,
   Edit3,
   FileImage,
   RefreshCw,
@@ -20,9 +21,11 @@ import {
   createFood,
   errorMessage,
   fetchScannerHealth,
+  isAbortError,
   isBarcodeLookupError,
   lookupBarcode,
   scanNutritionLabel,
+  searchUSDAFoods,
   updateFood,
 } from '../../api';
 import type {
@@ -34,6 +37,8 @@ import type {
   ScannedFoodPreview,
   ScannerHealthResponse,
   OFFSanityIssue,
+  USDASearchDataType,
+  USDASearchResult,
 } from '../../types';
 import { createLiveBarcodeScanner, isNativeBarcodeDetectorSupported } from './barcodeDecoder';
 import {
@@ -66,10 +71,12 @@ import {
 } from './foodServingForm';
 import { formatQuantityNumber } from '../../utils/mealQuantity';
 
-type ScannerTab = 'barcode' | 'photo' | 'manual';
+export type ScannerTab = 'barcode' | 'usda' | 'photo' | 'manual';
 
 interface ScanAddFoodModalProps {
   editingFood: FoodItem | null;
+  initialTab?: ScannerTab;
+  initialUsdaQuery?: string;
   onClose: () => void;
   onSaved: (saved: FoodItem) => Promise<void> | void;
   onSelectExisting?: (existing: FoodItem) => void;
@@ -248,13 +255,17 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
 
 const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   editingFood,
+  initialTab,
+  initialUsdaQuery,
   onClose,
   onSaved,
   onSelectExisting,
   showNotification,
 }) => {
   const isEditing = editingFood !== null;
-  const [activeTab, setActiveTab] = useState<ScannerTab>(isEditing ? 'manual' : 'barcode');
+  const [activeTab, setActiveTab] = useState<ScannerTab>(
+    isEditing ? 'manual' : (initialTab ?? 'barcode')
+  );
   const [form, setForm] = useState<FormState>(() =>
     editingFood ? formStateFromFood(editingFood) : emptyFormState()
   );
@@ -296,6 +307,17 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   // VLM Photo state
   const [vlmHealth, setVlmHealth] = useState<ScannerHealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+
+  // USDA FoodData Central search state
+  const [usdaQuery, setUsdaQuery] = useState(() => initialUsdaQuery ?? '');
+  const [usdaDataType, setUsdaDataType] = useState<USDASearchDataType>('all');
+  const [usdaLoading, setUsdaLoading] = useState(false);
+  const [usdaError, setUsdaError] = useState<string | null>(null);
+  const [usdaResults, setUsdaResults] = useState<USDASearchResult[]>([]);
+  const [usdaTotalHits, setUsdaTotalHits] = useState<number | null>(null);
+  const [usdaUsingDemoKey, setUsdaUsingDemoKey] = useState(false);
+  const [usdaSearchedOnce, setUsdaSearchedOnce] = useState(false);
+  const usdaSearchAbortRef = useRef<AbortController | null>(null);
   const [labelImage, setLabelImage] = useState<WarpedImageResult | null>(null);
   const [ingredientsImage, setIngredientsImage] = useState<WarpedImageResult | null>(null);
   const [photoBarcode, setPhotoBarcode] = useState('');
@@ -343,6 +365,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     return () => {
       mountedRef.current = false;
       stopCamera();
+      usdaSearchAbortRef.current?.abort();
       if (labelRawUrlRef.current) {
         URL.revokeObjectURL(labelRawUrlRef.current);
         labelRawUrlRef.current = null;
@@ -372,7 +395,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   }, [lightboxImage]);
 
   useEffect(() => {
-    if (!isEditing && activeTab === 'photo') {
+    if (!isEditing && (activeTab === 'photo' || activeTab === 'usda')) {
       let cancelled = false;
       const run = async () => {
         setHealthLoading(true);
@@ -391,6 +414,78 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       };
     }
   }, [activeTab, isEditing]);
+
+  useEffect(() => {
+    const trimmed = initialUsdaQuery?.trim();
+    if (isEditing || initialTab !== 'usda' || !trimmed) {
+      return;
+    }
+    const controller = new AbortController();
+    usdaSearchAbortRef.current?.abort();
+    usdaSearchAbortRef.current = controller;
+    const run = async () => {
+      setUsdaLoading(true);
+      setUsdaError(null);
+      try {
+        const res = await searchUSDAFoods(trimmed, 'all', 15, controller.signal);
+        if (controller.signal.aborted) return;
+        setUsdaResults(res.results ?? []);
+        setUsdaTotalHits(res.total_hits ?? 0);
+        setUsdaUsingDemoKey(Boolean(res.using_demo_key));
+        setUsdaSearchedOnce(true);
+      } catch (err: unknown) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setUsdaError(errorMessage(err, 'USDA FDC search failed.'));
+      } finally {
+        if (!controller.signal.aborted && usdaSearchAbortRef.current === controller) {
+          setUsdaLoading(false);
+        }
+      }
+    };
+    void run();
+    return () => controller.abort();
+  }, [initialTab, initialUsdaQuery, isEditing]);
+
+  const handleSearchUSDA = async (rawQuery?: string, nextDataType?: USDASearchDataType) => {
+    const q = (rawQuery ?? usdaQuery).trim();
+    const dt = nextDataType ?? usdaDataType;
+    if (!q) {
+      setUsdaError('Enter a food name or brand to search USDA FoodData Central.');
+      return;
+    }
+    usdaSearchAbortRef.current?.abort();
+    const controller = new AbortController();
+    usdaSearchAbortRef.current = controller;
+    setUsdaQuery(q);
+    setUsdaLoading(true);
+    setUsdaError(null);
+    try {
+      const res = await searchUSDAFoods(q, dt, 15, controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setUsdaResults(res.results ?? []);
+      setUsdaTotalHits(res.total_hits ?? 0);
+      setUsdaUsingDemoKey(Boolean(res.using_demo_key));
+      setUsdaSearchedOnce(true);
+    } catch (err: unknown) {
+      if (isAbortError(err) || !mountedRef.current) return;
+      setUsdaError(errorMessage(err, 'USDA FDC search failed.'));
+    } finally {
+      if (mountedRef.current && usdaSearchAbortRef.current === controller) {
+        setUsdaLoading(false);
+      }
+    }
+  };
+
+  const handleSelectUSDAResult = (item: USDASearchResult) => {
+    const preview = item.preview;
+    setForm(formStateFromPreview(preview));
+    resetPortionDrafts();
+    setScanConfidence(preview.confidence ?? null);
+    setSanityIssues(preview.sanity_issues ?? []);
+    setVlmFallbackRequired(Boolean(preview.vlm_fallback_required));
+    setExistingMatch(null);
+    setInReviewMode(true);
+  };
 
   const handleLookupBarcode = async (rawCode?: string) => {
     const code = (rawCode ?? barcodeInput).replace(/[\s-]+/g, '').trim();
@@ -671,17 +766,18 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   // Open Food Facts data. Clean OFF hits never show the banner or push VLM.
   const showSanityBanner = sanityIssues.length > 0 || vlmFallbackRequired;
 
-  // Warning banner for suspect/missing OFF data: lists each sanity finding
+  // Warning banner for suspect/missing OFF or USDA data: lists each sanity finding
   // via describeSanityIssue and recommends the Photo tab when the backend
   // asked for VLM verification. It never triggers extraction on its own.
+  const sanitySourceLabel = form.source === 'usda_fdc' ? 'USDA FDC' : 'Open Food Facts';
   const renderSanityBanner = (promptPhotoTab: boolean) => (
     <div className="foodlib-alert-warn">
       <AlertTriangle size={15} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', minWidth: 0 }}>
         <strong>
           {vlmFallbackRequired
-            ? 'Open Food Facts data is missing or suspect — label verification recommended.'
-            : 'Open Food Facts data is flagged by the nutrition sanity checks.'}
+            ? `${sanitySourceLabel} data is missing or suspect — label verification recommended.`
+            : `${sanitySourceLabel} data is flagged by the nutrition sanity checks.`}
         </strong>
         {sanityIssues.length > 0 && (
           <ul
@@ -1092,7 +1188,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             <p style={{ margin: '0.18rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               {isEditing
                 ? 'Update macros, serving metadata, or glycemic speed classification.'
-                : 'Scan a barcode, photograph a nutrition label, or enter manually — review before saving.'}
+                : 'Scan a barcode, search USDA FoodData Central, photograph a nutrition label, or enter manually — review before saving.'}
             </p>
           </div>
           <button type="button" onClick={onClose} className="modal-close" aria-label="Close">
@@ -1101,35 +1197,42 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         </div>
 
         {!isEditing && !inReviewMode && (
-          <div className="tab-nav" role="tablist" style={{ marginTop: '0.25rem' }}>
+          <div className="tab-nav scanner-tab-nav" role="tablist" style={{ marginTop: '0.25rem' }}>
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'barcode'}
               className={`tab-btn ${activeTab === 'barcode' ? 'active' : ''}`}
-              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
               onClick={() => setActiveTab('barcode')}
             >
               <Barcode size={16} />
-              <span>Barcode Lookup</span>
+              <span>Barcode</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'usda'}
+              className={`tab-btn ${activeTab === 'usda' ? 'active' : ''}`}
+              onClick={() => setActiveTab('usda')}
+            >
+              <Database size={16} />
+              <span>USDA FDC</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'photo'}
               className={`tab-btn ${activeTab === 'photo' ? 'active' : ''}`}
-              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
               onClick={() => setActiveTab('photo')}
             >
               <Camera size={16} />
-              <span>Label Photo (VLM)</span>
+              <span>Label Photo</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'manual'}
               className={`tab-btn ${activeTab === 'manual' ? 'active' : ''}`}
-              style={{ flexDirection: 'row', padding: '0.55rem 0.75rem' }}
               onClick={() => {
                 setForm((prev) => ({ ...prev, source: 'manual' }));
                 // Manual entry starts fresh: drop any barcode sanity verdict.
@@ -1139,7 +1242,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
               }}
             >
               <Edit3 size={16} />
-              <span>Manual Entry</span>
+              <span>Manual</span>
             </button>
           </div>
         )}
@@ -1158,7 +1261,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             <div className="scanner-barcode-bar">
               <div className="input-group" style={{ flex: 1 }}>
                 <label>UPC / EAN Barcode</label>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <div className="scanner-lookup-row">
                   <input
                     type="text"
                     value={barcodeInput}
@@ -1255,7 +1358,157 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             )}
 
             <div className="scanner-helper-note">
-              Queries Open Food Facts v3 (cached locally for 30 days) and passes macros through BetaDaemon&apos;s GI safety clamp before review.
+              Queries Open Food Facts v3 first and falls back to USDA FoodData Central on misses or suspect macros (cached locally for 30 days), then runs BetaDaemon&apos;s GI safety clamp before review.
+            </div>
+          </div>
+        ) : activeTab === 'usda' ? (
+          <div className="scanner-tab-body">
+            {vlmHealth && vlmHealth.usda_enabled === false ? (
+              <div className="foodlib-alert-warn">
+                <AlertTriangle size={15} />
+                <span>
+                  USDA FoodData Central lookup is disabled on the backend (<code>FOODLIB_USDA_API_KEY</code>).
+                </span>
+              </div>
+            ) : (vlmHealth?.usda_using_demo_key || usdaUsingDemoKey) ? (
+              <div className="scanner-vlm-status-row">
+                <span className="scanner-status-pill">
+                  <Database size={13} /> USDA FDC active (DEMO_KEY · rate-limited)
+                </span>
+              </div>
+            ) : null}
+
+            <div className="scanner-barcode-bar">
+              <div className="input-group" style={{ flex: 1 }}>
+                <label>Search USDA FoodData Central</label>
+                <div className="scanner-lookup-row">
+                  <input
+                    type="text"
+                    value={usdaQuery}
+                    onChange={(e) => setUsdaQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchUSDA();
+                      }
+                    }}
+                    placeholder="e.g. rolled oats, honeycrisp apple, chobani"
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={usdaLoading || vlmHealth?.usda_enabled === false}
+                    onClick={() => void handleSearchUSDA()}
+                  >
+                    <Search size={15} /> {usdaLoading ? 'Searching…' : 'Search USDA'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="scanner-usda-filters" role="group" aria-label="USDA dataset filter">
+              {(
+                [
+                  { id: 'all', label: 'All Foods' },
+                  { id: 'foundation', label: 'Whole / Foundation' },
+                  { id: 'branded', label: 'Branded' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`foodlib-cat-pill ${usdaDataType === opt.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setUsdaDataType(opt.id);
+                    if (usdaQuery.trim()) {
+                      void handleSearchUSDA(usdaQuery, opt.id);
+                    }
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {usdaError && (
+              <div className="foodlib-alert-error">
+                <AlertTriangle size={15} />
+                <span>{usdaError}</span>
+              </div>
+            )}
+
+            {usdaSearchedOnce && !usdaLoading && !usdaError && usdaResults.length === 0 && (
+              <div className="foodlib-empty-list" style={{ padding: '1.25rem 0.75rem' }}>
+                <p>No USDA FoodData Central matches found for &ldquo;{usdaQuery}&rdquo;.</p>
+              </div>
+            )}
+
+            {usdaResults.length > 0 && (
+              <div className="scanner-usda-results custom-scroll" aria-label="USDA search results">
+                {usdaTotalHits !== null && (
+                  <div className="scanner-helper-note" style={{ marginBottom: '0.25rem' }}>
+                    Showing {usdaResults.length} of {usdaTotalHits.toLocaleString()} USDA matches — select one to review before saving.
+                  </div>
+                )}
+                {usdaResults.map((item) => {
+                  const p = item.preview;
+                  const tierMeta = getGITierMeta(p.gi_tier);
+                  const hasIssues = Boolean(p.sanity_issues && p.sanity_issues.length > 0);
+                  return (
+                    <button
+                      key={item.fdc_id}
+                      type="button"
+                      className="scanner-usda-row"
+                      onClick={() => handleSelectUSDAResult(item)}
+                    >
+                      <div className="scanner-usda-row-top">
+                        <div className="foodlib-row-title-wrap">
+                          <span className="foodlib-row-name">{p.name}</span>
+                          {p.brand && <span className="foodlib-row-brand">{p.brand}</span>}
+                        </div>
+                        <div className="foodlib-row-badges">
+                          <span className="source-pill source-pill-usda">USDA FDC</span>
+                          {item.data_type && (
+                            <span className="scanner-usda-type-pill">{item.data_type}</span>
+                          )}
+                          <span
+                            className="gi-pill"
+                            style={{ color: tierMeta.color, borderColor: tierMeta.color }}
+                          >
+                            {tierMeta.badge} {tierMeta.shortLabel}
+                          </span>
+                          {hasIssues && (
+                            <span
+                              className="gi-pill"
+                              style={{
+                                color: 'var(--status-warn)',
+                                borderColor: 'var(--status-warn-border)',
+                                background: 'var(--status-warn-soft)',
+                              }}
+                              title="Flagged by nutrition sanity checks"
+                            >
+                              <AlertTriangle size={11} /> Check macros
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="foodlib-row-bottom">
+                        <span className="foodlib-row-serving">
+                          {p.category || 'Uncategorized'} · {p.serving_desc}
+                        </span>
+                        <span className="foodlib-row-macros tabular-nums">
+                          C {p.carbs_g}g · F {p.fat_g}g · P {p.protein_g}g · Fib {p.fiber_g}g
+                          {p.sodium_mg != null ? ` · Na ${p.sodium_mg}mg` : ''}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="scanner-helper-note">
+              Searches USDA FoodData Central (Foundation, SR Legacy, and Branded foods) and runs BetaDaemon&apos;s macro sanity checks &amp; GI safety clamp before review.
             </div>
           </div>
         ) : (

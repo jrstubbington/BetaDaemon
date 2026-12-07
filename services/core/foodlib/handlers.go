@@ -1,12 +1,14 @@
 package foodlib
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -17,6 +19,7 @@ const maxLabelUploadBytes = 20 << 20 // 20 MiB
 type Handler struct {
 	store *Store
 	off   *OFFClient
+	usda  *USDAClient
 	vlm   *VLMClient
 }
 
@@ -29,6 +32,12 @@ func NewHandler(store *Store, off *OFFClient, vlm *VLMClient) *Handler {
 	}
 }
 
+// WithUSDA attaches a USDA FoodData Central client for barcode fallback and text search.
+func (h *Handler) WithUSDA(usda *USDAClient) *Handler {
+	h.usda = usda
+	return h
+}
+
 // RegisterRoutes mounts all food library and scanner endpoints onto mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/foods", h.handleFoods)
@@ -36,6 +45,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/foodlib/backfill-scores", h.handleBackfillScores)
 	mux.HandleFunc("/api/scanner/health", h.handleScannerHealth)
 	mux.HandleFunc("/api/scanner/barcode/{code}", h.handleBarcodeLookup)
+	mux.HandleFunc("/api/scanner/usda/search", h.handleUSDASearch)
 	mux.HandleFunc("/api/scanner/label", h.handleLabelScan)
 }
 
@@ -146,12 +156,24 @@ func (h *Handler) handleScannerHealth(w http.ResponseWriter, r *http.Request) {
 		reachable, modelAvailable = h.vlm.CheckHealth(r.Context())
 	}
 
+	usdaStatus := USDAStatus{
+		Enabled:      false,
+		Status:       "disabled",
+		UsingDemoKey: false,
+	}
+	if h.usda != nil {
+		usdaStatus = h.usda.Status()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"vlm_reachable":       reachable,
 		"vlm_url":             vlmURL,
 		"vlm_model":           vlmModel,
 		"vlm_model_available": modelAvailable,
 		"off_enabled":         h.off != nil,
+		"usda_enabled":        usdaStatus.Enabled,
+		"usda_status":         usdaStatus.Status,
+		"usda_using_demo_key": usdaStatus.UsingDemoKey,
 	})
 }
 
@@ -181,40 +203,193 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.off == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "off_disabled", "Open Food Facts client is not configured")
+	usdaEnabled := h.usda != nil && h.usda.Enabled()
+	if h.off == nil && !usdaEnabled {
+		writeJSONError(w, http.StatusServiceUnavailable, "off_disabled", "Open Food Facts and USDA FDC clients are not configured")
 		return
 	}
 
-	prod, cached, err := h.off.LookupBarcode(r.Context(), code)
-	if err != nil {
+	var offProd *OFFProduct
+	var offCached bool
+	var offErr error
+	if h.off != nil {
+		offProd, offCached, offErr = h.off.LookupBarcode(r.Context(), code)
+		if errors.Is(offErr, ErrInvalidBarcode) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_barcode", offErr.Error())
+			return
+		}
+		if offErr == nil && offProd != nil && len(SanityCheckOFFProduct(*offProd)) == 0 {
+			preview, _ := h.buildProductPreview(r.Context(), *offProd, "openfoodfacts", "Uncategorized", offCached, true)
+			writeJSON(w, http.StatusOK, preview)
+			return
+		}
+	}
+
+	// Fallback to USDA FoodData Central when OFF misses, errors, is disabled,
+	// or returns a payload that fails deterministic macro sanity gates.
+	var usdaErr error
+	if usdaEnabled {
+		var usdaRec *USDAFoodRecord
+		var usdaCached bool
+		usdaRec, usdaCached, usdaErr = h.usda.LookupBarcode(r.Context(), code)
+		if usdaErr == nil && usdaRec != nil {
+			usdaIssues := SanityCheckOFFProduct(usdaRec.Product)
+			if len(usdaIssues) == 0 {
+				preview, _ := h.buildProductPreview(r.Context(), usdaRec.Product, "usda_fdc", usdaRec.Category, usdaCached, false)
+				writeJSON(w, http.StatusOK, preview)
+				return
+			}
+			if offProd == nil {
+				preview, _ := h.buildProductPreview(r.Context(), usdaRec.Product, "usda_fdc", usdaRec.Category, usdaCached, true)
+				writeJSON(w, http.StatusOK, preview)
+				return
+			}
+		}
+	}
+
+	// If OFF returned a suspect hit and USDA could not supply a clean replacement,
+	// preserve the suspect OFF preview + VLM text verification behavior.
+	if offProd != nil {
+		preview, _ := h.buildProductPreview(r.Context(), *offProd, "openfoodfacts", "Uncategorized", offCached, true)
+		writeJSON(w, http.StatusOK, preview)
+		return
+	}
+
+	if h.off == nil {
 		switch {
-		case errors.Is(err, ErrInvalidBarcode):
-			writeJSONError(w, http.StatusBadRequest, "invalid_barcode", err.Error())
-		case errors.Is(err, ErrProductNotFound):
-			// 404 keeps a JSON contract beyond error/message: the UI uses
-			// vlm_fallback_required to prompt a label scan (no image is
-			// available here, so the VLM must not be called automatically).
-			writeNotFoundPayload(w, code)
-		case errors.Is(err, ErrRateLimited):
-			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
+		case errors.Is(usdaErr, ErrInvalidBarcode):
+			writeJSONError(w, http.StatusBadRequest, "invalid_barcode", usdaErr.Error())
+		case errors.Is(usdaErr, ErrProductNotFound):
+			writeNotFoundPayload(w, code, true, false)
+		case errors.Is(usdaErr, ErrUSDARateLimited):
+			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", usdaErr.Error())
+		case errors.Is(usdaErr, ErrUSDAAuthFailed):
+			writeJSONError(w, http.StatusBadGateway, "usda_auth_error", usdaErr.Error())
 		default:
-			writeJSONError(w, http.StatusBadGateway, "off_upstream_error", err.Error())
+			writeJSONError(w, http.StatusBadGateway, "usda_upstream_error", usdaErr.Error())
 		}
 		return
 	}
 
-	// Deterministic OFF sanity gate: only suspect payloads justify spending a
+	switch {
+	case errors.Is(offErr, ErrInvalidBarcode):
+		writeJSONError(w, http.StatusBadRequest, "invalid_barcode", offErr.Error())
+	case errors.Is(offErr, ErrProductNotFound):
+		// 404 keeps a JSON contract beyond error/message: the UI uses
+		// vlm_fallback_required to prompt a label scan (no image is
+		// available here, so the VLM must not be called automatically).
+		writeNotFoundPayload(w, code, usdaEnabled, errors.Is(usdaErr, ErrUSDARateLimited))
+	case errors.Is(offErr, ErrRateLimited):
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", offErr.Error())
+	default:
+		writeJSONError(w, http.StatusBadGateway, "off_upstream_error", offErr.Error())
+	}
+}
+
+type usdaSearchResultItem struct {
+	FdcID    int                `json:"fdc_id"`
+	DataType string             `json:"data_type"`
+	Preview  ScannedFoodPreview `json:"preview"`
+}
+
+func (h *Handler) handleUSDASearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	if h.usda == nil || !h.usda.Enabled() {
+		writeJSONError(w, http.StatusServiceUnavailable, "usda_disabled", "USDA FoodData Central lookup is disabled")
+		return
+	}
+
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_query", "Search query parameter q is required")
+		return
+	}
+
+	var dataTypes []string
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("data_type"))) {
+	case "", "all":
+		dataTypes = []string{"Foundation", "SR Legacy", "Branded"}
+	case "foundation", "whole", "sr_legacy":
+		dataTypes = []string{"Foundation", "SR Legacy"}
+	case "branded":
+		dataTypes = []string{"Branded"}
+	default:
+		writeJSONError(w, http.StatusBadRequest, "invalid_data_type", "data_type must be all, foundation, or branded")
+		return
+	}
+
+	limit := defaultUSDASearchLimit
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = parsed
+	}
+
+	records, totalHits, err := h.usda.SearchFoods(r.Context(), q, dataTypes, limit)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUSDADisabled):
+			writeJSONError(w, http.StatusServiceUnavailable, "usda_disabled", err.Error())
+		case errors.Is(err, ErrUSDARateLimited):
+			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
+		case errors.Is(err, ErrUSDAAuthFailed):
+			writeJSONError(w, http.StatusBadGateway, "usda_auth_error", err.Error())
+		default:
+			writeJSONError(w, http.StatusBadGateway, "usda_upstream_error", err.Error())
+		}
+		return
+	}
+
+	results := make([]usdaSearchResultItem, 0, len(records))
+	for _, rec := range records {
+		preview, _ := h.buildProductPreview(r.Context(), rec.Product, "usda_fdc", rec.Category, false, false)
+		results = append(results, usdaSearchResultItem{
+			FdcID:    rec.FdcID,
+			DataType: rec.DataType,
+			Preview:  preview,
+		})
+	}
+
+	// Surface clean records ahead of sanity-flagged ones while preserving FDC relevance order.
+	sort.SliceStable(results, func(i, j int) bool {
+		return len(results[i].Preview.SanityIssues) == 0 && len(results[j].Preview.SanityIssues) > 0
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query":          q,
+		"total_hits":     totalHits,
+		"results":        results,
+		"using_demo_key": h.usda.Status().UsingDemoKey,
+	})
+}
+
+func (h *Handler) buildProductPreview(ctx context.Context, prod OFFProduct, source, category string, cached, allowVLM bool) (ScannedFoodPreview, []OFFSanityIssue) {
+	if strings.TrimSpace(category) == "" {
+		category = "Uncategorized"
+	}
+
+	// Deterministic sanity gate: only suspect payloads justify spending a
 	// VLM chat-completion; clean payloads classify deterministically offline.
-	sanityIssues := SanityCheckOFFProduct(*prod)
+	sanityIssues := SanityCheckOFFProduct(prod)
 	suspect := len(sanityIssues) > 0
 
 	var tier, rationale string
 	var isRescue bool
 	vlmUsed := false
-	if suspect && h.vlm != nil {
+	if suspect && allowVLM && h.vlm != nil {
 		if t, rat, rescue, llmErr := h.vlm.ClassifyFoodText(
-			r.Context(),
+			ctx,
 			prod.Name, prod.Brand, prod.IngredientsText,
 			prod.CarbsG, prod.SugarG, prod.FatG, prod.ProteinG, prod.FiberG,
 		); llmErr == nil {
@@ -234,7 +409,7 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		_ = gi
 	}
 
-	isRescue = isRescue || IsLikelyLiquidRescue(prod.Name, "", prod.CarbsG, prod.SugarG, prod.FatG, prod.FiberG)
+	isRescue = isRescue || IsLikelyLiquidRescue(prod.Name, category, prod.CarbsG, prod.SugarG, prod.FatG, prod.FiberG)
 	// Deterministic starch cap first (rapid is reserved for liquids/pure
 	// sugars), then the macro clamp. Explicit user-provided GI in the store
 	// stays an override and never passes through here.
@@ -243,48 +418,72 @@ func (h *Handler) handleBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 		rationale = AppendRationale(rationale, "GI safety clamps applied to scanned classification.")
 	}
 
+	physicalForm := ClassifyPhysicalForm(prod.Name, category)
+	confidence := 0.9
+	if source == "usda_fdc" {
+		confidence = 0.95
+		if suspect {
+			confidence = 0.7
+		}
+	}
+
 	preview := ScannedFoodPreview{
-		Name:               prod.Name,
-		Brand:              prod.Brand,
-		Category:           "Uncategorized",
-		ServingDesc:        prod.ServingDescription,
-		ServingDescription: prod.ServingDescription,
-		ServingWeightG:     prod.ServingWeightG,
-		CarbsG:             prod.CarbsG,
-		SugarG:             prod.SugarG,
-		FiberG:             prod.FiberG,
-		FatG:               prod.FatG,
-		SaturatedFatG:      prod.SaturatedFatG,
-		SodiumMg:           prod.SodiumMg,
-		ProteinG:           prod.ProteinG,
-		Kcal:               prod.Kcal,
-		IngredientsText:    prod.IngredientsText,
-		Barcode:            prod.Barcode,
-		GiTier:             tier,
-		GlycemicIndex:      gi,
-		GiRationale:        rationale,
-		GiClamped:          wasClamped,
-		IsLiquidRescue:     isRescue,
-		Confidence:         0.9,
-		Source:             "openfoodfacts",
-		Cached:             cached,
-		NovaGroup:          prod.NovaGroup,
-		NutriscoreGrade:    prod.NutriscoreGrade,
-		AdditivesCount:     prod.AdditivesCount,
-		PhysicalForm:       ClassifyPhysicalForm(prod.Name, ""),
-		SanityIssues:       sanityIssues,
+		Name:                prod.Name,
+		Brand:               prod.Brand,
+		Category:            category,
+		ServingDesc:         prod.ServingDescription,
+		ServingDescription:  prod.ServingDescription,
+		ServingWeightG:      prod.ServingWeightG,
+		CarbsG:              prod.CarbsG,
+		SugarG:              prod.SugarG,
+		FiberG:              prod.FiberG,
+		FatG:                prod.FatG,
+		SaturatedFatG:       prod.SaturatedFatG,
+		SodiumMg:            prod.SodiumMg,
+		ProteinG:            prod.ProteinG,
+		Kcal:                prod.Kcal,
+		IngredientsText:     prod.IngredientsText,
+		Barcode:             prod.Barcode,
+		GiTier:              tier,
+		GlycemicIndex:       gi,
+		GiRationale:         rationale,
+		GiClamped:           wasClamped,
+		IsLiquidRescue:      isRescue,
+		Confidence:          confidence,
+		Source:              source,
+		Cached:              cached,
+		NovaGroup:           prod.NovaGroup,
+		NutriscoreGrade:     prod.NutriscoreGrade,
+		AdditivesCount:      prod.AdditivesCount,
+		PhysicalForm:        physicalForm,
+		SanityIssues:        sanityIssues,
 		VLMFallbackRequired: suspect,
 		VLMVerificationUsed: vlmUsed,
 	}
-	// Official Open Food Facts scores take precedence and are labeled 'off'
-	// so downstream saves never replace them with computed fallbacks.
-	if prod.NutriscoreGrade != "" {
-		preview.NutriscoreSource = NutriScoreSourceOff
+
+	if source == "openfoodfacts" {
+		// Official Open Food Facts scores take precedence and are labeled 'off'
+		// so downstream saves never replace them with computed fallbacks.
+		if prod.NutriscoreGrade != "" {
+			preview.NutriscoreSource = NutriScoreSourceOff
+		}
+		if prod.NovaGroup != nil {
+			preview.NovaSource = NovaSourceOff
+		}
+	} else if source == "usda_fdc" {
+		if input, ok := BuildNutriScoreInput(prod.ServingWeightG, prod.CarbsG, prod.FatG, prod.ProteinG, prod.SugarG, prod.FiberG, prod.SaturatedFatG, prod.SodiumMg, physicalForm); ok {
+			if grade := ComputeNutriScore(input); grade != "" {
+				preview.NutriscoreGrade = grade
+				preview.NutriscoreSource = NutriScoreSourceComputed
+			}
+		}
+		if nova := ComputeNOVAGroupFromIngredients(prod.IngredientsText); nova != nil {
+			preview.NovaGroup = nova
+			preview.NovaSource = NovaSourceComputedIngredients
+		}
 	}
-	if prod.NovaGroup != nil {
-		preview.NovaSource = NovaSourceOff
-	}
-	writeJSON(w, http.StatusOK, preview)
+
+	return preview, sanityIssues
 }
 
 func (h *Handler) handleLabelScan(w http.ResponseWriter, r *http.Request) {
@@ -574,18 +773,24 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-// writeNotFoundPayload emits the structured OFF 404 body. Beyond the legacy
+// writeNotFoundPayload emits the structured barcode 404 body. Beyond the legacy
 // error/message pair it carries vlm_fallback_required=true and a
 // barcode_not_found sanity issue so the UI can prompt a label scan. No VLM
 // call happens automatically here: no product image is available.
-func writeNotFoundPayload(w http.ResponseWriter, barcode string) {
+func writeNotFoundPayload(w http.ResponseWriter, barcode string, usdaChecked, usdaRateLimited bool) {
+	detail := fmt.Sprintf("No Open Food Facts product exists for barcode %s; scan the label to add it.", barcode)
+	if usdaChecked && usdaRateLimited {
+		detail = fmt.Sprintf("No Open Food Facts product exists for barcode %s (USDA FDC rate limit reached); scan the label to add it.", barcode)
+	} else if usdaChecked {
+		detail = fmt.Sprintf("No Open Food Facts or USDA FDC product exists for barcode %s; scan the label to add it.", barcode)
+	}
 	writeJSON(w, http.StatusNotFound, map[string]any{
-		"error":   "product_not_found",
-		"message": fmt.Sprintf("No product found for barcode %s", barcode),
+		"error":                 "product_not_found",
+		"message":               fmt.Sprintf("No product found for barcode %s", barcode),
 		"vlm_fallback_required": true,
 		"sanity_issues": []OFFSanityIssue{{
 			Code:   SanityCodeBarcodeNotFound,
-			Detail: fmt.Sprintf("No Open Food Facts product exists for barcode %s; scan the label to add it.", barcode),
+			Detail: detail,
 		}},
 	})
 }

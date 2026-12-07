@@ -9,7 +9,7 @@ import type { OFFSanityIssue } from '../../types';
 export function describeSanityIssue(issue: OFFSanityIssue): string {
   switch (issue.code) {
     case 'barcode_not_found':
-      return 'Barcode not found in Open Food Facts.';
+      return 'Barcode not found in Open Food Facts or USDA FDC.';
     case 'missing_serving_size':
       return 'Serving size is missing or invalid.';
     case 'sugars_exceed_carbs':
