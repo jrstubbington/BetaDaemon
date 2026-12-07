@@ -1,29 +1,113 @@
 import json
-import torch
 import os
+
+import torch
+import torch.optim as optim
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import List
+from typing import Any
+
+from fastapi import Body, FastAPI
+from fastapi.responses import JSONResponse
+
 from features import INPUT_DIM, OUTPUT_DIM, extract_sequence
 from model.lstm import ResidualLSTM
 import trainer
+
+# Checkpoint path: honor MODEL_DIR (set to /models in the Dockerfile and
+# /data/models by compose/k8s so weights survive container restarts) while
+# preserving the historical relative model.pt behavior when MODEL_DIR is unset.
+MODEL_PATH = os.path.join(os.environ.get("MODEL_DIR", "."), "model.pt")
 
 # Initialize the model
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
 # input_dim = 13 (scaled ODE residual, macros, insulin, clock, tsm, symp_sigma, symp_tolerance, hours_since_dose)
 model = ResidualLSTM(input_dim=INPUT_DIM, hidden_dim=64, num_layers=2, output_dim=OUTPUT_DIM)
 
-if os.path.exists('model.pt'):
+if os.path.exists(MODEL_PATH):
     try:
-        model.load_state_dict(torch.load('model.pt', map_location=torch.device('cpu')))
-        print("Successfully loaded trained weights from model.pt")
+        model.load_state_dict(torch.load(MODEL_PATH, map_location=torch.device('cpu')))
+        print(f"Successfully loaded trained weights from {MODEL_PATH}")
     except Exception as e:
-        print(f"Warning: Failed to load model.pt (fresh weights will be used): {e}")
+        print(f"Warning: Failed to load {MODEL_PATH} (fresh weights will be used): {e}")
 
 # Initialize the optimizer
-import torch.optim as optim
 optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-2)
 
 model.eval()
+
+# ---------------------------------------------------------------------------
+# Shared request handlers. Both the ASGI app below (used by the Dockerfile
+# CMD `uvicorn main:app`) and the stdlib HTTPServer path delegate here so the
+# request/response JSON contracts stay identical.
+# ---------------------------------------------------------------------------
+
+def handle_predict(request):
+    try:
+        history = request.get('history', [])
+
+        if len(history) != 24:
+            return {"detail": f"History must contain exactly 24 timesteps, got {len(history)}."}, 400
+
+        # Convert input payload into a 2D sequence list
+        seq = extract_sequence(history)
+
+        # Reshape into a PyTorch tensor batch of size 1
+        # Shape: (1 batch, 24 timesteps, 13 features)
+        x = torch.tensor([seq], dtype=torch.float32)
+
+        # Run the forward pass without tracking gradients
+        with torch.no_grad():
+            pred = model(x)  # Shape: (1, 72)
+
+        return {"predicted_residuals": pred[0].tolist()}, 200
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+
+def handle_train(request):
+    try:
+        samples = request.get('samples', [])
+
+        if not samples:
+            return {"detail": "No samples provided."}, 400
+
+        loss = trainer.train_batch(model, optimizer, samples)
+        return {"status": "success", "loss": loss}, 200
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+
+# ---------------------------------------------------------------------------
+# ASGI entrypoint (container CMD: uvicorn main:app --host 0.0.0.0 --port 8000).
+# ---------------------------------------------------------------------------
+
+app = FastAPI()
+
+
+@app.get("/health")
+def asgi_health():
+    return {"status": "healthy"}
+
+
+@app.post("/predict")
+def asgi_predict(request: Any = Body(...)):
+    payload, status = handle_predict(request)
+    if status == 200:
+        return payload
+    return JSONResponse(status_code=status, content=payload)
+
+
+@app.post("/train")
+def asgi_train(request: Any = Body(...)):
+    payload, status = handle_train(request)
+    if status == 200:
+        return payload
+    return JSONResponse(status_code=status, content=payload)
+
+
+# ---------------------------------------------------------------------------
+# Standard-library HTTP server (kept for `python main.py` local runs).
+# ---------------------------------------------------------------------------
 
 class RequestHandler(BaseHTTPRequestHandler):
     def _send_response(self, data, status=200):
@@ -39,51 +123,21 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_response({"error": "Not Found"}, 404)
 
     def do_POST(self):
-        if self.path == '/predict':
+        if self.path in ('/predict', '/train'):
             content_length = int(self.headers.get('Content-Length', 0))
             post_data = self.rfile.read(content_length)
-            
-            try:
-                req = json.loads(post_data.decode('utf-8'))
-                history = req.get('history', [])
-                
-                if len(history) != 24:
-                    self._send_response({"detail": f"History must contain exactly 24 timesteps, got {len(history)}."}, 400)
-                    return
-                
-                # Convert input payload into a 2D sequence list
-                seq = extract_sequence(history)
 
-                # Reshape into a PyTorch tensor batch of size 1
-                # Shape: (1 batch, 24 timesteps, 13 features)
-                x = torch.tensor([seq], dtype=torch.float32)
-                
-                # Run the forward pass without tracking gradients
-                with torch.no_grad():
-                    pred = model(x) # Shape: (1, 72)
-                    
-                pred_list = pred[0].tolist()
-                self._send_response({"predicted_residuals": pred_list})
-                
-            except Exception as e:
-                self._send_response({"error": str(e)}, 500)
-        elif self.path == '/train':
-            content_length = int(self.headers.get('Content-Length', 0))
-            post_data = self.rfile.read(content_length)
-            
             try:
                 req = json.loads(post_data.decode('utf-8'))
-                samples = req.get('samples', [])
-                
-                if not samples:
-                    self._send_response({"detail": "No samples provided."}, 400)
-                    return
-                
-                loss = trainer.train_batch(model, optimizer, samples)
-                self._send_response({"status": "success", "loss": loss})
-                
             except Exception as e:
                 self._send_response({"error": str(e)}, 500)
+                return
+
+            if self.path == '/predict':
+                payload, status = handle_predict(req)
+            else:
+                payload, status = handle_train(req)
+            self._send_response(payload, status)
         else:
             self._send_response({"error": "Not Found"}, 404)
 

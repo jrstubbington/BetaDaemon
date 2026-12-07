@@ -5,6 +5,11 @@ import torch.nn as nn
 
 from features import OUTPUT_DIM, TARGET_SCALE, extract_sequence
 
+# Checkpoint path: honor MODEL_DIR (set to /models in the Dockerfile and
+# /data/models by compose/k8s) while preserving the historical relative
+# model.pt behavior when MODEL_DIR is unset. Must match main.py.
+MODEL_PATH = os.path.join(os.environ.get("MODEL_DIR", "."), "model.pt")
+
 
 def shape_loss(pred, target):
     pred_s = pred / TARGET_SCALE
@@ -90,15 +95,15 @@ def train_batch(model, optimizer, samples):
     if best_val_loss < baseline_val_loss:
         print(f"[Trainer] Challenger wins! Val Loss: {baseline_val_loss:.4f} -> {best_val_loss:.4f}")
         try:
-            torch.save(model.state_dict(), 'model.pt')
+            torch.save(model.state_dict(), MODEL_PATH)
         except Exception as e:
             print(f"Failed to save model: {e}")
         return best_val_loss
     else:
-        if not os.path.exists('model.pt'):
-            print(f"[Trainer] Model did not beat baseline, bootstrapping model.pt. Val Loss: {baseline_val_loss:.4f}")
+        if not os.path.exists(MODEL_PATH):
+            print(f"[Trainer] Model did not beat baseline, bootstrapping model checkpoint. Val Loss: {baseline_val_loss:.4f}")
             try:
-                torch.save(model.state_dict(), 'model.pt')
+                torch.save(model.state_dict(), MODEL_PATH)
             except Exception:
                 pass
             return baseline_val_loss

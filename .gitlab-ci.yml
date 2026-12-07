@@ -111,3 +111,16 @@ build-ui:
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/ui.Dockerfile"
       --destination "$CI_REGISTRY_IMAGE/ui:$CI_COMMIT_SHORT_SHA"
       --destination "$CI_REGISTRY_IMAGE/ui:latest"
+
+# ML service: build context is services/ml (the Dockerfile's COPY
+# requirements.txt / COPY . . resolve relative to that directory, matching
+# docker-compose.yml).
+build-ml:
+  extends: .kaniko
+  script:
+    - >
+      /kaniko/executor
+      --context "$CI_PROJECT_DIR/services/ml"
+      --dockerfile "$CI_PROJECT_DIR/services/ml/Dockerfile"
+      --destination "$CI_REGISTRY_IMAGE/ml:$CI_COMMIT_SHORT_SHA"
+      --destination "$CI_REGISTRY_IMAGE/ml:latest"
