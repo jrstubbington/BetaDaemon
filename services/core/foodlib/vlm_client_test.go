@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -200,5 +201,139 @@ func TestVLMClient_UnreachableAndMissingModelErrors(t *testing.T) {
 	_, err = missingClient.ScanLabel(context.Background(), smallJPG, nil)
 	if !errors.As(err, &vlmErr) || vlmErr.HTTPStatus != http.StatusServiceUnavailable || vlmErr.Code != "vlm_model_missing" {
 		t.Fatalf("expected vlm_model_missing 503 error, got %v", err)
+	}
+}
+
+func TestVLMClient_TimeoutResolutionFromEnv(t *testing.T) {
+	cases := []struct {
+		name     string
+		envValue string
+		want     time.Duration
+	}{
+		{"unset defaults to 180s", "", 180 * time.Second},
+		{"override 90s", "90", 90 * time.Second},
+		{"zero falls back to 180s", "0", 180 * time.Second},
+		{"negative falls back to 180s", "-5", 180 * time.Second},
+		{"unparseable falls back to 180s", "abc", 180 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FOODLIB_VLM_TIMEOUT_SEC", tc.envValue)
+			client := NewVLMClientFromEnv()
+			if got := client.Config().Timeout; got != tc.want {
+				t.Fatalf("resolved timeout = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVLMClient_ScanLabelRequestPayloadAndReasoningTolerance(t *testing.T) {
+	smallJPG := makeTestJPEG(t, 64, 64)
+
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+			return
+		}
+		if err := json.Unmarshal(body, &gotBody); err != nil {
+			t.Errorf("decode request body: %v", err)
+			return
+		}
+		// OpenAI-style envelope; `reasoning` returned as a separate field must
+		// not disturb `content` parsing.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{
+					"content":   `{"name":"Test Bar","brand":"Acme","serving_description":"1 bar","carbs_g":12,"sugar_g":4,"fiber_g":2,"fat_g":3,"protein_g":2,"ingredients_text":"oats","gi_tier":"slow","gi_rationale":"oats","is_liquid_rescue":false,"confidence":0.9}`,
+					"reasoning": "internal chain of thought that must be ignored",
+				}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewVLMClient(VLMConfig{BaseURL: srv.URL, Model: "qwen3-vl:8b", Timeout: 5 * time.Second})
+	preview, err := client.ScanLabel(context.Background(), smallJPG, nil)
+	if err != nil {
+		t.Fatalf("ScanLabel failed: %v", err)
+	}
+	if preview.Name != "Test Bar" || preview.CarbsG != 12 || preview.GiTier != TierSlow {
+		t.Fatalf("expected parsed label unchanged, got %+v", preview)
+	}
+
+	if gotBody["model"] != "qwen3-vl:8b" {
+		t.Fatalf("expected model in payload, got %v", gotBody["model"])
+	}
+	think, ok := gotBody["think"].(bool)
+	if !ok || think {
+		t.Fatalf("expected think:false in payload, got %v", gotBody["think"])
+	}
+	maxTokens, ok := gotBody["max_tokens"].(float64)
+	if !ok || int(maxTokens) != defaultVLMMaxTokens {
+		t.Fatalf("expected max_tokens:%d in payload, got %v", defaultVLMMaxTokens, gotBody["max_tokens"])
+	}
+	messages, ok := gotBody["messages"].([]any)
+	if !ok || len(messages) != 2 {
+		t.Fatalf("expected system+user messages in payload, got %v", gotBody["messages"])
+	}
+	userMsg, ok := messages[1].(map[string]any)
+	if !ok {
+		t.Fatalf("expected user message object, got %T", messages[1])
+	}
+	content, ok := userMsg["content"].([]any)
+	if !ok || len(content) < 2 {
+		t.Fatalf("expected multipart user content, got %v", userMsg["content"])
+	}
+	hasImagePart := false
+	for _, partAny := range content {
+		part, ok := partAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		if part["type"] != "image_url" {
+			continue
+		}
+		imgURL, ok := part["image_url"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if url, ok := imgURL["url"].(string); ok && strings.HasPrefix(url, "data:image/") {
+			hasImagePart = true
+		}
+	}
+	if !hasImagePart {
+		t.Fatalf("expected image_url content part with data URL, got %v", userMsg["content"])
+	}
+}
+
+func TestVLMClient_ScanLabelSurfacesTimeoutError(t *testing.T) {
+	smallJPG := makeTestJPEG(t, 32, 32)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{}"}}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewVLMClient(VLMConfig{BaseURL: srv.URL, Model: "qwen3-vl:8b", Timeout: 150 * time.Millisecond})
+	preview, err := client.ScanLabel(context.Background(), smallJPG, nil)
+	if err == nil {
+		t.Fatalf("expected timeout error, got zero-value success %+v", preview)
+	}
+	if preview != nil {
+		t.Fatalf("expected nil preview on timeout, got %+v", preview)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded in error chain, got %v", err)
+	}
+	var vlmErr *VLMError
+	if !errors.As(err, &vlmErr) {
+		t.Fatalf("expected *VLMError, got %T", err)
 	}
 }

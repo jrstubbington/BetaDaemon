@@ -21,11 +21,18 @@ import (
 )
 
 const (
-	defaultVLMURL        = "http://localhost:11434/v1"
-	defaultVLMModel      = "qwen3-vl:8b"
-	defaultVLMAPIKey     = "ollama"
-	defaultVLMTimeoutSec = 60
-	defaultMaxImageDim   = 1280
+	defaultVLMURL      = "http://localhost:11434/v1"
+	defaultVLMModel    = "qwen3-vl:8b"
+	defaultVLMAPIKey   = "ollama"
+	defaultMaxImageDim = 1280
+
+	// defaultVLMTimeoutSec covers a cold iGPU model load plus generation for
+	// one photo label. FOODLIB_VLM_TIMEOUT_SEC may override it; non-positive
+	// or unparseable overrides fall back to this default.
+	defaultVLMTimeoutSec = 180
+	// defaultVLMMaxTokens bounds generation so a runaway completion cannot
+	// outlive the client timeout.
+	defaultVLMMaxTokens = 1024
 )
 
 // VLMConfig configures the OpenAI-compatible local Vision LLM client.
@@ -118,6 +125,9 @@ func NewVLMClientFromEnv() *VLMClient {
 	if apiKey == "" {
 		apiKey = defaultVLMAPIKey
 	}
+	// 180s default covers cold iGPU model load plus generation for one photo
+	// label; nonsensical overrides (non-positive or unparseable) fall back
+	// to the default rather than disabling the timeout.
 	timeoutSec := defaultVLMTimeoutSec
 	if rawTimeout := strings.TrimSpace(os.Getenv("FOODLIB_VLM_TIMEOUT_SEC")); rawTimeout != "" {
 		if parsed, err := strconv.Atoi(rawTimeout); err == nil && parsed > 0 {
@@ -583,6 +593,14 @@ func (c *VLMClient) chatCompletion(ctx context.Context, systemPrompt string, use
 	payload := map[string]any{
 		"model":       c.cfg.Model,
 		"temperature": 0.1,
+		// `think` is an Ollama extension accepted on its OpenAI-compatible
+		// endpoint. Qwen3-VL otherwise emits reasoning/thinking tokens that
+		// consume the whole context and latency budget; thinking is
+		// undesirable for structured label extraction, so it is disabled.
+		"think": false,
+		// Bound generation so a runaway completion cannot outlive the
+		// configured client timeout.
+		"max_tokens": defaultVLMMaxTokens,
 		"messages": []map[string]any{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userContent},
@@ -647,6 +665,9 @@ func (c *VLMClient) chatCompletion(ctx context.Context, systemPrompt string, use
 		}
 	}
 
+	// OpenAI-compatible envelope. Some providers return model reasoning in a
+	// separate `reasoning` field; it is deliberately ignored here — the
+	// `content` string remains the returned label contract.
 	var completion struct {
 		Choices []struct {
 			Message struct {
