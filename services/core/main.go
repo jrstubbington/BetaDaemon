@@ -2167,34 +2167,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/casestudies/star", handleCaseStudyStar)
 	mux.HandleFunc("/api/casestudies/notes", handleCaseStudyNotes)
 	mux.HandleFunc("/api/sync/status", handleSyncStatus)
-	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		switch r.Method {
-		case "GET":
-			settings := GetUserSettings()
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(settings)
-		case "PUT":
-			var settings UserSettings
-			if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if err := SaveUserSettings(settings); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			invalidateOptCache()
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(settings)
-		case "OPTIONS":
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
+	mux.HandleFunc("/api/settings", handleSettings)
 	foodStore := foodlib.NewStoreWithProvider(getDB)
 	foodHandler := foodlib.NewHandler(
 		foodStore,
@@ -2560,6 +2533,50 @@ func main() {
 	if err := http.ListenAndServe(port, handler); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func handleSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+
+	switch r.Method {
+	case http.MethodOptions:
+		w.WriteHeader(http.StatusOK)
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, GetUserSettings())
+	case http.MethodPut, http.MethodPost:
+		var settings UserSettings
+		if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid settings payload: "+err.Error())
+			return
+		}
+		if err := validateUserSettings(settings); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := SaveUserSettings(settings); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		invalidateOptCache()
+		writeJSON(w, http.StatusOK, GetUserSettings())
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func validateUserSettings(s UserSettings) error {
+	if math.IsNaN(s.ICR) || math.IsInf(s.ICR, 0) || s.ICR < 1 || s.ICR > 100 {
+		return fmt.Errorf("icr must be between 1 and 100 g/U")
+	}
+	if math.IsNaN(s.CF) || math.IsInf(s.CF, 0) || s.CF < 1 || s.CF > 400 {
+		return fmt.Errorf("cf must be between 1 and 400 mg/dL/U")
+	}
+	if math.IsNaN(s.TargetBG) || math.IsInf(s.TargetBG, 0) || s.TargetBG < 70 || s.TargetBG > 180 {
+		return fmt.Errorf("target_bg must be between 70 and 180 mg/dL")
+	}
+	return nil
 }
 
 func handleLogSiteChange(w http.ResponseWriter, r *http.Request) {

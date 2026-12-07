@@ -10,7 +10,15 @@ import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import { GI_TIERS } from './components/FoodLibrary/giTiers';
-import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, API_BASE, errorMessage, type CGMPoint, type LogbookEntry, type PhysiologyResponse } from './api';
+import { triggerPhysiologyCalibration, fetchSyncStatus, fetchCurrentState, deleteExclusion, fetchClinicalSettings, saveClinicalSettingsApi, isAbortError, API_BASE, errorMessage, type CGMPoint, type LogbookEntry, type PhysiologyResponse } from './api';
+import {
+  DEFAULT_CLINICAL_SETTINGS,
+  clinicalSettingsToDraft,
+  hasClinicalSettingsChanges,
+  parsePositiveClinicalDraftField,
+  validateClinicalSettingsDraft,
+  type ClinicalSettingsDraft,
+} from './utils/clinicalSettings';
 import {
   convertQuantityForUnitSwitch,
   createMealBuilderRow,
@@ -18,7 +26,7 @@ import {
   scaleMealComponents,
 } from './utils/mealQuantity';
 import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
-import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint } from './types';
+import type { SyncStatusResponse, HistoricalData, HistoricalMealEvent, EditableEvent, DoseSchedule, FoodItem, MealBuilderRow, OptimizeChartPoint, ClinicalSettings } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
@@ -999,27 +1007,13 @@ function App() {
   const [calibrationStatus, setCalibrationStatus] = useState<string | null>(null);
 
   // Clinical Settings State (ICR, CF, Target BG)
-  const [clinicalSettings, setClinicalSettings] = useState({ icr: 10, cf: 40, target_bg: 110 });
-
-  const loadClinicalSettings = useCallback(async () => {
-    try {
-      const res = await fetch('/api/settings');
-      if (res.ok) {
-        const data = await res.json();
-        setClinicalSettings(data);
-      }
-    } catch { /* silent */ }
-  }, []);
-
-  const saveClinicalSettings = async () => {
-    try {
-      await fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(clinicalSettings)
-      });
-    } catch { /* silent */ }
-  };
+  const [clinicalSettings, setClinicalSettings] = useState<ClinicalSettings>(DEFAULT_CLINICAL_SETTINGS);
+  const [clinicalDraft, setClinicalDraft] = useState<ClinicalSettingsDraft>(() =>
+    clinicalSettingsToDraft(DEFAULT_CLINICAL_SETTINGS),
+  );
+  const [isSavingClinicalSettings, setIsSavingClinicalSettings] = useState(false);
+  const [clinicalSaveError, setClinicalSaveError] = useState<string | null>(null);
+  const [clinicalSavedNotice, setClinicalSavedNotice] = useState(false);
 
   // Meals State
   const [mealsList, setMealsList] = useState<HistoricalMealEvent[]>([]);
@@ -1254,6 +1248,58 @@ function App() {
     };
   }, [researchMenuOpen]);
 
+  const handleSaveClinicalSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validation = validateClinicalSettingsDraft(clinicalDraft);
+    if (!validation.valid) {
+      setClinicalSaveError(validation.error);
+      setClinicalSavedNotice(false);
+      return;
+    }
+
+    setIsSavingClinicalSettings(true);
+    setClinicalSaveError(null);
+    setClinicalSavedNotice(false);
+    try {
+      const saved = await saveClinicalSettingsApi(validation.value);
+      setClinicalSettings(saved);
+      setClinicalDraft(clinicalSettingsToDraft(saved));
+      setClinicalSavedNotice(true);
+      showNotification('Clinical parameters saved.', 'success');
+    } catch (err: unknown) {
+      const msg = errorMessage(err, 'Failed to save clinical parameters');
+      setClinicalSaveError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      setIsSavingClinicalSettings(false);
+    }
+  };
+
+  const handleResetClinicalSettings = () => {
+    setClinicalDraft(clinicalSettingsToDraft(clinicalSettings));
+    setClinicalSaveError(null);
+    setClinicalSavedNotice(false);
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'physiology') return;
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const data = await fetchClinicalSettings(controller.signal);
+        setClinicalSettings(data);
+        setClinicalDraft(clinicalSettingsToDraft(data));
+        setClinicalSaveError(null);
+        setClinicalSavedNotice(false);
+      } catch (err: unknown) {
+        if (isAbortError(err)) return;
+        setClinicalSaveError(errorMessage(err, 'Failed to load clinical parameters'));
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [activeTab]);
+
   useEffect(() => {
     const run = async () => {
       if (activeTab === 'history') {
@@ -1264,8 +1310,6 @@ function App() {
         }
       } else if (activeTab === 'leaderboard') {
         await loadLeaderboard();
-      } else if (activeTab === 'physiology') {
-        await loadClinicalSettings();
       } else if (activeTab === 'optimize') {
         await Promise.all([fetchMeals(), loadUpcomingSchedule()]);
       } else if (activeTab === 'foods') {
@@ -1273,7 +1317,7 @@ function App() {
       }
     };
     void run();
-  }, [activeTab, historyHours, historySubTab, loadHistoricalRecords, loadLogbookEntries, loadLeaderboard, loadClinicalSettings, fetchMeals, loadUpcomingSchedule, loadFoods]);
+  }, [activeTab, historyHours, historySubTab, loadHistoricalRecords, loadLogbookEntries, loadLeaderboard, fetchMeals, loadUpcomingSchedule, loadFoods]);
 
   const preparedHistoryData = React.useMemo(() => {
     if (!historyData) return [];
@@ -3095,7 +3139,7 @@ function App() {
                   Loading your physiological model...
                 </div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem', alignItems: 'start' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.25rem', alignItems: 'start' }}>
                   {/* Left Column: Physiological Model Parameters */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', gridColumn: 'span 1' }}>
                     <div className="inset-panel" style={{ padding: '1.25rem' }}>
@@ -3249,62 +3293,146 @@ function App() {
 
                   {/* Right Column: Clinical Parameters */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                    <div className="inset-panel" style={{ padding: '1.25rem' }}>
-                      <h3 style={{ fontSize: '1.1rem', marginBottom: '0.4rem', color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                        <BookOpen size={18} style={{ color: 'var(--accent-primary)' }} />
-                        Clinical Parameters
-                      </h3>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginBottom: '1.25rem', lineHeight: 1.5 }}>
-                        Your established clinical settings used for reference alongside model predictions.
-                      </p>
+                    <form onSubmit={handleSaveClinicalSettings} className="inset-panel" style={{ padding: '1.25rem' }}>
+                      {(() => {
+                        const isClinicalDirty = hasClinicalSettingsChanges(clinicalDraft, clinicalSettings);
+                        const validation = validateClinicalSettingsDraft(clinicalDraft);
+                        const previewICR = parsePositiveClinicalDraftField(clinicalDraft.icr) ?? clinicalSettings.icr;
+                        const previewCF = parsePositiveClinicalDraftField(clinicalDraft.cf) ?? clinicalSettings.cf;
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-                        <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label>Insulin-to-Carb Ratio (ICR)</label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                            <input type="number" step="0.5" min="1" value={clinicalSettings.icr}
-                              style={{ width: '96px', background: 'var(--bg-surface)' }}
-                              onChange={(e) => {
-                                const val = parseFloat(e.target.value) || 10;
-                                setClinicalSettings(prev => ({ ...prev, icr: val }));
-                              }}
-                              onBlur={() => saveClinicalSettings()}
-                            />
-                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>g/U (1U covers {clinicalSettings.icr}g carbs)</span>
-                          </div>
-                        </div>
+                        return (
+                          <>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
+                              <h3 style={{ fontSize: '1.1rem', margin: 0, color: 'var(--text-main)', fontFamily: 'var(--font-title)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                <BookOpen size={18} style={{ color: 'var(--accent-primary)' }} />
+                                Clinical Parameters
+                              </h3>
+                              {isClinicalDirty ? (
+                                <span style={{ padding: '0.18rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 700, background: 'var(--status-warn-soft)', border: '1px solid var(--status-warn-border)', color: 'var(--status-warn)' }}>
+                                  Unsaved changes
+                                </span>
+                              ) : clinicalSavedNotice ? (
+                                <span style={{ padding: '0.18rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 700, background: 'var(--status-ok-soft)', border: '1px solid var(--status-ok-border)', color: 'var(--status-ok)' }}>
+                                  Saved
+                                </span>
+                              ) : null}
+                            </div>
+                            <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginBottom: '1.15rem', lineHeight: 1.5 }}>
+                              Your established clinical settings used for reference alongside model predictions and on the Endo Report.
+                            </p>
 
-                        <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label>Correction Factor (ISF)</label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                            <input type="number" step="1" min="1" value={clinicalSettings.cf}
-                              style={{ width: '96px', background: 'var(--bg-surface)' }}
-                              onChange={(e) => {
-                                const val = parseFloat(e.target.value) || 40;
-                                setClinicalSettings(prev => ({ ...prev, cf: val }));
-                              }}
-                              onBlur={() => saveClinicalSettings()}
-                            />
-                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>mg/dL/U (1U drops BG by {clinicalSettings.cf} mg/dL)</span>
-                          </div>
-                        </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.05rem' }}>
+                              <div className="input-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="clinical-icr">Insulin-to-Carb Ratio (ICR)</label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                  <input
+                                    id="clinical-icr"
+                                    type="number"
+                                    step="0.5"
+                                    min="1"
+                                    max="100"
+                                    value={clinicalDraft.icr}
+                                    style={{ width: '96px', background: 'var(--bg-surface)' }}
+                                    onChange={(e) => {
+                                      setClinicalDraft(prev => ({ ...prev, icr: e.target.value }));
+                                      setClinicalSaveError(null);
+                                      setClinicalSavedNotice(false);
+                                    }}
+                                  />
+                                  <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                                    g/U (1U covers {previewICR}g carbs)
+                                  </span>
+                                </div>
+                              </div>
 
-                        <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label>Target Glucose</label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                            <input type="number" step="5" min="70" max="180" value={clinicalSettings.target_bg}
-                              style={{ width: '96px', background: 'var(--bg-surface)' }}
-                              onChange={(e) => {
-                                const val = parseFloat(e.target.value) || 110;
-                                setClinicalSettings(prev => ({ ...prev, target_bg: val }));
-                              }}
-                              onBlur={() => saveClinicalSettings()}
-                            />
-                            <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>mg/dL (optimal steady-state target)</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                              <div className="input-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="clinical-cf">Correction Factor (ISF)</label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                  <input
+                                    id="clinical-cf"
+                                    type="number"
+                                    step="1"
+                                    min="1"
+                                    max="400"
+                                    value={clinicalDraft.cf}
+                                    style={{ width: '96px', background: 'var(--bg-surface)' }}
+                                    onChange={(e) => {
+                                      setClinicalDraft(prev => ({ ...prev, cf: e.target.value }));
+                                      setClinicalSaveError(null);
+                                      setClinicalSavedNotice(false);
+                                    }}
+                                  />
+                                  <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                                    mg/dL/U (1U drops BG by {previewCF} mg/dL)
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="input-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="clinical-target-bg">Target Glucose</label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                  <input
+                                    id="clinical-target-bg"
+                                    type="number"
+                                    step="5"
+                                    min="70"
+                                    max="180"
+                                    value={clinicalDraft.target_bg}
+                                    style={{ width: '96px', background: 'var(--bg-surface)' }}
+                                    onChange={(e) => {
+                                      setClinicalDraft(prev => ({ ...prev, target_bg: e.target.value }));
+                                      setClinicalSaveError(null);
+                                      setClinicalSavedNotice(false);
+                                    }}
+                                  />
+                                  <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                                    mg/dL (optimal steady-state target)
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {(!validation.valid || clinicalSaveError) && (
+                              <div
+                                role="alert"
+                                style={{
+                                  marginTop: '0.95rem',
+                                  padding: '0.6rem 0.75rem',
+                                  borderRadius: '8px',
+                                  background: 'var(--status-crit-soft)',
+                                  border: '1px solid var(--status-crit-border)',
+                                  color: 'var(--status-crit-text)',
+                                  fontSize: '0.8rem',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {clinicalSaveError || (!validation.valid ? validation.error : '')}
+                              </div>
+                            )}
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', marginTop: '1.15rem' }}>
+                              <button
+                                type="submit"
+                                className="btn-primary"
+                                disabled={!isClinicalDirty || !validation.valid || isSavingClinicalSettings}
+                              >
+                                {isSavingClinicalSettings ? 'Saving...' : 'Save Parameters'}
+                              </button>
+                              {isClinicalDirty && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  onClick={handleResetClinicalSettings}
+                                  disabled={isSavingClinicalSettings}
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </form>
                   </div>
                 </div>
               )}

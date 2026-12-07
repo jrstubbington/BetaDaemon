@@ -21,6 +21,7 @@ import {
   WeekdayWeekendCard,
 } from './EndoSummarySections';
 import { formatMealDisplayName } from './endoReportHelpers';
+import { formatClinicalNumber } from '../../utils/clinicalSettings';
 
 const shiftDateISO = (isoDate: string, deltaDays: number): string => {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -732,19 +733,19 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
                 <div className="endo-kpi-grid">
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Insulin-to-Carb Ratio (ICR)</span>
-                    <span className="endo-kpi-value">1:{report.profile.icr.toFixed(0)}g</span>
+                    <span className="endo-kpi-value">1:{formatClinicalNumber(report.profile.icr)}g</span>
                     <span className="endo-kpi-sub">User clinical setting</span>
                   </div>
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Correction Factor (CF)</span>
-                    <span className="endo-kpi-value">{report.profile.cf.toFixed(0)} mg/dL/U</span>
+                    <span className="endo-kpi-value">{formatClinicalNumber(report.profile.cf)} mg/dL/U</span>
                     <span className="endo-kpi-sub">User clinical setting</span>
                   </div>
 
                   <div className="endo-kpi-box">
                     <span className="endo-kpi-label">Target BG</span>
-                    <span className="endo-kpi-value">{report.profile.target_bg.toFixed(0)} mg/dL</span>
+                    <span className="endo-kpi-value">{formatClinicalNumber(report.profile.target_bg)} mg/dL</span>
                     <span className="endo-kpi-sub">User clinical setting</span>
                   </div>
 

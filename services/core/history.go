@@ -480,17 +480,26 @@ func SaveUserSettings(s UserSettings) error {
 	if conn == nil {
 		return fmt.Errorf("database not available")
 	}
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
 	for k, v := range map[string]float64{
 		"icr":       s.ICR,
 		"cf":        s.CF,
 		"target_bg": s.TargetBG,
 	} {
-		_, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
-		if err != nil {
+		if _, err = tx.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, k, v); err != nil {
 			return err
 		}
 	}
-	return nil
+	err = tx.Commit()
+	return err
 }
 
 // RecommendationLogEntry represents a single logbook entry

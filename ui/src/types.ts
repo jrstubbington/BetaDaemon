@@ -915,3 +915,9 @@ export interface OptimizeChartPoint {
   pred_max?: number;
   pred_mean?: number;
 }
+
+export interface ClinicalSettings {
+  icr: number;
+  cf: number;
+  target_bg: number;
+}

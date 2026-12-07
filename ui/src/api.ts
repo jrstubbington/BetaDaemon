@@ -837,3 +837,10 @@ export const patchContextTag = (id: number, payload: ContextTagPatchPayload) =>
 
 export const deleteContextTag = (id: number) =>
   del<{ status: string; id: number }>(`/api/context_tags/${id}`);
+
+// ── Clinical Settings ───────────────────────────────────
+export const fetchClinicalSettings = (signal?: AbortSignal) =>
+  request<import('./types').ClinicalSettings>('/api/settings', { signal });
+
+export const saveClinicalSettingsApi = (settings: import('./types').ClinicalSettings) =>
+  put<import('./types').ClinicalSettings>('/api/settings', settings);
