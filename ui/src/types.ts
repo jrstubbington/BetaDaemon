@@ -495,7 +495,7 @@ export interface ResultsData extends OptimizeReferenceComparison {
   };
 }
 
-export type TabId = 'dashboard' | 'optimize' | 'foods' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report';
+export type TabId = 'dashboard' | 'optimize' | 'foods' | 'log' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'logbook' | 'casestudies' | 'ablation' | 'report' | 'residuals';
 
 export interface EndoReportPeriod {
   start_date: string;
@@ -920,4 +920,57 @@ export interface ClinicalSettings {
   icr: number;
   cf: number;
   target_bg: number;
+}
+
+export interface ResidualBucketStats {
+  key: string;
+  label: string;
+  sublabel?: string;
+  n: number;
+  mean_residual_mgdl: number | null;
+  rmse_mgdl: number | null;
+  mae_mgdl: number | null;
+  low_sample: boolean;
+}
+
+export interface BolusSizeResidualRow {
+  size_key: 'small' | 'medium' | 'large' | string;
+  size_label: string;
+  early: ResidualBucketStats;
+  mid_late: ResidualBucketStats;
+}
+
+export interface EnKFResidualBreakdownResponse {
+  days: number;
+  window_start: string;
+  window_end: string;
+  total_observations: number;
+  cgm_observations: number;
+  fingerstick_observations: number;
+  excluded_count: number;
+  cgm_coverage_pct: number;
+  data_mode: 'cgm' | 'hybrid' | 'fingerstick' | 'empty' | string;
+  sparse_data: boolean;
+  overall: ResidualBucketStats;
+  by_bolus_size_timing: BolusSizeResidualRow[];
+  by_time_of_day: ResidualBucketStats[];
+  by_pod_site_age: ResidualBucketStats[];
+  unattributed_pod_age: number;
+}
+
+export interface MLStatusResponse {
+  sidecar_reachable: boolean;
+  sidecar_status: 'healthy' | 'degraded' | 'offline' | string;
+  sidecar_error?: string;
+  model_loaded: boolean;
+  checkpoint_exists: boolean;
+  checkpoint_path?: string;
+  model_dir?: string;
+  checkpoint_updated_at: string | null;
+  last_trained_at: string | null;
+  eligible_training_windows: number;
+  min_windows_to_train: number;
+  lookback_days: number;
+  longest_continuous_hours: number;
+  training_ready: boolean;
 }

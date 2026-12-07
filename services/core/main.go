@@ -2243,6 +2243,8 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/exclusions", handleExclusionsCollection)
 	mux.HandleFunc("/api/exclusions/{id}", handleExclusionByID)
 	mux.HandleFunc("/api/insights/food-correlations", handleFoodCorrelations)
+	mux.HandleFunc("/api/research/enkf-residuals", handleEnKFResiduals)
+	mux.HandleFunc("/api/research/ml-status", handleResearchMLStatus)
 
 	// Sleep + daily-context telemetry (observational only; design doc §6.2).
 	// These routes never trigger EnKF replay, optimizer invalidation, or any

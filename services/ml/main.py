@@ -1,10 +1,11 @@
+from datetime import datetime, timezone
 import json
 import os
 
 import torch
 import torch.optim as optim
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import Body, FastAPI
 from fastapi.responses import JSONResponse
@@ -16,16 +17,21 @@ import trainer
 # Checkpoint path: honor MODEL_DIR (set to /models in the Dockerfile and
 # /data/models by compose/k8s so weights survive container restarts) while
 # preserving the historical relative model.pt behavior when MODEL_DIR is unset.
-MODEL_PATH = os.path.join(os.environ.get("MODEL_DIR", "."), "model.pt")
+MODEL_DIR = os.environ.get("MODEL_DIR", ".")
+MODEL_PATH = os.path.join(MODEL_DIR, "model.pt")
 
 # Initialize the model
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
 # input_dim = 13 (scaled ODE residual, macros, insulin, clock, tsm, symp_sigma, symp_tolerance, hours_since_dose)
 model = ResidualLSTM(input_dim=INPUT_DIM, hidden_dim=64, num_layers=2, output_dim=OUTPUT_DIM)
 
+model_loaded: bool = False
+last_trained_at: Optional[str] = None
+
 if os.path.exists(MODEL_PATH):
     try:
         model.load_state_dict(torch.load(MODEL_PATH, map_location=torch.device('cpu')))
+        model_loaded = True
         print(f"Successfully loaded trained weights from {MODEL_PATH}")
     except Exception as e:
         print(f"Warning: Failed to load {MODEL_PATH} (fresh weights will be used): {e}")
@@ -64,7 +70,31 @@ def handle_predict(request):
         return {"error": str(e)}, 500
 
 
+def _utc_iso_from_epoch(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def get_status_payload() -> dict:
+    checkpoint_exists = os.path.isfile(MODEL_PATH)
+    checkpoint_updated_at: Optional[str] = None
+    if checkpoint_exists:
+        try:
+            checkpoint_updated_at = _utc_iso_from_epoch(os.path.getmtime(MODEL_PATH))
+        except OSError:
+            checkpoint_updated_at = None
+    return {
+        "status": "healthy",
+        "model_loaded": bool(model_loaded),
+        "checkpoint_exists": checkpoint_exists,
+        "checkpoint_path": MODEL_PATH,
+        "model_dir": os.path.dirname(MODEL_PATH) or ".",
+        "checkpoint_updated_at": checkpoint_updated_at,
+        "last_trained_at": last_trained_at,
+    }
+
+
 def handle_train(request):
+    global model_loaded, last_trained_at
     try:
         samples = request.get('samples', [])
 
@@ -72,6 +102,8 @@ def handle_train(request):
             return {"detail": "No samples provided."}, 400
 
         loss = trainer.train_batch(model, optimizer, samples)
+        model_loaded = True
+        last_trained_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         return {"status": "success", "loss": loss}, 200
     except Exception as e:
         return {"error": str(e)}, 500
@@ -86,7 +118,12 @@ app = FastAPI()
 
 @app.get("/health")
 def asgi_health():
-    return {"status": "healthy"}
+    return get_status_payload()
+
+
+@app.get("/status")
+def asgi_status():
+    return get_status_payload()
 
 
 @app.post("/predict")
@@ -117,8 +154,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode('utf-8'))
 
     def do_GET(self):
-        if self.path == '/health':
-            self._send_response({"status": "healthy"})
+        if self.path in ('/health', '/status'):
+            self._send_response(get_status_payload())
         else:
             self._send_response({"error": "Not Found"}, 404)
 

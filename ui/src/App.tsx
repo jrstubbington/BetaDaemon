@@ -6,6 +6,7 @@ import TrendsTab from './components/tabs/TrendsTab';
 import CaseStudiesTab from './components/tabs/CaseStudiesTab';
 import AblationTab from './components/tabs/AblationTab';
 import EndoReportTab from './components/tabs/EndoReportTab';
+import EnKFResidualsTab from './components/tabs/EnKFResidualsTab';
 import OptimizeResultsPanel from './components/optimize/OptimizeResultsPanel';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
@@ -686,7 +687,7 @@ function App() {
   const [resultsStartMs, setResultsStartMs] = useState<number | null>(null);
   const [chartData, setChartData] = useState<OptimizeChartPoint[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'optimize' | 'foods' | 'history' | 'trends' | 'leaderboard' | 'physiology' | 'casestudies' | 'ablation' | 'report' | 'residuals'>('dashboard');
   const [historySubTab, setHistorySubTab] = useState<'events' | 'logbook'>('events');
   const [researchMenuOpen, setResearchMenuOpen] = useState(false);
   const researchMenuRef = useRef<HTMLDivElement>(null);
@@ -1721,6 +1722,7 @@ function App() {
 
   const researchTabs = [
     { id: 'leaderboard' as const, label: 'Ranks', icon: <TrendingUp size={15} /> },
+    { id: 'residuals' as const, label: 'Residuals & ML', icon: <Activity size={15} /> },
     { id: 'casestudies' as const, label: 'Case Studies', icon: <FlaskConical size={15} /> },
     { id: 'ablation' as const, label: 'Ablation', icon: <BarChart3 size={15} /> },
     { id: 'report' as const, label: 'Endo Report', icon: <FileText size={15} /> },
@@ -1731,6 +1733,7 @@ function App() {
     activeTab === 'dashboard' ||
     activeTab === 'foods' ||
     activeTab === 'physiology' ||
+    activeTab === 'residuals' ||
     activeTab === 'casestudies' ||
     activeTab === 'ablation' ||
     activeTab === 'report' ||
@@ -3437,6 +3440,8 @@ function App() {
                 </div>
               )}
             </div>
+          ) : activeTab === 'residuals' ? (
+            <EnKFResidualsTab showNotification={showNotification} />
           ) : activeTab === 'casestudies' ? (
             <CaseStudiesTab theme={theme} />
           ) : activeTab === 'ablation' ? (
