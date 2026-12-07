@@ -8,7 +8,7 @@
 - **Metabolic engine:** Hovorka and UVA/Padova baselines plus organ-modular Stubbington ODEs, integrated with RK4; Stubbington powers the live EnKF path.
 - **MPC:** The predictor simulates meal/insulin schedules; grid-search and CMA-ES optimizers select dose/timing using asymmetric glucose risk and safety guards.
 - **Uncertainty:** EnKF posterior ensembles feed stochastic CVaR-MPC; fasting logic retains a zero-dose baseline instead of forcing insulin.
-- **ML:** Python/PyTorch residual LSTM served over standard-library HTTP on :8000; optional learned corrections augment, rather than replace, ODE forecasts.
+- **ML:** Python/PyTorch residual LSTM served via FastAPI/uvicorn in containers (with a stdlib HTTP fallback on :8000); optional learned corrections augment, rather than replace, ODE forecasts.
 - **UI:** React 19 + TypeScript + Vite installable PWA; shared [`api.ts`](ui/src/api.ts) defaults to same-origin /api requests.
 - Vite proxies /api to core locally; nginx preserves that prefix in deployment. Compose runs core with a bundled SPA plus ML; CI also builds separate collector/UI images.
 - See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`MODEL_SPEC.md`](MODEL_SPEC.md), and [`ROADMAP.md`](ROADMAP.md); implementation and build scripts take precedence over stale summaries.
@@ -26,10 +26,11 @@ make collector                     # Ingestion workers/API :8081
 make demo                          # Core with synthetic temporary data
 make build                         # Core binary + TypeScript/Vite production build
 npm run lint --prefix ui            # ESLint
-make test-core                     # Curated core suite
-make test-collector                # All collector packages
-make test-ui                       # Vitest + JUnit report + production build
-make test-all                      # All three verification targets
+make test-core                     # go vet + curated core suite
+make test-collector                # go vet + all collector packages
+make test-ui                       # Vitest + ESLint + production build
+make test-ml                       # ML offline_eval --self-test + service unit tests
+make test-all                      # All four verification targets
 ```
 
 - Core test targets deliberately exclude the parent model package's known UVA/Padova expectation failures; Stubbington tests remain included. Do not change frozen physics just to green those exclusions.

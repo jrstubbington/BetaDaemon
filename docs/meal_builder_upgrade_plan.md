@@ -1,5 +1,8 @@
 # Meal Builder and Food Library upgrade — implementation specification
 
+> [!NOTE]
+> **Status: Implemented** — preserved as a historical design/implementation specification; source line numbers below reflect the pre-implementation checkout.
+
 **Status:** specification only; no production implementation or migrations have been executed. Source citations refer to the inspected checkout; line numbers will move during implementation. New-file links identify planned locations, not existing declarations. All paths in links are relative to this document.
 
 ## 1. Goal, boundaries, and acceptance examples

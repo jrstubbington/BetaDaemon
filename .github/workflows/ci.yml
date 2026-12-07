@@ -209,3 +209,21 @@ jobs:
           else:
               print(text)
           PY
+
+  test-ml:
+    name: Test ML (services/ml)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ML test dependencies
+        run: pip install --no-cache-dir numpy==2.2.6
+
+      - name: Run ML self-test and unit tests
+        run: make test-ml

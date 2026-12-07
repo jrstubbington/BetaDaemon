@@ -7,7 +7,7 @@
     "dev": "sh scripts/run-with-node.sh ./node_modules/vite/bin/vite.js",
     "build": "sh scripts/run-with-node.sh ./node_modules/typescript/bin/tsc -b && sh scripts/run-with-node.sh ./node_modules/vite/bin/vite.js build",
     "test": "sh scripts/run-with-node.sh ./node_modules/vitest/vitest.mjs run",
-    "lint": "eslint .",
+    "lint": "sh scripts/run-with-node.sh ./node_modules/eslint/bin/eslint.js .",
     "preview": "sh scripts/run-with-node.sh ./node_modules/vite/bin/vite.js preview"
   },
   "dependencies": {

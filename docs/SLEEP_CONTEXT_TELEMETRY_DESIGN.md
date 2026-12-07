@@ -1,5 +1,8 @@
 # Sleep and Daily Context Telemetry — Implementation Design
 
+> [!NOTE]
+> **Status: Implemented** — preserved as a historical design specification; source line numbers below reflect the pre-implementation checkout.
+
 Status: design only, based on repository inspection on 2026-12-05. No application code, database, credentials, or model parameters were changed. Paths below are repository-relative; links resolve from this document. References to new files describe proposed locations, not existing implementations.
 
 ## 1. Scope and non-negotiable boundaries

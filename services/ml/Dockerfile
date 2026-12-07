@@ -15,14 +15,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# CPU-only PyTorch first — avoids pulling multi-GB CUDA wheels from PyPI.
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
-
-# Remaining deps. requirements.txt also lists `torch` (unpinned); filter that
-# line out so the already-installed CPU wheel is kept.
+# Install dependencies from pinned requirements.txt as the single source of truth.
+# Install the pinned CPU-only PyTorch wheel first to avoid pulling multi-GB CUDA wheels.
 COPY requirements.txt ./
-RUN grep -vi '^torch' requirements.txt > /tmp/reqs.txt \
-    && pip install --no-cache-dir -r /tmp/reqs.txt
+RUN torch_spec="$(grep -i '^torch==' requirements.txt)" \
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "$torch_spec" \
+    && grep -vi '^torch' requirements.txt > /tmp/reqs.txt \
+    && pip install --no-cache-dir -r /tmp/reqs.txt \
+    && rm -f /tmp/reqs.txt
 
 # Persistent model checkpoint location (overridden to /data/models by compose).
 RUN mkdir -p /models

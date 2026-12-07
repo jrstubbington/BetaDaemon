@@ -62,6 +62,14 @@ test-ui:
     paths:
       - ui/junit-ui.xml
 
+test-ml:
+  image: python:3.12-slim
+  stage: test
+  before_script:
+    - pip install --no-cache-dir numpy==2.2.6
+  script:
+    - make test-ml
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Build stage: Kaniko image builds, main branch only, after tests pass.
 # Kaniko builds unprivileged images without DinD (Kubernetes-runner safe).
@@ -78,6 +86,7 @@ test-ui:
     - test-core
     - test-collector
     - test-ui
+    - test-ml
   before_script:
     - mkdir -p /kaniko
     - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json

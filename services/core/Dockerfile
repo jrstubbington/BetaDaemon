@@ -24,7 +24,7 @@ RUN npm run build
 ########################################
 # Stage 2 — Go core binary (CGO for sqlite3)
 ########################################
-FROM golang:1.23-bookworm AS go-build
+FROM golang:1.26-bookworm AS go-build
 WORKDIR /src/services/core
 
 # Module downloads first for layer caching.

@@ -1,5 +1,8 @@
 # EnKF / velocity safety audit and implementation plan
 
+> [!NOTE]
+> **Status: Implemented** — preserved as a historical design/audit specification; source line numbers below reflect the pre-implementation checkout.
+
 ## Scope and hard guardrails
 
 Read-only source audit; the only audit output is this markdown document. All implementation and tests below are **proposed, not executed**. Source references use the line numbers observed during this audit; links are relative to this document. No live database was queried, no calibration was run, and the reported +2 mg/dL/min / approximately 16.6 U incident has **not** been numerically reproduced here.

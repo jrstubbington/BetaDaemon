@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import threading
 
 import torch
 import torch.optim as optim
@@ -20,6 +21,13 @@ import trainer
 MODEL_DIR = os.environ.get("MODEL_DIR", ".")
 MODEL_PATH = os.path.join(MODEL_DIR, "model.pt")
 
+# Serialize access to shared PyTorch model/optimizer state across FastAPI's
+# worker thread pool so /train never mutates weights or model.training while
+# /predict is running inference. Keep _status_lock separate and microsecond-short
+# so /health and /status never block behind training.
+model_lock = threading.Lock()
+_status_lock = threading.Lock()
+
 # Initialize the model
 # output_dim = 72 (6 hours prediction horizon at 5-min intervals)
 # input_dim = 13 (scaled ODE residual, macros, insulin, clock, tsm, symp_sigma, symp_tolerance, hours_since_dose)
@@ -30,7 +38,9 @@ last_trained_at: Optional[str] = None
 
 if os.path.exists(MODEL_PATH):
     try:
-        model.load_state_dict(torch.load(MODEL_PATH, map_location=torch.device('cpu')))
+        model.load_state_dict(
+            torch.load(MODEL_PATH, map_location=torch.device('cpu'), weights_only=True)
+        )
         model_loaded = True
         print(f"Successfully loaded trained weights from {MODEL_PATH}")
     except Exception as e:
@@ -61,9 +71,11 @@ def handle_predict(request):
         # Shape: (1 batch, 24 timesteps, 13 features)
         x = torch.tensor([seq], dtype=torch.float32)
 
-        # Run the forward pass without tracking gradients
-        with torch.no_grad():
-            pred = model(x)  # Shape: (1, 72)
+        # Run the forward pass without tracking gradients under model_lock
+        with model_lock:
+            model.eval()
+            with torch.no_grad():
+                pred = model(x)  # Shape: (1, 72)
 
         return {"predicted_residuals": pred[0].tolist()}, 200
     except Exception as e:
@@ -75,6 +87,10 @@ def _utc_iso_from_epoch(ts: float) -> str:
 
 
 def get_status_payload() -> dict:
+    with _status_lock:
+        loaded = bool(model_loaded)
+        trained_at = last_trained_at
+
     checkpoint_exists = os.path.isfile(MODEL_PATH)
     checkpoint_updated_at: Optional[str] = None
     if checkpoint_exists:
@@ -84,12 +100,12 @@ def get_status_payload() -> dict:
             checkpoint_updated_at = None
     return {
         "status": "healthy",
-        "model_loaded": bool(model_loaded),
+        "model_loaded": loaded,
         "checkpoint_exists": checkpoint_exists,
         "checkpoint_path": MODEL_PATH,
         "model_dir": os.path.dirname(MODEL_PATH) or ".",
         "checkpoint_updated_at": checkpoint_updated_at,
-        "last_trained_at": last_trained_at,
+        "last_trained_at": trained_at,
     }
 
 
@@ -101,9 +117,13 @@ def handle_train(request):
         if not samples:
             return {"detail": "No samples provided."}, 400
 
-        loss = trainer.train_batch(model, optimizer, samples)
-        model_loaded = True
-        last_trained_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with model_lock:
+            loss = trainer.train_batch(model, optimizer, samples, model_path=MODEL_PATH)
+
+        trained_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with _status_lock:
+            model_loaded = True
+            last_trained_at = trained_at
         return {"status": "success", "loss": loss}, 200
     except Exception as e:
         return {"error": str(e)}, 500

@@ -139,7 +139,8 @@ docker compose up --build
 ```bash
 make backend             # Starts Go backend on :8080 using data/betadaemon.db
 make ui                  # Starts Vite dev server
-make test                # Runs full Go test suite across all core packages
+make test                # Runs go vet + curated Go core suite (excludes legacy UVA/Padova drift)
+make test-all            # Runs test-core, test-collector, test-ui (Vitest + ESLint + build) & test-ml
 make stimulant-benchmark # Reproduces JDST stimulant benchmark JSON & CSV artifacts
 make build               # Builds Go binary and production Vite bundle
 ```
@@ -159,13 +160,15 @@ betadaemon/
 │   │   ├── mpc/                # Stochastic CVaR-MPC, Kovatchev BGRI, meal-delay perturbation
 │   │   ├── optimizer/          # Multi-stratum Bayesian MAP CMA-ES & Laplace diagnostics
 │   │   ├── solver/             # High-speed RK4 integrator & scratch buffers
-│   │   ├── foodlib/            # Food & glycemic index normalization utilities
+│   │   ├── foodlib/            # Food Library, USDA/OFF/VLM scanning, portions & GI scoring
 │   │   ├── cmd/benchmark/      # Reproducible benchmark CLI
 │   │   ├── fingerstick.go      # Fingerstick-anchored replay & VOI NextCheck scheduler
 │   │   └── replay_backtest.go  # Causal read-only calibration & closed-loop meal backtester
-│   ├── collector/              # Dexcom Share & Glooko ingestion service
+│   ├── collector/              # Dexcom Share, Glooko & Google Health (activity/sleep) ingestion
 │   └── ml/                     # 13-feature PyTorch Residual LSTM & LODO offline_eval.py
 ├── ui/                         # React + TypeScript + Vite Command Center dashboard
+├── deploy/docker/              # Production Dockerfiles & nginx SPA/API reverse-proxy config
+├── docs/                       # Historical safety audits, feature designs & UI assets
 └── papers/                     # LaTeX ODE inventory, JDST manuscript & 300-DPI figure scripts
 ```
 

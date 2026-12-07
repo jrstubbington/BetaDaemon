@@ -21,8 +21,8 @@ endif
 # Deployment-readiness test entrypoints (single source of truth).
 #
 # Tests are pinned to Go 1.26.8 via GOTOOLCHAIN: the collector tests use
-# testing.T.Chdir (Go >= 1.24) and both modules declare go 1.23. A modern
-# `go` (>= 1.21) honors GOTOOLCHAIN and auto-switches/downloads the pinned
+# testing.T.Chdir (Go >= 1.24) and both modules and go.work declare go 1.25.0.
+# A modern `go` (>= 1.21) honors GOTOOLCHAIN and auto-switches/downloads the pinned
 # toolchain; on hosts with an older `go` on PATH, $(GO) defaults to the
 # detected $(GO_BIN) toolchain binary above (>= 1.23), which understands
 # GOTOOLCHAIN natively.
@@ -71,7 +71,9 @@ TEST_CORE_RUNNER := $(GO) test -count=1
 TEST_COLLECTOR_RUNNER := $(GO) test -count=1
 endif
 
-.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-core test-collector test-ui test-all pull-prod-db
+ML_PYTHON := $(if $(wildcard services/ml/venv/bin/python),services/ml/venv/bin/python,python3)
+
+.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-core test-collector test-ui test-ml test-all pull-prod-db
 
 backend:
 	cd services/core && $(GO_BIN) run .
@@ -90,20 +92,27 @@ build:
 	cd ui && npm run build
 
 test:
-	cd services/core && $(GO_BIN) test -count=1 ./foodlib/... ./model/stubbington/... ./optimizer/... ./filter/... . ./mpc/... ./solver/...
+	$(MAKE) test-core
 
 test-core:
+	cd services/core && $(GO_TEST_ENV) $(GO) vet ./...
 	cd services/core && $(GO_TEST_ENV) $(TEST_CORE_RUNNER) $(CORE_PKGS)
 
 test-collector:
+	cd services/collector && $(GO_TEST_ENV) $(GO) vet ./...
 	cd services/collector && $(GO_TEST_ENV) $(TEST_COLLECTOR_RUNNER) ./...
 
 test-ui:
 	cd ui && ( [ -d node_modules ] || npm ci )
 	cd ui && npm test -- --reporter=default --reporter=junit --outputFile=junit-ui.xml
+	cd ui && npm run lint
 	cd ui && npm run build
 
-test-all: test-core test-collector test-ui
+test-ml:
+	$(ML_PYTHON) services/ml/offline_eval.py --self-test
+	$(ML_PYTHON) -m unittest discover -s services/ml -p "test_*.py" -v
+
+test-all: test-core test-collector test-ui test-ml
 
 benchmark:
 	cd services/core && $(GO_BIN) run ./cmd/benchmark
