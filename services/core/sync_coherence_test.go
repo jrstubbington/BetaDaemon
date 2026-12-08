@@ -538,6 +538,27 @@ func TestSyncStatusNoFalseAlertOnHypoRescueAndLightMeals(t *testing.T) {
 		}
 	}
 
+	// Meal logged 45 minutes BEFORE a <75 mg/dL low (outside [-15m, +30m]) must NOT
+	// be excluded as hypo rescue when it has 0U bolus and flat/dropping post-meal BG.
+	if _, err := conn.Exec(`DELETE FROM meals`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 45, 'Pre-Hypo Unbolused Meal')`,
+		hypoTime.Add(-45*time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	respTooEarly := GetSyncStatus(now)
+	hasMismatch := false
+	for _, a := range respTooEarly.Alerts {
+		if a.Code == "bolus_carb_mismatch" {
+			hasMismatch = true
+			break
+		}
+	}
+	if !hasMismatch {
+		t.Fatalf("expected bolus_carb_mismatch alert for 45g meal logged 45m before low with 0U bolus; alerts=%+v", respTooEarly.Alerts)
+	}
+
 	// Intentionally unbolused 35g meal whose BG rises in line with the unbolused ODE prediction
 	// (no negative residual and not flat/falling) must NOT trigger a missing-bolus alert.
 	if _, err := conn.Exec(`DELETE FROM meals`); err != nil {
@@ -620,13 +641,15 @@ func TestSyncStatusTriggersOnLargeUnbolusedMealWithFlatOrDroppingBG(t *testing.T
 		t.Errorf("alert message = %q, want active 1:10g ICR and never stale 1:6g", mismatch.Message)
 	}
 
-	// Verify configured ICR updates propagate (both integer and fractional).
+	// Verify configured ICR updates propagate cleanly (both integer and fractional).
 	for _, tc := range []struct {
-		icr  float64
-		want string
+		icr     float64
+		want    string
+		notWant string
 	}{
-		{12.0, "1:12g ICR"},
-		{8.5, "1:8.5g ICR"},
+		{6.5, "1:6.5g ICR", "1:6g"},
+		{12.0, "1:12g ICR", ""},
+		{8.5, "1:8.5g ICR", "1:8g"},
 	} {
 		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', ?)`, tc.icr); err != nil {
 			t.Fatal(err)
@@ -638,6 +661,9 @@ func TestSyncStatusTriggersOnLargeUnbolusedMealWithFlatOrDroppingBG(t *testing.T
 				found = true
 				if !strings.Contains(a.Message, tc.want) {
 					t.Errorf("ICR=%.1f alert message = %q, want substring %q", tc.icr, a.Message, tc.want)
+				}
+				if tc.notWant != "" && strings.Contains(a.Message, tc.notWant) {
+					t.Errorf("ICR=%.1f alert message = %q, must not truncate to %q", tc.icr, a.Message, tc.notWant)
 				}
 			}
 		}
@@ -813,7 +839,7 @@ func TestCaseStudiesDoNotMisclassifyHypoRescueDays(t *testing.T) {
 		}
 	})
 
-	t.Run("non-rescue meal outside +45m hypo window with 0U bolus and flat BG is flagged", func(t *testing.T) {
+	t.Run("non-rescue meal outside [-15m, +30m] hypo window with 0U bolus and flat BG is flagged", func(t *testing.T) {
 		conn := setupTestSyncCoherenceDB(t)
 		defer conn.Close()
 		dbMu.Lock()
@@ -826,14 +852,14 @@ func TestCaseStudiesDoNotMisclassifyHypoRescueDays(t *testing.T) {
 			dbMu.Unlock()
 		})
 
-		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', 10.0), ('cf', 40.0), ('target_bg', 110.0)`); err != nil {
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', 6.5), ('cf', 40.0), ('target_bg', 110.0)`); err != nil {
 			t.Fatal(err)
 		}
 
 		localNow := time.Now().Local()
 		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-2, 0, 0, 0, 0, localNow.Location())
 		hypoTime := day.Add(8 * time.Hour)
-		mealTime := hypoTime.Add(60 * time.Minute) // outside [-15m, +45m]
+		mealTime := hypoTime.Add(45 * time.Minute) // outside [-15m, +30m]
 		seedCGMBetween(t, conn, day.Add(-2*time.Hour), day.Add(20*time.Hour), func(ts time.Time) float64 {
 			if ts.Equal(hypoTime) {
 				return 68.0
@@ -845,12 +871,29 @@ func TestCaseStudiesDoNotMisclassifyHypoRescueDays(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		ok, reason, _, _ := CheckDayDataCoherence(mealTime.UTC(), 10.0)
+		ok, reason, _, _ := CheckDayDataCoherence(mealTime.UTC(), 6.5)
 		if ok {
-			t.Fatalf("expected 60g meal outside +45m rescue window with 0U bolus and flat BG to be flagged incoherent")
+			t.Fatalf("expected 60g meal outside +30m rescue window with 0U bolus and flat BG to be flagged incoherent")
 		}
-		if !strings.Contains(reason, "1:10g ICR") {
-			t.Errorf("incoherent reason = %q, want configured 1:10g ICR", reason)
+		if !strings.Contains(reason, "1:6.5g ICR") {
+			t.Errorf("incoherent reason = %q, want configured 1:6.5g ICR", reason)
+		}
+
+		// Also verify a meal 45m BEFORE the low is outside [-15m, +30m] and flagged.
+		if _, err := conn.Exec(`DELETE FROM meals`); err != nil {
+			t.Fatal(err)
+		}
+		preHypoMeal := hypoTime.Add(-45 * time.Minute)
+		if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 60, 'Pre-Hypo Unbolused Meal')`,
+			preHypoMeal.UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+		okPre, reasonPre, _, _ := CheckDayDataCoherence(preHypoMeal.UTC(), 6.5)
+		if okPre {
+			t.Fatalf("expected 60g meal 45m before low with 0U bolus and flat BG to be flagged incoherent")
+		}
+		if !strings.Contains(reasonPre, "1:6.5g ICR") {
+			t.Errorf("pre-hypo incoherent reason = %q, want configured 1:6.5g ICR", reasonPre)
 		}
 	})
 }

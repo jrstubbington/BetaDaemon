@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	// Hypo-rescue carb exclusion window: any carb entry within [-15m, +45m] of a
-	// BG reading < 75 mg/dL is treated as hypoglycemia rescue, not a bolusable meal.
+	// Hypo-rescue carb exclusion window: any carb entry within [-15m, +30m] of a
+	// BG reading < 75 mg/dL (at most 15m before or 30m after the low) is treated as
+	// hypoglycemia rescue, not a bolusable meal.
 	hypoRescueBGThreshold   = 75.0
 	hypoRescueCarbBeforeLow = 15 * time.Minute
-	hypoRescueCarbAfterLow  = 45 * time.Minute
+	hypoRescueCarbAfterLow  = 30 * time.Minute
 
 	// Per-meal missing-bolus heuristic thresholds.
 	missingBolusMinCarbsG        = 30.0
