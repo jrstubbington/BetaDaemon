@@ -20,18 +20,28 @@
     display: contents;
   }
 
-  /* Mobile vertical hierarchy: hero BG → IOB/COB + summary pills → Glucose
-     Trajectory chart → logging actions → observability (Context, Recent
-     Activity, Live Telemetry). The chart is reachable without scrolling past
-     any observability controls. */
+  /* Mobile vertical hierarchy: hero BG → IOB/COB + summary pills → Safe to Sleep?
+     → Glucose Trajectory chart → logging actions → observability (Context,
+     Recent Activity, Live Telemetry). */
   .bg-hero-card { order: 1; }
   .dashboard-top-bar { order: 2; }
-  .dashboard-chart { order: 3; }
-  .dashboard-fingerstick-log { order: 4; }
-  .dashboard-quick-actions-strip { order: 5; }
-  .sleep-context-panel { order: 6; }
-  .dashboard-recent { order: 7; }
-  .bio-stats-panel { order: 8; }
+  .bedtime-readiness-card {
+    order: 3;
+    padding: 0.65rem 0.75rem;
+  }
+  .bedtime-status-pill {
+    font-size: 0.68rem;
+    padding: 0.18rem 0.5rem;
+  }
+  .bedtime-reason-chip {
+    font-size: 0.7rem;
+  }
+  .dashboard-chart { order: 4; }
+  .dashboard-fingerstick-log { order: 5; }
+  .dashboard-quick-actions-strip { order: 6; }
+  .sleep-context-panel { order: 7; }
+  .dashboard-recent { order: 8; }
+  .bio-stats-panel { order: 9; }
 
   /* No flex growth inside the flattened auto-height column flow. */
   .dashboard-recent {

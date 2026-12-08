@@ -8,6 +8,7 @@ import { SiteChangeModal } from '../modals/SiteChangeModal';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import ContextTagControl from '../shared/ContextTagControl';
 import { SleepSummaryChip } from '../shared/SleepTelemetry';
+import { BedtimeReadinessCard } from '../shared/BedtimeReadinessCard';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -1070,6 +1071,10 @@ const getBGColor = (bg: number | null) => {
             <SleepSummaryChip />
           </div>
         </div>
+
+        {currentState?.bedtime_readiness && (
+          <BedtimeReadinessCard readiness={currentState.bedtime_readiness} />
+        )}
 
         {/* Prediction Chart (Elevated Above the Fold) */}
         <div className="dashboard-chart glass-panel">

@@ -194,6 +194,146 @@
   color: var(--status-ok);
 }
 
+/* ── Safe to Sleep? Bedtime Readiness Card ─────────────────── */
+.bedtime-readiness-card {
+  padding: 0.72rem 0.9rem;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.bedtime-readiness-card.tone-green {
+  border-color: var(--status-ok-border);
+  background: linear-gradient(180deg, var(--status-ok-soft) 0%, var(--bg-surface) 100%);
+}
+
+.bedtime-readiness-card.tone-amber {
+  border-color: var(--status-warn-border);
+  background: linear-gradient(180deg, var(--status-warn-soft) 0%, var(--bg-surface) 100%);
+}
+
+.bedtime-readiness-card.tone-red {
+  border-color: var(--status-crit-border);
+  background: linear-gradient(180deg, var(--status-crit-soft) 0%, var(--bg-surface) 100%);
+}
+
+.bedtime-readiness-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bedtime-readiness-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  font-family: var(--font-title);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.bedtime-readiness-card.tone-green .bedtime-readiness-title svg {
+  color: var(--status-ok);
+}
+
+.bedtime-readiness-card.tone-amber .bedtime-readiness-title svg {
+  color: var(--status-warn);
+}
+
+.bedtime-readiness-card.tone-red .bedtime-readiness-title svg {
+  color: var(--status-crit);
+}
+
+.bedtime-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.58rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.bedtime-status-pill.tone-green {
+  background: var(--status-ok-soft);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok);
+}
+
+.bedtime-status-pill.tone-amber {
+  background: var(--status-warn-soft);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn);
+}
+
+.bedtime-status-pill.tone-red {
+  background: var(--status-crit-soft);
+  border: 1px solid var(--status-crit-border);
+  color: var(--status-crit-text);
+}
+
+.bedtime-headline {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.bedtime-reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.bedtime-reason-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.5rem;
+  border-radius: 7px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.bedtime-timing-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  padding-top: 0.1rem;
+}
+
+.bedtime-timing-item strong {
+  color: var(--text-main);
+  font-weight: 700;
+}
+
+.bedtime-timing-sep {
+  opacity: 0.6;
+}
+
 .dashboard-stats-row {
   flex: 0 0 auto;
   display: grid;

@@ -138,11 +138,16 @@ export const fetchCGM = (start: string, duration: number, signal?: AbortSignal) 
 export const fetchCurrentBG = (signal?: AbortSignal) =>
   request<{ value: number; timestamp: string; trend?: string }>('/api/cgm/current', { signal }).catch(() => null);
 
-export const fetchCurrentState = (signal?: AbortSignal) =>
-  request<import('./types').CurrentStateResponse>('/api/state/current', { signal }).catch((err: unknown) => {
+export const fetchCurrentState = (signal?: AbortSignal) => {
+  const tzOffset = new Date().getTimezoneOffset();
+  return request<import('./types').CurrentStateResponse>(
+    `/api/state/current?tz_offset=${encodeURIComponent(String(tzOffset))}`,
+    { signal }
+  ).catch((err: unknown) => {
     if (isAbortError(err)) throw err;
     return null;
   });
+};
 
 export const logBG = (value_mgdl: number, source = 'fingerstick', censored_high = false) =>
   post<{ status: string; value_mgdl: number; source: string; timestamp: string }>('/api/log/bg', {

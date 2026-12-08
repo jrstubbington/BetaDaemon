@@ -293,6 +293,16 @@ export interface NextCheck {
   trigger_kind?: string;
 }
 
+export type BedtimeReadinessStatus = 'green' | 'amber' | 'red';
+
+export interface BedtimeReadiness {
+  status: BedtimeReadinessStatus;
+  headline: string;
+  reasons: string[];
+  suggested_recheck_at?: string;
+  estimated_clear_at?: string;
+}
+
 export interface CurrentStateResponse {
   mode: 'cgm' | 'fingerstick' | 'no_data';
   last_bg?: number | null;
@@ -319,6 +329,7 @@ export interface CurrentStateResponse {
   upcoming_bolus_u?: number;
   next_bolus_in_min?: number;
   pure_ode_forecast?: number[];
+  bedtime_readiness?: BedtimeReadiness;
 }
 
 export interface HistoricalBGReading {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,8 @@ type CurrentStateResponse struct {
 	NextMealInMin          int             `json:"next_meal_in_min,omitempty"`
 	UpcomingBolusU         float64         `json:"upcoming_bolus_u,omitempty"`
 	NextBolusInMin         int             `json:"next_bolus_in_min,omitempty"`
-	PureODEForecast        []float64       `json:"pure_ode_forecast,omitempty"`
+	PureODEForecast        []float64         `json:"pure_ode_forecast,omitempty"`
+	BedtimeReadiness       *BedtimeReadiness `json:"bedtime_readiness,omitempty"`
 }
 
 // NextCheck recommends when the user should take their next high-value
@@ -876,7 +878,22 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 // (EnKF) from recent history, assimilating sparse fingersticks or CGM readings with distinct
 // observation operators to estimate current BG, uncertainty, IOB, COB, and a 6-hour forecast cone.
 func ComputeCurrentState(weight float64) (*CurrentStateResponse, error) {
-	return ComputeCurrentStateFrom(weight, nil)
+	return ComputeCurrentStateWithLoc(weight, nil)
+}
+
+// ComputeCurrentStateWithLoc computes the live EnKF state and formats clock-based
+// bedtime guidance in the caller's display location (falling back to time.Local).
+func ComputeCurrentStateWithLoc(weight float64, displayLoc *time.Location) (*CurrentStateResponse, error) {
+	snap, err := GetOrBuildLiveEnKFSnapshot(weight, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := computeCurrentStateFromSnapshotWithLoc(snap, displayLoc)
+	if err != nil {
+		return nil, err
+	}
+	setCachedCurrentState(resp)
+	return resp, nil
 }
 
 // ComputeCurrentStateFrom propagates the 15-member deterministic EnKF from at least 2h prior
@@ -906,10 +923,20 @@ func ComputeCurrentStateAt(weight float64, earliestAffected *time.Time, now time
 }
 
 func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateResponse, error) {
+	return computeCurrentStateFromSnapshotWithLoc(snap, nil)
+}
+
+func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *time.Location) (*CurrentStateResponse, error) {
 	now := snap.Now
 	last := snap.LastReading
 	if snap.Mode == "no_data" || last == nil {
 		reason := "No blood glucose reading in the last 24 hours — log a fingerstick reading to anchor the model."
+		nextCheck := NextCheck{
+			MinutesFromNow: 0,
+			SuggestedTime:  now.Format(time.RFC3339),
+			Reason:         "No BG data in the last 24 hours — log a fingerstick now",
+			Urgency:        "high",
+		}
 		resp := &CurrentStateResponse{
 			Mode:              "no_data",
 			Trend:             "unknown",
@@ -917,12 +944,13 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 			FingerstickReason: reason,
 			HistoryTrajectory: []ForecastPoint{},
 			Forecast:          []ForecastPoint{},
-			NextCheck: NextCheck{
-				MinutesFromNow: 0,
-				SuggestedTime:  now.Format(time.RFC3339),
-				Reason:         "No BG data in the last 24 hours — log a fingerstick now",
-				Urgency:        "high",
-			},
+			NextCheck:         nextCheck,
+			BedtimeReadiness: ComputeBedtimeReadiness(BedtimeReadinessInput{
+				Now:        now,
+				DisplayLoc: displayLoc,
+				Mode:       "no_data",
+				NextCheck:  nextCheck,
+			}),
 		}
 		return resp, nil
 	}
@@ -976,22 +1004,28 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 
 	forecastEnKF := snap.EnKF.Clone()
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
+	forecastIOB := make([]float64, 0, horizonSteps+1)
+	forecastCOB := make([]float64, 0, horizonSteps+1)
 	forecast = append(forecast, ForecastPoint{
 		Timestamp: now.Format(time.RFC3339),
 		Mean:      estMean,
 		Low:       estLow,
 		High:      estHigh,
 	})
+	forecastIOB = append(forecastIOB, iob)
+	forecastCOB = append(forecastCOB, cobGrams)
 
 	for stepIdx := 1; stepIdx <= horizonSteps; stepIdx++ {
 		forecastEnKF.ForecastStepWithSchedule((stepIdx-1)*5, 5, futureSched)
-		fMean, fLow, fHigh, _, _ := forecastEnKF.Summary(mode)
+		fMean, fLow, fHigh, fIOB, fCOB := forecastEnKF.Summary(mode)
 		forecast = append(forecast, ForecastPoint{
 			Timestamp: now.Add(time.Duration(stepIdx*5) * time.Minute).Format(time.RFC3339),
 			Mean:      fMean,
 			Low:       fLow,
 			High:      fHigh,
 		})
+		forecastIOB = append(forecastIOB, fIOB)
+		forecastCOB = append(forecastCOB, fCOB)
 	}
 
 	trend := "flat"
@@ -1117,6 +1151,24 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 		HistoryTrajectory:      historyTrajectory,
 	})
 
+	bedtimeReadiness := ComputeBedtimeReadiness(BedtimeReadinessInput{
+		Now:                now,
+		DisplayLoc:         displayLoc,
+		Mode:               mode,
+		CurrentBG:          &estMean,
+		LastBGSource:       last.Source,
+		MinutesSinceLastBG: minutesSinceLastBG,
+		UncertaintyPM:      uncertaintyPM,
+		IOB:                iob,
+		COB:                cobGrams,
+		Trend:              trend,
+		Forecast:           forecast,
+		ForecastIOB:        forecastIOB,
+		ForecastCOB:        forecastCOB,
+		NextCheck:          nextCheck,
+		RecentBoluses:      snap.RecentBoluses,
+	})
+
 	lastBGVal := last.ValueMgDl
 	resp := &CurrentStateResponse{
 		Mode:                   mode,
@@ -1144,6 +1196,7 @@ func computeCurrentStateFromSnapshot(snap *LiveEnKFSnapshot) (*CurrentStateRespo
 		UpcomingBolusU:         upcoming.UpcomingBolusU,
 		NextBolusInMin:         upcoming.NextBolusInMin,
 		PureODEForecast:        pureODEForecast,
+		BedtimeReadiness:       bedtimeReadiness,
 	}
 	return resp, nil
 }
@@ -1254,7 +1307,13 @@ func handleGetCurrentState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	resp, err := ComputeCurrentState(81.87)
+	var displayLoc *time.Location
+	if rawTZ := r.URL.Query().Get("tz_offset"); rawTZ != "" {
+		if tzOffsetMin, err := strconv.Atoi(rawTZ); err == nil && tzOffsetMin >= -840 && tzOffsetMin <= 840 {
+			displayLoc = time.FixedZone("ClientLocal", -tzOffsetMin*60)
+		}
+	}
+	resp, err := ComputeCurrentStateWithLoc(81.87, displayLoc)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
