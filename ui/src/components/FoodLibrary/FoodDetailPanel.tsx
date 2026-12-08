@@ -1,7 +1,13 @@
-import React from 'react';
-import { Barcode, Edit3, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Barcode, Camera, Edit3, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { errorMessage, scanIngredientsLabel } from '../../api';
 import type { FoodItem } from '../../types';
 import NutritionFactsCard from './NutritionFactsCard';
+import {
+  formatFoodMatrixSource,
+  hasFoodMatrix,
+  needsIngredientsScan,
+} from './foodDetailPresentation';
 import {
   EST_SOURCE_TOOLTIP,
   EST_SOURCE_TOOLTIP_NOVA,
@@ -16,20 +22,66 @@ interface FoodDetailPanelProps {
   onAddToMealBuilder: (food: FoodItem) => void;
   onEdit: (food: FoodItem) => void;
   onDelete: (food: FoodItem) => void;
+  onFoodUpdated?: (updated: FoodItem) => Promise<void> | void;
+  showNotification?: (msg: string, type: 'success' | 'error') => void;
 }
 
 /**
  * Inspector detail for a single food: header actions, FDA nutrition facts,
- * glycemic behavior, and provenance metadata. Rendered inline in the
- * desktop inspector pane and inside the mobile (<640px) bottom-sheet
- * overlay, so both presentations share identical actions and bindings.
+ * glycemic behavior, Food Matrix descriptors, and provenance metadata. Rendered
+ * inline in the desktop inspector pane and inside the mobile (<640px)
+ * bottom-sheet overlay, so both presentations share identical actions and bindings.
  */
 const FoodDetailPanel: React.FC<FoodDetailPanelProps> = ({
   food,
   onAddToMealBuilder,
   onEdit,
   onDelete,
+  onFoodUpdated,
+  showNotification,
 }) => {
+  const ingFileRef = useRef<HTMLInputElement | null>(null);
+  const [ingScanning, setIngScanning] = useState(false);
+  const [ingScanError, setIngScanError] = useState<string | null>(null);
+
+  const missingIngredients = needsIngredientsScan(food.ingredients_text);
+  const matrixPopulated = hasFoodMatrix(food);
+  const matrixSrc = formatFoodMatrixSource(food.matrix_source);
+
+  const handleIngredientsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIngScanning(true);
+    setIngScanError(null);
+    try {
+      const res = await scanIngredientsLabel({
+        ingredientsBlob: file,
+        foodId: food.id,
+      });
+      if (res.food && onFoodUpdated) {
+        await onFoodUpdated(res.food);
+      }
+      if (res.enrichment_error) {
+        showNotification?.(
+          `Saved ingredients, but Food Matrix enrichment failed: ${res.enrichment_error}`,
+          'error'
+        );
+      } else {
+        showNotification?.(
+          `Scanned ingredients & updated Food Matrix for "${food.name}"`,
+          'success'
+        );
+      }
+    } catch (err: unknown) {
+      const msg = errorMessage(err, 'Failed to scan ingredients photo');
+      setIngScanError(msg);
+      showNotification?.(msg, 'error');
+    } finally {
+      setIngScanning(false);
+    }
+  };
   return (
     <div className="foodlib-inspector-content">
       <div className="foodlib-inspector-head">
@@ -132,22 +184,100 @@ const FoodDetailPanel: React.FC<FoodDetailPanelProps> = ({
             );
           })()}
 
+          {/* Food Matrix Card */}
+          <div className="foodlib-detail-card">
+            <div className="foodlib-detail-card-head">
+              <span>Food Matrix (Gastric Physics)</span>
+              <span
+                className="source-pill source-pill-neutral"
+                title={matrixSrc.full}
+              >
+                {matrixSrc.short}
+              </span>
+            </div>
+
+            {matrixPopulated ? (
+              <>
+                <div className="foodlib-meta-grid tabular-nums">
+                  <div>
+                    <span>Solid Lag</span>
+                    <strong>{food.solid_lag_min?.toFixed(1)} min</strong>
+                  </div>
+                  <div>
+                    <span>Matrix Coupling</span>
+                    <strong>{food.matrix_coupling?.toFixed(2)}</strong>
+                  </div>
+                  <div>
+                    <span>Viscosity</span>
+                    <strong>{food.viscosity?.toFixed(2)}</strong>
+                  </div>
+                </div>
+                {food.matrix_rationale && (
+                  <p className="foodlib-rationale-text" style={{ marginTop: '0.45rem' }}>
+                    {food.matrix_rationale}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="foodlib-ingredients-empty" style={{ margin: 0 }}>
+                Not enriched yet — auto-enriches on save or when scanning ingredients.
+              </p>
+            )}
+          </div>
+
           {/* Ingredients & Metadata Card */}
           <div className="foodlib-detail-card">
             <div className="foodlib-detail-card-head">
               <span>Ingredients & Provenance</span>
-              {food.updated_at && (
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                  Updated {food.updated_at.slice(0, 10)}
-                </span>
-              )}
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                {missingIngredients && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '0.28rem 0.58rem', fontSize: '0.76rem' }}
+                    disabled={ingScanning}
+                    onClick={() => ingFileRef.current?.click()}
+                  >
+                    {ingScanning ? (
+                      <>
+                        <RefreshCw size={12} className="spin" /> Scanning…
+                      </>
+                    ) : (
+                      <>
+                        <Camera size={12} /> Scan Ingredients
+                      </>
+                    )}
+                  </button>
+                )}
+                {food.updated_at && (
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    Updated {food.updated_at.slice(0, 10)}
+                  </span>
+                )}
+              </div>
             </div>
+
+            <input
+              ref={ingFileRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleIngredientsFile}
+              style={{ display: 'none' }}
+              aria-label={`Scan ingredients for ${food.name}`}
+            />
+
+            {ingScanError && (
+              <p style={{ color: 'var(--status-danger)', fontSize: '0.78rem', margin: '0 0 0.4rem' }}>
+                {ingScanError}
+              </p>
+            )}
 
             {food.ingredients_text ? (
               <p className="foodlib-ingredients-text">{food.ingredients_text}</p>
             ) : (
               <p className="foodlib-ingredients-empty">
-                No ingredients recorded yet. Edit this food or scan its package label to capture ingredients.
+                No ingredients recorded yet. Use <strong>Scan Ingredients</strong> or edit this food to capture ingredients and upgrade Food Matrix scoring.
               </p>
             )}
 

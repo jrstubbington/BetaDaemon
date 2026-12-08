@@ -387,6 +387,49 @@ export const scanNutritionLabel = async (params: {
   });
 };
 
+export const scanIngredientsLabel = async (params: {
+  ingredientsBlob: Blob;
+  foodId?: number;
+  name?: string;
+  brand?: string;
+  category?: string;
+  carbs_g?: number;
+  fat_g?: number;
+  protein_g?: number;
+  fiber_g?: number;
+}): Promise<import('./types').IngredientsScanResponse> => {
+  const form = new FormData();
+  form.append('ingredients_image', params.ingredientsBlob, 'ingredients.jpg');
+  if (params.foodId && params.foodId > 0) {
+    form.append('food_id', String(params.foodId));
+  }
+  if (params.name && params.name.trim()) {
+    form.append('name', params.name.trim());
+  }
+  if (params.brand && params.brand.trim()) {
+    form.append('brand', params.brand.trim());
+  }
+  if (params.category && params.category.trim()) {
+    form.append('category', params.category.trim());
+  }
+  if (params.carbs_g !== undefined) {
+    form.append('carbs_g', String(params.carbs_g));
+  }
+  if (params.fat_g !== undefined) {
+    form.append('fat_g', String(params.fat_g));
+  }
+  if (params.protein_g !== undefined) {
+    form.append('protein_g', String(params.protein_g));
+  }
+  if (params.fiber_g !== undefined) {
+    form.append('fiber_g', String(params.fiber_g));
+  }
+  return request<import('./types').IngredientsScanResponse>('/api/scanner/ingredients', {
+    method: 'POST',
+    body: form,
+  });
+};
+
 // ── Meals, Boluses & Fingersticks CRUD ──────────────────
 export const fetchMeals = () =>
   request<import('./types').HistoricalMealEvent[]>('/api/meals').catch(() => []);

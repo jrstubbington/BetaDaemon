@@ -400,6 +400,11 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                   setScanModalOpen(true);
                 }}
                 onDelete={handleDelete}
+                onFoodUpdated={async (updated) => {
+                  await onFoodsChanged();
+                  setSelectedFoodId(updated.id);
+                }}
+                showNotification={showNotification}
               />
             )}
           </section>
@@ -446,6 +451,11 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                     setScanModalOpen(true);
                   }}
                   onDelete={handleDelete}
+                  onFoodUpdated={async (updated) => {
+                    await onFoodsChanged();
+                    setSelectedFoodId(updated.id);
+                  }}
+                  showNotification={showNotification}
                 />
               )}
             </div>

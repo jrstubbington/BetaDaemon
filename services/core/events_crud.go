@@ -63,19 +63,12 @@ func GetMealByID(id int) (*Meal, error) {
 		return nil, fmt.Errorf("database unavailable")
 	}
 	var m Meal
-	var tsStr string
-	err := conn.QueryRow(
-		`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index
-		 FROM meals WHERE id = ?`, id,
-	).Scan(&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex)
+	err := scanMealRow(conn.QueryRow(`SELECT `+mealSelectCols+` FROM meals WHERE id = ?`, id), &m)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEventNotFound
 	}
 	if err != nil {
 		return nil, err
-	}
-	if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
-		m.Timestamp = ts
 	}
 	return &m, nil
 }

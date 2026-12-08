@@ -46,7 +46,7 @@ GO ?= $(GO_BIN)
 GO_TOOLCHAIN ?= go1.26.8
 GOTESTSUM := $(shell command -v gotestsum 2>/dev/null)
 JUNIT_OUT ?=
-CORE_PKGS := ./foodlib/... ./model/stubbington/... ./optimizer/... ./filter/... . ./mpc/... ./solver/... ./cmd/seed_champion/...
+CORE_PKGS := ./foodlib/... ./model/stubbington/... ./optimizer/... ./filter/... . ./mpc/... ./solver/... ./cmd/seed_champion/... ./cmd/backfill_food_matrix/...
 
 # gotestsum (and `go run gotest.tools/gotestsum`) exec `go` from PATH;
 # prepend the resolved toolchain bin dir so subprocesses also use Go 1.26.8.

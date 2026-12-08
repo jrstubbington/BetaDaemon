@@ -94,6 +94,11 @@ type ScannedFoodPreview struct {
 	NovaSource         string    `json:"nova_source,omitempty"`
 	AdditivesCount     *int      `json:"additives_count,omitempty"`
 	PhysicalForm       string    `json:"physical_form,omitempty"`
+	SolidLagMin        *float64  `json:"solid_lag_min,omitempty"`
+	MatrixCoupling     *float64  `json:"matrix_coupling,omitempty"`
+	Viscosity          *float64  `json:"viscosity,omitempty"`
+	MatrixSource       string    `json:"matrix_source,omitempty"`
+	MatrixRationale    string    `json:"matrix_rationale,omitempty"`
 	// SanityIssues lists deterministic OFF payload problems that made this
 	// lookup suspect (suspect payloads should prompt a label scan in the UI).
 	SanityIssues []OFFSanityIssue `json:"sanity_issues,omitempty"`

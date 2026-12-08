@@ -7,6 +7,24 @@ export type NutriScoreSource = 'off' | 'computed' | 'manual';
 /** Provenance for a NOVA group: official OFF, computed from ingredients, or user-set. */
 export type NovaSource = 'off' | 'computed_ingredients' | 'manual';
 
+/** Provenance for Food Matrix physical digestion metadata. */
+export type FoodMatrixSource = 'llm_off' | 'llm_scan' | 'llm_name_only' | 'manual' | 'mixed';
+
+export interface FoodMatrixMetadata {
+  solid_lag_min: number;
+  matrix_coupling: number;
+  viscosity: number;
+  matrix_source: FoodMatrixSource | string;
+  matrix_rationale?: string;
+}
+
+export interface IngredientsScanResponse {
+  ingredients_text: string;
+  matrix?: FoodMatrixMetadata;
+  food?: FoodItem;
+  enrichment_error?: string;
+}
+
 export interface FoodItem {
   id: number;
   name: string;
@@ -35,6 +53,11 @@ export interface FoodItem {
   sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+  matrix_source?: FoodMatrixSource | string;
+  matrix_rationale?: string;
   // ── Meal Builder / Food Library upgrade (additive) ──────
   // Effective item count per base serving, or null when unresolved. The
   // backend reports inferred values here without persisting them.
@@ -93,6 +116,11 @@ export interface FoodUpsertPayload {
   sodium_mg?: number | null;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+  matrix_source?: FoodMatrixSource | string;
+  matrix_rationale?: string;
   // ── Meal Builder / Food Library upgrade (additive) ──────
   // Omitted: preserve raw stored value on PUT, NULL on POST.
   // Null: clear (SQL NULL). Number: finite and greater than zero.
@@ -167,6 +195,11 @@ export interface ScannedFoodPreview {
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
   additives_count?: number | null;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+  matrix_source?: FoodMatrixSource | string;
+  matrix_rationale?: string;
   // ── OFF sanity gate / VLM gating (additive, optional) ──────
   // The backend omits these on clean OFF hits; older servers lack them
   // entirely. Never treat absent as zero or as "false" semantics beyond

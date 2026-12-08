@@ -7,20 +7,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxLabelUploadBytes = 20 << 20 // 20 MiB
 
 // Handler exposes the Food Library CRUD, scanner, and GI audit HTTP endpoints.
 type Handler struct {
-	store *Store
-	off   *OFFClient
-	usda  *USDAClient
-	vlm   *VLMClient
+	store      *Store
+	off        *OFFClient
+	usda       *USDAClient
+	vlm        *VLMClient
+	syncEnrich bool
 }
 
 // NewHandler wires together the food store, OFF v3 client, and local VLM client.
@@ -47,6 +50,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/scanner/barcode/{code}", h.handleBarcodeLookup)
 	mux.HandleFunc("/api/scanner/usda/search", h.handleUSDASearch)
 	mux.HandleFunc("/api/scanner/label", h.handleLabelScan)
+	mux.HandleFunc("/api/scanner/ingredients", h.handleIngredientsScan)
 }
 
 func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +83,14 @@ func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		if h.vlm != nil && req.SolidLagMin == nil && req.MatrixCoupling == nil && req.Viscosity == nil {
+			h.triggerMatrixEnrichment(created, DefaultMatrixSourceForFood(created.Source, created.IngredientsText))
+		}
+		if h.syncEnrich && h.store != nil {
+			if refreshed, refreshErr := h.store.GetFoodByID(created.ID); refreshErr == nil && refreshed != nil {
+				created = refreshed
+			}
+		}
 		writeJSON(w, http.StatusOK, created)
 
 	case http.MethodPut:
@@ -91,6 +103,10 @@ func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid_id", err.Error())
 			return
+		}
+		var prevIngredients string
+		if prev, prevErr := h.store.GetFoodByID(id); prevErr == nil && prev != nil {
+			prevIngredients = strings.TrimSpace(prev.IngredientsText)
 		}
 		updated, err := h.store.UpdateFood(id, req)
 		if err != nil {
@@ -107,6 +123,16 @@ func (h *Handler) handleFoods(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusInternalServerError, "database_error", "Failed to update food")
 			}
 			return
+		}
+		nextIngredients := strings.TrimSpace(updated.IngredientsText)
+		if h.vlm != nil && req.IngredientsText != nil && nextIngredients != "" && nextIngredients != prevIngredients &&
+			req.SolidLagMin == nil && req.MatrixCoupling == nil && req.Viscosity == nil {
+			h.triggerMatrixEnrichment(updated, DefaultMatrixSourceForFood(updated.Source, nextIngredients))
+		}
+		if h.syncEnrich && h.store != nil {
+			if refreshed, refreshErr := h.store.GetFoodByID(updated.ID); refreshErr == nil && refreshed != nil {
+				updated = refreshed
+			}
 		}
 		writeJSON(w, http.StatusOK, updated)
 
@@ -530,6 +556,178 @@ func (h *Handler) handleLabelScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, preview)
+}
+
+func (h *Handler) triggerMatrixEnrichment(food *FoodItem, sourceHint string) {
+	if h == nil || h.vlm == nil || h.store == nil || food == nil || food.ID <= 0 {
+		return
+	}
+	snapshot := *food
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		meta, err := h.vlm.EnrichFoodMatrix(ctx, FoodMatrixInput{
+			Name:            snapshot.Name,
+			Brand:           snapshot.Brand,
+			Category:        snapshot.Category,
+			PhysicalForm:    snapshot.PhysicalForm,
+			CarbsG:          snapshot.CarbsG,
+			FatG:            snapshot.FatG,
+			ProteinG:        snapshot.ProteinG,
+			FiberG:          snapshot.FiberG,
+			IngredientsText: snapshot.IngredientsText,
+		}, sourceHint)
+		if err != nil || meta == nil {
+			if err != nil {
+				log.Printf("[FoodMatrix] Auto-enrichment skipped for food %d (%s): %v", snapshot.ID, snapshot.Name, err)
+			}
+			return
+		}
+		if _, err := h.store.UpdateFoodMatrix(snapshot.ID, *meta, true); err != nil {
+			log.Printf("[FoodMatrix] Failed persisting auto-enriched matrix for food %d (%s): %v", snapshot.ID, snapshot.Name, err)
+		}
+	}
+	if h.syncEnrich {
+		run()
+		return
+	}
+	go run()
+}
+
+func (h *Handler) handleIngredientsScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.vlm == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "vlm_disabled", "Local VLM scanner is not configured")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxLabelUploadBytes)
+	if err := r.ParseMultipartForm(maxLabelUploadBytes); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("parse multipart upload: %v", err))
+		return
+	}
+
+	ingFile, _, err := r.FormFile("ingredients_image")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "ingredients_image file is required")
+		return
+	}
+	defer ingFile.Close()
+	imgBytes, err := io.ReadAll(ingFile)
+	if err != nil || len(imgBytes) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "failed to read ingredients_image")
+		return
+	}
+
+	ingredientsText, err := h.vlm.ExtractIngredients(r.Context(), imgBytes)
+	if err != nil {
+		var vlmErr *VLMError
+		if errors.As(err, &vlmErr) {
+			writeJSONError(w, vlmErr.HTTPStatus, vlmErr.Code, vlmErr.Message)
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "vlm_error", err.Error())
+		return
+	}
+
+	parseFloatField := func(key string) float64 {
+		raw := strings.TrimSpace(r.FormValue(key))
+		if raw == "" {
+			return 0
+		}
+		v, _ := strconv.ParseFloat(raw, 64)
+		return v
+	}
+
+	var foodID int
+	if rawID := strings.TrimSpace(r.FormValue("food_id")); rawID != "" {
+		parsedID, idErr := strconv.Atoi(rawID)
+		if idErr != nil || parsedID <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_id", "food_id must be a positive integer")
+			return
+		}
+		foodID = parsedID
+	}
+
+	resp := map[string]any{
+		"ingredients_text": ingredientsText,
+	}
+
+	if foodID > 0 {
+		if h.store == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "database_unavailable", "Food store is unavailable")
+			return
+		}
+		existing, getErr := h.store.GetFoodByID(foodID)
+		if getErr != nil {
+			if errors.Is(getErr, ErrFoodNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", getErr.Error())
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "database_error", getErr.Error())
+			return
+		}
+
+		meta, enrichErr := h.vlm.EnrichFoodMatrix(r.Context(), FoodMatrixInput{
+			Name:            existing.Name,
+			Brand:           existing.Brand,
+			Category:        existing.Category,
+			PhysicalForm:    existing.PhysicalForm,
+			CarbsG:          existing.CarbsG,
+			FatG:            existing.FatG,
+			ProteinG:        existing.ProteinG,
+			FiberG:          existing.FiberG,
+			IngredientsText: ingredientsText,
+		}, MatrixSourceLLMScan)
+
+		saved, saveErr := h.store.UpdateFoodIngredientsAndMatrix(foodID, ingredientsText, meta)
+		if saveErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "database_error", fmt.Sprintf("Failed to save scanned ingredients: %v", saveErr))
+			return
+		}
+		resp["food"] = saved
+		if meta != nil {
+			resp["matrix"] = meta
+		}
+		if enrichErr != nil {
+			resp["enrichment_error"] = enrichErr.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	name := strings.TrimSpace(r.FormValue("name"))
+	carbs := parseFloatField("carbs_g")
+	fat := parseFloatField("fat_g")
+	protein := parseFloatField("protein_g")
+	fiber := parseFloatField("fiber_g")
+	if name != "" || carbs > 0 || fat > 0 || protein > 0 || fiber > 0 {
+		meta, enrichErr := h.vlm.EnrichFoodMatrix(r.Context(), FoodMatrixInput{
+			Name:            name,
+			Brand:           strings.TrimSpace(r.FormValue("brand")),
+			Category:        strings.TrimSpace(r.FormValue("category")),
+			CarbsG:          carbs,
+			FatG:            fat,
+			ProteinG:        protein,
+			FiberG:          fiber,
+			IngredientsText: ingredientsText,
+		}, MatrixSourceLLMScan)
+		if meta != nil {
+			resp["matrix"] = meta
+		}
+		if enrichErr != nil {
+			resp["enrichment_error"] = enrichErr.Error()
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func parseLabelScanRequest(r *http.Request) (labelBytes []byte, ingredientsBytes []byte, barcode string, err error) {

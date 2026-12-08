@@ -24,6 +24,7 @@ import {
   isAbortError,
   isBarcodeLookupError,
   lookupBarcode,
+  scanIngredientsLabel,
   scanNutritionLabel,
   searchUSDAFoods,
   updateFood,
@@ -41,6 +42,11 @@ import type {
   USDASearchResult,
 } from '../../types';
 import { createLiveBarcodeScanner, isNativeBarcodeDetectorSupported } from './barcodeDecoder';
+import {
+  formatFoodMatrixSource,
+  hasFoodMatrix,
+  needsIngredientsScan,
+} from './foodDetailPresentation';
 import {
   COMMON_FOOD_CATEGORIES,
   EST_SOURCE_TOOLTIP,
@@ -119,6 +125,11 @@ interface FormState {
   serving_unit: string;
   serving_count_touched: boolean;
   serving_unit_touched: boolean;
+  solid_lag_min: number | null;
+  matrix_coupling: number | null;
+  viscosity: number | null;
+  matrix_source: string;
+  matrix_rationale: string;
 }
 
 function emptyFormState(): FormState {
@@ -155,6 +166,11 @@ function emptyFormState(): FormState {
     serving_unit: '',
     serving_count_touched: false,
     serving_unit_touched: false,
+    solid_lag_min: null,
+    matrix_coupling: null,
+    viscosity: null,
+    matrix_source: '',
+    matrix_rationale: '',
   };
 }
 
@@ -203,6 +219,11 @@ function formStateFromFood(food: FoodItem): FormState {
     serving_unit: food.serving_unit || '',
     serving_count_touched: false,
     serving_unit_touched: false,
+    solid_lag_min: food.solid_lag_min ?? null,
+    matrix_coupling: food.matrix_coupling ?? null,
+    viscosity: food.viscosity ?? null,
+    matrix_source: food.matrix_source || '',
+    matrix_rationale: food.matrix_rationale || '',
   };
 }
 
@@ -250,6 +271,11 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
     serving_unit: '',
     serving_count_touched: false,
     serving_unit_touched: false,
+    solid_lag_min: p.solid_lag_min ?? null,
+    matrix_coupling: p.matrix_coupling ?? null,
+    viscosity: p.viscosity ?? null,
+    matrix_source: p.matrix_source || '',
+    matrix_rationale: p.matrix_rationale || '',
   };
 }
 
@@ -323,6 +349,9 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   const [photoBarcode, setPhotoBarcode] = useState('');
   const [vlmScanning, setVlmScanning] = useState(false);
   const [vlmError, setVlmError] = useState<string | null>(null);
+  const [ingredientsScanning, setIngredientsScanning] = useState(false);
+  const [ingredientsScanError, setIngredientsScanError] = useState<string | null>(null);
+  const ingredientsScanInputRef = useRef<HTMLInputElement | null>(null);
 
   // Perspective cropper state
   const [cropTarget, setCropTarget] = useState<{
@@ -686,6 +715,15 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       sodium_mg: Number.isFinite(parsedSodium) && parsedSodium >= 0 ? parsedSodium : null,
       nutriscore_source: nutriscoreSource,
       nova_source: novaSource,
+      ...(hasFoodMatrix(form)
+        ? {
+            solid_lag_min: form.solid_lag_min,
+            matrix_coupling: form.matrix_coupling,
+            viscosity: form.viscosity,
+            matrix_source: form.matrix_source || undefined,
+            matrix_rationale: form.matrix_rationale || undefined,
+          }
+        : {}),
       // Meal Builder upgrade: untouched metadata is omitted (preserve on PUT);
       // cleared fields send null; portions go as a replacement document only
       // when the collection actually changed (or on create with rows).
@@ -722,6 +760,60 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
   const novaMeta = getNovaMeta(form.nova_group ? parseInt(form.nova_group, 10) : null);
   const nutriMeta = getNutriscoreMeta(form.nutriscore_grade);
   const hasReviewImages = inReviewMode && Boolean(labelImage || ingredientsImage);
+
+  const handleIngredientsOnlyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIngredientsScanning(true);
+    setIngredientsScanError(null);
+    try {
+      const res = await scanIngredientsLabel({
+        ingredientsBlob: file,
+        foodId: isEditing && editingFood ? editingFood.id : undefined,
+        name: form.name,
+        brand: form.brand,
+        category: form.category,
+        carbs_g: Number(form.carbs_g) || 0,
+        fat_g: Number(form.fat_g) || 0,
+        protein_g: Number(form.protein_g) || 0,
+        fiber_g: Number(form.fiber_g) || 0,
+      });
+      if (!mountedRef.current) return;
+
+      setForm((prev) => ({
+        ...prev,
+        ingredients_text: res.ingredients_text || prev.ingredients_text,
+        solid_lag_min: res.matrix?.solid_lag_min ?? res.food?.solid_lag_min ?? prev.solid_lag_min,
+        matrix_coupling: res.matrix?.matrix_coupling ?? res.food?.matrix_coupling ?? prev.matrix_coupling,
+        viscosity: res.matrix?.viscosity ?? res.food?.viscosity ?? prev.viscosity,
+        matrix_source: res.matrix?.matrix_source ?? res.food?.matrix_source ?? prev.matrix_source,
+        matrix_rationale: res.matrix?.matrix_rationale ?? res.food?.matrix_rationale ?? prev.matrix_rationale,
+      }));
+
+      if (res.food) {
+        await onSaved(res.food);
+      }
+      if (res.enrichment_error) {
+        showNotification(
+          `Extracted ingredients, but Food Matrix enrichment failed: ${res.enrichment_error}`,
+          'error'
+        );
+      } else {
+        showNotification('Scanned ingredients & enriched Food Matrix (llm_scan)', 'success');
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      const msg = errorMessage(err, 'Failed to scan ingredients photo');
+      setIngredientsScanError(msg);
+      showNotification(msg, 'error');
+    } finally {
+      if (mountedRef.current) {
+        setIngredientsScanning(false);
+      }
+    }
+  };
 
   const renderReviewImages = () => (
     <div className="scanner-review-images">
@@ -1158,13 +1250,53 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
           />
         </div>
         <div className="input-group">
-          <label>Ingredients</label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.25rem' }}>
+            <label style={{ marginBottom: 0 }}>Ingredients</label>
+            <button
+              type="button"
+              className={needsIngredientsScan(form.ingredients_text) ? 'primary' : 'btn-secondary'}
+              style={{ padding: '0.22rem 0.55rem', fontSize: '0.74rem' }}
+              disabled={ingredientsScanning}
+              onClick={() => ingredientsScanInputRef.current?.click()}
+            >
+              {ingredientsScanning ? (
+                <>
+                  <RefreshCw size={12} className="spin" /> Scanning…
+                </>
+              ) : (
+                <>
+                  <Camera size={12} /> Scan Ingredients
+                </>
+              )}
+            </button>
+          </div>
+          <input
+            ref={ingredientsScanInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleIngredientsOnlyFile}
+            style={{ display: 'none' }}
+            aria-label="Scan ingredients list photo"
+          />
           <textarea
             rows={2}
             value={form.ingredients_text}
             onChange={(e) => setForm({ ...form, ingredients_text: e.target.value })}
-            placeholder="Optional ingredients list"
+            placeholder="Optional ingredients list (or tap Scan Ingredients)"
           />
+          {ingredientsScanError && (
+            <div style={{ fontSize: '0.75rem', color: 'var(--status-danger)', marginTop: '0.25rem' }}>
+              {ingredientsScanError}
+            </div>
+          )}
+          {hasFoodMatrix(form) && (
+            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.28rem' }}>
+              Food Matrix ({formatFoodMatrixSource(form.matrix_source).short}): Lag{' '}
+              {form.solid_lag_min?.toFixed(1)}m · Coupling {form.matrix_coupling?.toFixed(2)} ·
+              Viscosity {form.viscosity?.toFixed(2)}
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatFoodMatrixSource,
+  hasFoodMatrix,
+  needsIngredientsScan,
   opensDetailSheetOnSelect,
   shouldRenderDetailSheet,
   shouldRenderInlineInspector,
@@ -49,5 +52,34 @@ describe('shouldRenderInlineInspector', () => {
     expect(
       shouldRenderInlineInspector(state({ isMobileViewport: true }))
     ).toBe(false);
+  });
+});
+
+describe('food matrix presentation helpers', () => {
+  it('detects missing or whitespace-only ingredients', () => {
+    expect(needsIngredientsScan(undefined)).toBe(true);
+    expect(needsIngredientsScan('')).toBe(true);
+    expect(needsIngredientsScan('   \n  ')).toBe(true);
+    expect(needsIngredientsScan('Enriched flour, cheese')).toBe(false);
+  });
+
+  it('requires all three finite numeric matrix descriptors', () => {
+    expect(
+      hasFoodMatrix({ solid_lag_min: 30, matrix_coupling: 0.85, viscosity: 0.5 })
+    ).toBe(true);
+    expect(
+      hasFoodMatrix({ solid_lag_min: 0, matrix_coupling: 0, viscosity: 0 })
+    ).toBe(true);
+    expect(
+      hasFoodMatrix({ solid_lag_min: null, matrix_coupling: 0.85, viscosity: 0.5 })
+    ).toBe(false);
+  });
+
+  it('formats provenance labels cleanly', () => {
+    expect(formatFoodMatrixSource('llm_scan').short).toBe('LLM · Scan');
+    expect(formatFoodMatrixSource('llm_off').short).toBe('LLM · OFF');
+    expect(formatFoodMatrixSource('llm_name_only').short).toBe('LLM · Name');
+    expect(formatFoodMatrixSource('manual').short).toBe('Manual');
+    expect(formatFoodMatrixSource('').short).toBe('Unset');
   });
 });

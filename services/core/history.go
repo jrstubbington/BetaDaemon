@@ -375,6 +375,10 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_meal_id ON meal_food_links(meal_id)`)
 	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_meal_food_links_food_id ON meal_food_links(food_id)`)
 
+	if err := foodlib.EnsureMealMatrixSchema(conn); err != nil {
+		log.Printf("Failed to initialize food matrix snapshot columns on meals/links: %v", err)
+	}
+
 	// Track A: additive, versioned, reversible basal telemetry schema (shadow
 	// collection). Unlike the legacy statements above, this migration is checked:
 	// a readiness failure must surface as an error alert, never silently "no data".
@@ -1203,16 +1207,58 @@ type MealFoodLink struct {
 }
 
 type Meal struct {
-	ID            int       `json:"id"`
-	Timestamp     time.Time `json:"timestamp"`
-	Name          string    `json:"name"`
-	CarbsG        float64   `json:"carbs_g"`
-	FatG          float64   `json:"fat_g"`
-	ProteinG      float64   `json:"protein_g"`
-	SugarG        float64   `json:"sugar_g"`
-	FiberG        float64   `json:"fiber_g"`
-	GlycemicIndex int       `json:"glycemic_index"`
-	FoodIDs       []int     `json:"food_ids,omitempty"`
+	ID              int       `json:"id"`
+	Timestamp       time.Time `json:"timestamp"`
+	Name            string    `json:"name"`
+	CarbsG          float64   `json:"carbs_g"`
+	FatG            float64   `json:"fat_g"`
+	ProteinG        float64   `json:"protein_g"`
+	SugarG          float64   `json:"sugar_g"`
+	FiberG          float64   `json:"fiber_g"`
+	GlycemicIndex   int       `json:"glycemic_index"`
+	FoodIDs         []int     `json:"food_ids,omitempty"`
+	SolidLagMin     *float64  `json:"solid_lag_min,omitempty"`
+	MatrixCoupling  *float64  `json:"matrix_coupling,omitempty"`
+	Viscosity       *float64  `json:"viscosity,omitempty"`
+	IngredientsText string    `json:"ingredients_text,omitempty"`
+	MatrixSource    string    `json:"matrix_source,omitempty"`
+}
+
+const mealSelectCols = `id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
+	solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
+
+func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
+	var tsStr string
+	var lag, coup, visc sql.NullFloat64
+	var ing, src sql.NullString
+	if err := scanner.Scan(
+		&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex,
+		&lag, &coup, &visc, &ing, &src,
+	); err != nil {
+		return err
+	}
+	if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+		m.Timestamp = ts
+	}
+	if lag.Valid {
+		v := lag.Float64
+		m.SolidLagMin = &v
+	}
+	if coup.Valid {
+		v := coup.Float64
+		m.MatrixCoupling = &v
+	}
+	if visc.Valid {
+		v := visc.Float64
+		m.Viscosity = &v
+	}
+	if ing.Valid {
+		m.IngredientsText = ing.String
+	}
+	if src.Valid {
+		m.MatrixSource = src.String
+	}
+	return nil
 }
 
 // FetchHistoryFromDB retrieves the last 120 minutes (24 intervals of 5 mins) of data.
@@ -1933,15 +1979,109 @@ func normalizeMealFoodLinks(links []MealFoodLink, foodIDs []int) []MealFoodLink 
 	return out
 }
 
+func nullFloat64Ptr(v *float64) sql.NullFloat64 {
+	if v == nil {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *v, Valid: true}
+}
+
+func nullTrimmedString(s string) sql.NullString {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: t, Valid: true}
+}
+
 func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, links []MealFoodLink) (int64, error) {
 	conn := getDB()
 	if conn == nil {
 		return 0, fmt.Errorf("database unavailable")
 	}
 
+	// Snapshot Food Matrix fields from linked Food Library items before inserting
+	// so logged meals and meal_food_links remain immutable if foods are edited later.
+	type linkedSnap struct {
+		foodlib.MealMatrixComponent
+		snap foodlib.FoodMatrixSnapshot
+	}
+	linkSnapshots := make(map[int]linkedSnap)
+	var components []foodlib.MealMatrixComponent
+	for _, link := range links {
+		if link.FoodID <= 0 {
+			continue
+		}
+		servings := link.Servings
+		if servings <= 0 || math.IsNaN(servings) || math.IsInf(servings, 0) {
+			servings = 1.0
+		}
+		cached, seen := linkSnapshots[link.FoodID]
+		if !seen {
+			var lag, coup, visc sql.NullFloat64
+			var ing, msrc sql.NullString
+			var fc, ff, fp float64
+			qErr := conn.QueryRow(`
+				SELECT carbs_g, fat_g, protein_g, solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
+				FROM foods WHERE id = ?`, link.FoodID,
+			).Scan(&fc, &ff, &fp, &lag, &coup, &visc, &ing, &msrc)
+			if qErr == nil {
+				comp := foodlib.MealMatrixComponent{
+					CarbsG:   fc,
+					FatG:     ff,
+					ProteinG: fp,
+				}
+				var fs foodlib.FoodMatrixSnapshot
+				if lag.Valid {
+					v := lag.Float64
+					comp.SolidLagMin = &v
+					fs.SolidLagMin = &v
+				}
+				if coup.Valid {
+					v := coup.Float64
+					comp.MatrixCoupling = &v
+					fs.MatrixCoupling = &v
+				}
+				if visc.Valid {
+					v := visc.Float64
+					comp.Viscosity = &v
+					fs.Viscosity = &v
+				}
+				if ing.Valid {
+					comp.IngredientsText = strings.TrimSpace(ing.String)
+					fs.IngredientsText = comp.IngredientsText
+				}
+				if msrc.Valid {
+					comp.MatrixSource = strings.TrimSpace(msrc.String)
+					fs.MatrixSource = comp.MatrixSource
+				}
+				cached = linkedSnap{MealMatrixComponent: comp, snap: fs}
+				linkSnapshots[link.FoodID] = cached
+			}
+		}
+		if cached.CarbsG > 0 || cached.FatG > 0 || cached.ProteinG > 0 ||
+			cached.SolidLagMin != nil || cached.MatrixCoupling != nil || cached.Viscosity != nil ||
+			cached.IngredientsText != "" || cached.MatrixSource != "" {
+			c := cached.MealMatrixComponent
+			c.Servings = servings
+			components = append(components, c)
+		}
+	}
+	mealSnap := foodlib.ComputeWeightedMealMatrixSnapshot(components)
+
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := conn.Exec(`INSERT INTO meals (timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex)
+		result, err := conn.Exec(`
+			INSERT INTO meals (
+				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
+				solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex,
+			nullFloat64Ptr(mealSnap.SolidLagMin),
+			nullFloat64Ptr(mealSnap.MatrixCoupling),
+			nullFloat64Ptr(mealSnap.Viscosity),
+			nullTrimmedString(mealSnap.IngredientsText),
+			nullTrimmedString(mealSnap.MatrixSource),
+		)
 		if err != nil {
 			log.Printf("[LogMeal] FAILED to insert %s (%.0fg carbs): %v", name, carbs, err)
 			if attempt == 0 {
@@ -1980,7 +2120,19 @@ func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fib
 			if servings <= 0 || math.IsNaN(servings) || math.IsInf(servings, 0) {
 				servings = 1.0
 			}
-			if _, linkErr := conn.Exec(`INSERT INTO meal_food_links (meal_id, food_id, servings) VALUES (?, ?, ?)`, verifyID, link.FoodID, servings); linkErr != nil {
+			ls := linkSnapshots[link.FoodID].snap
+			if _, linkErr := conn.Exec(`
+				INSERT INTO meal_food_links (
+					meal_id, food_id, servings,
+					solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				verifyID, link.FoodID, servings,
+				nullFloat64Ptr(ls.SolidLagMin),
+				nullFloat64Ptr(ls.MatrixCoupling),
+				nullFloat64Ptr(ls.Viscosity),
+				nullTrimmedString(ls.IngredientsText),
+				nullTrimmedString(ls.MatrixSource),
+			); linkErr != nil {
 				log.Printf("[LogMeal] Warning: failed inserting meal_food_links (meal=%d, food=%d): %v", verifyID, link.FoodID, linkErr)
 			}
 		}
@@ -2006,7 +2158,7 @@ func GetMeals() ([]Meal, error) {
 		return nil, nil
 	}
 
-	rows, err := conn.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index FROM meals ORDER BY datetime(timestamp) DESC LIMIT 100`)
+	rows, err := conn.Query(`SELECT ` + mealSelectCols + ` FROM meals ORDER BY datetime(timestamp) DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -2015,12 +2167,8 @@ func GetMeals() ([]Meal, error) {
 	var meals []Meal
 	for rows.Next() {
 		var m Meal
-		var tsStr string
-		if err := rows.Scan(&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex); err != nil {
+		if err := scanMealRow(rows, &m); err != nil {
 			return nil, err
-		}
-		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
-			m.Timestamp = ts
 		}
 		meals = append(meals, m)
 	}

@@ -37,3 +37,37 @@ export const shouldRenderDetailSheet = (
 export const shouldRenderInlineInspector = (
   state: FoodDetailPresentationState
 ): boolean => !state.isMobileViewport;
+
+export const needsIngredientsScan = (ingredientsText?: string | null): boolean =>
+  !(ingredientsText ?? '').trim();
+
+export const hasFoodMatrix = (food: {
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+}): boolean =>
+  typeof food.solid_lag_min === 'number' &&
+  Number.isFinite(food.solid_lag_min) &&
+  typeof food.matrix_coupling === 'number' &&
+  Number.isFinite(food.matrix_coupling) &&
+  typeof food.viscosity === 'number' &&
+  Number.isFinite(food.viscosity);
+
+export const formatFoodMatrixSource = (
+  source?: string | null
+): { short: string; full: string } => {
+  switch ((source ?? '').trim().toLowerCase()) {
+    case 'llm_scan':
+      return { short: 'LLM · Scan', full: 'LLM enriched from scanned ingredients' };
+    case 'llm_off':
+      return { short: 'LLM · OFF', full: 'LLM enriched from Open Food Facts / USDA data' };
+    case 'llm_name_only':
+      return { short: 'LLM · Name', full: 'LLM enriched from food name & macros' };
+    case 'manual':
+      return { short: 'Manual', full: 'Manually set food matrix' };
+    case 'mixed':
+      return { short: 'Mixed', full: 'Combined meal snapshot sources' };
+    default:
+      return { short: 'Unset', full: 'Not yet enriched' };
+  }
+};

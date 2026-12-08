@@ -47,6 +47,11 @@ type FoodItem struct {
 	PhysicalForm     string   `json:"physical_form"`
 	NutriscoreSource string   `json:"nutriscore_source,omitempty"`
 	NovaSource       string   `json:"nova_source,omitempty"`
+	SolidLagMin      *float64 `json:"solid_lag_min,omitempty"`
+	MatrixCoupling   *float64 `json:"matrix_coupling,omitempty"`
+	Viscosity        *float64 `json:"viscosity,omitempty"`
+	MatrixSource     string   `json:"matrix_source,omitempty"`
+	MatrixRationale  string   `json:"matrix_rationale,omitempty"`
 	// ServingCount/ServingUnit are the effective item count per base serving
 	// and its count-unit label. They are JSON null when unresolved. Values
 	// may be read-time projections inferred from ServingDesc; explicit
@@ -89,6 +94,11 @@ type FoodUpsertRequest struct {
 	PhysicalForm       *string  `json:"physical_form,omitempty"`
 	NutriscoreSource   *string  `json:"nutriscore_source,omitempty"`
 	NovaSource         *string  `json:"nova_source,omitempty"`
+	SolidLagMin        *float64 `json:"solid_lag_min,omitempty"`
+	MatrixCoupling     *float64 `json:"matrix_coupling,omitempty"`
+	Viscosity          *float64 `json:"viscosity,omitempty"`
+	MatrixSource       *string  `json:"matrix_source,omitempty"`
+	MatrixRationale    *string  `json:"matrix_rationale,omitempty"`
 	// ServingCount/ServingUnit use presence-aware decoding: omitted preserves
 	// the stored value on PUT (NULL on POST), explicit null clears it, and a
 	// value must be finite/positive (count) or a short nonblank label (unit).
@@ -199,6 +209,11 @@ func EnsureSchema(db *sql.DB) error {
 		{"nova_source", `ALTER TABLE foods ADD COLUMN nova_source TEXT`},
 		{"serving_count", `ALTER TABLE foods ADD COLUMN serving_count REAL`},
 		{"serving_unit", `ALTER TABLE foods ADD COLUMN serving_unit TEXT`},
+		{"solid_lag_min", `ALTER TABLE foods ADD COLUMN solid_lag_min REAL`},
+		{"matrix_coupling", `ALTER TABLE foods ADD COLUMN matrix_coupling REAL`},
+		{"viscosity", `ALTER TABLE foods ADD COLUMN viscosity REAL`},
+		{"matrix_source", `ALTER TABLE foods ADD COLUMN matrix_source TEXT`},
+		{"matrix_rationale", `ALTER TABLE foods ADD COLUMN matrix_rationale TEXT`},
 	}
 
 	for _, m := range migrations {
@@ -296,7 +311,8 @@ func (s *Store) db() (*sql.DB, error) {
 const foodSelectCols = `id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, fiber_g, gi_tier, glycemic_index,
 	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at,
 	nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
-	physical_form, nutriscore_source, nova_source, serving_count, serving_unit`
+	physical_form, nutriscore_source, nova_source, serving_count, serving_unit,
+	solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -305,8 +321,8 @@ type rowScanner interface {
 func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	var f FoodItem
 	var barcode, brand, ingredients, rationale, source, updatedAt, nutriscore sql.NullString
-	var physicalForm, nutriSource, novaSource, servingUnit sql.NullString
-	var servingWeight, satFat, sodium, servingCount sql.NullFloat64
+	var physicalForm, nutriSource, novaSource, servingUnit, matrixSource, matrixRationale sql.NullString
+	var servingWeight, satFat, sodium, servingCount, solidLagMin, matrixCoupling, viscosity sql.NullFloat64
 	var giClamped, novaGroup, additivesCount sql.NullInt64
 
 	err := scanner.Scan(
@@ -318,6 +334,7 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 		&novaGroup, &nutriscore, &satFat, &additivesCount, &sodium,
 		&physicalForm, &nutriSource, &novaSource,
 		&servingCount, &servingUnit,
+		&solidLagMin, &matrixCoupling, &viscosity, &matrixSource, &matrixRationale,
 	)
 	if err != nil {
 		return FoodItem{}, err
@@ -391,6 +408,24 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 	}
 	if novaSource.Valid {
 		f.NovaSource = NormalizeNovaSource(novaSource.String)
+	}
+	if solidLagMin.Valid {
+		v := clampFiniteRange(solidLagMin.Float64, 0.0, 60.0, 10.0)
+		f.SolidLagMin = &v
+	}
+	if matrixCoupling.Valid {
+		v := clampFiniteRange(matrixCoupling.Float64, 0.0, 1.0, 100.0)
+		f.MatrixCoupling = &v
+	}
+	if viscosity.Valid {
+		v := clampFiniteRange(viscosity.Float64, 0.0, 1.0, 100.0)
+		f.Viscosity = &v
+	}
+	if matrixSource.Valid {
+		f.MatrixSource = NormalizeMatrixSource(matrixSource.String)
+	}
+	if matrixRationale.Valid {
+		f.MatrixRationale = strings.TrimSpace(matrixRationale.String)
 	}
 	return f, nil
 }
@@ -674,6 +709,30 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		servingUnitVal = nullStr(unit)
 	}
 
+	var solidLagVal, couplingVal, viscosityVal sql.NullFloat64
+	hasMatrixNum := req.SolidLagMin != nil || req.MatrixCoupling != nil || req.Viscosity != nil
+	if req.SolidLagMin != nil {
+		v := clampFiniteRange(*req.SolidLagMin, 0.0, 60.0, 10.0)
+		solidLagVal = sql.NullFloat64{Float64: v, Valid: true}
+	}
+	if req.MatrixCoupling != nil {
+		v := clampFiniteRange(*req.MatrixCoupling, 0.0, 1.0, 100.0)
+		couplingVal = sql.NullFloat64{Float64: v, Valid: true}
+	}
+	if req.Viscosity != nil {
+		v := clampFiniteRange(*req.Viscosity, 0.0, 1.0, 100.0)
+		viscosityVal = sql.NullFloat64{Float64: v, Valid: true}
+	}
+	var matrixSourceVal, matrixRationaleVal sql.NullString
+	if req.MatrixSource != nil {
+		matrixSourceVal = nullStr(NormalizeMatrixSource(*req.MatrixSource))
+	} else if hasMatrixNum {
+		matrixSourceVal = nullStr(MatrixSourceManual)
+	}
+	if req.MatrixRationale != nil {
+		matrixRationaleVal = nullStr(strings.TrimSpace(*req.MatrixRationale))
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	// One transaction for the parent write and any child portion creation so
@@ -691,8 +750,9 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 			gi_rationale, source, gi_clamped, updated_at,
 			nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
 			physical_form, nutriscore_source, nova_source,
-			serving_count, serving_unit
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			serving_count, serving_unit,
+			solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
@@ -701,6 +761,7 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		novaVal, nutriscoreVal, satFatVal, additivesVal, sodiumVal,
 		physicalForm, nutriSourceVal, novaSourceVal,
 		servingCountVal, servingUnitVal,
+		solidLagVal, couplingVal, viscosityVal, matrixSourceVal, matrixRationaleVal,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -945,6 +1006,38 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		}
 	}
 
+	solidLagMin := existing.SolidLagMin
+	matrixCoupling := existing.MatrixCoupling
+	viscosity := existing.Viscosity
+	matrixSource := existing.MatrixSource
+	matrixRationale := existing.MatrixRationale
+	editedMatrixNums := false
+	if req.SolidLagMin != nil {
+		v := clampFiniteRange(*req.SolidLagMin, 0.0, 60.0, 10.0)
+		solidLagMin = &v
+		editedMatrixNums = true
+	}
+	if req.MatrixCoupling != nil {
+		v := clampFiniteRange(*req.MatrixCoupling, 0.0, 1.0, 100.0)
+		matrixCoupling = &v
+		editedMatrixNums = true
+	}
+	if req.Viscosity != nil {
+		v := clampFiniteRange(*req.Viscosity, 0.0, 1.0, 100.0)
+		viscosity = &v
+		editedMatrixNums = true
+	}
+	if req.MatrixSource != nil {
+		if norm := NormalizeMatrixSource(*req.MatrixSource); norm != "" {
+			matrixSource = norm
+		}
+	} else if editedMatrixNums {
+		matrixSource = MatrixSourceManual
+	}
+	if req.MatrixRationale != nil {
+		matrixRationale = strings.TrimSpace(*req.MatrixRationale)
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	_, err = tx.Exec(`
@@ -956,7 +1049,8 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			gi_rationale = ?, source = ?, gi_clamped = ?, updated_at = ?,
 			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?, sodium_mg = ?,
 			physical_form = ?, nutriscore_source = ?, nova_source = ?,
-			serving_count = ?, serving_unit = ?
+			serving_count = ?, serving_unit = ?,
+			solid_lag_min = ?, matrix_coupling = ?, viscosity = ?, matrix_source = ?, matrix_rationale = ?
 		WHERE id = ?`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
@@ -966,6 +1060,7 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		nullInt(novaGroup), nullStr(grade), nullFloat(satFat), nullInt(additivesCount), nullFloat(sodium),
 		physicalForm, nullStr(gradeSrc), nullStr(novaSrc),
 		nullFloat(servingCount), nullStrPtr(servingUnit),
+		nullFloat(solidLagMin), nullFloat(matrixCoupling), nullFloat(viscosity), nullStr(matrixSource), nullStr(matrixRationale),
 		id,
 	)
 	if err != nil {
@@ -1010,6 +1105,93 @@ func (s *Store) UpdateFoodGI(id int, tier string, gi int, clamped bool, rational
 		return ErrFoodNotFound
 	}
 	return nil
+}
+
+// UpdateFoodMatrix writes Food Matrix metadata onto a food record. When
+// onlyIfNotManual is true, records owned by 'manual' are preserved untouched.
+func (s *Store) UpdateFoodMatrix(id int, m FoodMatrixMetadata, onlyIfNotManual bool) (*FoodItem, error) {
+	conn, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	lag, coup, visc := ClampFoodMatrix(m.SolidLagMin, m.MatrixCoupling, m.Viscosity)
+	src := NormalizeMatrixSource(m.MatrixSource)
+	if src == "" {
+		src = MatrixSourceLLMNameOnly
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	var whereExtra string
+	if onlyIfNotManual {
+		whereExtra = ` AND COALESCE(matrix_source, '') != 'manual'`
+	}
+	res, err := conn.Exec(`
+		UPDATE foods
+		SET solid_lag_min = ?, matrix_coupling = ?, viscosity = ?, matrix_source = ?, matrix_rationale = ?, updated_at = ?
+		WHERE id = ?`+whereExtra,
+		lag, coup, visc, src, nullStr(strings.TrimSpace(m.MatrixRationale)), nowStr, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
+		if _, checkErr := s.GetFoodByID(id); checkErr != nil {
+			return nil, checkErr
+		}
+		return s.GetFoodByID(id)
+	}
+	return s.GetFoodByID(id)
+}
+
+// UpdateFoodIngredientsAndMatrix updates ingredients_text (recomputing NOVA if
+// computed) and optionally persists new Food Matrix metadata in a single write.
+func (s *Store) UpdateFoodIngredientsAndMatrix(id int, ingredientsText string, m *FoodMatrixMetadata) (*FoodItem, error) {
+	conn, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	existing, err := s.GetFoodByID(id)
+	if err != nil {
+		return nil, err
+	}
+	ing := strings.TrimSpace(ingredientsText)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	novaGroup := existing.NovaGroup
+	novaSrc := existing.NovaSource
+	if ing != "" && (novaGroup == nil || novaSrc == "" || novaSrc == NovaSourceComputedIngredients) {
+		if computed := ComputeNOVAGroupFromIngredients(ing); computed != nil {
+			novaGroup = computed
+			novaSrc = NovaSourceComputedIngredients
+		}
+	}
+
+	if m != nil {
+		lag, coup, visc := ClampFoodMatrix(m.SolidLagMin, m.MatrixCoupling, m.Viscosity)
+		src := NormalizeMatrixSource(m.MatrixSource)
+		if src == "" {
+			src = MatrixSourceLLMScan
+		}
+		_, err = conn.Exec(`
+			UPDATE foods
+			SET ingredients_text = ?, nova_group = ?, nova_source = ?,
+				solid_lag_min = ?, matrix_coupling = ?, viscosity = ?, matrix_source = ?, matrix_rationale = ?, updated_at = ?
+			WHERE id = ?`,
+			nullStr(ing), nullInt(novaGroup), nullStr(novaSrc),
+			lag, coup, visc, src, nullStr(strings.TrimSpace(m.MatrixRationale)), nowStr, id,
+		)
+	} else {
+		_, err = conn.Exec(`
+			UPDATE foods
+			SET ingredients_text = ?, nova_group = ?, nova_source = ?, updated_at = ?
+			WHERE id = ?`,
+			nullStr(ing), nullInt(novaGroup), nullStr(novaSrc), nowStr, id,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetFoodByID(id)
 }
 
 // DeleteFood removes a food item by ID.
