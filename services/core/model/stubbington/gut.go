@@ -55,6 +55,10 @@ import "math"
 // DefaultFatBrakeScale is the validated production dietary-fat gastric-braking multiplier.
 const DefaultFatBrakeScale = 1.50
 
+// DefaultFFAClearanceTau is the physiological basal plasma FFA clearance time constant (min),
+// producing acute 2-4h post-prandial Randle resistance rather than a multi-hour hangover.
+const DefaultFFAClearanceTau = 75.0
+
 // GutSubsystem holds parameters for multi-stream digestion.
 type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
@@ -94,6 +98,9 @@ type GutSubsystem struct {
 
 	// FatBrakeScale scales dietary-fat carb-emptying braking strength (<=0 uses DefaultFatBrakeScale=1.50; 1.0 = legacy neutral baseline).
 	FatBrakeScale float64
+
+	// FFAClearanceTau optionally overrides basal plasma FFA clearance tau (min; <=0 uses DefaultFFAClearanceTau=75.0).
+	FFAClearanceTau float64
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
@@ -674,16 +681,19 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		lipolysis += 10.0 * ((g.Ipb - insulinDelayed) / g.Ipb)
 	}
 	
+	baseFFATau := g.FFAClearanceTau
+	if baseFFATau <= 0 {
+		baseFFATau = DefaultFFAClearanceTau
+	}
+
 	// 2. Fasting/Starvation Drive (Ghrelin)
 	// Even if basal insulin is steady, deep fasting releases FFA to spare glucose for the brain.
-	// Fasting steady-state FFA ≈ 450 mg (lipolysis=2.50, tau=180 → 2.50*180=450). Basal
-	// lipolysis is scaled 2/3 (3.75 → 2.50) so the Arm 3a 1.5× slower clearance tail
-	// preserves the validated 450 mg fasting equilibrium and fasted muscle/hepatic
-	// FFA resistance (disposal.go/liver.go 450 thresholds) stays at 0%.
-	lipolysis += 2.50 * Ghrelin
+	// Fasting steady-state FFA ≈ 450 mg ((450/baseFFATau)*baseFFATau = 450). At default baseFFATau=75,
+	// basal lipolysis multiplier is 450/75 = 6.0 so fasted muscle/hepatic FFA resistance stays at 0%.
+	lipolysis += (450.0 / baseFFATau) * Ghrelin
 	
 	// 3. Active Clearance: Acute insulin accelerates plasma FFA clearance modestly (up to 2.0×,
-	//    keeping clearanceTau in [90, 180] min) because post-prandial LPL activity simultaneously liberates
+	//    keeping clearanceTau in [baseFFATau/2, baseFFATau] min) because post-prandial LPL activity simultaneously liberates
 	//    chylomicron spillover FFA rather than flushing exogenous lipid away at 15× basal speed.
 	insulinRatio := 1.0
 	if g.Ipb > 0 {
@@ -696,9 +706,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		insulinRatio = 2.0
 	}
 
-	// Arm 3a: 1.5× slower FFA clearance tail (was 120.0) — prolonged post-prandial
-	// FFA-driven insulin resistance matching validated overlay.
-	clearanceTau := 180.0 / insulinRatio
+	// Physiological FFA clearance tail (default DefaultFFAClearanceTau = 75.0 min).
+	clearanceTau := baseFFATau / insulinRatio
 
 	// Exogenous chylomicron spillover scaled from mg to FFA pool units (0.135 calibration:
 	// ~18g fat adds modest ~5-10% IR with clear decay by 6h; ~81g fat drives strong ~20-32% IR with meaningful decay by 6h).

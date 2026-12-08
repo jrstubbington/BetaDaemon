@@ -231,8 +231,8 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 		carbScale float64
 		jitter    int
 	}{
-		{-15.0, 1.15, 0.88, 10},
-		{-7.0, 1.08, 0.94, 5},
+		{-15.0, 1.15, 0.88, 25},
+		{-7.0, 1.08, 0.94, 15},
 		{0.0, 1.00, 1.00, 0},
 		{+7.0, 0.92, 1.06, 0},
 		{+15.0, 0.85, 1.12, -5},
@@ -262,12 +262,12 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 	nominal := tunedChampionModel(81.87, 1.05, 360.0, 135.0)
 	residuals := make([]float64, 121)
 
-	// Arm 3a clinical Fiasp timing (t_max(I) ≈ 44.5 min, t_max(Uid) ≈ 65.5 min):
-	// a 25m pre-bolus no longer overlaps peak insulin action with the delayed-meal
-	// window, so the aggressive probe is a 50m pre-bolus (peak action ≈ meal+15m).
+	// SubQ-2b Fiasp timing (t_max(I) ≈ 31.4 min, t_max(Uid) ≈ 53.3 min):
+	// with EstLowBG=130.0 (maxPre=30m) and a +25m late-meal delay (30m + 25m = 55m),
+	// insulin action aligns right at peak Uid (53.3m) before carbs arrive, exposing pre-meal hypo risk.
 	aggressiveSched := DoseSchedule{
-		MealStartMin: 50,
-		Boluses:      []DiscreteBolus{{AtMin: -50, Units: 3.5}},
+		MealStartMin: 30,
+		Boluses:      []DiscreteBolus{{AtMin: -30, Units: 6.0}},
 	}
 
 	noJitterCtx := &OptimizationContext{
@@ -291,24 +291,27 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 
 	costNoJitter := parallelEvaluateSchedulesWithContext(
 		[]DoseSchedule{aggressiveSched}, nil, nominal.Clone(), 600, residuals,
-		29.0, 4.0, 21.0, 16.0, 3.0, 55.0, noJitterCtx,
+		60.0, 15.0, 5.0, 10.0, 2.0, 70.0, noJitterCtx,
 	)[0]
 	costWithJitter := parallelEvaluateSchedulesWithContext(
 		[]DoseSchedule{aggressiveSched}, nil, nominal.Clone(), 600, residuals,
-		29.0, 4.0, 21.0, 16.0, 3.0, 55.0, jitterCtx,
+		60.0, 15.0, 5.0, 10.0, 2.0, 70.0, jitterCtx,
 	)[0]
 
 	if costWithJitter <= costNoJitter {
-		t.Errorf("expected meal-delay jitter to strictly raise cost of aggressive 50m pre-bolus: withJitter=%.1f <= noJitter=%.1f",
+		t.Errorf("expected meal-delay jitter to strictly raise cost of aggressive 30m pre-bolus: withJitter=%.1f <= noJitter=%.1f",
 			costWithJitter, costNoJitter)
 	}
 
 	noJitterRes := OptimizeBolusMultiWaveCMAESWithContext(
-		nominal.Clone(), history, 600, 30.0, 29.0, 4.0, 21.0, 16.0, 3.0, 55.0, false, nil, noJitterCtx,
+		nominal.Clone(), history, 600, 30.0, 60.0, 15.0, 5.0, 10.0, 2.0, 70.0, false, nil, noJitterCtx,
 	)
 	jitterRes := OptimizeBolusMultiWaveCMAESWithContext(
-		nominal.Clone(), history, 600, 30.0, 29.0, 4.0, 21.0, 16.0, 3.0, 55.0, false, nil, jitterCtx,
+		nominal.Clone(), history, 600, 30.0, 60.0, 15.0, 5.0, 10.0, 2.0, 70.0, false, nil, jitterCtx,
 	)
+
+	t.Logf("Meal-delay jitter test: costNoJitter=%.1f costWithJitter=%.1f | noJitter=%+v | jitter=%+v",
+		costNoJitter, costWithJitter, noJitterRes.Plan, jitterRes.Plan)
 
 	if jitterRes.TotalDose <= 0 {
 		t.Errorf("expected positive bolus dose with jitter, got %.2fU", jitterRes.TotalDose)

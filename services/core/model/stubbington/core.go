@@ -343,6 +343,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		Kn: p.Kn, EnableNiacinamide: true,
 		EnableDualPathway: true, KLymph: p.KLymph,
 		Kdeg: p.Kdeg, EnableDepotPenalty: false,
+		EnableSiteAgePenalty:      false,
 		EnableExerciseSCBloodFlow: true,
 	}
 
@@ -382,7 +383,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG:         p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
-		EnableFastingReceptorUpReg:      true,
+		EnableFastingReceptorUpReg:      false,
 		EnableExerciseContractionUptake: true,
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           false, // Chronic glucotoxicity is captured by T1D kp2=0.0007 and RenalThreshold=200; acute feedback loop disabled per ablation findings
@@ -480,10 +481,7 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	kdeg := p.Kdeg * 0.50
 
 	kFast := p.BaseKtr
-	monomerFraction := 0.0
-	if m.Insulin.EnableNiacinamide {
-		monomerFraction = 0.30
-	}
+	monomerFraction := m.Insulin.monomerFraction()
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
@@ -496,9 +494,13 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 			T1 := hexamerRate / (kFast + kdeg)
 			T2 := (kFast * T1) / (kFast + kdeg)
 			T3 := (kFast * T2) / (kFast + kdeg)
+			TLymph := (fSlow * kFast * T3) / kLymph
+			if m.Insulin.HexamerTwoTank {
+				T3 = 0
+				TLymph = (fSlow * kFast * T2) / kLymph
+			}
 			T4 := monomerRate / kFast
 			T5 := T4
-			TLymph := (fSlow * kFast * T3) / kLymph
 
 			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
 			niaRatio := 0.0
@@ -517,11 +519,17 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 		T1 := hexamerRate / (kFast + kdeg)
 		T2 := (kFast * T1) / (kFast + kdeg)
 		T3 := (kFast * T2) / (kFast + kdeg)
+		TLymph := (fSlow * kFast * T3) / kLymph
+		hexExit := T3
+		if m.Insulin.HexamerTwoTank {
+			T3 = 0
+			TLymph = (fSlow * kFast * T2) / kLymph
+			hexExit = T2
+		}
 		T4 := monomerRate / kFast
 		T5 := T4
-		TLymph := (fSlow * kFast * T3) / kLymph
 		depotPmol = T1 + T2 + T3 + T4 + T5 + TLymph
-		raIBasal = (kFast*T5 + fFast*kFast*T3 + kLymph*TLymph) / p.BW
+		raIBasal = (kFast*T5 + fFast*kFast*hexExit + kLymph*TLymph) / p.BW
 	} else {
 		raIBasal = basalPmolMin / p.BW
 	}
@@ -622,10 +630,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	// Calculate steady-state kFast (finds equilibrium with NiaSc)
 	kFast := p.BaseKtr
 
-	monomerFraction := 0.0
-	if m.Insulin.EnableNiacinamide {
-		monomerFraction = 0.30
-	}
+	monomerFraction := m.Insulin.monomerFraction()
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
@@ -642,9 +647,13 @@ func (m *StubbingtonModel) InitializeFastingState() {
 			T1 := hexamerRate / (kFast + kdeg)
 			T2 := (kFast * T1) / (kFast + kdeg)
 			T3 := (kFast * T2) / (kFast + kdeg)
+			TLymph := (fSlow * kFast * T3) / kLymph
+			if m.Insulin.HexamerTwoTank {
+				T3 = 0
+				TLymph = (fSlow * kFast * T2) / kLymph
+			}
 			T4 := monomerRate / kFast
 			T5 := T4
-			TLymph := (fSlow * kFast * T3) / kLymph
 
 			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
 
@@ -664,9 +673,15 @@ func (m *StubbingtonModel) InitializeFastingState() {
 		T1 := hexamerRate / (kFast + kdeg)
 		T2 := (kFast * T1) / (kFast + kdeg)
 		T3 := (kFast * T2) / (kFast + kdeg)
+		TLymph := (fSlow * kFast * T3) / kLymph
+		hexExit := T3
+		if m.Insulin.HexamerTwoTank {
+			T3 = 0
+			TLymph = (fSlow * kFast * T2) / kLymph
+			hexExit = T2
+		}
 		T4 := monomerRate / kFast
 		T5 := T4
-		TLymph := (fSlow * kFast * T3) / kLymph
 
 		m.State[StateT1] = T1
 		m.State[StateT2] = T2
@@ -676,7 +691,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 		m.State[StateTLymph] = TLymph
 
 		// Exact delivery into plasma accounting for kdeg loss
-		RaI_basal = (kFast*T5 + fFast*kFast*T3 + kLymph*TLymph) / p.BW
+		RaI_basal = (kFast*T5 + fFast*kFast*hexExit + kLymph*TLymph) / p.BW
 	} else {
 		RaI_basal = basalPmolMin / p.BW
 	}
@@ -721,7 +736,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = effectiveIpb // Adaptive zero-point starts at peripheral basal I
 	m.State[StateGhrelin] = 1.0           // Assume starting in fully fasted/hungry state
-	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting (lipolysis=2.50, clearanceTau=180)
+	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting ((450/tau)*tau = 450, default tau=75)
 	m.PrevBG = p.Gpb
 }
 
@@ -811,10 +826,10 @@ func (m *StubbingtonModel) AddInsulin(units float64) {
 	}
 
 	if m.Insulin.EnableNiacinamide {
-		// Fiasp: True biphasic model matching insulin.go (30% monomer / 70% hexamer).
+		// Fiasp: True biphasic model matching insulin.go (60% default monomer / 40% hexamer).
 		// Monomers enter the 2-compartment diffusion chain (T4 -> T5 -> plasma).
-		// Hexamers split between superficial dissociation (T1 -> T3) and deep TLymph pool.
-		monomer := pmol * 0.30
+		// Hexamers split between superficial dissociation and deep TLymph pool.
+		monomer := pmol * m.Insulin.monomerFraction()
 		hexamer := pmol - monomer
 		deepHex := hexamer * deepFraction
 		fastHex := hexamer - deepHex

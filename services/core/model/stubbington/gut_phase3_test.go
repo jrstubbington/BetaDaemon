@@ -53,65 +53,93 @@ func TestFastedFFAEquilibriumZeroDrift(t *testing.T) {
 }
 
 func TestModerateFatCorndogsRandleResistance(t *testing.T) {
-	m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
-	m.SetWallClockHour(12.0)
-	m.AddInsulin(3.5)
-	m.AddMeal(46.0, 20.0, 18.0, 12.0, 2.0, 55.0)
+	runCase := func(ffaTau float64, checkLegacy bool) {
+		m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
+		m.SetWallClockHour(12.0)
+		if ffaTau > 0 {
+			m.Gut.FFAClearanceTau = ffaTau
+		}
+		m.AddInsulin(3.5)
+		m.AddMeal(46.0, 20.0, 18.0, 12.0, 2.0, 55.0)
 
-	var peakDrop, dropAt240, dropAt360 float64
-	var peakFFA, ffaAt360 float64
-	for min := 0; min <= 480; min++ {
-		ffa := m.State[StatePlasmaFFA]
-		drop := muscleVmxDropPct(ffa)
-		if ffa > peakFFA {
-			peakFFA = ffa
+		var peakDrop, dropAt120, dropAt240, dropAt360 float64
+		var peakFFA, ffaAt360 float64
+		var peakMin int
+		for min := 0; min <= 480; min++ {
+			ffa := m.State[StatePlasmaFFA]
+			drop := muscleVmxDropPct(ffa)
+			if ffa > peakFFA {
+				peakFFA = ffa
+				peakMin = min
+			}
+			if drop > peakDrop {
+				peakDrop = drop
+			}
+			if min == 120 {
+				dropAt120 = drop
+			}
+			if min == 240 {
+				dropAt240 = drop
+			}
+			if min == 360 {
+				ffaAt360 = ffa
+				dropAt360 = drop
+			}
+			if min < 480 {
+				next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
+				m.SetStateVector(next)
+				m.AdvanceWallClock(1.0)
+			}
 		}
-		if drop > peakDrop {
-			peakDrop = drop
+		t.Logf("Corndogs 18gF (ffaTau=%.0f): peakDrop=%.2f%% @ %dm (peakFFA=%.1f), 120m=%.2f%%, 240m=%.2f%%, 360m=%.2f%% (FFA=%.1f)",
+			ffaTau, peakDrop, peakMin, peakFFA, dropAt120, dropAt240, dropAt360, ffaAt360)
+
+		if checkLegacy {
+			if peakDrop < 3.0 || peakDrop > 25.0 {
+				t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 25%%], got %.2f%%", peakDrop)
+			}
+			if dropAt240 <= 2.0 {
+				t.Fatalf("expected 18g F Corndogs resistance active at t=240m (>2%%), got %.2f%%", dropAt240)
+			}
+			if ffaAt360 >= 0.92*peakFFA {
+				t.Fatalf("expected 18g F Corndogs FFA at t=360m to decay below 0.92*peak (got %.2f vs peak %.2f)", ffaAt360, peakFFA)
+			}
+			if dropAt360 >= 0.95*peakDrop {
+				t.Fatalf("expected 18g F Corndogs muscle Vmx drop at t=360m < 0.95*peakDrop (got %.2f%% vs peak %.2f%%)", dropAt360, peakDrop)
+			}
+			return
 		}
-		if min == 240 {
-			dropAt240 = drop
+
+		// Clean-B physiological tau=75m: modest acute peak (<=10%) around 1-2h, largely cleared by 6h.
+		if peakDrop < 2.0 || peakDrop > 15.0 {
+			t.Fatalf("tau=75m: expected 18g F Corndogs peak muscle Vmx drop in [2%%, 15%%], got %.2f%%", peakDrop)
 		}
-		if min == 360 {
-			ffaAt360 = ffa
-			dropAt360 = drop
+		if ffaAt360 >= 0.85*peakFFA {
+			t.Fatalf("tau=75m: expected 18g F Corndogs FFA at t=360m < 0.85*peak (got %.2f vs peak %.2f)", ffaAt360, peakFFA)
 		}
-		if min < 480 {
-			next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
-			m.SetStateVector(next)
-			m.AdvanceWallClock(1.0)
+		if dropAt360 > dropAt120 {
+			t.Fatalf("tau=75m: expected 18g F Corndogs resistance to clear by 360m vs 120m (360m=%.2f%% vs 120m=%.2f%%)", dropAt360, dropAt120)
 		}
 	}
 
-	// Arm 3a (1.5× FFA clearance tail): slower clearance raises peak FFA exposure,
-	// so an 18g fat meal now peaks near ~19% muscle Vmx attenuation.
-	if peakDrop < 3.0 || peakDrop > 25.0 {
-		t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 25%%], got %.2f%%", peakDrop)
-	}
-	if dropAt240 <= 2.0 {
-		t.Fatalf("expected 18g F Corndogs resistance active at t=240m (>2%%), got %.2f%%", dropAt240)
-	}
-	if ffaAt360 >= 0.92*peakFFA {
-		t.Fatalf("expected 18g F Corndogs FFA at t=360m to decay below 0.92*peak (got %.2f vs peak %.2f)", ffaAt360, peakFFA)
-	}
-	// Arm 3a (1.5× FFA clearance tail): FFA-driven resistance decays much slower,
-	// so at t=360m the drop may still be near ~90% of peak (was < 65% pre-Arm-3a).
-	if dropAt360 >= 0.95*peakDrop {
-		t.Fatalf("expected 18g F Corndogs muscle Vmx drop at t=360m < 0.95*peakDrop (got %.2f%% vs peak %.2f%%)", dropAt360, peakDrop)
-	}
+	runCase(0.0, false)  // DefaultFFAClearanceTau = 75.0
+	runCase(180.0, true) // Legacy 180m baseline
 }
 
 func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
-	runCase := func(fatBrakeScale, maxDecayRatioAt360 float64) {
+	runCase := func(fatBrakeScale, ffaTau, maxDecayRatioAt360 float64, checkLegacy bool) {
 		m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
 		m.SetWallClockHour(12.0)
 		if fatBrakeScale > 0 {
 			m.Gut.FatBrakeScale = fatBrakeScale
 		}
+		if ffaTau > 0 {
+			m.Gut.FFAClearanceTau = ffaTau
+		}
 		m.AddInsulin(10.1)
 		m.AddMeal(204.0, 13.0, 81.0, 56.0, 8.0, 71.0)
 
-		var peakDrop, dropAt300 float64
+		var peakDrop, dropAt120, dropAt240, dropAt300 float64
 		var peakFFA, ffaAt360 float64
 		var peakMin int
 		var peakSnap []float64
@@ -128,6 +156,12 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 				peakSnap = make([]float64, len(m.State))
 				copy(peakSnap, m.State)
 			}
+			if min == 120 {
+				dropAt120 = drop
+			}
+			if min == 240 {
+				dropAt240 = drop
+			}
 			if min == 300 {
 				dropAt300 = drop
 			}
@@ -140,22 +174,41 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 				m.AdvanceWallClock(1.0)
 			}
 		}
+		t.Logf("TacoBell 81gF (scale=%.2f, tau=%.0f): peakDrop=%.2f%% @ %dm (peakFFA=%.1f), 120m=%.2f%%, 240m=%.2f%%, 300m=%.2f%%, 360mFFA=%.1f (ratio=%.3f)",
+			fatBrakeScale, ffaTau, peakDrop, peakMin, peakFFA, dropAt120, dropAt240, dropAt300, ffaAt360, ffaAt360/peakFFA)
 
-		if peakDrop < 20.0 || peakDrop > 38.0 {
-			t.Fatalf("scale=%.2f: expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 38%%], got %.2f%% @ t=%dm",
-				fatBrakeScale, peakDrop, peakMin)
-		}
-		if peakMin < 150 || peakMin > 360 {
-			t.Fatalf("scale=%.2f: expected 81g F Taco Bell FFA resistance peak in [150, 360] min, got t=%dm",
-				fatBrakeScale, peakMin)
-		}
-		if dropAt300 <= 10.0 {
-			t.Fatalf("scale=%.2f: expected sustained 81g F resistance at t=300m (>10%%), got %.2f%%",
-				fatBrakeScale, dropAt300)
-		}
-		if ffaAt360 >= maxDecayRatioAt360*peakFFA {
-			t.Fatalf("scale=%.2f: expected 81g F Taco Bell FFA at t=360m to decay below %.2f*peak (got %.2f vs peak %.2f)",
-				fatBrakeScale, maxDecayRatioAt360, ffaAt360, peakFFA)
+		if checkLegacy {
+			if peakDrop < 20.0 || peakDrop > 38.0 {
+				t.Fatalf("scale=%.2f tau=%.0f: expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 38%%], got %.2f%% @ t=%dm",
+					fatBrakeScale, ffaTau, peakDrop, peakMin)
+			}
+			if peakMin < 150 || peakMin > 360 {
+				t.Fatalf("scale=%.2f tau=%.0f: expected 81g F Taco Bell FFA resistance peak in [150, 360] min, got t=%dm",
+					fatBrakeScale, ffaTau, peakMin)
+			}
+			if dropAt300 <= 10.0 {
+				t.Fatalf("scale=%.2f tau=%.0f: expected sustained 81g F resistance at t=300m (>10%%), got %.2f%%",
+					fatBrakeScale, ffaTau, dropAt300)
+			}
+			if ffaAt360 >= maxDecayRatioAt360*peakFFA {
+				t.Fatalf("scale=%.2f tau=%.0f: expected 81g F Taco Bell FFA at t=360m to decay below %.2f*peak (got %.2f vs peak %.2f)",
+					fatBrakeScale, ffaTau, maxDecayRatioAt360, ffaAt360, peakFFA)
+			}
+		} else {
+			if peakDrop < 10.0 || peakDrop > 30.0 {
+				t.Fatalf("tau=75m: expected 81g F Taco Bell peak muscle Vmx drop in [10%%, 30%%], got %.2f%% @ t=%dm",
+					peakDrop, peakMin)
+			}
+			if peakMin < 45 || peakMin > 180 {
+				t.Fatalf("tau=75m: expected 81g F Taco Bell FFA resistance peak in [45, 180] min, got t=%dm", peakMin)
+			}
+			if dropAt240 <= 1.0 {
+				t.Fatalf("tau=75m: expected acute 2-4h 81g F resistance still measurable at t=240m (>1%%), got %.2f%%", dropAt240)
+			}
+			if ffaAt360 >= maxDecayRatioAt360*peakFFA {
+				t.Fatalf("tau=75m: expected 81g F Taco Bell FFA at t=360m to decay below %.2f*peak (got %.2f vs peak %.2f)",
+					maxDecayRatioAt360, ffaAt360, peakFFA)
+			}
 		}
 
 		// Verify active hepatic EGP resistance at peak FFA against neutral FFA=450 with identical insulin/glycogen.
@@ -167,15 +220,15 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 		egpHigh := mHigh.GetDiagnostics().EGP
 		egpNeutral := mNeutral.GetDiagnostics().EGP
 		if egpHigh <= egpNeutral {
-			t.Fatalf("scale=%.2f: expected hepatic FFA resistance to raise EGP at peak FFA (%.4f <= neutral %.4f)",
-				fatBrakeScale, egpHigh, egpNeutral)
+			t.Fatalf("scale=%.2f tau=%.0f: expected hepatic FFA resistance to raise EGP at peak FFA (%.4f <= neutral %.4f)",
+				fatBrakeScale, ffaTau, egpHigh, egpNeutral)
 		}
 	}
 
-	// DefaultFatBrakeScale = 1.50 slightly delays heavy-fat gastric emptying, so t=360m FFA decays to ~0.853x peak
-	// (vs < 0.85x under legacy FatBrakeScale=1.0).
-	runCase(0.0, 0.88)
-	runCase(1.0, 0.85)
+	// Clean-B default (FatBrakeScale=1.50, FFAClearanceTau=75.0) + explicit legacy 180m baselines.
+	runCase(0.0, 0.0, 0.75, false)
+	runCase(0.0, 180.0, 0.88, true)
+	runCase(1.0, 180.0, 0.85, true)
 }
 
 func TestProteinGNGTimingAndDelivery(t *testing.T) {

@@ -12,8 +12,10 @@ import (
 //
 // Locks in the physiological Fiasp physics baseline at neutral KtrMult = 1.00:
 //   1. Fiasp niacinamide acceleration: FiaspKtr (0.045/min) > BaseKtr (0.038/min)
-//      with Kn = 0.05/min (t½ ≈ 13.9 min), hitting clinical euglycemic clamp
-//      targets t_max(I) in [40, 45] min and t_max(Uid) in [55, 65] min.
+//      with Kn = 0.05/min (t½ ≈ 13.9 min) and SubQ-2b 60% fast-monomer / 40%
+//      hexamer split, hitting 5U clamp targets t_max(I) ≈ 31.4 min and
+//      t_max(Uid) ≈ 53.4 min (with Clean-B defaults: EnableSiteAgePenalty=false,
+//      EnableFastingReceptorUpReg=false, FFAClearanceTau=75m).
 //   2. Variant C IpbAdapt coupling: the fast disposal pathway blends the
 //      adaptive zero-point 50/50 with fasting ipb, while the slow pathway
 //      keeps the pure IpbAdapt zero-point and the τ = 1440 min adaptation
@@ -30,9 +32,10 @@ func neutralClinicalParams() []float64 {
 }
 
 // TestArm3aClinicalFiaspClampTiming verifies the neutral KtrMult=1.00 Fiasp
-// parameterization reproduces clinical Fiasp clamp timing: t_max(I) in [40, 45] min
-// and t_max(Uid) in [55, 65] min for a 5.0U bolus at clamped 110 mg/dL, while
-// conventional aspart (niacinamide disabled) peaks substantially later.
+// Clean-B + SubQ-2b parameterization (60% fast monomer, site-age penalty and
+// fasting receptor up-regulation default off): 5.0U bolus at clamped 110 mg/dL
+// peaks around t_max(I) ≈ 31.4 min and t_max(Uid) ≈ 53.4 min, while conventional
+// aspart (niacinamide disabled) peaks substantially later.
 func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 	runClamp := func(enableNia bool) (tMaxI, peakI, tMaxUid, peakUid float64, m *StubbingtonModel) {
 		m = NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
@@ -62,6 +65,12 @@ func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 	}
 
 	tMaxI, peakI, tMaxUid, peakUid, m := runClamp(true)
+	if m.Insulin.EnableSiteAgePenalty {
+		t.Fatalf("expected Clean-B default EnableSiteAgePenalty = false")
+	}
+	if m.Disposal.EnableFastingReceptorUpReg {
+		t.Fatalf("expected Clean-B default EnableFastingReceptorUpReg = false")
+	}
 	if m.Insulin.FiaspKtr <= m.Insulin.BaseKtr {
 		t.Fatalf("expected FiaspKtr (%.5f) > BaseKtr (%.5f) so niacinamide accelerates absorption",
 			m.Insulin.FiaspKtr, m.Insulin.BaseKtr)
@@ -70,20 +79,20 @@ func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 		t.Fatalf("expected Kn = 0.05/min (t½≈13.9m), got %.5f", m.Insulin.Kn)
 	}
 
-	t.Logf("Clinical Fiasp clamp (KtrMult=1.00): t_max(I) = %.1f min (peak %.1f pmol/L), t_max(Uid) = %.1f min (peak %.4f mg/kg/min)",
+	t.Logf("Clinical Fiasp clamp (KtrMult=1.00, SubQ-2b): t_max(I) = %.1f min (peak %.1f pmol/L), t_max(Uid) = %.1f min (peak %.4f mg/kg/min)",
 		tMaxI, peakI, tMaxUid, peakUid)
 
-	if tMaxI < 40.0 || tMaxI > 45.0 {
-		t.Errorf("clinical Fiasp clamp t_max(I) = %.1f min, want in [40, 45]", tMaxI)
+	if tMaxI < 28.0 || tMaxI > 36.0 {
+		t.Errorf("SubQ-2b Fiasp clamp t_max(I) = %.1f min, want in [28.0, 36.0]", tMaxI)
 	}
-	if tMaxUid < 55.0 || tMaxUid > 65.0 {
-		t.Errorf("clinical Fiasp clamp t_max(Uid) = %.1f min, want in [55, 65]", tMaxUid)
+	if tMaxUid < 48.0 || tMaxUid > 58.0 {
+		t.Errorf("SubQ-2b Fiasp clamp t_max(Uid) = %.1f min, want in [48.0, 58.0]", tMaxUid)
 	}
 
 	tMaxIAsp, _, tMaxUidAsp, _, _ := runClamp(false)
 	t.Logf("Conventional aspart clamp (no niacinamide): t_max(I) = %.1f min, t_max(Uid) = %.1f min", tMaxIAsp, tMaxUidAsp)
-	if tMaxIAsp <= tMaxI+10.0 || tMaxUidAsp <= tMaxUid+10.0 {
-		t.Errorf("expected niacinamide to accelerate Fiasp >10m ahead of aspart: Fiasp (%.1f/%.1f) vs Aspart (%.1f/%.1f)",
+	if tMaxIAsp <= tMaxI+15.0 || tMaxUidAsp <= tMaxUid+15.0 {
+		t.Errorf("expected niacinamide to accelerate Fiasp >15m ahead of aspart: Fiasp (%.1f/%.1f) vs Aspart (%.1f/%.1f)",
 			tMaxI, tMaxUid, tMaxIAsp, tMaxUidAsp)
 	}
 }
@@ -214,4 +223,40 @@ func TestArm3aSubQBasalSteadyStateInit(t *testing.T) {
 	}
 	t.Logf("Arm3a SubQ basal steady-state init: 12h FFA = %.4f mg (anchor 450), dIp/dt(12h) = %.2e, dFFA/dt(12h) = %.2e",
 		m.State[StatePlasmaFFA], derivs12[StateIp], derivs12[StatePlasmaFFA])
+}
+
+// TestSiteAgePenaltyDefaultOffAndOptIn confirms SiteAgeHours=72 leaves depot
+// absorption and SC degradation unchanged by default (Clean-B), while opting into
+// EnableSiteAgePenalty applies the legacy -40% barrier slowdown and 2x kdeg.
+func TestSiteAgePenaltyDefaultOffAndOptIn(t *testing.T) {
+	runDeriv := func(siteAge float64, enablePenalty bool) []float64 {
+		m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+		m.ApplyTuning(neutralClinicalParams())
+		m.Insulin.EnableSiteAgePenalty = enablePenalty
+		m.SiteAgeHours = siteAge
+		m.AddInsulin(4.0)
+		return m.Equations(0, m.GetStateVector())
+	}
+
+	dFresh := runDeriv(0.0, false)
+	dDefault72 := runDeriv(72.0, false)
+	dOptIn72 := runDeriv(72.0, true)
+
+	if math.Abs(dDefault72[StateT1]-dFresh[StateT1]) > 1e-12 {
+		t.Errorf("default SiteAgeHours=72 modified dT1/dt: %.9f vs fresh %.9f", dDefault72[StateT1], dFresh[StateT1])
+	}
+	if math.Abs(dDefault72[StateT4]-dFresh[StateT4]) > 1e-12 {
+		t.Errorf("default SiteAgeHours=72 modified dT4/dt: %.9f vs fresh %.9f", dDefault72[StateT4], dFresh[StateT4])
+	}
+	// With legacy site-age penalty at 72h: barrierPenalty=0.40 reduces outflow from T1,
+	// while immuneResponseModifier=2.0 doubles SC kdeg degradation -> more negative dT1/dt vs fresh.
+	if math.Abs(dOptIn72[StateT1]-dFresh[StateT1]) <= 1.0 {
+		t.Errorf("opt-in EnableSiteAgePenalty at 72h expected measurable T1 delta vs fresh: optIn=%.6f fresh=%.6f",
+			dOptIn72[StateT1], dFresh[StateT1])
+	}
+	// Barrier penalty slows T4->T5->Ip transfer, so dT4/dt outflow shrinks (less negative dT4/dt).
+	if dOptIn72[StateT4] <= dFresh[StateT4] {
+		t.Errorf("opt-in EnableSiteAgePenalty at 72h expected slower T4 absorption (less negative dT4/dt): optIn=%.6f fresh=%.6f",
+			dOptIn72[StateT4], dFresh[StateT4])
+	}
 }

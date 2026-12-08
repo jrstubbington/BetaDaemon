@@ -53,8 +53,29 @@ type InsulinSubsystem struct {
 	// Depot penalty
 	EnableDepotPenalty bool
 
+	// Site-age barrier & macrophage degradation penalties (default off; opt-in for legacy ablations).
+	EnableSiteAgePenalty bool
+
 	// Exercise SC blood flow
 	EnableExerciseSCBloodFlow bool
+
+	// Opt-in SubQ architecture switches (HexamerTwoTank default false; MonomerFractionOverride <=0 uses DefaultMonomerFraction).
+	HexamerTwoTank          bool    // Bypass T3: 2-tank T1->T2 hexamer chain instead of T1->T2->T3
+	MonomerFractionOverride float64 // Overrides DefaultMonomerFraction (0.60) when > 0 && <= 1
+}
+
+// DefaultMonomerFraction is the fast-absorbing monomer fraction for Fiasp boluses
+// validated by the SubQ-2b benchmark (60% fast monomer / 40% hexamer).
+const DefaultMonomerFraction = 0.60
+
+func (ins *InsulinSubsystem) monomerFraction() float64 {
+	if !ins.EnableNiacinamide {
+		return 0.0
+	}
+	if ins.MonomerFractionOverride > 0 && ins.MonomerFractionOverride <= 1.0 {
+		return ins.MonomerFractionOverride
+	}
+	return DefaultMonomerFraction
 }
 
 // ComputeDerivatives calculates all insulin subsystem derivatives.
@@ -115,19 +136,22 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// ─── Site Age: Fibrous Encapsulation ────────────────────────────────
-	siteAge := ctx.SiteAgeHours // Ranges from 0.0 to 72.0+
+	// Disabled by default (Clean-B); enable via EnableSiteAgePenalty for legacy ablations.
+	if ins.EnableSiteAgePenalty {
+		siteAge := ctx.SiteAgeHours // Ranges from 0.0 to 72.0+
 
-	// 1. The Fibrous Barrier Penalty (Slows Absorption)
-	// Drops kFast by up to 40% as the site approaches 72 hours
-	barrierPenalty := 0.0
-	if siteAge > 48.0 {
-		// Scales smoothly from 0% at 48h to ~40% at 72h
-		barrierPenalty = 0.40 * (siteAge - 48.0) / 24.0
-		if barrierPenalty > 0.60 {
-			barrierPenalty = 0.60 // Cap at 60% degradation
+		// 1. The Fibrous Barrier Penalty (Slows Absorption)
+		// Drops kFast by up to 40% as the site approaches 72 hours
+		barrierPenalty := 0.0
+		if siteAge > 48.0 {
+			// Scales smoothly from 0% at 48h to ~40% at 72h
+			barrierPenalty = 0.40 * (siteAge - 48.0) / 24.0
+			if barrierPenalty > 0.60 {
+				barrierPenalty = 0.60 // Cap at 60% degradation
+			}
 		}
+		kFast *= (1.0 - barrierPenalty)
 	}
-	kFast *= (1.0 - barrierPenalty)
 
 	// Exercise-induced SC blood flow acceleration
 	if ins.EnableExerciseSCBloodFlow && ctx.ActivityLevel > 0 {
@@ -162,12 +186,9 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	kLymph *= atbfClamp
 
 	// ─── 5-Compartment Erlang Chain ODEs ─────────────────────────────────
-	// Fiasp contains a stabilized monomer fraction (~30%) that absorbs almost immediately,
-	// while the remaining hexamers (~70%) must dissociate (T1 -> T3).
-	monomerFraction := 0.0
-	if ins.EnableNiacinamide {
-		monomerFraction = 0.30 // Restored to actual chemical fraction (30% monomer/dimer)
-	}
+	// Fiasp contains a stabilized monomer fraction (~30% default) that absorbs almost immediately,
+	// while the remaining hexamers (~70%) must dissociate (T1 -> T3, or T1 -> T2 if HexamerTwoTank).
+	monomerFraction := ins.monomerFraction()
 	
 	monomerRate := insulinRate * monomerFraction
 	hexamerRate := insulinRate * (1.0 - monomerFraction)
@@ -217,11 +238,11 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// 2. The Macrophage Degradation Modifier (Destroys Insulin)
-	// Increases kdeg as the immune system swarms the site
+	// Increases kdeg as the immune system swarms the site (when EnableSiteAgePenalty is enabled).
 	immuneResponseModifier := 1.0
-	if siteAge > 24.0 {
+	if ins.EnableSiteAgePenalty && ctx.SiteAgeHours > 24.0 {
 		// kdeg slowly doubles by hour 72 and caps at 3.0 (120h wear)
-		immuneResponseModifier = 1.0 + (siteAge-24.0)/48.0
+		immuneResponseModifier = 1.0 + (ctx.SiteAgeHours-24.0)/48.0
 		if immuneResponseModifier > 3.0 {
 			immuneResponseModifier = 3.0
 		}
@@ -236,16 +257,20 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 
 	derivs[StateT1] = normalHexamerRate - kDissoc*T1 - kdeg*T1
 	derivs[StateT2] = kDissoc*T1 - kDissoc*T2 - kdeg*T2
-	derivs[StateT3] = kDissoc*T2 - kDissoc*T3 - kdeg*T3
 	derivs[StateT4] = monomerRate - kDiff*T4 // Monomers only
 	derivs[StateT5] = kDiff*T4 - kDiff*T5
-	derivs[StateTLymph] = deepRate + fSlow*kDissoc*T3 - kLymph*TLymph
 
-	// Insulin appearance from both pathways + direct 3-compartment hexamer dump.
-	// T5 exit rate uses kDiff (not kFast) to match the ODE exit velocity.
-	// Using kFast here when kDiff = kFast * hydrostaticMultiplier was deleting
-	// 33% of the monomer pool into the void (mass leak).
-	RaI := (kDiff*T5 + fFast*kDissoc*T3 + kLymph*TLymph) / ctx.BW
+	var RaI float64
+	if ins.HexamerTwoTank {
+		// 2-tank hexamer chain: T2 exits directly to plasma/lymph; drain any residual T3 safely.
+		derivs[StateT3] = -kDissoc*T3 - kdeg*T3
+		derivs[StateTLymph] = deepRate + fSlow*kDissoc*T2 - kLymph*TLymph
+		RaI = (kDiff*T5 + fFast*kDissoc*T2 + kDissoc*T3 + kLymph*TLymph) / ctx.BW
+	} else {
+		derivs[StateT3] = kDissoc*T2 - kDissoc*T3 - kdeg*T3
+		derivs[StateTLymph] = deepRate + fSlow*kDissoc*T3 - kLymph*TLymph
+		RaI = (kDiff*T5 + fFast*kDissoc*T3 + kLymph*TLymph) / ctx.BW
+	}
 
 	// ─── Plasma Kinetics ────────────────────────────────────────────────
 	HE := ins.M5 * Il
