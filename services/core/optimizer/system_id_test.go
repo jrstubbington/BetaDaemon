@@ -71,8 +71,8 @@ func TestDiscoverEmergentClinicalRatios(t *testing.T) {
 		t.Errorf("expected ISM=2.0 to yield higher DiscoveredICR than ISM=1.0: r2=%.1f vs r1=%.1f",
 			r2.DiscoveredICR, r1.DiscoveredICR)
 	}
-	if r1.PeakActionMin < 25 || r1.PeakActionMin > 120 {
-		t.Errorf("expected PeakActionMin in [25, 120], got %d min", r1.PeakActionMin)
+	if r1.PeakActionMin < 55 || r1.PeakActionMin > 65 {
+		t.Errorf("expected PeakActionMin (net Uid / clinical GIR peak) in [55, 65], got %d min", r1.PeakActionMin)
 	}
 }
 
@@ -262,10 +262,10 @@ func TestDiscoverEmergentClinicalRatiosWithBasal(t *testing.T) {
 	r := DiscoverEmergentClinicalRatiosWithBasal(81.87, 1.12, base)
 	t.Logf("Custom basal 1.12 U/hr: CF=%.1f mg/dL/U, ICR=1:%.1fg, PeakAction=%d min",
 		r.DiscoveredCF, r.DiscoveredICR, r.PeakActionMin)
-	// Arm 3a: peak -dBG/dt lands near ~100 min with the clinical Fiasp cascade
-	// (t_max(Uid) ≈ 65.5 min plus receptor/GLUT4 effector lag).
-	if r.PeakActionMin < 25 || r.PeakActionMin > 120 {
-		t.Errorf("expected PeakActionMin (-dBG/dt) in [25, 120], got %d min", r.PeakActionMin)
+	// Clinical Fiasp GIR timing: PeakActionMin tracks net insulin-mediated disposal
+	// (Uid) peak in [55, 65] min at neutral KtrMult=1.00.
+	if r.PeakActionMin < 55 || r.PeakActionMin > 65 {
+		t.Errorf("expected PeakActionMin (net Uid) in [55, 65], got %d min", r.PeakActionMin)
 	}
 	if r.DiscoveredCF <= 15.0 || r.DiscoveredICR <= 5.0 {
 		t.Errorf("unexpected custom-basal ratios: CF=%.1f ICR=%.1f", r.DiscoveredCF, r.DiscoveredICR)

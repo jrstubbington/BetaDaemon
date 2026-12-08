@@ -262,12 +262,12 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.VmExercise = 2.5   // Max exercise disposal (mg/kg/min)
 	p.KmExercise = 200.0 // Exercise half-saturation (mg/kg)
 
-	// Insulin absorption
-	p.BaseKtr = 0.073
-	// Calibrated to clinical Fiasp clamp: t_max(I) ≈ 44.5 min, t_max(Uid) ≈ 65.5 min
-	// at champion KtrMultiplier 1.107311 (0.03432 × 1.107311 ≈ 0.038/min effective).
-	p.FiaspKtr = 0.03432
-	p.Kn = 0.01
+	// Insulin absorption (calibrated at neutral KtrMult = 1.00 to clinical Fiasp clamp:
+	// t_max(I) ≈ 40–45 min, t_max(Uid) ≈ 55–65 min; conventional aspart without
+	// niacinamide lands near t_max(I) ≈ 55–60 min, t_max(Uid) ≈ 75–85 min).
+	p.BaseKtr = 0.038
+	p.FiaspKtr = 0.045
+	p.Kn = 0.05 // Niacinamide SC clearance rate (1/min), t½ = ln(2)/0.05 ≈ 13.9 min
 	p.KLymph = 0.012
 	p.Kdeg = 0.003
 
@@ -487,15 +487,12 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
-	// Arm 3a: with the clinical Fiasp calibration FiaspKtr (0.03432) < BaseKtr
-	// (0.073), the niacinamide blend SLOWS the runtime transit. The equilibrium
-	// iteration must therefore run whenever niacinamide is enabled (any
-	// FiaspKtr != BaseKtr direction), so the estimator seeds the depot at the
-	// same niaRatio-blended kFast the runtime ODEs use (insulin.go). At basal
-	// steady state niaSS = basalPmolMin/Kn exceeds the depot, niaRatio
-	// saturates at 1.0, and the fixed point is kFast = FiaspKtr.
+	// Fiasp niacinamide acceleration: FiaspKtr > BaseKtr so niacinamide speeds up
+	// SC transit toward FiaspKtr whenever NiaSc/totalDepot is elevated. Run the
+	// fixed-point iteration whenever niacinamide is enabled so ComputeBasalDepotPmol
+	// seeds the depot at the exact runtime niaRatio-blended kFast.
 	if m.Insulin.EnableNiacinamide && p.FiaspKtr > 0 && kFast > 0 {
-		for i := 0; i < 20; i++ {
+		for i := 0; i < 30; i++ {
 			T1 := hexamerRate / (kFast + kdeg)
 			T2 := (kFast * T1) / (kFast + kdeg)
 			T3 := (kFast * T2) / (kFast + kdeg)
@@ -632,18 +629,15 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
-	// Arm 3a: with the clinical Fiasp calibration FiaspKtr (0.03432) < BaseKtr
-	// (0.073), the niacinamide blend SLOWS the runtime transit. The equilibrium
-	// iteration must therefore run whenever niacinamide is enabled (any
-	// FiaspKtr != BaseKtr direction), so the depot is seeded at the same
-	// niaRatio-blended kFast the runtime ODEs use (insulin.go). At basal steady
-	// state NiaSc = basalPmolMin/Kn exceeds the depot, niaRatio saturates at
-	// 1.0, and the fixed point is kFast = FiaspKtr — matching Step() exactly,
-	// so dIp/dt == 0 and dFFA/dt == 0 at t = 0 and across a long fast.
+	// Fiasp niacinamide acceleration: FiaspKtr > BaseKtr so niacinamide speeds up
+	// SC transit toward FiaspKtr whenever NiaSc/totalDepot is elevated. Run the
+	// fixed-point iteration whenever niacinamide is enabled so InitializeFastingState
+	// seeds the depot at the exact runtime niaRatio-blended kFast — matching
+	// ComputeDerivatives exactly, so dIp/dt == 0 and dFFA/dt == 0 at t = 0 and across a fast.
 	if m.Insulin.EnableNiacinamide && p.FiaspKtr > 0 && kFast > 0 {
 		NiaSc := m.State[StateNia]
 		// Iterate to find equilibrium kFast
-		for i := 0; i < 20; i++ {
+		for i := 0; i < 30; i++ {
 			// Calculate exact steady state depot for current kFast
 			T1 := hexamerRate / (kFast + kdeg)
 			T2 := (kFast * T1) / (kFast + kdeg)

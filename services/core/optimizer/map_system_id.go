@@ -1512,7 +1512,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 type EmergentClinicalRatios struct {
 	DiscoveredCF  float64 `json:"discovered_cf"`   // mg/dL drop per 1U over 5h
 	DiscoveredICR float64 `json:"discovered_icr"`  // grams carb covered by 1U over 5h
-	PeakActionMin int     `json:"peak_action_min"` // minutes to peak net glucose-lowering rate (-dBG/dt)
+	PeakActionMin int     `json:"peak_action_min"` // minutes to peak insulin-mediated glucose disposal rate (net Uid, clinical GIR timing)
 	ISM           float64 `json:"ism"`
 	GER           float64 `json:"ger"`
 	EGP           float64 `json:"egp"`
@@ -1537,7 +1537,7 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 	full := ExpandMAPParams(DefaultStubbingtonParams(), active4)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 
-	simCF := func(bolusU float64) (endBG float64, bgTrace []float64) {
+	simCF := func(bolusU float64) (endBG float64, uidTrace []float64) {
 		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRateUHr, 360.0)
 		m.ApplyTuning(full)
 		m.EnableAutoBasal = false
@@ -1546,28 +1546,28 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 		if bolusU > 0 {
 			m.AddInsulin(bolusU)
 		}
-		bgTrace = make([]float64, 301)
-		bgTrace[0] = m.GetBG()
+		uidTrace = make([]float64, 301)
+		uidTrace[0] = m.GetDiagnostics().Uid
 		for min := 0; min < 300; min++ {
 			next := solver.IntegrateFast(float64(min), m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
-			bgTrace[min+1] = m.GetBG()
+			uidTrace[min+1] = m.GetDiagnostics().Uid
 		}
-		return bgTrace[300], bgTrace
+		return m.GetBG(), uidTrace
 	}
 
-	bg0, trace0 := simCF(0.0)
-	bg1, trace1 := simCF(1.0)
+	bg0, uid0 := simCF(0.0)
+	bg1, uid1 := simCF(1.0)
 	cf := bg0 - bg1
 	if cf < 5.0 || math.IsNaN(cf) || math.IsInf(cf, 0) {
 		cf = 5.0
 	}
 	peakMin := 60
-	maxDropRate := -1.0
-	for t := 5; t <= 300; t++ {
-		netDropRate := (trace0[t] - trace1[t]) - (trace0[t-1] - trace1[t-1])
-		if netDropRate > maxDropRate {
-			maxDropRate = netDropRate
+	maxNetUid := -1.0
+	for t := 1; t <= 300; t++ {
+		netUid := uid1[t] - uid0[t]
+		if netUid > maxNetUid {
+			maxNetUid = netUid
 			peakMin = t
 		}
 	}

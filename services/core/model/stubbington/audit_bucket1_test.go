@@ -242,10 +242,8 @@ func TestEnzymaticClampFloor(t *testing.T) {
 	_, derivs := m.Insulin.ComputeDerivatives(m.State, ctx, 0)
 	kdissocPlusKdeg := -derivs[StateT1] / m.State[StateT1] // per-minute decay rate
 	// kDissoc = kFast * depotSpeedFactor (depot < 3U → factor=1). kFast blends
-	// BaseKtr → FiaspKtr by niacinamide saturation; with the clinical Fiasp
-	// calibration FiaspKtr (0.03432) < BaseKtr, so a fully saturated site
-	// dissociates hexamers SLOWER than conventional aspart. Derive kFast the
-	// same way insulin.go does so kdeg = kdissocPlusKdeg - kFast is the true
+	// BaseKtr → FiaspKtr by niacinamide saturation (FiaspKtr > BaseKtr), so derive
+	// kFast identically to insulin.go so kdeg = kdissocPlusKdeg - kFast is the true
 	// enzymatic degradation rate, which must be >= Kdeg * 0.10 * 1.0.
 	totalDepot := m.State[StateT1] + m.State[StateT2] + m.State[StateT3] + m.State[StateT4] + m.State[StateT5]
 	if m.State[StateTLymph] > 0 {

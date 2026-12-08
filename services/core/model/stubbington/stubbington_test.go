@@ -21,8 +21,7 @@ func TestFastingSteadyState(t *testing.T) {
 	derivs0 := m.Equations(0, m.GetStateVector())
 	// All pools are exactly balanced at init: glucose, plasma/hepatic insulin,
 	// and FFA. The SubQ basal depot is seeded at the niaRatio-blended runtime
-	// transit rate (kFast = FiaspKtr under the clinical Fiasp calibration,
-	// FiaspKtr 0.03432 < BaseKtr 0.073), so there is no delayed-insulin
+	// transit rate (kFast blended toward FiaspKtr > BaseKtr), so there is no delayed-insulin
 	// re-equilibration transient anymore: dIp/dt == 0 and dFFA/dt == 0 both at
 	// t = 0 and across a 12h fast (asserted below and in
 	// TestArm3aSubQBasalSteadyStateInit).

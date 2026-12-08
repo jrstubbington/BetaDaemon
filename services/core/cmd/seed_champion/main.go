@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	// Validated Recent-FS MAP @1.50x champion parameters.
+	// Validated Recent-FS MAP @1.50x champion parameters with neutral Fiasp KtrMult=1.00.
 	SeedISM          = 1.0881
 	SeedGER          = 1.0125
 	SeedEGP          = 1.0308
 	SeedIAS          = 1.0000
-	SeedKtrMult      = 0.9230
+	SeedKtrMult      = 1.0000
 	DefaultEvalRMSE  = 51.43
 	SeedModelVersion = "stubbington_map_v4"
 

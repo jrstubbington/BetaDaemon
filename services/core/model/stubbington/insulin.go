@@ -36,11 +36,11 @@ type InsulinSubsystem struct {
 	Ipb float64 // Basal plasma insulin concentration (pmol/L)
 
 	// Erlang chain parameters
-	BaseKtr float64 // Conventional aspart transit rate (1/min), default 0.073
-	FiaspKtr float64 // Fiasp transit rate with full niacinamide (1/min), default 0.30
+	BaseKtr  float64 // Conventional aspart transit rate (1/min), default 0.038
+	FiaspKtr float64 // Fiasp transit rate with niacinamide (1/min; > BaseKtr), default 0.045
 
 	// Niacinamide
-	Kn float64 // Niacinamide clearance rate (1/min), t½≈14 min
+	Kn                float64 // Niacinamide clearance rate (1/min), default 0.05 (t½≈13.9 min)
 	EnableNiacinamide bool
 
 	// Dual-pathway absorption
@@ -104,6 +104,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// ─── Transit Rate ───────────────────────────────────────────────────
+	// FiaspKtr > BaseKtr so high niacinamide saturation right after injection (niaRatio -> 1)
+	// accelerates kFast to FiaspKtr and relaxes back toward BaseKtr as NiaSc clears.
 	var kFast float64
 	if ins.EnableNiacinamide {
 		niaMix := niaRatio

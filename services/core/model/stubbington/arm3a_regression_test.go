@@ -8,79 +8,83 @@ import (
 )
 
 // ============================================================================
-// ARM 3a PRODUCTION REGRESSION TESTS
+// FIASP CLINICAL KINETICS & BASAL STEADY-STATE REGRESSION TESTS
 //
-// Locks in the validated Arm 3a physics baseline:
-//   1. Clinical Fiasp SubQ transit: base FiaspKtr = 0.03432/min so that the
-//      champion KtrMultiplier (1.107311) yields the clinical clamp rate of
-//      0.038/min — t_max(I) ≈ 44.5 min, t_max(Uid) ≈ 65.5 min.
+// Locks in the physiological Fiasp physics baseline at neutral KtrMult = 1.00:
+//   1. Fiasp niacinamide acceleration: FiaspKtr (0.045/min) > BaseKtr (0.038/min)
+//      with Kn = 0.05/min (t½ ≈ 13.9 min), hitting clinical euglycemic clamp
+//      targets t_max(I) in [40, 45] min and t_max(Uid) in [55, 65] min.
 //   2. Variant C IpbAdapt coupling: the fast disposal pathway blends the
 //      adaptive zero-point 50/50 with fasting ipb, while the slow pathway
 //      keeps the pure IpbAdapt zero-point and the τ = 1440 min adaptation
 //      update is unchanged.
 // ============================================================================
 
-// arm3aChampionKtrMultiplier is Champion 1318's stored KtrMultiplier.
-const arm3aChampionKtrMultiplier = 1.107311
-
-// arm3aParams returns a neutral tuning vector with the champion KtrMultiplier.
-func arm3aParams() []float64 {
+// neutralClinicalParams returns a neutral tuning vector (KtrMultiplier = 1.00).
+func neutralClinicalParams() []float64 {
 	params := make([]float64, 20)
 	for i := range params {
 		params[i] = 1.0
 	}
-	params[16] = arm3aChampionKtrMultiplier
 	return params
 }
 
-// TestArm3aClinicalFiaspClampTiming verifies the effective Fiasp transit rate
-// under the champion KtrMultiplier reproduces the clinical Fiasp clamp:
-// t_max(I) in [30, 45] min and t_max(Uid) in [60, 85] min for a 5.0U bolus
-// at clamped 110 mg/dL.
+// TestArm3aClinicalFiaspClampTiming verifies the neutral KtrMult=1.00 Fiasp
+// parameterization reproduces clinical Fiasp clamp timing: t_max(I) in [40, 45] min
+// and t_max(Uid) in [55, 65] min for a 5.0U bolus at clamped 110 mg/dL, while
+// conventional aspart (niacinamide disabled) peaks substantially later.
 func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
-	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
-	m.ApplyTuning(arm3aParams())
+	runClamp := func(enableNia bool) (tMaxI, peakI, tMaxUid, peakUid float64, m *StubbingtonModel) {
+		m = NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+		m.ApplyTuning(neutralClinicalParams())
+		if !enableNia {
+			m.Insulin.EnableNiacinamide = false
+			m.InitializeFastingState()
+		}
+		m.AddInsulin(5.0)
 
-	// Effective rate must match the clinical clamp calibration
-	// (0.03432 × 1.107311 ≈ 0.038/min).
-	effKtr := m.Insulin.FiaspKtr
-	if math.Abs(effKtr-0.038) > 0.0005 {
-		t.Fatalf("effective FiaspKtr = %.6f, want ≈ 0.038 (0.03432 × %.6f)", effKtr, arm3aChampionKtrMultiplier)
+		for step := 1; step <= 3000; step++ {
+			ts := float64(step-1) * 0.1
+			next := solver.Integrate(ts, m.GetStateVector(), 0.1, m.Equations)
+			m.SetStateVector(next)
+			m.InjectBG(110.0)
+
+			if i := m.State[StateIp] / m.Insulin.VI; i > peakI {
+				peakI = i
+				tMaxI = ts + 0.1
+			}
+			if uid := m.GetDiagnostics().Uid; uid > peakUid {
+				peakUid = uid
+				tMaxUid = ts + 0.1
+			}
+		}
+		return tMaxI, peakI, tMaxUid, peakUid, m
 	}
 
-	m.AddInsulin(5.0)
-
-	// 0.1-min integration grid (same resolution as the validation harness clamp).
-	// Note: while the 5U depot is large, the niacinamide saturation ratio
-	// NiaSc/totalDepot < 1 blends kFast toward BaseKtr, so early absorption runs
-	// somewhat faster than the terminal 0.038/min rate; t_max(I) lands near ~45 min.
-	var peakI, peakUid float64
-	tMaxI, tMaxUid := 0.0, 0.0
-	for step := 1; step <= 3000; step++ {
-		t := float64(step-1) * 0.1
-		next := solver.Integrate(t, m.GetStateVector(), 0.1, m.Equations)
-		m.SetStateVector(next)
-		// Clamp plasma BG at 110 mg/dL (euglycemic clamp protocol).
-		m.InjectBG(110.0)
-
-		if i := m.State[StateIp] / m.Insulin.VI; i > peakI {
-			peakI = i
-			tMaxI = t + 0.1
-		}
-		if uid := m.GetDiagnostics().Uid; uid > peakUid {
-			peakUid = uid
-			tMaxUid = t + 0.1
-		}
+	tMaxI, peakI, tMaxUid, peakUid, m := runClamp(true)
+	if m.Insulin.FiaspKtr <= m.Insulin.BaseKtr {
+		t.Fatalf("expected FiaspKtr (%.5f) > BaseKtr (%.5f) so niacinamide accelerates absorption",
+			m.Insulin.FiaspKtr, m.Insulin.BaseKtr)
+	}
+	if math.Abs(m.Insulin.Kn-0.05) > 1e-9 {
+		t.Fatalf("expected Kn = 0.05/min (t½≈13.9m), got %.5f", m.Insulin.Kn)
 	}
 
-	t.Logf("Arm 3a clinical Fiasp clamp: t_max(I) = %.1f min (peak %.1f pmol/L), t_max(Uid) = %.1f min (peak %.4f mg/kg/min)",
+	t.Logf("Clinical Fiasp clamp (KtrMult=1.00): t_max(I) = %.1f min (peak %.1f pmol/L), t_max(Uid) = %.1f min (peak %.4f mg/kg/min)",
 		tMaxI, peakI, tMaxUid, peakUid)
 
-	if tMaxI < 30.0 || tMaxI > 50.0 {
-		t.Errorf("clinical Fiasp clamp t_max(I) = %.1f min, want in [30, 50] (≈ 44.5 min at effective Ktr 0.038/min)", tMaxI)
+	if tMaxI < 40.0 || tMaxI > 45.0 {
+		t.Errorf("clinical Fiasp clamp t_max(I) = %.1f min, want in [40, 45]", tMaxI)
 	}
-	if tMaxUid < 60.0 || tMaxUid > 85.0 {
-		t.Errorf("clinical Fiasp clamp t_max(Uid) = %.1f min, want in [60, 85] (≈ 65.5 min at effective Ktr 0.038/min)", tMaxUid)
+	if tMaxUid < 55.0 || tMaxUid > 65.0 {
+		t.Errorf("clinical Fiasp clamp t_max(Uid) = %.1f min, want in [55, 65]", tMaxUid)
+	}
+
+	tMaxIAsp, _, tMaxUidAsp, _, _ := runClamp(false)
+	t.Logf("Conventional aspart clamp (no niacinamide): t_max(I) = %.1f min, t_max(Uid) = %.1f min", tMaxIAsp, tMaxUidAsp)
+	if tMaxIAsp <= tMaxI+10.0 || tMaxUidAsp <= tMaxUid+10.0 {
+		t.Errorf("expected niacinamide to accelerate Fiasp >10m ahead of aspart: Fiasp (%.1f/%.1f) vs Aspart (%.1f/%.1f)",
+			tMaxI, tMaxUid, tMaxIAsp, tMaxUidAsp)
 	}
 }
 
@@ -156,23 +160,15 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 }
 
 // TestArm3aSubQBasalSteadyStateInit locks in the SubQ basal steady-state
-// initializer fix. After the Arm 3a promotion FiaspKtr (0.03432) < BaseKtr
-// (0.073): the runtime transit is SLOWER than conventional aspart, and the
-// niacinamide blend in insulin.go (kFast = BaseKtr + niaRatio*(FiaspKtr-
-// BaseKtr), niaRatio capped at 1) saturates at kFast = FiaspKtr for the basal
-// depot. InitializeFastingState and ComputeBasalDepotPmol must seed the depot
-// at that same effective runtime transit rate (not BaseKtr), so the model
-// starts — and stays — in exact steady state: dIp/dt == 0 and dFFA/dt == 0 at
-// t = 0 and across a 12h fast (no ~5% delayed-insulin sag, no 450 → 545 mg
-// FFA drift).
+// initializer fix under FiaspKtr (0.045) > BaseKtr (0.038): InitializeFastingState
+// and ComputeBasalDepotPmol seed the depot at the exact niaRatio-blended kFast
+// used by ComputeDerivatives so dIp/dt == 0 and dFFA/dt == 0 at t = 0 and across 12h.
 func TestArm3aSubQBasalSteadyStateInit(t *testing.T) {
 	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
-	m.ApplyTuning(arm3aParams())
+	m.ApplyTuning(neutralClinicalParams())
 
-	// Arm 3a clinical calibration: champion-scaled FiaspKtr ≈ 0.038/min must
-	// be strictly below the champion-scaled BaseKtr.
-	if m.Insulin.FiaspKtr >= m.Insulin.BaseKtr {
-		t.Fatalf("expected clinical calibration FiaspKtr (%.6f) < BaseKtr (%.6f)",
+	if m.Insulin.FiaspKtr <= m.Insulin.BaseKtr {
+		t.Fatalf("expected clinical calibration FiaspKtr (%.6f) > BaseKtr (%.6f)",
 			m.Insulin.FiaspKtr, m.Insulin.BaseKtr)
 	}
 
