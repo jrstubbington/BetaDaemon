@@ -23,17 +23,24 @@ import (
 )
 
 type modifierAuditConfig struct {
-	Name               string
-	NoSiteAge          bool
-	NoRup              bool
-	NoRandle           bool
-	NoSlowTail         bool
-	NoCircadianIS      bool
-	NoCircadianGastric bool
-	FFAClearanceTau    float64
-	HexamerTwoTank     bool
-	MonomerFraction    float64
-	KReceptorScale     float64
+	Name                 string
+	NoSiteAge            bool
+	NoRup                bool
+	NoRandle             bool
+	NoSlowTail           bool
+	NoCircadianIS        bool
+	NoCircadianGastric   bool
+	EnableLegacySiteAge  bool
+	EnableLegacyRup      bool
+	FastPathIpbAdaptMode int
+	FFAClearanceTau      float64
+	HexamerTwoTank       bool
+	MonomerFraction      float64
+	KReceptorScale       float64
+	BaseKtr              float64
+	FiaspKtr             float64
+	Kn                   float64
+	ISMOverride          float64
 }
 
 func applyAuditModifiersModel(m *stubbington.StubbingtonModel, cfg modifierAuditConfig, reinitFasting bool) {
@@ -43,6 +50,15 @@ func applyAuditModifiersModel(m *stubbington.StubbingtonModel, cfg modifierAudit
 	m.Gut.FatBrakeScale = stubbington.DefaultFatBrakeScale
 	if cfg.FFAClearanceTau > 0 {
 		m.Gut.FFAClearanceTau = cfg.FFAClearanceTau
+	}
+	if cfg.EnableLegacySiteAge {
+		m.Insulin.EnableSiteAgePenalty = true
+	}
+	if cfg.EnableLegacyRup {
+		m.Disposal.EnableFastingReceptorUpReg = true
+	}
+	if cfg.FastPathIpbAdaptMode != 0 {
+		m.Disposal.FastPathIpbAdaptMode = cfg.FastPathIpbAdaptMode
 	}
 	if cfg.NoSiteAge {
 		m.SiteAgeHours = 0.0
@@ -68,7 +84,26 @@ func applyAuditModifiersModel(m *stubbington.StubbingtonModel, cfg modifierAudit
 		m.Disposal.KReceptor *= cfg.KReceptorScale
 		m.Disposal.KGlut4 *= cfg.KReceptorScale
 	}
-	if reinitFasting && (cfg.NoSlowTail || cfg.HexamerTwoTank || cfg.MonomerFraction > 0) {
+	needKtr := cfg.BaseKtr > 0 || cfg.FiaspKtr > 0 || cfg.Kn > 0
+	if needKtr {
+		ktrScale := 1.0
+		if m.Insulin.BaseKtr > 0 {
+			ktrScale = m.Insulin.BaseKtr / 0.038
+		}
+		if cfg.BaseKtr > 0 {
+			m.Params.BaseKtr = cfg.BaseKtr * ktrScale
+			m.Insulin.BaseKtr = m.Params.BaseKtr
+		}
+		if cfg.FiaspKtr > 0 {
+			m.Params.FiaspKtr = cfg.FiaspKtr * ktrScale
+			m.Insulin.FiaspKtr = m.Params.FiaspKtr
+		}
+		if cfg.Kn > 0 {
+			m.Params.Kn = cfg.Kn
+			m.Insulin.Kn = cfg.Kn
+		}
+	}
+	if reinitFasting && (cfg.NoSlowTail || cfg.HexamerTwoTank || cfg.MonomerFraction > 0 || needKtr) {
 		curPlasmaBG := m.GetPlasmaBG()
 		curCGMBG := m.GetBG()
 		m.InitializeFastingState()
@@ -1177,12 +1212,13 @@ func measureAuditClamp5U(weight, basalUHr float64, params []float64, cfg modifie
 }
 
 func TestAuditOptInFieldsNeutralIdentity(t *testing.T) {
-	run := func(twoTank bool, mono float64, ffaTau float64, withMeal bool) (bgs []float64, dIp0, dFFA0, appearedPmol, remPmol float64) {
+	run := func(twoTank bool, mono float64, ffaTau float64, ipbMode int, withMeal bool) (bgs []float64, dIp0, dFFA0, appearedPmol, remPmol float64) {
 		m := stubbington.NewStubbingtonModel(81.87, 110.0, 1.0, 360.0)
 		m.SetWallClockHour(12.0)
 		m.Insulin.HexamerTwoTank = twoTank
 		m.Insulin.MonomerFractionOverride = mono
 		m.Gut.FFAClearanceTau = ffaTau
+		m.Disposal.FastPathIpbAdaptMode = ipbMode
 		m.InitializeFastingState()
 
 		d0 := m.Equations(0, m.GetStateVector())
@@ -1221,11 +1257,11 @@ func TestAuditOptInFieldsNeutralIdentity(t *testing.T) {
 	}
 
 	// 1. Zero-value opt-in fields must match explicit Clean-B + SubQ-2b production defaults bit-for-bit.
-	bgZero, _, _, _, _ := run(false, 0.0, 0.0, true)
-	bgExplicit, _, _, _, _ := run(false, stubbington.DefaultMonomerFraction, stubbington.DefaultFFAClearanceTau, true)
+	bgZero, _, _, _, _ := run(false, 0.0, 0.0, 0, true)
+	bgExplicit, _, _, _, _ := run(false, stubbington.DefaultMonomerFraction, stubbington.DefaultFFAClearanceTau, 0, true)
 	for i := range bgZero {
 		if bgZero[i] != bgExplicit[i] {
-			t.Fatalf("step %d mismatch between zero defaults and explicit (false,%.2f,%.0f): %.12f vs %.12f",
+			t.Fatalf("step %d mismatch between zero defaults and explicit (false,%.2f,%.0f,0): %.12f vs %.12f",
 				i, stubbington.DefaultMonomerFraction, stubbington.DefaultFFAClearanceTau, bgZero[i], bgExplicit[i])
 		}
 	}
@@ -1236,14 +1272,17 @@ func TestAuditOptInFieldsNeutralIdentity(t *testing.T) {
 		twoTank bool
 		mono    float64
 		ffaTau  float64
+		ipbMode int
 	}{
-		{"TwoTank", true, 0.0, 0.0},
-		{"LegacyMono30", false, 0.30, 0.0},
-		{"LegacyFFA180", false, 0.0, 180.0},
-		{"TwoTank+Mono50+FFA180", true, 0.50, 180.0},
+		{"TwoTank", true, 0.0, 0.0, 0},
+		{"LegacyMono30", false, 0.30, 0.0, 0},
+		{"LegacyFFA180", false, 0.0, 180.0, 0},
+		{"PureIpbAdapt", false, 0.0, 0.0, 1},
+		{"NoIpbAdapt", false, 0.0, 0.0, 2},
+		{"TwoTank+Mono50+FFA180", true, 0.50, 180.0, 0},
 	}
 	for _, tc := range cases {
-		_, dIp0, dFFA0, app, rem := run(tc.twoTank, tc.mono, tc.ffaTau, false)
+		_, dIp0, dFFA0, app, rem := run(tc.twoTank, tc.mono, tc.ffaTau, tc.ipbMode, false)
 		if math.Abs(dIp0) > 1e-6 || math.Abs(dFFA0) > 1e-6 {
 			t.Fatalf("%s fasting equilibrium violated: dIp0=%.2e dFFA0=%.2e", tc.name, dIp0, dFFA0)
 		}
@@ -1494,5 +1533,205 @@ func TestCleanupAndSubQBenchmark(t *testing.T) {
 	printCurveRow("ACTUAL CGM (n=14)", empMean)
 	for i := range allCfgs {
 		printCurveRow(allCfgs[i].Name, avgCorrForResult(allCGM[i]))
+	}
+}
+
+func TestArm3aProofBenchmark(t *testing.T) {
+	dbPath := strings.TrimSpace(os.Getenv("REPLAY_2LEVER_DB"))
+	if dbPath == "" {
+		t.Skip("set REPLAY_2LEVER_DB=/path/to/betadaemon.db to run read-only Arm 3a proof benchmark")
+	}
+
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		t.Fatalf("filepath.Abs(%q): %v", dbPath, err)
+	}
+	beforeStat, err := os.Stat(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("REPLAY_2LEVER_DB file %q not present; skipping read-only Arm 3a proof benchmark", absPath)
+		}
+		t.Fatalf("stat(%q): %v", absPath, err)
+	}
+	defer func() {
+		afterStat, statErr := os.Stat(absPath)
+		if statErr != nil {
+			t.Fatalf("post-test stat(%q): %v", absPath, statErr)
+		}
+		if afterStat.Size() != beforeStat.Size() || !afterStat.ModTime().Equal(beforeStat.ModTime()) {
+			t.Fatalf("read-only violation: %s changed", absPath)
+		}
+	}()
+
+	cgmStart := time.Date(2026, 5, 16, 6, 0, 0, 0, time.UTC)
+	cgmEnd := time.Date(2026, 6, 18, 6, 0, 0, 0, time.UTC)
+	cgmDS, err := loadReplayDatasetWindowReadOnly(absPath, cgmStart, cgmEnd)
+	if err != nil {
+		t.Fatalf("load cgm era: %v", err)
+	}
+	recentDS, err := loadReplayDatasetReadOnly(absPath, 14)
+	if err != nil {
+		t.Fatalf("load recent fingerstick era: %v", err)
+	}
+
+	roConn, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=ro&_query_only=1", absPath))
+	if err != nil {
+		t.Fatalf("open ro sqlite: %v", err)
+	}
+	basalUHr := 1.0
+	func() {
+		oldDB := db
+		db = roConn
+		defer func() { db = oldDB }()
+		if b := GetCurrentBasalRateUHr(); b > 0 {
+			basalUHr = b
+		}
+	}()
+	roConn.Close()
+
+	baseParams := make([]float64, len(recentDS.ChampParams))
+	copy(baseParams, recentDS.ChampParams)
+	baseParams[0] = 1.0881
+	baseParams[1] = 1.0125
+	baseParams[2] = 1.0308
+	baseParams[3] = 1.0000
+	baseParams[16] = 1.0000
+
+	cleanCorrs := findCleanCGMCorrectionBoluses(cgmDS)
+
+	cfgs := []modifierAuditConfig{
+		{Name: "Current Prod (ISM=1.0881)"},
+		{Name: "Current Prod (ISM=1.0000)", ISMOverride: 1.0000},
+		{Name: "Pure IpbAdapt (ISM=1.0881)", FastPathIpbAdaptMode: 1},
+		{Name: "Pure IpbAdapt (ISM=1.0000)", FastPathIpbAdaptMode: 1, ISMOverride: 1.0000},
+		{Name: "No IpbAdapt (ISM=1.0000)", FastPathIpbAdaptMode: 2, ISMOverride: 1.0000},
+		{Name: "Pre-Arm3a SubQ+CleanB (1.088)", BaseKtr: 0.073, FiaspKtr: 0.16, Kn: 0.01, MonomerFraction: 0.30},
+		{Name: "Pre-Arm3a SubQ+CleanB (1.000)", BaseKtr: 0.073, FiaspKtr: 0.16, Kn: 0.01, MonomerFraction: 0.30, ISMOverride: 1.0000},
+		{Name: "Full Pre-Arm3a (93c4c02~1)", BaseKtr: 0.073, FiaspKtr: 0.16, Kn: 0.01, MonomerFraction: 0.30, FFAClearanceTau: 120.0, FastPathIpbAdaptMode: 1, EnableLegacySiteAge: true, EnableLegacyRup: true, ISMOverride: 1.0000},
+		{Name: "Full Arm3a (93c4c02, 1.088)", BaseKtr: 0.073, FiaspKtr: 0.03432, Kn: 0.01, MonomerFraction: 0.30, FFAClearanceTau: 180.0, EnableLegacySiteAge: true, EnableLegacyRup: true},
+	}
+
+	cgmRes := make([]auditRunResult, len(cfgs))
+	recRes := make([]auditRunResult, len(cfgs))
+	clamps := make([][2]float64, len(cfgs))
+
+	workers := runtime.NumCPU()
+	if workers > 6 {
+		workers = 6
+	}
+	jobs := make(chan int, len(cfgs))
+	for i := range cfgs {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				cfg := cfgs[idx]
+				rowParams := make([]float64, len(baseParams))
+				copy(rowParams, baseParams)
+				if cfg.ISMOverride > 0 {
+					rowParams[0] = cfg.ISMOverride
+				}
+				cgmRes[idx] = runAuditConfigOnDataset(cgmDS, rowParams, cfg, 30.0, cleanCorrs, false)
+				recRes[idx] = runAuditConfigOnDataset(recentDS, rowParams, cfg, 0.0, nil, true)
+				tI, tU := measureAuditClamp5U(recentDS.WeightKg, basalUHr, rowParams, cfg)
+				clamps[idx] = [2]float64{tI, tU}
+			}
+		}()
+	}
+	wg.Wait()
+
+	fmt.Printf("\n=== ARM 3A PROOF BENCHMARK: STRATIFIED COMPARISON ===\n")
+	fmt.Printf("%-29s | %-11s | %-10s | %-7s | %-7s | %-14s | %-14s | %-10s | %-12s | %-12s | %7s\n",
+		"Config", "Clamp tI/tU", "CGM Pool R", "CGM180R", "CGMSign",
+		"Rec HighDynR(S)", "Rec Norm R(S)", "EnKF>8U S",
+		"Dec8@11:32", "Dec8@12:28", "IOB@1228")
+	for i := range cfgs {
+		cPooled := combineHorizonStats(cgmRes[i].PooledHorizon)
+		cR, _, cS := cPooled.metrics()
+		c180, _, _ := cgmRes[i].PooledHorizon[3].metrics()
+		hdR, _, hdS := combineHorizonStats(recRes[i].HighDynHorizon).metrics()
+		noR, _, noS := combineHorizonStats(recRes[i].BaselineHorizon).metrics()
+		_, _, lgS := recRes[i].EnKFLargeAll.metrics()
+
+		r := recRes[i]
+		fmt.Printf("%-29s | %4.1f /%4.1fm | %10.2f | %7.1f | %+7.2f | %5.2f (%+6.2f) | %5.2f (%+6.2f) | %+9.1f | %5.1f(%+5.1f) | %5.1f(%+5.1f) | %6.2fU\n",
+			cfgs[i].Name,
+			clamps[i][0], clamps[i][1],
+			cR, c180, cS,
+			hdR, hdS,
+			noR, noS,
+			lgS,
+			r.Dec8EnKF1132, 164.0-r.Dec8EnKF1132,
+			r.Dec8EnKF1228, 149.0-r.Dec8EnKF1228,
+			r.Dec8Post1228IOB)
+	}
+
+	fmt.Println("\n-- CGM Horizon RMSE Breakdown (May 16–Jun 17, 5-min traces) --")
+	fmt.Printf("%-29s | %6s | %6s | %6s | %6s | %7s\n", "Config", "30m R", "60m R", "120m R", "180m R", "PooledR")
+	for i := range cfgs {
+		r30, _, _ := cgmRes[i].PooledHorizon[0].metrics()
+		r60, _, _ := cgmRes[i].PooledHorizon[1].metrics()
+		r120, _, _ := cgmRes[i].PooledHorizon[2].metrics()
+		r180, _, _ := cgmRes[i].PooledHorizon[3].metrics()
+		rp, _, _ := combineHorizonStats(cgmRes[i].PooledHorizon).metrics()
+		fmt.Printf("%-29s | %6.2f | %6.2f | %6.2f | %6.2f | %7.2f\n",
+			cfgs[i].Name, r30, r60, r120, r180, rp)
+	}
+
+	fmt.Printf("\n=== ARM 3A PROOF: 14-BOLUS EMPIRICAL ACTION CURVE (Mean Drop mg/dL per 1U) ===\n")
+	var empMean [7]float64
+	var empCnt [7]int
+	for _, cc := range cleanCorrs {
+		for k := 0; k < 7; k++ {
+			if cc.HasAtMin[k] {
+				empMean[k] += cc.DropAtMin[k]
+				empCnt[k]++
+			}
+		}
+	}
+	for k := 0; k < 7; k++ {
+		if empCnt[k] > 0 {
+			empMean[k] /= float64(empCnt[k])
+		}
+	}
+	avgCorrForResult := func(res auditRunResult) [7]float64 {
+		var sum [7]float64
+		var cnt [7]int
+		for _, cc := range cleanCorrs {
+			drops, ok := res.CorrCurveDropsPerU[cc.BolusTS.Unix()]
+			if !ok {
+				continue
+			}
+			for k := 0; k < 7; k++ {
+				if cc.HasAtMin[k] {
+					sum[k] += drops[k]
+					cnt[k]++
+				}
+			}
+		}
+		var avg [7]float64
+		for k := 0; k < 7; k++ {
+			if cnt[k] > 0 {
+				avg[k] = sum[k] / float64(cnt[k])
+			}
+		}
+		return avg
+	}
+
+	fmt.Printf("%-29s | %7s | %7s | %7s | %7s | %7s | %7s\n",
+		"Series", "30m/U", "60m/U", "90m/U", "120m/U", "180m/U", "240m/U")
+	printCurveRow := func(label string, vals [7]float64) {
+		fmt.Printf("%-29s | %+7.1f | %+7.1f | %+7.1f | %+7.1f | %+7.1f | %+7.1f\n",
+			label, vals[0], vals[1], vals[2], vals[3], vals[5], vals[6])
+	}
+	printCurveRow("ACTUAL CGM (n=14)", empMean)
+	for i := range cfgs {
+		printCurveRow(cfgs[i].Name, avgCorrForResult(cgmRes[i]))
 	}
 }

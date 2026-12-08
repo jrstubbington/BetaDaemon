@@ -171,6 +171,11 @@ type DisposalSubsystem struct {
 	// ─── MIIR ────────────────────────────────────────────────────────────
 
 	EnableMIIR bool
+
+	// Opt-in IpbAdapt zero-point mode for A/B testing (0 = default Variant C:
+	// 50/50 blend on fast path & IpbAdapt on slow path; 1 = pre-Arm-3a pure
+	// IpbAdapt on both; 2 = no IpbAdapt / pure fasting ipb on both).
+	FastPathIpbAdaptMode int
 }
 
 // ComputeDerivatives calculates tissue-specific disposal derivatives.
@@ -242,11 +247,18 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		effectiveKReceptor = 0.50
 	}
 
-	// Variant C (Arm 3a): blend the adaptive zero-point 50/50 with fasting ipb for
-	// the fast pathway. Pure IpbAdapt over-suppresses acute bolus action; the blend
-	// preserves chronic receptor tachyphylaxis while keeping post-prandial disposal
-	// responsive. The slow pathway below keeps the pure IpbAdapt zero-point.
+	// Variant C (Arm 3a, default FastPathIpbAdaptMode == 0): blend the adaptive
+	// zero-point 50/50 with fasting ipb for the fast pathway. Mode 1 uses pure
+	// IpbAdapt (pre-Arm-3a); Mode 2 uses pure fasting ipb (no adaptive shift).
 	effIpb := 0.5*IpbAdapt + 0.5*ipb
+	slowZero := IpbAdapt
+	switch d.FastPathIpbAdaptMode {
+	case 1:
+		effIpb = IpbAdapt
+	case 2:
+		effIpb = ipb
+		slowZero = ipb
+	}
 	cascadeInput := I - effIpb
 	if cascadeInput < 0 {
 		cascadeInput = 0
@@ -263,7 +275,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 
 	// Slow pathway (glycogen synthase): also clamped at zero
 	if d.P2U_slow > 0 {
-		slowInput := I - IpbAdapt
+		slowInput := I - slowZero
 		if slowInput < 0 {
 			slowInput = 0
 		}
