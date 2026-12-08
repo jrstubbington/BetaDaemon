@@ -32,7 +32,8 @@ RUN go mod download
 
 COPY services/core/ ./
 RUN go build -trimpath -ldflags="-s -w" -o /out/betadaemon_core . \
-    && go build -trimpath -ldflags="-s -w" -o /out/seed_champion ./cmd/seed_champion
+    && go build -trimpath -ldflags="-s -w" -o /out/seed_champion ./cmd/seed_champion \
+    && go build -trimpath -ldflags="-s -w" -o /out/backfill_food_matrix ./cmd/backfill_food_matrix
 
 ########################################
 # Stage 2 — API runtime (default/K8s target behind nginx UI)
@@ -46,6 +47,7 @@ RUN apk add --no-cache ca-certificates tzdata sqlite curl \
 
 COPY --from=go-build /out/betadaemon_core /usr/local/bin/betadaemon_core
 COPY --from=go-build /out/seed_champion /usr/local/bin/seed_champion
+COPY --from=go-build /out/backfill_food_matrix /usr/local/bin/backfill_food_matrix
 
 WORKDIR /app
 
