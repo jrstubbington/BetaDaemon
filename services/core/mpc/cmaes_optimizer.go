@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/optimizer/cmaes"
 	"betadaemon/core/solver"
 )
@@ -113,6 +114,26 @@ func computeScheduleConfidenceMetrics(evals []evaluatedCandidate, bestCost float
 		}
 	}
 
+	fallbackTot := fallback.ImmediateUnits + fallback.DelayedUnits
+	if fallbackTot < minTot {
+		minTot = fallbackTot
+	}
+	if fallbackTot > maxTot {
+		maxTot = fallbackTot
+	}
+	if fallback.ImmediateUnits < minImm {
+		minImm = fallback.ImmediateUnits
+	}
+	if fallback.ImmediateUnits > maxImm {
+		maxImm = fallback.ImmediateUnits
+	}
+	if fallback.DelayedUnits < minDel {
+		minDel = fallback.DelayedUnits
+	}
+	if fallback.DelayedUnits > maxDel {
+		maxDel = fallback.DelayedUnits
+	}
+
 	return ConfidenceMetrics{
 		MinTotalDose:     minTot,
 		MaxTotalDose:     maxTot,
@@ -121,6 +142,89 @@ func computeScheduleConfidenceMetrics(evals []evaluatedCandidate, bestCost float
 		MinDelayedDose:   minDel,
 		MaxDelayedDose:   maxDel,
 	}
+}
+
+func minEvalCost(evals []evaluatedCandidate, fallback float64) float64 {
+	if len(evals) == 0 {
+		return fallback
+	}
+	best := math.MaxFloat64
+	for _, e := range evals {
+		if e.cost < best {
+			best = e.cost
+		}
+	}
+	if best == math.MaxFloat64 {
+		return fallback
+	}
+	return best
+}
+
+func startingBGForContext(physModel solver.Model, optCtx *OptimizationContext) (startBG, effectiveStartBG float64) {
+	startBG = physModel.GetBG()
+	if optCtx != nil && optCtx.UsePlasmaBG {
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			startBG = sm.GetPlasmaBG()
+		}
+	}
+	effectiveStartBG = startBG
+	if optCtx != nil && optCtx.EstLowBG > 0 && optCtx.EstLowBG < effectiveStartBG {
+		effectiveStartBG = optCtx.EstLowBG
+	}
+	return startBG, effectiveStartBG
+}
+
+func evaluateEarlyZeroNadir(
+	physModel solver.Model,
+	background *FutureSchedule,
+	mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex float64,
+	optCtx *OptimizationContext,
+) float64 {
+	const earlyHorizonMin = 45
+	hasMeal := mealCarbsG > 0 || mealFatG > 0 || mealProteinG > 0
+	rollout := PredictScheduleFast
+	if optCtx != nil && optCtx.UsePlasmaBG {
+		rollout = PredictScheduleFastPlasma
+	}
+	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
+	zeroSched := DoseSchedule{Background: background}
+	traj := rollout(
+		physModel.Clone(), zeroSched, earlyHorizonMin,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, scratch,
+	)
+	minBG := math.MaxFloat64
+	for _, bg := range traj {
+		if bg < minBG {
+			minBG = bg
+		}
+	}
+	if optCtx != nil && len(optCtx.Ensemble) > 0 && optCtx.Ensemble[0].Model != nil {
+		mem := optCtx.Ensemble[0]
+		cScale := mem.CarbScale
+		if cScale <= 0 {
+			cScale = 1.0
+		}
+		memSched := zeroSched
+		if background != nil && !background.IsEmpty() {
+			memSched.Background = background.CloneWithCarbScale(cScale)
+		}
+		if hasMeal && mem.MealDelayJitterMin != 0 {
+			memSched = memSched.WithMealDelay(mem.MealDelayJitterMin)
+		}
+		memTraj := rollout(
+			mem.Model.Clone(), memSched, earlyHorizonMin,
+			mealCarbsG*cScale, mealSugarsG*cScale, mealFatG*cScale, mealProteinG*cScale, mealFiberG*cScale, mealGlycemicIndex, scratch,
+		)
+		for _, bg := range memTraj {
+			if bg < minBG {
+				minBG = bg
+			}
+		}
+	}
+	if minBG == math.MaxFloat64 {
+		minBG = physModel.GetBG()
+	}
+	return minBG
 }
 
 // BucketTimes defines the 11 half-hourly MPC dosing slots (minutes relative to meal start)
@@ -337,7 +441,7 @@ func trimToMaxBolus(doses []float64, maxBolus float64) {
 	}
 }
 
-func decodeMultiWave(u []float64, maxBolus float64, maxPreBolus int) (DoseSchedule, BolusPlan, float64, string) {
+func decodeMultiWave(u []float64, maxBolus float64, maxPreBolus int, clampImmediate bool, minExtStart int) (DoseSchedule, BolusPlan, float64, string) {
 	maxPre := maxPreBolus
 	if maxPre > 30 {
 		maxPre = 30
@@ -349,6 +453,9 @@ func decodeMultiWave(u []float64, maxBolus float64, maxPreBolus int) (DoseSchedu
 
 	// Parameters 1, 2, 4: immediate, extended, follow-up doses in [0, maxBolus]
 	immediateU := round01U(clamp01(u[1]) * maxBolus)
+	if clampImmediate {
+		immediateU = 0
+	}
 	extendedU := round01U(clamp01(u[2]) * maxBolus)
 	followUpU := round01U(clamp01(u[4]) * maxBolus)
 	if followUpU < 1.0 {
@@ -359,11 +466,17 @@ func decodeMultiWave(u []float64, maxBolus float64, maxPreBolus int) (DoseSchedu
 	rawExtDur := 60.0 + clamp01(u[3])*(240.0-60.0)
 	extendedDurMin := snapStep(rawExtDur, 60.0, 240.0, 15.0)
 
-	// Parameter 6: extended wave start delay in [0, 60] min from t=0 (5-min steps)
-	extendedStartMin := 0
+	// Parameter 6: extended wave start delay in [minExtStart, 60] min from t=0 (5-min steps)
+	if minExtStart < 0 {
+		minExtStart = 0
+	}
+	if minExtStart > 60 {
+		minExtStart = 60
+	}
+	extendedStartMin := minExtStart
 	if len(u) >= 7 {
-		rawExtStart := clamp01(u[6]) * 60.0
-		extendedStartMin = snapStep(rawExtStart, 0.0, 60.0, 5.0)
+		rawExtStart := float64(minExtStart) + clamp01(u[6])*float64(60-minExtStart)
+		extendedStartMin = snapStep(rawExtStart, float64(minExtStart), 60.0, 5.0)
 	}
 
 	// Parameter 5: follow-up timing in [minFollowUp, 300] min (15-min steps).
@@ -542,6 +655,16 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 ) CMAESBolusResult {
 	residuals := prepareResiduals(history, horizonMin, enableLSTM)
 	currentBG := physModel.GetBG()
+	startBG, effectiveStartBG := startingBGForContext(physModel, optCtx)
+	earlyZeroNadir := evaluateEarlyZeroNadir(
+		physModel, background,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
+	)
+	clampImmediate := startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0
+	minExtStart := 0
+	if startBG < 80.0 || effectiveStartBG < 80.0 {
+		minExtStart = ImmediateBolusWindowMin
+	}
 	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 	if maxPre > 30 {
 		maxPre = 30
@@ -589,14 +712,20 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		seedTotal = 0
 	}
 	uPreZero := float64(maxPre) / (float64(maxPre) + 45.0)
+	immSeed := clamp01((0.40 * seedTotal) / maxBolus)
+	extSeed := clamp01((0.40 * seedTotal) / maxBolus)
+	if clampImmediate {
+		immSeed = 0.0
+		extSeed = clamp01((0.75 * seedTotal) / maxBolus)
+	}
 	x0 := []float64{
 		uPreZero,
-		clamp01((0.40 * seedTotal) / maxBolus),
-		clamp01((0.40 * seedTotal) / maxBolus),
+		immSeed,
+		extSeed,
 		0.50, // 150 min extended duration
 		clamp01((0.20 * seedTotal) / maxBolus),
 		0.40, // 210 min follow-up
-		0.0,  // default extended wave start at t=0
+		0.0,  // default extended wave start at minExtStart
 	}
 
 	opts := cmaes.Options{
@@ -612,7 +741,7 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		plans := make([]BolusPlan, len(candidates))
 		penalties := make([]float64, len(candidates))
 		for i, u := range candidates {
-			schedules[i], plans[i], penalties[i], _ = decodeMultiWave(u, maxBolus, maxPre)
+			schedules[i], plans[i], penalties[i], _ = decodeMultiWave(u, maxBolus, maxPre, clampImmediate, minExtStart)
 			schedules[i].Background = background
 		}
 		evals += len(candidates)
@@ -633,7 +762,7 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		return costs
 	}, x0, opts)
 
-	bestSched, bestPlan, _, breakdown := decodeMultiWave(bestU, maxBolus, maxPre)
+	bestSched, bestPlan, _, breakdown := decodeMultiWave(bestU, maxBolus, maxPre, clampImmediate, minExtStart)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
 	// In fingerstick mode (optCtx.UsePlasmaBG) the returned trajectory must sample
@@ -653,7 +782,11 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 	if fasting && zeroCost <= rawCost {
 		return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
 	}
-	metrics := computeScheduleConfidenceMetrics(evalRecords, rawCost, bestPlan)
+	metricsAnchorCost := rawCost
+	if optCtx != nil && len(optCtx.Ensemble) > 0 && len(evalRecords) > 0 {
+		metricsAnchorCost = minEvalCost(evalRecords, rawCost)
+	}
+	metrics := computeScheduleConfidenceMetrics(evalRecords, metricsAnchorCost, bestPlan)
 	if fasting {
 		clearFastingMinDoseFloor(&metrics)
 	}
@@ -671,13 +804,16 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 	}
 }
 
-func decodeSplitBolus(u []float64, horizonMin int, maxBolus float64, maxPreBolus int) (DoseSchedule, BolusPlan, float64, string) {
+func decodeSplitBolus(u []float64, horizonMin int, maxBolus float64, maxPreBolus int, clampImmediate bool) (DoseSchedule, BolusPlan, float64, string) {
 	// Parameter 0: preBolusMin in [-45, maxPreBolus] using BolusPlan sign convention
 	// (+ = pre-bolus before meal, - = post-bolus delay after meal)
 	rawPre := -45.0 + clamp01(u[0])*(float64(maxPreBolus)+45.0)
 	preBolusMin := snapStep(rawPre, -45.0, float64(maxPreBolus), 5.0)
 
 	immediateU := round01U(clamp01(u[1]) * maxBolus)
+	if clampImmediate {
+		immediateU = 0
+	}
 	delayedU := round01U(clamp01(u[2]) * maxBolus)
 	if delayedU < 0.1 {
 		delayedU = 0
@@ -708,6 +844,9 @@ func decodeSplitBolus(u []float64, horizonMin int, maxBolus float64, maxPreBolus
 		firstDoseMin = -preBolusMin
 	}
 	minDelay := firstDoseMin + 15
+	if clampImmediate && minDelay < ImmediateBolusWindowMin {
+		minDelay = ImmediateBolusWindowMin
+	}
 	maxDelay := horizonMin - 180
 	if maxDelay > 360 {
 		maxDelay = 360
@@ -719,7 +858,12 @@ func decodeSplitBolus(u []float64, horizonMin int, maxBolus float64, maxPreBolus
 	delayMin := 0
 	if delayedU > 0 {
 		rawDelay := float64(minDelay) + clamp01(u[3])*float64(maxDelay-minDelay)
-		delayMin = snapStep(rawDelay, float64(minDelay), float64(maxDelay), 15.0)
+		if rawDelay <= 60.0 {
+			maxEarly := math.Min(60.0, float64(maxDelay))
+			delayMin = snapStep(rawDelay, float64(minDelay), maxEarly, 5.0)
+		} else {
+			delayMin = snapStep(rawDelay, float64(minDelay), float64(maxDelay), 15.0)
+		}
 	}
 
 	plan := BolusPlan{
@@ -808,6 +952,12 @@ func OptimizeBolusSplitCMAESWithContext(
 ) CMAESBolusResult {
 	residuals := prepareResiduals(history, horizonMin, enableLSTM)
 	currentBG := physModel.GetBG()
+	startBG, effectiveStartBG := startingBGForContext(physModel, optCtx)
+	earlyZeroNadir := evaluateEarlyZeroNadir(
+		physModel, background,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
+	)
+	clampImmediate := startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0
 	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 
 	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, background)
@@ -870,6 +1020,28 @@ func OptimizeBolusSplitCMAESWithContext(
 		clamp01((0.50 * seedTotal) / maxBolus),
 		0.12,
 	}
+	if clampImmediate {
+		maxDelay := horizonMin - 180
+		if maxDelay > 360 {
+			maxDelay = 360
+		}
+		if maxDelay <= ImmediateBolusWindowMin {
+			maxDelay = ImmediateBolusWindowMin + 1
+		}
+		span := float64(maxDelay - ImmediateBolusWindowMin)
+		x0Broad = []float64{
+			clamp01(uPreZero),
+			0.0,
+			clamp01(seedTotal / maxBolus),
+			clamp01((40.0 - float64(ImmediateBolusWindowMin)) / span),
+		}
+		x0Split = []float64{
+			clamp01(uPreZero),
+			0.0,
+			clamp01((0.80 * seedTotal) / maxBolus),
+			clamp01((25.0 - float64(ImmediateBolusWindowMin)) / span),
+		}
+	}
 
 	starts := []struct {
 		x0   []float64
@@ -906,7 +1078,7 @@ func OptimizeBolusSplitCMAESWithContext(
 			plans := make([]BolusPlan, len(candidates))
 			penalties := make([]float64, len(candidates))
 			for i, u := range candidates {
-				schedules[i], plans[i], penalties[i], _ = decodeSplitBolus(u, horizonMin, maxBolus, maxPre)
+				schedules[i], plans[i], penalties[i], _ = decodeSplitBolus(u, horizonMin, maxBolus, maxPre, clampImmediate)
 				schedules[i].Background = background
 			}
 			evals += len(candidates)
@@ -933,7 +1105,7 @@ func OptimizeBolusSplitCMAESWithContext(
 		}
 	}
 
-	bestSched, bestPlan, _, breakdown := decodeSplitBolus(bestU, horizonMin, maxBolus, maxPre)
+	bestSched, bestPlan, _, breakdown := decodeSplitBolus(bestU, horizonMin, maxBolus, maxPre, clampImmediate)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
 	// In fingerstick mode (optCtx.UsePlasmaBG) the returned trajectory must sample
@@ -953,7 +1125,11 @@ func OptimizeBolusSplitCMAESWithContext(
 	if fasting && zeroCost <= rawCost {
 		return zeroFastingCMAESResult(zeroSched, zeroMergedTraj, zeroCost, evals)
 	}
-	metrics := computeScheduleConfidenceMetrics(evalRecords, rawCost, bestPlan)
+	metricsAnchorCost := rawCost
+	if optCtx != nil && len(optCtx.Ensemble) > 0 && len(evalRecords) > 0 {
+		metricsAnchorCost = minEvalCost(evalRecords, rawCost)
+	}
+	metrics := computeScheduleConfidenceMetrics(evalRecords, metricsAnchorCost, bestPlan)
 	if fasting {
 		clearFastingMinDoseFloor(&metrics)
 	}

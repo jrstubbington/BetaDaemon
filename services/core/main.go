@@ -165,16 +165,30 @@ func summarizeScheduleToBolusPlan(sched mpc.DoseSchedule, mode string) mpc.Bolus
 	var preBolusMin, extStartSim, followMin int
 
 	if mode == "split_bolus" && len(sched.ExtendedWaves) == 0 {
-		for i, b := range sched.Boluses {
-			if b.Units <= 0 {
-				continue
+		var active []mpc.DiscreteBolus
+		for _, b := range sched.Boluses {
+			if b.Units > 0 {
+				active = append(active, b)
 			}
-			if i == 0 && b.AtMin <= 45 {
-				immU += b.Units
-				preBolusMin = -b.AtMin
+		}
+		if len(active) == 1 {
+			simMin := active[0].AtMin + mealStart
+			if simMin >= mpc.ImmediateBolusWindowMin {
+				followU = active[0].Units
+				followMin = simMin
 			} else {
-				followU += b.Units
-				followMin = b.AtMin + mealStart
+				immU = active[0].Units
+				preBolusMin = -active[0].AtMin
+			}
+		} else {
+			for i, b := range active {
+				if i == 0 && b.AtMin <= 45 {
+					immU += b.Units
+					preBolusMin = -b.AtMin
+				} else {
+					followU += b.Units
+					followMin = b.AtMin + mealStart
+				}
 			}
 		}
 		return mpc.BolusPlan{
@@ -1009,16 +1023,97 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		// Chance-constrained EnKF hypo guard: protect 10th-percentile ensemble trajectory >= 70 mg/dL
 		// across the full optimization horizon (and at least 240 min after final bolus/wave delivery).
+		// When starting BG is low/recovering before a significant meal (>=15g carbs) and the 0.0U
+		// baseline recovers cleanly, decouple immediate vs. delayed gating: clamp immediate insulin
+		// strictly while allowing the delayed split/wave so long as it causes no pre-recovery drop
+		// and preserves the post-recovery >= 70 mg/dL floor.
 		if enkf != nil && bestSchedule.TotalUnits() > 0 {
 			guardHorizon := mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
-			p10Min, _ := enkf.PredictScheduleLowerBound(bestSchedule, guardHorizon, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
-			throttled := false
-			for iter := 0; iter < 10 && p10Min < 70.0 && bestSchedule.TotalUnits() > 0.1; iter++ {
-				bestSchedule.Scale(0.85)
-				throttled = true
-				guardHorizon = mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
-				p10Min, _ = enkf.PredictScheduleLowerBound(bestSchedule, guardHorizon, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+			zeroBaseline := enkf.ComputeZeroBaseline(
+				bgSched, guardHorizon,
+				totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+			)
+
+			plasmaStartBG := latestBG
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				plasmaStartBG = sm.GetPlasmaBG()
 			}
+			guardStartBG := math.Min(latestBG, plasmaStartBG)
+			canDecoupleDelayed := totalCarbs >= 15.0 && zeroBaseline.Recovering
+			immediateHypoRisk := guardStartBG < 80.0 || zeroBaseline.P10StartBG < 80.0 || zeroBaseline.P10EarlyMinBG < 75.0
+
+			throttled := false
+			var guardDetail string
+			if canDecoupleDelayed {
+				if immediateHypoRisk && bestSchedule.ImmediateUnits() > 0 {
+					bestSchedule.ClampImmediateToZero()
+					throttled = true
+				}
+				guardHorizon = mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
+				eval := enkf.EvaluateScheduleAgainstBaseline(
+					bestSchedule, zeroBaseline, guardHorizon,
+					totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+				)
+
+				for iter := 0; iter < 10 && bestSchedule.ImmediateUnits() > 0 && (eval.P10EarlyMinBG < 75.0 || eval.P10PreRecoveryMaxDrop > 0.5); iter++ {
+					if bestSchedule.ImmediateUnits() <= 0.2 || iter == 9 {
+						bestSchedule.ClampImmediateToZero()
+					} else {
+						bestSchedule.ScaleImmediate(0.7)
+					}
+					throttled = true
+					guardHorizon = mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
+					eval = enkf.EvaluateScheduleAgainstBaseline(
+						bestSchedule, zeroBaseline, guardHorizon,
+						totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+					)
+				}
+
+				for iter := 0; iter < 10 && (eval.P10PostRecoveryMinBG < 70.0 || eval.P10PreRecoveryMaxDrop > 0.5) && bestSchedule.TotalUnits() > 0.1; iter++ {
+					if bestSchedule.ImmediateUnits() > 0 && (eval.P10EarlyMinBG < 75.0 || eval.P10PreRecoveryMaxDrop > 0.5) {
+						if bestSchedule.ImmediateUnits() <= 0.2 {
+							bestSchedule.ClampImmediateToZero()
+						} else {
+							bestSchedule.ScaleImmediate(0.7)
+						}
+					} else if bestSchedule.ImmediateUnits() > 0 {
+						bestSchedule.Scale(0.85)
+					} else {
+						bestSchedule.ScaleDelayed(0.85)
+					}
+					throttled = true
+					guardHorizon = mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
+					eval = enkf.EvaluateScheduleAgainstBaseline(
+						bestSchedule, zeroBaseline, guardHorizon,
+						totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+					)
+				}
+
+				if (eval.P10PostRecoveryMinBG < 70.0 || eval.P10PreRecoveryMaxDrop > 0.5) && bestSchedule.TotalUnits() > 0 {
+					bestSchedule.Scale(0)
+					throttled = true
+				}
+				guardDetail = fmt.Sprintf("postRecP10=%.1f preDrop=%.1f p10Start=%.1f",
+					eval.P10PostRecoveryMinBG, eval.P10PreRecoveryMaxDrop, zeroBaseline.P10StartBG)
+			} else {
+				eval := enkf.EvaluateScheduleAgainstBaseline(
+					bestSchedule, zeroBaseline, guardHorizon,
+					totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex,
+				)
+				p10Min := eval.P10MinBG
+				for iter := 0; iter < 10 && p10Min < 70.0 && bestSchedule.TotalUnits() > 0.1; iter++ {
+					bestSchedule.Scale(0.85)
+					throttled = true
+					guardHorizon = mpc.GuardHorizonMin(horizonMin, bestSchedule.LastDeliveryMin())
+					p10Min, _ = enkf.PredictScheduleLowerBound(bestSchedule, guardHorizon, totalCarbs, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex)
+				}
+				if p10Min < 70.0 && zeroBaseline.P10MinBG < 70.0 && bestSchedule.TotalUnits() > 0 {
+					bestSchedule.Scale(0)
+					throttled = true
+				}
+				guardDetail = fmt.Sprintf("p10Min=%.1f", p10Min)
+			}
+
 			if throttled {
 				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
 				throttledTotal := bestSchedule.TotalUnits()
@@ -1041,8 +1136,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				if metrics.MinDelayedDose > bestPlan.DelayedUnits {
 					metrics.MinDelayedDose = bestPlan.DelayedUnits
 				}
-				log.Printf("[EnKF-Guard] Throttled %s schedule to %.1fU (Imm=%.1fU Del/Ext=%.1fU) to protect p10 lower bound (p10Min=%.1f)",
-					effectiveDeliveryMode, throttledTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits, p10Min)
+				log.Printf("[EnKF-Guard] Throttled %s schedule to %.1fU (Imm=%.1fU Del/Ext=%.1fU) to protect p10 lower bound (%s)",
+					effectiveDeliveryMode, throttledTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits, guardDetail)
 				physTraj := predictOptimizeTrajectory(physModel.Clone(), bestSchedule)
 				if req.EnableLSTM {
 					odeBaselineMgdl = physTraj

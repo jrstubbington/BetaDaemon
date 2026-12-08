@@ -1295,6 +1295,283 @@ func (f *EnKF) PredictScheduleLowerBound(schedule mpc.DoseSchedule, horizonMin i
 	return minBGs[p10Idx], sumMin / float64(n)
 }
 
+// EnKFZeroBaseline stores the 0.0U baseline plasma trajectories across all EnKF
+// ensemble members along with per-member hypoglycemia recovery indices.
+type EnKFZeroBaseline struct {
+	EvalHorizonMin int
+	MemberTrajs    [][]float64
+	MemberRecIdx   []int
+	P10Curve       []float64
+	P10StartBG     float64
+	P10MinBG       float64
+	P10EarlyMinBG  float64
+	Recovering     bool
+}
+
+// ScheduleHypoGuardResult holds full-horizon and recovery-aware p10 safety metrics
+// for a candidate DoseSchedule evaluated against an EnKFZeroBaseline.
+type ScheduleHypoGuardResult struct {
+	EvalHorizonMin        int
+	P10MinBG              float64
+	MeanMinBG             float64
+	P10EarlyMinBG         float64
+	P10PostRecoveryMinBG  float64
+	P10PreRecoveryMaxDrop float64
+}
+
+// ComputeZeroBaseline rolls out a 0.0U schedule (retaining any Background events) across
+// all EnKF ensemble members and detects whether a low/borderline trajectory is actively
+// recovering without insulin.
+func (f *EnKF) ComputeZeroBaseline(background *mpc.FutureSchedule, horizonMin int, carbs, sugars, fat, protein, fiber, gi float64) *EnKFZeroBaseline {
+	n := len(f.Models)
+	if n == 0 {
+		return &EnKFZeroBaseline{}
+	}
+	p10Idx := 1
+	if n < 4 {
+		p10Idx = 0
+	}
+	evalHorizon := mpc.GuardHorizonMin(horizonMin, 0)
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+
+	trajs := make([][]float64, n)
+	recIdxs := make([]int, n)
+	fullMins := make([]float64, n)
+	earlyMins := make([]float64, n)
+	minLen := math.MaxInt
+
+	for i, sm := range f.Models {
+		spec := f.Specs[i]
+		clone := sm.Clone()
+		zeroSched := mpc.DoseSchedule{Background: background}
+		if background != nil && !background.IsEmpty() {
+			zeroSched.Background = background.CloneWithCarbScale(spec.CarbScale)
+		}
+		traj := mpc.PredictScheduleFastPlasma(
+			clone, zeroSched, evalHorizon,
+			carbs*spec.CarbScale, sugars*spec.CarbScale, fat*spec.CarbScale,
+			protein*spec.CarbScale, fiber*spec.CarbScale, gi, scratch,
+		)
+		trajs[i] = traj
+		if len(traj) < minLen {
+			minLen = len(traj)
+		}
+
+		fullMin := math.MaxFloat64
+		earlyMin := math.MaxFloat64
+		for k, bg := range traj {
+			if bg < fullMin {
+				fullMin = bg
+			}
+			if k <= 9 && bg < earlyMin {
+				earlyMin = bg
+			}
+		}
+		if fullMin == math.MaxFloat64 {
+			fullMin = sm.GetPlasmaBG()
+		}
+		if earlyMin == math.MaxFloat64 {
+			earlyMin = sm.GetPlasmaBG()
+		}
+		fullMins[i] = fullMin
+		earlyMins[i] = earlyMin
+
+		recIdx := -1
+		if len(traj) > 0 {
+			if traj[0] >= 70.0 {
+				recIdx = 0
+			} else {
+				recScanMax := len(traj) - 1
+				if recScanMax > 18 {
+					recScanMax = 18
+				}
+				for k := 1; k <= recScanMax; k++ {
+					if traj[k] < 70.0 {
+						continue
+					}
+					sustained := true
+					holdEnd := k + 3
+					if holdEnd >= len(traj) {
+						holdEnd = len(traj) - 1
+					}
+					for j := k; j <= holdEnd; j++ {
+						if traj[j] < 70.0 {
+							sustained = false
+							break
+						}
+					}
+					if !sustained {
+						continue
+					}
+					maxAfter := -math.MaxFloat64
+					for j := k; j <= recScanMax; j++ {
+						if traj[j] > maxAfter {
+							maxAfter = traj[j]
+						}
+					}
+					if maxAfter >= 75.0 {
+						recIdx = k
+						break
+					}
+				}
+			}
+		}
+		recIdxs[i] = recIdx
+	}
+
+	sort.Float64s(fullMins)
+	sort.Float64s(earlyMins)
+
+	if minLen == math.MaxInt || minLen < 0 {
+		minLen = 0
+	}
+	p10Curve := make([]float64, minLen)
+	col := make([]float64, n)
+	for k := 0; k < minLen; k++ {
+		for i := 0; i < n; i++ {
+			col[i] = trajs[i][k]
+		}
+		sort.Float64s(col)
+		p10Curve[k] = col[p10Idx]
+	}
+
+	p10Start := 0.0
+	if len(p10Curve) > 0 {
+		p10Start = p10Curve[0]
+	}
+
+	unrecovered := 0
+	for _, r := range recIdxs {
+		if r < 0 {
+			unrecovered++
+		}
+	}
+
+	recovering := false
+	if len(p10Curve) >= 13 && unrecovered <= p10Idx {
+		idx6 := 6
+		idx9 := 9
+		idx12 := 12
+		if p10Curve[idx12] >= 75.0 &&
+			p10Curve[idx12] > p10Curve[0]+5.0 &&
+			(p10Curve[idx9] > p10Curve[0] || p10Curve[idx12] > p10Curve[idx6]) {
+			recovering = true
+		}
+	}
+
+	return &EnKFZeroBaseline{
+		EvalHorizonMin: evalHorizon,
+		MemberTrajs:    trajs,
+		MemberRecIdx:   recIdxs,
+		P10Curve:       p10Curve,
+		P10StartBG:     p10Start,
+		P10MinBG:       fullMins[p10Idx],
+		P10EarlyMinBG:  earlyMins[p10Idx],
+		Recovering:     recovering,
+	}
+}
+
+// EvaluateScheduleAgainstBaseline evaluates a candidate DoseSchedule across all EnKF
+// ensemble members and computes both full-horizon and post-recovery p10 lower bounds
+// plus pre-recovery drop relative to the 0.0U baseline.
+func (f *EnKF) EvaluateScheduleAgainstBaseline(schedule mpc.DoseSchedule, baseline *EnKFZeroBaseline, horizonMin int, carbs, sugars, fat, protein, fiber, gi float64) ScheduleHypoGuardResult {
+	n := len(f.Models)
+	if n == 0 {
+		return ScheduleHypoGuardResult{}
+	}
+	p10Idx := 1
+	if n < 4 {
+		p10Idx = 0
+	}
+	evalHorizon := mpc.GuardHorizonMin(horizonMin, schedule.LastDeliveryMin())
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+
+	fullMins := make([]float64, n)
+	earlyMins := make([]float64, n)
+	postRecMins := make([]float64, n)
+	preDrops := make([]float64, n)
+	var sumMin float64
+
+	for i, sm := range f.Models {
+		spec := f.Specs[i]
+		clone := sm.Clone()
+		memberSched := schedule
+		if schedule.Background != nil && !schedule.Background.IsEmpty() {
+			memberSched.Background = schedule.Background.CloneWithCarbScale(spec.CarbScale)
+		}
+		traj := mpc.PredictScheduleFastPlasma(
+			clone, memberSched, evalHorizon,
+			carbs*spec.CarbScale, sugars*spec.CarbScale, fat*spec.CarbScale,
+			protein*spec.CarbScale, fiber*spec.CarbScale, gi, scratch,
+		)
+
+		fullMin := math.MaxFloat64
+		earlyMin := math.MaxFloat64
+		for k, bg := range traj {
+			if bg < fullMin {
+				fullMin = bg
+			}
+			if k <= 9 && bg < earlyMin {
+				earlyMin = bg
+			}
+		}
+		if fullMin == math.MaxFloat64 {
+			fullMin = sm.GetPlasmaBG()
+		}
+		if earlyMin == math.MaxFloat64 {
+			earlyMin = sm.GetPlasmaBG()
+		}
+		fullMins[i] = fullMin
+		earlyMins[i] = earlyMin
+		sumMin += fullMin
+
+		recIdx := -1
+		if baseline != nil && i < len(baseline.MemberRecIdx) {
+			recIdx = baseline.MemberRecIdx[i]
+		}
+		if recIdx < 0 {
+			postRecMins[i] = fullMin
+			preDrops[i] = 0
+		} else {
+			maxDrop := 0.0
+			if i < len(baseline.MemberTrajs) {
+				baseTraj := baseline.MemberTrajs[i]
+				for k := 0; k < recIdx && k < len(traj) && k < len(baseTraj); k++ {
+					if d := baseTraj[k] - traj[k]; d > maxDrop {
+						maxDrop = d
+					}
+				}
+			}
+			preDrops[i] = maxDrop
+
+			postRecMin := math.MaxFloat64
+			for k := recIdx; k < len(traj); k++ {
+				if traj[k] < postRecMin {
+					postRecMin = traj[k]
+				}
+			}
+			if postRecMin == math.MaxFloat64 {
+				postRecMin = fullMin
+			}
+			postRecMins[i] = postRecMin
+		}
+	}
+
+	sort.Float64s(fullMins)
+	sort.Float64s(earlyMins)
+	sort.Float64s(postRecMins)
+	sort.Slice(preDrops, func(i, j int) bool { return preDrops[i] > preDrops[j] })
+
+	return ScheduleHypoGuardResult{
+		EvalHorizonMin:        evalHorizon,
+		P10MinBG:              fullMins[p10Idx],
+		MeanMinBG:             sumMin / float64(n),
+		P10EarlyMinBG:         earlyMins[p10Idx],
+		P10PostRecoveryMinBG:  postRecMins[p10Idx],
+		P10PreRecoveryMaxDrop: preDrops[p10Idx],
+	}
+}
+
 // StratifiedMPCMembers returns a 5-member stratified subset of cloned ensemble models
 // spanning p10..p90 hypoglycemia vulnerability (accounting for current plasma BG and
 // online ISM) with deterministic meal-start timing jitter (+10, +5, 0, 0, -5 min across

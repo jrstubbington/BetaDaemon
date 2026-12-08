@@ -34,6 +34,10 @@ type ExtendedWave struct {
 	TotalUnits  float64 `json:"total_units"`
 }
 
+// ImmediateBolusWindowMin defines the simulation-clock window [0, ImmediateBolusWindowMin)
+// treated as immediate bolus delivery for hypo-guardrail gating.
+const ImmediateBolusWindowMin = 20
+
 // DoseSchedule represents a general multi-event and extended-wave dosing schedule.
 type DoseSchedule struct {
 	MealStartMin  int             `json:"meal_start_min"`
@@ -42,6 +46,169 @@ type DoseSchedule struct {
 	// Background holds already-logged future/in-progress meals and boluses from SQLite
 	// so candidate bolus plans are simulated on top of scheduled pre-bolus events.
 	Background *FutureSchedule `json:"-"`
+}
+
+// ImmediateUnits returns the total discrete bolus insulin (Units) delivered
+// within the immediate simulation-clock window [0, ImmediateBolusWindowMin).
+func (s DoseSchedule) ImmediateUnits() float64 {
+	mealStart := s.EffectiveMealStartMin()
+	total := 0.0
+	for _, b := range s.Boluses {
+		if b.Units > 0 && b.AtMin+mealStart < ImmediateBolusWindowMin {
+			total += b.Units
+		}
+	}
+	return total
+}
+
+// DelayedUnits returns the total insulin (Units) scheduled at or after
+// ImmediateBolusWindowMin, including delayed discrete boluses and extended waves.
+func (s DoseSchedule) DelayedUnits() float64 {
+	delayed := s.TotalUnits() - s.ImmediateUnits()
+	if delayed < 0 {
+		return 0
+	}
+	return delayed
+}
+
+// ScaleImmediate scales only discrete boluses within [0, ImmediateBolusWindowMin)
+// by factor (rounded to 0.1U, dropping sub-0.1U entries), while preserving the
+// absolute simulation-clock delivery times of all remaining boluses and extended waves.
+func (s *DoseSchedule) ScaleImmediate(factor float64) {
+	if s == nil {
+		return
+	}
+	oldMealStart := s.EffectiveMealStartMin()
+
+	type simBolus struct {
+		simT      int
+		origAtMin int
+		units     float64
+	}
+	kept := make([]simBolus, 0, len(s.Boluses))
+	hasNegativeOffset := false
+
+	for _, b := range s.Boluses {
+		if b.Units <= 0 {
+			continue
+		}
+		simT := b.AtMin + oldMealStart
+		u := b.Units
+		if simT < ImmediateBolusWindowMin {
+			if factor <= 0 {
+				continue
+			}
+			u = math.Round(b.Units*factor*10.0) / 10.0
+			if u < 0.1 {
+				continue
+			}
+		}
+		if b.AtMin < 0 {
+			hasNegativeOffset = true
+		}
+		kept = append(kept, simBolus{
+			simT:      simT,
+			origAtMin: b.AtMin,
+			units:     u,
+		})
+	}
+
+	type simWave struct {
+		simStart int
+		duration int
+		units    float64
+	}
+	keptWaves := make([]simWave, 0, len(s.ExtendedWaves))
+	for _, w := range s.ExtendedWaves {
+		if w.TotalUnits <= 0 || w.DurationMin <= 0 {
+			continue
+		}
+		if w.StartMin < 0 {
+			hasNegativeOffset = true
+		}
+		keptWaves = append(keptWaves, simWave{
+			simStart: w.StartMin + oldMealStart,
+			duration: w.DurationMin,
+			units:    w.TotalUnits,
+		})
+	}
+
+	newMealStart := 0
+	if hasNegativeOffset {
+		newMealStart = oldMealStart
+	}
+
+	s.Boluses = make([]DiscreteBolus, 0, len(kept))
+	for _, kb := range kept {
+		s.Boluses = append(s.Boluses, DiscreteBolus{
+			AtMin: kb.simT - newMealStart,
+			Units: kb.units,
+		})
+	}
+	s.ExtendedWaves = make([]ExtendedWave, 0, len(keptWaves))
+	for _, kw := range keptWaves {
+		s.ExtendedWaves = append(s.ExtendedWaves, ExtendedWave{
+			StartMin:    kw.simStart - newMealStart,
+			DurationMin: kw.duration,
+			TotalUnits:  kw.units,
+		})
+	}
+	s.MealStartMin = newMealStart
+}
+
+// ClampImmediateToZero drops all discrete boluses in [0, ImmediateBolusWindowMin)
+// while preserving delayed boluses and extended waves at their original simulation-clock times.
+func (s *DoseSchedule) ClampImmediateToZero() {
+	s.ScaleImmediate(0)
+}
+
+// ScaleDelayed scales delayed discrete boluses (at simulation time >= ImmediateBolusWindowMin)
+// and all extended waves by factor (rounded to 0.1U, dropping sub-0.1U entries) while
+// leaving immediate boluses untouched.
+func (s *DoseSchedule) ScaleDelayed(factor float64) {
+	if s == nil {
+		return
+	}
+	mealStart := s.EffectiveMealStartMin()
+	keptBoluses := make([]DiscreteBolus, 0, len(s.Boluses))
+	for _, b := range s.Boluses {
+		if b.Units <= 0 {
+			continue
+		}
+		if b.AtMin+mealStart < ImmediateBolusWindowMin {
+			keptBoluses = append(keptBoluses, b)
+			continue
+		}
+		if factor <= 0 {
+			continue
+		}
+		u := math.Round(b.Units*factor*10.0) / 10.0
+		if u >= 0.1 {
+			keptBoluses = append(keptBoluses, DiscreteBolus{
+				AtMin: b.AtMin,
+				Units: u,
+			})
+		}
+	}
+	s.Boluses = keptBoluses
+
+	if factor <= 0 {
+		s.ExtendedWaves = nil
+	} else {
+		keptWaves := make([]ExtendedWave, 0, len(s.ExtendedWaves))
+		for _, w := range s.ExtendedWaves {
+			u := math.Round(w.TotalUnits*factor*10.0) / 10.0
+			if u >= 0.1 && w.DurationMin > 0 {
+				keptWaves = append(keptWaves, ExtendedWave{
+					StartMin:    w.StartMin,
+					DurationMin: w.DurationMin,
+					TotalUnits:  u,
+				})
+			}
+		}
+		s.ExtendedWaves = keptWaves
+	}
+	s.MealStartMin = s.EffectiveMealStartMin()
 }
 
 // Scale multiplies all bolus and extended-wave doses in the schedule by factor,
