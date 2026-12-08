@@ -52,6 +52,9 @@ import "math"
 //   - Conn JW, Newburgh LH. 1936. "The glycemic response to isoglucogenic
 //     quantities of protein and carbohydrate." J Clin Invest.
 
+// DefaultFatBrakeScale is the validated production dietary-fat gastric-braking multiplier.
+const DefaultFatBrakeScale = 1.50
+
 // GutSubsystem holds parameters for multi-stream digestion.
 type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
@@ -89,6 +92,9 @@ type GutSubsystem struct {
 	CCKHalfSat  float64 // Duodenal fat mass for 50% CCK brake (mg), default 9000
 	CCKMaxBrake float64 // Maximum emptying reduction from CCK (fraction, 0.65 = 65% reduction)
 
+	// FatBrakeScale scales dietary-fat carb-emptying braking strength (<=0 uses DefaultFatBrakeScale=1.50; 1.0 = legacy neutral baseline).
+	FatBrakeScale float64
+
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
 	// Unbraked base gastric protein emptying rate (modulated by pyloric gate, glycemia, circadian, and GER)
@@ -123,6 +129,13 @@ type GutSubsystem struct {
 
 	// Fiber state (modifies carb absorption)
 	FiberSlowing float64 // Current fiber-induced Kabs reduction factor
+}
+
+func (g *GutSubsystem) fatBrakeScale() float64 {
+	if g.FatBrakeScale <= 0 {
+		return DefaultFatBrakeScale
+	}
+	return g.FatBrakeScale
 }
 
 // AddMeal partitions a meal's macronutrients into their respective streams.
@@ -190,9 +203,22 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	lipidBoundFraction := 0.0
 	if solidCarbs > 0 && effectiveFatG >= 5.0 {
 		f2 := effectiveFatG * effectiveFatG
-		lipidBoundFraction = 0.42 * f2 / (f2 + 38.0*38.0)
-		if lipidBoundFraction > 0.45 {
-			lipidBoundFraction = 0.45
+		s := g.fatBrakeScale()
+		if s == 1.0 || effectiveFatG <= 10.0 {
+			lipidBoundFraction = 0.42 * f2 / (f2 + 38.0*38.0)
+			if lipidBoundFraction > 0.45 {
+				lipidBoundFraction = 0.45
+			}
+		} else {
+			ex := effectiveFatG - 10.0
+			gateMeal := (ex * ex) / (ex*ex + 10.0*10.0)
+			sMeal := 1.0 + (s-1.0)*gateMeal
+			halfSat := 38.0 / math.Sqrt(sMeal)
+			maxTrap := math.Min(0.75, 0.42*math.Sqrt(sMeal))
+			lipidBoundFraction = maxTrap * f2 / (f2 + halfSat*halfSat)
+			if lipidBoundFraction > 0.75 {
+				lipidBoundFraction = 0.75
+			}
 		}
 	}
 
@@ -332,10 +358,24 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// CARB STREAM: Solid → Liquid → Gut → Portal → Systemic
 	// =====================================================================
 
+	s := g.fatBrakeScale()
+	sGut := 1.0
+	if s != 1.0 && QgutFat > 0 {
+		gutFatG := QgutFat / 1000.0
+		gateGut := (gutFatG * gutFatG) / (gutFatG*gutFatG + 6.0*6.0)
+		sGut = 1.0 + (s-1.0)*gateGut
+	}
+
 	// ─── Intestinal Brake (CCK & GLP-1) ─────────────────────────────────
 	fatBrake := 0.0
 	if QgutFat > 100.0 {
-		fatBrake = g.CCKMaxBrake * (QgutFat / (QgutFat + g.CCKHalfSat))
+		cckHalfSat := g.CCKHalfSat
+		cckMaxBrake := g.CCKMaxBrake
+		if sGut != 1.0 {
+			cckHalfSat = g.CCKHalfSat / sGut
+			cckMaxBrake = math.Min(0.88, 1.0-(1.0-g.CCKMaxBrake)/sGut)
+		}
+		fatBrake = cckMaxBrake * (QgutFat / (QgutFat + cckHalfSat))
 	}
 
 	carbBrake := 0.0
@@ -353,8 +393,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.20, 20.0)
 	}
 
-	if totalBrake > 0.75 {
-		totalBrake = 0.75
+	totalBrakeCap := 0.75
+	if sGut != 1.0 {
+		totalBrakeCap = math.Min(0.90, 1.0-(1.0-0.75)/sGut)
+	}
+	if totalBrake > totalBrakeCap {
+		totalBrake = totalBrakeCap
 	}
 
 	intestinalBrake := 1.0 - totalBrake
@@ -371,11 +415,21 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
 	gastricFatBrake := 1.0
+	sSto := 1.0
 	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoFat + QstoProt
 	if QstoFat > 0 {
 		fatGrams := QstoFat / 1000.0
+		if s != 1.0 {
+			f3Gate := fatGrams * fatGrams * fatGrams
+			gateSto := f3Gate / (f3Gate + 15.0*15.0*15.0)
+			sSto = 1.0 + (s-1.0)*gateSto
+		}
 		maxFatPenalty := 0.50
 		fatHalfMax := 30.0
+		if sSto != 1.0 {
+			maxFatPenalty = math.Min(0.85, 1.0-(1.0-0.50)/sSto)
+			fatHalfMax = 30.0 / sSto
+		}
 		fatFactor := fatGrams / (fatGrams + fatHalfMax)
 		gastricFatBrake = 1.0 - (maxFatPenalty * fatFactor)
 	}
@@ -407,11 +461,15 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// targetBrakeStrength = 1 - c is clamped to [0, 0.82] (up to 82% active pyloric brake
 	// above the honest Kmin floor).
+	maxBrakeStrength := 0.82
+	if sSto != 1.0 {
+		maxBrakeStrength = math.Min(0.93, 1.0-(1.0-0.82)/sSto)
+	}
 	targetBrakeStrength := 1.0 - targetPhysicalConstraint
 	if targetBrakeStrength < 0 {
 		targetBrakeStrength = 0
-	} else if targetBrakeStrength > 0.82 {
-		targetBrakeStrength = 0.82
+	} else if targetBrakeStrength > maxBrakeStrength {
+		targetBrakeStrength = maxBrakeStrength
 	}
 	actualBrakeStrength := state[StatePyloricBrake]
 
@@ -451,7 +509,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// drain floor so trapped carbs never strand.
 	fatGramsSto := QstoFat / 1000.0
 	f3 := fatGramsSto * fatGramsSto * fatGramsSto
-	fatOcclusion := f3 / (f3 + 36.0*36.0*36.0)
+	occHalf := 36.0
+	if sSto != 1.0 {
+		occHalf = 36.0 / math.Sqrt(sSto)
+	}
+	fatOcclusion := f3 / (f3 + occHalf*occHalf*occHalf)
 	lbPyloric := 0.20 + 0.80*math.Min(actualPhysicalConstraint, gastricFatBrake)
 	kLbBase := g.KemptFat * lbPyloric * glycemicMotility * circadianSlowing
 	if kLbBase < 0.010 {

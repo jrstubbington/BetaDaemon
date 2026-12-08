@@ -102,65 +102,80 @@ func TestModerateFatCorndogsRandleResistance(t *testing.T) {
 }
 
 func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
-	m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
-	m.SetWallClockHour(12.0)
-	m.AddInsulin(10.1)
-	m.AddMeal(204.0, 13.0, 81.0, 56.0, 8.0, 71.0)
-
-	var peakDrop, dropAt300 float64
-	var peakFFA, ffaAt360 float64
-	var peakMin int
-	var peakSnap []float64
-
-	for min := 0; min <= 480; min++ {
-		ffa := m.State[StatePlasmaFFA]
-		drop := muscleVmxDropPct(ffa)
-		if ffa > peakFFA {
-			peakFFA = ffa
+	runCase := func(fatBrakeScale, maxDecayRatioAt360 float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
+		m.SetWallClockHour(12.0)
+		if fatBrakeScale > 0 {
+			m.Gut.FatBrakeScale = fatBrakeScale
 		}
-		if drop > peakDrop {
-			peakDrop = drop
-			peakMin = min
-			peakSnap = make([]float64, len(m.State))
-			copy(peakSnap, m.State)
+		m.AddInsulin(10.1)
+		m.AddMeal(204.0, 13.0, 81.0, 56.0, 8.0, 71.0)
+
+		var peakDrop, dropAt300 float64
+		var peakFFA, ffaAt360 float64
+		var peakMin int
+		var peakSnap []float64
+
+		for min := 0; min <= 480; min++ {
+			ffa := m.State[StatePlasmaFFA]
+			drop := muscleVmxDropPct(ffa)
+			if ffa > peakFFA {
+				peakFFA = ffa
+			}
+			if drop > peakDrop {
+				peakDrop = drop
+				peakMin = min
+				peakSnap = make([]float64, len(m.State))
+				copy(peakSnap, m.State)
+			}
+			if min == 300 {
+				dropAt300 = drop
+			}
+			if min == 360 {
+				ffaAt360 = ffa
+			}
+			if min < 480 {
+				next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
+				m.SetStateVector(next)
+				m.AdvanceWallClock(1.0)
+			}
 		}
-		if min == 300 {
-			dropAt300 = drop
+
+		if peakDrop < 20.0 || peakDrop > 38.0 {
+			t.Fatalf("scale=%.2f: expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 38%%], got %.2f%% @ t=%dm",
+				fatBrakeScale, peakDrop, peakMin)
 		}
-		if min == 360 {
-			ffaAt360 = ffa
+		if peakMin < 150 || peakMin > 360 {
+			t.Fatalf("scale=%.2f: expected 81g F Taco Bell FFA resistance peak in [150, 360] min, got t=%dm",
+				fatBrakeScale, peakMin)
 		}
-		if min < 480 {
-			next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
-			m.SetStateVector(next)
-			m.AdvanceWallClock(1.0)
+		if dropAt300 <= 10.0 {
+			t.Fatalf("scale=%.2f: expected sustained 81g F resistance at t=300m (>10%%), got %.2f%%",
+				fatBrakeScale, dropAt300)
+		}
+		if ffaAt360 >= maxDecayRatioAt360*peakFFA {
+			t.Fatalf("scale=%.2f: expected 81g F Taco Bell FFA at t=360m to decay below %.2f*peak (got %.2f vs peak %.2f)",
+				fatBrakeScale, maxDecayRatioAt360, ffaAt360, peakFFA)
+		}
+
+		// Verify active hepatic EGP resistance at peak FFA against neutral FFA=450 with identical insulin/glycogen.
+		mHigh := m.Clone().(*StubbingtonModel)
+		mHigh.SetStateVector(peakSnap)
+		mNeutral := mHigh.Clone().(*StubbingtonModel)
+		mNeutral.State[StatePlasmaFFA] = 450.0
+
+		egpHigh := mHigh.GetDiagnostics().EGP
+		egpNeutral := mNeutral.GetDiagnostics().EGP
+		if egpHigh <= egpNeutral {
+			t.Fatalf("scale=%.2f: expected hepatic FFA resistance to raise EGP at peak FFA (%.4f <= neutral %.4f)",
+				fatBrakeScale, egpHigh, egpNeutral)
 		}
 	}
 
-	if peakDrop < 20.0 || peakDrop > 38.0 {
-		t.Fatalf("expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 38%%], got %.2f%% @ t=%dm", peakDrop, peakMin)
-	}
-	if peakMin < 150 || peakMin > 360 {
-		t.Fatalf("expected 81g F Taco Bell FFA resistance peak in [150, 360] min, got t=%dm", peakMin)
-	}
-	if dropAt300 <= 10.0 {
-		t.Fatalf("expected sustained 81g F resistance at t=300m (>10%%), got %.2f%%", dropAt300)
-	}
-	if ffaAt360 >= 0.85*peakFFA {
-		t.Fatalf("expected 81g F Taco Bell FFA at t=360m to decay below 0.85*peak (got %.2f vs peak %.2f)", ffaAt360, peakFFA)
-	}
-
-	// Verify active hepatic EGP resistance at peak FFA against neutral FFA=450 with identical insulin/glycogen.
-	mHigh := m.Clone().(*StubbingtonModel)
-	mHigh.SetStateVector(peakSnap)
-	mNeutral := mHigh.Clone().(*StubbingtonModel)
-	mNeutral.State[StatePlasmaFFA] = 450.0
-
-	egpHigh := mHigh.GetDiagnostics().EGP
-	egpNeutral := mNeutral.GetDiagnostics().EGP
-	if egpHigh <= egpNeutral {
-		t.Fatalf("expected hepatic FFA resistance to raise EGP at peak FFA (%.4f <= neutral %.4f)", egpHigh, egpNeutral)
-	}
+	// DefaultFatBrakeScale = 1.50 slightly delays heavy-fat gastric emptying, so t=360m FFA decays to ~0.853x peak
+	// (vs < 0.85x under legacy FatBrakeScale=1.0).
+	runCase(0.0, 0.88)
+	runCase(1.0, 0.85)
 }
 
 func TestProteinGNGTimingAndDelivery(t *testing.T) {

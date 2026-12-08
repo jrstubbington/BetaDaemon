@@ -31,7 +31,8 @@ COPY services/core/go.mod services/core/go.sum ./
 RUN go mod download
 
 COPY services/core/ ./
-RUN go build -trimpath -ldflags="-s -w" -o /out/betadaemon_core .
+RUN go build -trimpath -ldflags="-s -w" -o /out/betadaemon_core . \
+    && go build -trimpath -ldflags="-s -w" -o /out/seed_champion ./cmd/seed_champion
 
 ########################################
 # Stage 2 — API runtime (default/K8s target behind nginx UI)
@@ -44,6 +45,7 @@ RUN apk add --no-cache ca-certificates tzdata sqlite curl \
     && mkdir -p /data
 
 COPY --from=go-build /out/betadaemon_core /usr/local/bin/betadaemon_core
+COPY --from=go-build /out/seed_champion /usr/local/bin/seed_champion
 
 WORKDIR /app
 

@@ -446,6 +446,10 @@ func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (tot
 }
 
 func evaluateStubbingtonSpanMetrics(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, trackDeriv bool, outResiduals *[]float64) (sumSE float64, obsCount int, sumRateAE float64, ratePairs int) {
+	return evaluateStubbingtonSpanMetricsWithFatBrake(weight, fullParams, history, medicationDoses, autoBasal, preseedPK, trackDeriv, outResiduals, 0)
+}
+
+func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, trackDeriv bool, outResiduals *[]float64, fatBrakeScale float64) (sumSE float64, obsCount int, sumRateAE float64, ratePairs int) {
 	if len(history) < 2 {
 		return 0, 0, 0, 0
 	}
@@ -475,6 +479,9 @@ func evaluateStubbingtonSpanMetrics(weight float64, fullParams []float64, histor
 	}
 	m := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, history[startIdx].TimeSinceMeal)
 	m.ApplyTuning(fullParams)
+	if fatBrakeScale > 0 {
+		m.Gut.FatBrakeScale = fatBrakeScale
+	}
 	m.EnableAutoBasal = autoBasal
 
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
@@ -660,6 +667,10 @@ func EvaluateStubbingtonWindowsRMSEWithExclusions(weight float64, fullParams []f
 // EvaluateStubbingtonWindowsLossWithExclusions evaluates open-loop physiological prediction RMSE
 // plus derivWeight * 15-minute smoothed dG/dt MAE across curated context+eval windows.
 func EvaluateStubbingtonWindowsLossWithExclusions(weight float64, fullParams []float64, windows []CalibrationWindow, medicationDoses []MedicationDose, autoBasal bool, exclusions []ExclusionInterval, derivWeight float64) (loss, rmse, rateMAE float64, obsCount int) {
+	return evaluateStubbingtonWindowsLossWithFatBrake(weight, fullParams, windows, medicationDoses, autoBasal, exclusions, derivWeight, 0)
+}
+
+func evaluateStubbingtonWindowsLossWithFatBrake(weight float64, fullParams []float64, windows []CalibrationWindow, medicationDoses []MedicationDose, autoBasal bool, exclusions []ExclusionInterval, derivWeight float64, fatBrakeScale float64) (loss, rmse, rateMAE float64, obsCount int) {
 	if len(windows) == 0 {
 		return math.MaxFloat64, math.MaxFloat64, 0, 0
 	}
@@ -694,6 +705,9 @@ func EvaluateStubbingtonWindowsLossWithExclusions(weight float64, fullParams []f
 		}
 		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, win.Context[startIdx].TimeSinceMeal)
 		m.ApplyTuning(fullParams)
+		if fatBrakeScale > 0 {
+			m.Gut.FatBrakeScale = fatBrakeScale
+		}
 		m.EnableAutoBasal = autoBasal
 		m.InjectBG(startingBG)
 
@@ -885,6 +899,32 @@ func OptimizeMAP4D(weight float64, trainHistory []mpc.TimeStep, baseParams []flo
 	return optimizeMAP4DWithEval(baseParams, opts, func(full []float64) (float64, int) {
 		return EvaluateStubbingtonReplayLoss(weight, full, trainHistory, medicationDoses, autoBasal, DerivativeLossWeight)
 	})
+}
+
+// OptimizeMAP4DWithFatBrake performs a read-only 4D MAP fit [ISM, GER, EGP, KtrMultiplier]
+// with an explicit FatBrakeScale applied to GutSubsystem without modifying global defaults.
+func OptimizeMAP4DWithFatBrake(weight float64, trainHistory []mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions, fatBrakeScale float64) ([]float64, float64) {
+	clampedBase := ExpandMAPParams(preserveBiphasicBase(baseParams), ExtractMAPParams(baseParams))
+	return optimizeMAP4DWithEval(clampedBase, opts, func(full []float64) (float64, int) {
+		sumSE, obsCount, sumRateAE, ratePairs := evaluateStubbingtonSpanMetricsWithFatBrake(weight, full, trainHistory, medicationDoses, autoBasal, true, DerivativeLossWeight > 0, nil, fatBrakeScale)
+		if obsCount == 0 {
+			return math.MaxFloat64, 0
+		}
+		rmse := math.Sqrt(sumSE / float64(obsCount))
+		if DerivativeLossWeight > 0 && ratePairs > 0 {
+			return rmse + DerivativeLossWeight*(sumRateAE/float64(ratePairs)), obsCount
+		}
+		return rmse, obsCount
+	})
+}
+
+// EvaluateStubbingtonReplayRMSEWithFatBrake evaluates open-loop replay RMSE with an explicit FatBrakeScale.
+func EvaluateStubbingtonReplayRMSEWithFatBrake(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, fatBrakeScale float64) (float64, int) {
+	sumSE, obsCount, _, _ := evaluateStubbingtonSpanMetricsWithFatBrake(weight, fullParams, history, medicationDoses, autoBasal, true, false, nil, fatBrakeScale)
+	if obsCount == 0 {
+		return math.MaxFloat64, 0
+	}
+	return math.Sqrt(sumSE / float64(obsCount)), obsCount
 }
 
 // OptimizeMAP4DSpans fits the 4 orthogonal personal parameters across multiple non-contiguous spans.
@@ -1265,6 +1305,37 @@ func RunMultiWindowSystemIdPipeline(
 	medicationDoses []MedicationDose,
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
+	promoted, bestParams, champRMSE, chalRMSE, _, _ = runMultiWindowSystemIdPipelineWithFatBrake(
+		weight, windows, currentChampion, medicationDoses, 0, false, exclusions...,
+	)
+	return promoted, bestParams, champRMSE, chalRMSE
+}
+
+// DryRunMultiWindowMAPWithFatBrake runs the multi-window MAP pipeline with an explicit
+// FatBrakeScale and always returns the all-window MAP fit for inspection without mutating state.
+func DryRunMultiWindowMAPWithFatBrake(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	fatBrakeScale float64,
+	exclusions ...ExclusionInterval,
+) (fittedParams []float64, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj float64, wouldPromote bool) {
+	wouldPromote, fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj = runMultiWindowSystemIdPipelineWithFatBrake(
+		weight, windows, currentChampion, medicationDoses, fatBrakeScale, true, exclusions...,
+	)
+	return fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj, wouldPromote
+}
+
+func runMultiWindowSystemIdPipelineWithFatBrake(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	fatBrakeScale float64,
+	dryRunForceAllWin bool,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64, pooledFitRMSE float64, finalObj float64) {
 	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
 	if len(exclusions) > 0 {
 		before := len(windows)
@@ -1274,7 +1345,7 @@ func RunMultiWindowSystemIdPipeline(
 		}
 	}
 	if len(windows) < 6 {
-		return false, clampedChampion, 0, 0
+		return false, clampedChampion, 0, 0, 0, 0
 	}
 
 	var combinedAll []mpc.TimeStep
@@ -1327,7 +1398,7 @@ func RunMultiWindowSystemIdPipeline(
 	autoBasal := InferAutoBasalFromHistory(combinedAll)
 	fitWindows := func(trainW []CalibrationWindow) ([]float64, float64) {
 		evalFn := func(full []float64) (float64, int) {
-			loss, _, _, obs := EvaluateStubbingtonWindowsLossWithExclusions(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight)
+			loss, _, _, obs := evaluateStubbingtonWindowsLossWithFatBrake(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale)
 			return loss, obs
 		}
 		if use6D {
@@ -1346,12 +1417,16 @@ func RunMultiWindowSystemIdPipeline(
 		return optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
 	}
 
+	effectiveFB := fatBrakeScale
+	if effectiveFB <= 0 {
+		effectiveFB = stubbington.DefaultFatBrakeScale
+	}
 	if use6D {
-		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v)",
-			len(windows), stimWindows, nonStimWindows, autoBasal)
+		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx)",
+			len(windows), stimWindows, nonStimWindows, autoBasal, effectiveFB)
 	} else {
-		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v; retaining GSymp/GWithdraw)",
-			len(windows), stimWindows, nonStimWindows, autoBasal)
+		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx; retaining GSymp/GWithdraw)",
+			len(windows), stimWindows, nonStimWindows, autoBasal, effectiveFB)
 	}
 
 	type cvFoldResult struct {
@@ -1361,6 +1436,10 @@ func RunMultiWindowSystemIdPipeline(
 	}
 	foldResults := make([]cvFoldResult, 3)
 	var wg sync.WaitGroup
+	champFB := fatBrakeScale
+	if dryRunForceAllWin {
+		champFB = 1.0
+	}
 	for fold := 0; fold < 3; fold++ {
 		wg.Add(1)
 		go func(f int) {
@@ -1377,8 +1456,8 @@ func RunMultiWindowSystemIdPipeline(
 				return
 			}
 			foldParams, _ := fitWindows(trainW)
-			cR, cObs := EvaluateStubbingtonWindowsRMSEWithExclusions(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions)
-			xR, xObs := EvaluateStubbingtonWindowsRMSEWithExclusions(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions)
+			_, cR, _, cObs := evaluateStubbingtonWindowsLossWithFatBrake(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions, 0.0, champFB)
+			_, xR, _, xObs := evaluateStubbingtonWindowsLossWithFatBrake(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions, 0.0, fatBrakeScale)
 			res := cvFoldResult{champObs: cObs, chalObs: xObs, champR: cR, chalR: xR}
 			if cObs > 0 && !math.IsNaN(cR) && !math.IsInf(cR, 0) {
 				res.champSE = cR * cR * float64(cObs)
@@ -1403,7 +1482,7 @@ func RunMultiWindowSystemIdPipeline(
 		}
 	}
 	if totalChampObs == 0 || totalChalObs == 0 {
-		return false, clampedChampion, 0, 0
+		return false, clampedChampion, 0, 0, 0, 0
 	}
 
 	champCVRMSE := math.Sqrt(totalChampSE / float64(totalChampObs))
@@ -1412,17 +1491,20 @@ func RunMultiWindowSystemIdPipeline(
 	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f",
 		totalChalObs, champCVRMSE, chalCVRMSE)
 
-	if chalCVRMSE < champCVRMSE*0.98 && (champCVRMSE-chalCVRMSE) > 1.0 {
-		finalParams, finalObj := fitWindows(windows)
-		_, pooledFitRMSE, pooledRateMAE, _ := EvaluateStubbingtonWindowsLossWithExclusions(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight)
-		log.Printf("[SystemID-MAP] PROMOTION! 3-Fold CV RMSE %.2f -> %.2f | All-Window Fit RMSE=%.2f RateMAE=%.3f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f GSymp=%.3f GWithdraw=%.3f",
-			champCVRMSE, chalCVRMSE, pooledFitRMSE, pooledRateMAE, finalObj,
-			finalParams[0], finalParams[1], finalParams[2], finalParams[16], finalParams[14], finalParams[18])
-		return true, finalParams, champCVRMSE, chalCVRMSE
+	wouldPromote := chalCVRMSE < champCVRMSE*0.98 && (champCVRMSE-chalCVRMSE) > 1.0
+	if wouldPromote || dryRunForceAllWin {
+		finalParams, obj := fitWindows(windows)
+		_, fitRMSE, pooledRateMAE, _ := evaluateStubbingtonWindowsLossWithFatBrake(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale)
+		if wouldPromote {
+			log.Printf("[SystemID-MAP] PROMOTION! 3-Fold CV RMSE %.2f -> %.2f | All-Window Fit RMSE=%.2f RateMAE=%.3f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f GSymp=%.3f GWithdraw=%.3f",
+				champCVRMSE, chalCVRMSE, fitRMSE, pooledRateMAE, obj,
+				finalParams[0], finalParams[1], finalParams[2], finalParams[16], finalParams[14], finalParams[18])
+		}
+		return wouldPromote, finalParams, champCVRMSE, chalCVRMSE, fitRMSE, obj
 	}
 
 	log.Printf("[SystemID-MAP] Champion retained.")
-	return false, clampedChampion, champCVRMSE, chalCVRMSE
+	return false, clampedChampion, champCVRMSE, chalCVRMSE, 0, 0
 }
 
 // EmergentClinicalRatios translates calibrated Stubbington physiology multipliers

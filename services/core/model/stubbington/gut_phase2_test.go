@@ -75,70 +75,81 @@ func TestFreeLiquidSievingVsSolidMatrixSugar(t *testing.T) {
 }
 
 func TestLipidBoundDelayedWaveAndConservation(t *testing.T) {
-	m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
-	m.SetWallClockHour(12.0)
-	m.AddInsulin(10.0)
-	m.AddMeal(204.0, 13.0, 81.0, 56.0, 8.0, 71.0)
+	runCase := func(fatBrakeScale, maxRemainingMg float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
+		m.SetWallClockHour(12.0)
+		if fatBrakeScale > 0 {
+			m.Gut.FatBrakeScale = fatBrakeScale
+		}
+		m.AddInsulin(10.0)
+		m.AddMeal(204.0, 13.0, 81.0, 56.0, 8.0, 71.0)
 
-	const totalIngestedCarbMg = 204000.0
-	var rateAt0, peakRate float64
-	var peakMin int
-	cumPortalRaMg := 0.0
+		const totalIngestedCarbMg = 204000.0
+		var rateAt0, peakRate float64
+		var peakMin int
+		cumPortalRaMg := 0.0
 
-	for min := 0; min <= 720; min++ {
-		if min == 120 {
-			m.AddInsulin(10.0)
-		}
-		ctx := &StepContext{
-			T:                0,
-			TimeSinceMeal:    float64(min),
-			WallClockHour:    m.WallClockHour,
-			BW:               m.Params.BW,
-			BasalInsulinRate: m.BasalRateUHr * 100.0,
-		}
-		gutOut, derivs := m.Gut.ComputeDerivatives(m.State, ctx, m.State[StateId], m.State[StateGp]/m.Params.VG)
-		relRate := -derivs[StateQsto_LipidBound]
-		if min == 0 {
-			rateAt0 = relRate
-		}
-		if relRate > peakRate {
-			peakRate = relRate
-			peakMin = min
+		for min := 0; min <= 720; min++ {
+			if min == 120 {
+				m.AddInsulin(10.0)
+			}
+			ctx := &StepContext{
+				T:                0,
+				TimeSinceMeal:    float64(min),
+				WallClockHour:    m.WallClockHour,
+				BW:               m.Params.BW,
+				BasalInsulinRate: m.BasalRateUHr * 100.0,
+			}
+			gutOut, derivs := m.Gut.ComputeDerivatives(m.State, ctx, m.State[StateId], m.State[StateGp]/m.Params.VG)
+			relRate := -derivs[StateQsto_LipidBound]
+			if min == 0 {
+				rateAt0 = relRate
+			}
+			if relRate > peakRate {
+				peakRate = relRate
+				peakMin = min
+			}
+
+			// Verify strict gut-tract carb conservation instantaneously:
+			// sum of carb stomach/gut derivatives == -actualAbsorptionFlux (= -Ra * BW / F).
+			sumCarbStomachGutDeriv := derivs[StateQsto_LipidBound] + derivs[StateQsto1Carb] +
+				derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] + derivs[StateQgutCarb]
+			expectedOutflow := -gutOut.Ra * m.Params.BW / m.Gut.F
+			if math.Abs(sumCarbStomachGutDeriv-expectedOutflow) > 1e-6 {
+				t.Fatalf("scale=%.2f min %d: gut carb mass conservation violated: dSum=%.6f vs -flux=%.6f",
+					fatBrakeScale, min, sumCarbStomachGutDeriv, expectedOutflow)
+			}
+
+			if min < 720 {
+				next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
+				m.SetStateVector(next)
+				m.AdvanceWallClock(1.0)
+				// Midpoint-ish portal tracking for sanity
+				cumPortalRaMg += gutOut.PortalRa * m.Params.BW
+			}
 		}
 
-		// Verify strict gut-tract carb conservation instantaneously:
-		// sum of carb stomach/gut derivatives == -actualAbsorptionFlux (= -Ra * BW / F).
-		sumCarbStomachGutDeriv := derivs[StateQsto_LipidBound] + derivs[StateQsto1Carb] +
-			derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] + derivs[StateQgutCarb]
-		expectedOutflow := -gutOut.Ra * m.Params.BW / m.Gut.F
-		if math.Abs(sumCarbStomachGutDeriv-expectedOutflow) > 1e-6 {
-			t.Fatalf("min %d: gut carb mass conservation violated: dSum=%.6f vs -flux=%.6f",
-				min, sumCarbStomachGutDeriv, expectedOutflow)
+		if peakMin <= 30 || peakRate <= rateAt0 {
+			t.Fatalf("scale=%.2f: expected delayed LipidBound release peak after t=30m (rate0=%.2f, peak=%.2f @ t=%dm)",
+				fatBrakeScale, rateAt0, peakRate, peakMin)
 		}
-
-		if min < 720 {
-			next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
-			m.SetStateVector(next)
-			m.AdvanceWallClock(1.0)
-			// Midpoint-ish portal tracking for sanity
-			cumPortalRaMg += gutOut.PortalRa * m.Params.BW
+		if m.State[StateQsto_LipidBound] >= maxRemainingMg {
+			t.Fatalf("scale=%.2f: expected LipidBound drained to < %.0f mg by 12h, got %.2f mg",
+				fatBrakeScale, maxRemainingMg, m.State[StateQsto_LipidBound])
+		}
+		remainingStomachGut := m.State[StateQsto_LipidBound] + m.State[StateQsto1Carb] +
+			m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] + m.State[StateQgutCarb] + m.State[StateGPortal]/m.Gut.F
+		deliveredPct := 100.0 * (totalIngestedCarbMg - remainingStomachGut) / totalIngestedCarbMg
+		if deliveredPct < 98.0 {
+			t.Fatalf("scale=%.2f: expected >=98%% carb clearance over 12h, got %.2f%% (rem=%.1f mg, cumPortal=%.1f mg)",
+				fatBrakeScale, deliveredPct, remainingStomachGut, cumPortalRaMg)
 		}
 	}
 
-	if peakMin <= 30 || peakRate <= rateAt0 {
-		t.Fatalf("expected delayed LipidBound release peak after t=30m (rate0=%.2f, peak=%.2f @ t=%dm)",
-			rateAt0, peakRate, peakMin)
-	}
-	if m.State[StateQsto_LipidBound] >= 500.0 {
-		t.Fatalf("expected LipidBound drained to < 500 mg by 12h, got %.2f mg", m.State[StateQsto_LipidBound])
-	}
-	remainingStomachGut := m.State[StateQsto_LipidBound] + m.State[StateQsto1Carb] +
-		m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] + m.State[StateQgutCarb] + m.State[StateGPortal]/m.Gut.F
-	deliveredPct := 100.0 * (totalIngestedCarbMg - remainingStomachGut) / totalIngestedCarbMg
-	if deliveredPct < 98.0 {
-		t.Fatalf("expected >=98%% carb clearance over 12h, got %.2f%% (rem=%.1f mg, cumPortal=%.1f mg)",
-			deliveredPct, remainingStomachGut, cumPortalRaMg)
-	}
+	// DefaultFatBrakeScale = 1.50 slightly extends the 81g-fat lipid-bound tail (~640 mg / 0.31% of 204g
+	// remaining at 12h vs < 500 mg under legacy FatBrakeScale=1.0).
+	runCase(0.0, 800.0)
+	runCase(1.0, 500.0)
 }
 
 func TestCoupledChymeFatProtSlowing(t *testing.T) {
