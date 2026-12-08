@@ -63,6 +63,8 @@ type CurrentStateResponse struct {
 	NextBolusInMin         int             `json:"next_bolus_in_min,omitempty"`
 	PureODEForecast        []float64         `json:"pure_ode_forecast,omitempty"`
 	BedtimeReadiness       *BedtimeReadiness `json:"bedtime_readiness,omitempty"`
+	FluxTimeline           []FluxPoint       `json:"flux_timeline,omitempty"`
+	FluxSummary            *FluxSummary      `json:"flux_summary,omitempty"`
 }
 
 // NextCheck recommends when the user should take their next high-value
@@ -362,6 +364,7 @@ type LiveEnKFSnapshot struct {
 	ActualBGs             []float64
 	ResidualTimestamps    []time.Time
 	HistoryTrajectory     []ForecastPoint
+	HistoryFlux           []FluxPoint
 	// Velocity-safety evidence (EnKF velocity safety plan §4): the two most
 	// recent ACCEPTED (assimilated) BG observations plus the gating metadata
 	// of the most recent assimilation, consumed by the shared dG/dt source
@@ -658,6 +661,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 
 	historyTrajectory := make([]ForecastPoint, 0, 75)
 	sixHoursAgo := now.Add(-6 * time.Hour)
+	historyFlux := make([]FluxPoint, 0, 13)
+	oneHourAgo := now.Add(-fluxHistoryWindowMin * time.Minute)
 
 	for i, step := range simHistory {
 		var stepTime time.Time
@@ -778,6 +783,15 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				Low:       hLow,
 				High:      hHigh,
 			})
+			if !stepTime.Before(oneHourAgo) {
+				offsetMin := int(math.Round(stepTime.Sub(now).Minutes()))
+				if offsetMin >= -fluxHistoryWindowMin && offsetMin < 0 &&
+					(len(historyFlux) == 0 || historyFlux[len(historyFlux)-1].OffsetMin != offsetMin) {
+					post := enkf.PosteriorMeanModel()
+					cPull, iPull := ExtractFluxRatesMgDlMin(post)
+					historyFlux = append(historyFlux, MakeFluxPoint(stepTime, offsetMin, cPull, iPull))
+				}
+			}
 		}
 	}
 
@@ -854,6 +868,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		ActualBGs:             actualBGs,
 		ResidualTimestamps:    residualTimestamps,
 		HistoryTrajectory:     historyTrajectory,
+		HistoryFlux:           historyFlux,
 		LastAcceptedBG:        lastAcceptedBG,
 		PrevAcceptedBG:        prevAcceptedBG,
 		LastUpdateGapMin:      lastUpdateGapMin,
@@ -951,6 +966,8 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 				Mode:       "no_data",
 				NextCheck:  nextCheck,
 			}),
+			FluxTimeline: []FluxPoint{},
+			FluxSummary:  &FluxSummary{Leader: "balanced"},
 		}
 		return resp, nil
 	}
@@ -1006,6 +1023,11 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
 	forecastIOB := make([]float64, 0, horizonSteps+1)
 	forecastCOB := make([]float64, 0, horizonSteps+1)
+	fluxTimeline := make([]FluxPoint, 0, len(snap.HistoryFlux)+fluxHorizonSteps+1)
+	fluxTimeline = append(fluxTimeline, snap.HistoryFlux...)
+	cNow, iNow := ExtractFluxRatesMgDlMin(nowModel)
+	fluxTimeline = append(fluxTimeline, MakeFluxPoint(now, 0, cNow, iNow))
+
 	forecast = append(forecast, ForecastPoint{
 		Timestamp: now.Format(time.RFC3339),
 		Mean:      estMean,
@@ -1018,15 +1040,22 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	for stepIdx := 1; stepIdx <= horizonSteps; stepIdx++ {
 		forecastEnKF.ForecastStepWithSchedule((stepIdx-1)*5, 5, futureSched)
 		fMean, fLow, fHigh, fIOB, fCOB := forecastEnKF.Summary(mode)
+		stepTS := now.Add(time.Duration(stepIdx*5) * time.Minute)
 		forecast = append(forecast, ForecastPoint{
-			Timestamp: now.Add(time.Duration(stepIdx*5) * time.Minute).Format(time.RFC3339),
+			Timestamp: stepTS.Format(time.RFC3339),
 			Mean:      fMean,
 			Low:       fLow,
 			High:      fHigh,
 		})
 		forecastIOB = append(forecastIOB, fIOB)
 		forecastCOB = append(forecastCOB, fCOB)
+		if stepIdx <= fluxHorizonSteps {
+			fPost := forecastEnKF.PosteriorMeanModel()
+			cPull, iPull := ExtractFluxRatesMgDlMin(fPost)
+			fluxTimeline = append(fluxTimeline, MakeFluxPoint(stepTS, stepIdx*fluxStepMin, cPull, iPull))
+		}
 	}
+	fluxSummary := SummarizeFluxTimeline(fluxTimeline)
 
 	trend := "flat"
 	if len(forecast) > 6 {
@@ -1197,6 +1226,8 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		NextBolusInMin:         upcoming.NextBolusInMin,
 		PureODEForecast:        pureODEForecast,
 		BedtimeReadiness:       bedtimeReadiness,
+		FluxTimeline:           fluxTimeline,
+		FluxSummary:            fluxSummary,
 	}
 	return resp, nil
 }

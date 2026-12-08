@@ -303,6 +303,23 @@ export interface BedtimeReadiness {
   estimated_clear_at?: string;
 }
 
+export type FluxLeader = 'insulin' | 'carbs' | 'balanced';
+
+export interface FluxPoint {
+  timestamp: string;
+  offset_min: number;
+  carb_pull_mg_dl_min: number;
+  insulin_pull_mg_dl_min: number;
+  net_flux_mg_dl_min: number;
+}
+
+export interface FluxSummary {
+  leader: FluxLeader;
+  crossover_at?: string;
+  peak_carb_at?: string;
+  peak_insulin_at?: string;
+}
+
 export interface CurrentStateResponse {
   mode: 'cgm' | 'fingerstick' | 'no_data';
   last_bg?: number | null;
@@ -330,6 +347,8 @@ export interface CurrentStateResponse {
   next_bolus_in_min?: number;
   pure_ode_forecast?: number[];
   bedtime_readiness?: BedtimeReadiness;
+  flux_timeline?: FluxPoint[];
+  flux_summary?: FluxSummary;
 }
 
 export interface HistoricalBGReading {

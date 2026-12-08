@@ -376,6 +376,267 @@
   color: var(--text-muted);
 }
 
+/* ── Live Flux Tug-of-War Chart ────────────────────────────── */
+.flux-tug-card {
+  padding: 0.85rem 1rem 0.75rem;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.flux-tug-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.flux-tug-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.flux-tug-title-group h3 {
+  margin: 0;
+  font-family: var(--font-title);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.flux-tug-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.flux-tug-unit {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.flux-tug-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.flux-tug-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.flux-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.flux-dot.carb {
+  background: #f59e0b;
+}
+
+.flux-dot.insulin {
+  background: #38bdf8;
+}
+
+.flux-dot.net {
+  background: var(--text-main);
+}
+
+.flux-line-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  background: var(--text-main);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.flux-tug-callout {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.38rem 0.62rem;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--text-main);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.flux-tug-callout.tone-carbs {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-soft);
+}
+
+.flux-tug-callout.tone-insulin {
+  border-color: var(--status-info-border);
+  background: var(--status-info-soft);
+}
+
+.flux-tug-callout.tone-balanced {
+  border-color: var(--status-ok-border);
+  background: var(--status-ok-soft);
+}
+
+.flux-tug-callout-pill {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.flux-tug-callout.tone-carbs .flux-tug-callout-pill {
+  color: var(--status-warn);
+}
+
+.flux-tug-callout.tone-insulin .flux-tug-callout-pill {
+  color: var(--status-info);
+}
+
+.flux-tug-callout.tone-balanced .flux-tug-callout-pill {
+  color: var(--status-ok);
+}
+
+.flux-tug-callout-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.flux-tug-chart-wrap {
+  width: 100%;
+  height: 205px;
+  min-width: 0;
+}
+
+.flux-tug-empty {
+  padding: 1.25rem 0.75rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  background: var(--bg-inset);
+  border-radius: 10px;
+  border: 1px dashed var(--border-subtle);
+}
+
+.flux-tug-peaks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.flux-tug-peak-chip {
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 0.18rem 0.52rem;
+  border-radius: 7px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.flux-tug-peak-chip.carb {
+  border-color: var(--status-warn-border);
+}
+
+.flux-tug-peak-chip.insulin {
+  border-color: var(--status-info-border);
+}
+
+.flux-tug-tooltip {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 0.52rem 0.72rem;
+  box-shadow: var(--shadow-elevated);
+  font-size: 0.75rem;
+  min-width: 175px;
+}
+
+.flux-tug-tooltip-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 700;
+  color: var(--text-main);
+  padding-bottom: 0.28rem;
+  margin-bottom: 0.28rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.flux-tug-tooltip-offset {
+  font-size: 0.69rem;
+  color: var(--text-muted);
+}
+
+.flux-tug-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.18rem;
+}
+
+.flux-tug-tooltip-row.net {
+  margin-top: 0.3rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.flux-tug-tooltip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-secondary);
+}
+
+.flux-tug-tooltip-val {
+  font-weight: 700;
+}
+
+.flux-tug-tooltip-val.carb {
+  color: #f59e0b;
+}
+
+.flux-tug-tooltip-val.insulin {
+  color: #38bdf8;
+}
+
 /* Compact Left-Rail Quick Actions Strip */
 .dashboard-quick-actions-strip {
   display: grid;

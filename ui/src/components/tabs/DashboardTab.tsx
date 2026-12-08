@@ -9,6 +9,7 @@ import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import ContextTagControl from '../shared/ContextTagControl';
 import { SleepSummaryChip } from '../shared/SleepTelemetry';
 import { BedtimeReadinessCard } from '../shared/BedtimeReadinessCard';
+import { FluxTugOfWarChart } from '../shared/FluxTugOfWarChart';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -1375,6 +1376,14 @@ const getBGColor = (bg: number | null) => {
             )}
           </div>
         </div>
+
+        {/* Live Tug-of-War Flux Chart (Carb Absorption vs Insulin Action) */}
+        {currentState && currentState.mode !== 'no_data' && (
+          <FluxTugOfWarChart
+            timeline={currentState.flux_timeline}
+            summary={currentState.flux_summary}
+          />
+        )}
 
         {/* Live Metabolic Telemetry Stat Bars (Progressive Disclosure) */}
         {currentState?.bio_stats?.stats && currentState.bio_stats.stats.length > 0 && (

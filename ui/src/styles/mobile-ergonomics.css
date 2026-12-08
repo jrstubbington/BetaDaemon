@@ -21,8 +21,7 @@
   }
 
   /* Mobile vertical hierarchy: hero BG → IOB/COB + summary pills → Safe to Sleep?
-     → Glucose Trajectory chart → logging actions → observability (Context,
-     Recent Activity, Live Telemetry). */
+     → Glucose Trajectory chart → Flux Tug-of-War → logging actions → observability. */
   .bg-hero-card { order: 1; }
   .dashboard-top-bar { order: 2; }
   .bedtime-readiness-card {
@@ -37,11 +36,21 @@
     font-size: 0.7rem;
   }
   .dashboard-chart { order: 4; }
-  .dashboard-fingerstick-log { order: 5; }
-  .dashboard-quick-actions-strip { order: 6; }
-  .sleep-context-panel { order: 7; }
-  .dashboard-recent { order: 8; }
-  .bio-stats-panel { order: 9; }
+  .flux-tug-card {
+    order: 5;
+    padding: 0.72rem 0.75rem 0.65rem;
+  }
+  .flux-tug-chart-wrap {
+    height: 185px;
+  }
+  .flux-tug-callout {
+    font-size: 0.74rem;
+  }
+  .dashboard-fingerstick-log { order: 6; }
+  .dashboard-quick-actions-strip { order: 7; }
+  .sleep-context-panel { order: 8; }
+  .dashboard-recent { order: 9; }
+  .bio-stats-panel { order: 10; }
 
   /* No flex growth inside the flattened auto-height column flow. */
   .dashboard-recent {
