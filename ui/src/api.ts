@@ -394,9 +394,12 @@ export const scanIngredientsLabel = async (params: {
   brand?: string;
   category?: string;
   carbs_g?: number;
+  sugar_g?: number;
   fat_g?: number;
+  saturated_fat_g?: number | null;
   protein_g?: number;
   fiber_g?: number;
+  serving_weight_g?: number | null;
 }): Promise<import('./types').IngredientsScanResponse> => {
   const form = new FormData();
   form.append('ingredients_image', params.ingredientsBlob, 'ingredients.jpg');
@@ -412,17 +415,26 @@ export const scanIngredientsLabel = async (params: {
   if (params.category && params.category.trim()) {
     form.append('category', params.category.trim());
   }
-  if (params.carbs_g !== undefined) {
+  if (params.carbs_g !== undefined && Number.isFinite(params.carbs_g)) {
     form.append('carbs_g', String(params.carbs_g));
   }
-  if (params.fat_g !== undefined) {
+  if (params.sugar_g !== undefined && Number.isFinite(params.sugar_g)) {
+    form.append('sugar_g', String(params.sugar_g));
+  }
+  if (params.fat_g !== undefined && Number.isFinite(params.fat_g)) {
     form.append('fat_g', String(params.fat_g));
   }
-  if (params.protein_g !== undefined) {
+  if (params.saturated_fat_g !== undefined && params.saturated_fat_g !== null && Number.isFinite(params.saturated_fat_g)) {
+    form.append('saturated_fat_g', String(params.saturated_fat_g));
+  }
+  if (params.protein_g !== undefined && Number.isFinite(params.protein_g)) {
     form.append('protein_g', String(params.protein_g));
   }
-  if (params.fiber_g !== undefined) {
+  if (params.fiber_g !== undefined && Number.isFinite(params.fiber_g)) {
     form.append('fiber_g', String(params.fiber_g));
+  }
+  if (params.serving_weight_g !== undefined && params.serving_weight_g !== null && Number.isFinite(params.serving_weight_g) && params.serving_weight_g > 0) {
+    form.append('serving_weight_g', String(params.serving_weight_g));
   }
   return request<import('./types').IngredientsScanResponse>('/api/scanner/ingredients', {
     method: 'POST',

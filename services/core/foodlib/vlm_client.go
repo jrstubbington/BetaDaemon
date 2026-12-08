@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultVLMURL      = "http://localhost:11434/v1"
-	defaultVLMModel    = "qwen3-vl:8b"
+	defaultVLMModel    = "qwen2.5vl:7b"
 	defaultVLMAPIKey   = "ollama"
 	defaultMaxImageDim = 1280
 

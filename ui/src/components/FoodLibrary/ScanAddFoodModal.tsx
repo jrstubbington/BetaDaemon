@@ -769,6 +769,8 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
     setIngredientsScanning(true);
     setIngredientsScanError(null);
     try {
+      const parsedSatFat = form.saturated_fat_g.trim() !== '' ? Number(form.saturated_fat_g.trim()) : NaN;
+      const parsedServingWeight = form.serving_weight_g.trim() !== '' ? Number(form.serving_weight_g.trim()) : NaN;
       const res = await scanIngredientsLabel({
         ingredientsBlob: file,
         foodId: isEditing && editingFood ? editingFood.id : undefined,
@@ -776,9 +778,12 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
         brand: form.brand,
         category: form.category,
         carbs_g: Number(form.carbs_g) || 0,
+        sugar_g: Number(form.sugar_g) || 0,
         fat_g: Number(form.fat_g) || 0,
+        saturated_fat_g: Number.isFinite(parsedSatFat) && parsedSatFat >= 0 ? parsedSatFat : null,
         protein_g: Number(form.protein_g) || 0,
         fiber_g: Number(form.fiber_g) || 0,
+        serving_weight_g: Number.isFinite(parsedServingWeight) && parsedServingWeight > 0 ? parsedServingWeight : null,
       });
       if (!mountedRef.current) return;
 

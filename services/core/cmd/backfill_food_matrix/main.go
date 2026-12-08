@@ -52,9 +52,12 @@ type foodRowSnapshot struct {
 	PhysicalForm    string
 	Source          string
 	CarbsG          float64
+	SugarG          float64
 	FatG            float64
+	SaturatedFatG   *float64
 	ProteinG        float64
 	FiberG          float64
+	ServingWeightG  *float64
 	IngredientsText string
 	SolidLagMin     *float64
 	MatrixCoupling  *float64
@@ -216,13 +219,16 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 	if len(foodCols) > 0 {
 		query := fmt.Sprintf(`
 			SELECT id, COALESCE(name,''), %s, COALESCE(category,''), %s, %s,
-				carbs_g, fat_g, protein_g, %s, %s,
+				carbs_g, %s, fat_g, %s, protein_g, %s, %s, %s,
 				%s, %s, %s, %s
 			FROM foods ORDER BY id ASC`,
 			colExpr(foodCols, "brand", "''"),
 			colExpr(foodCols, "physical_form", "'solid'"),
 			colExpr(foodCols, "source", "'manual'"),
+			colExpr(foodCols, "sugar_g", "0.0"),
+			colExpr(foodCols, "saturated_fat_g", "NULL"),
 			colExpr(foodCols, "fiber_g", "0.0"),
+			colExpr(foodCols, "serving_weight_g", "NULL"),
 			colExpr(foodCols, "ingredients_text", "''"),
 			colExpr(foodCols, "solid_lag_min", "NULL"),
 			colExpr(foodCols, "matrix_coupling", "NULL"),
@@ -236,10 +242,10 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 		for rows.Next() {
 			var fr foodRowSnapshot
 			var brand, phys, src, ing, msrc sql.NullString
-			var lag, coup, visc sql.NullFloat64
+			var satFat, srvWeight, lag, coup, visc sql.NullFloat64
 			if scanErr := rows.Scan(
 				&fr.ID, &fr.Name, &brand, &fr.Category, &phys, &src,
-				&fr.CarbsG, &fr.FatG, &fr.ProteinG, &fr.FiberG, &ing,
+				&fr.CarbsG, &fr.SugarG, &fr.FatG, &satFat, &fr.ProteinG, &fr.FiberG, &srvWeight, &ing,
 				&lag, &coup, &visc, &msrc,
 			); scanErr != nil {
 				rows.Close()
@@ -250,6 +256,14 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 			fr.Source = src.String
 			fr.IngredientsText = strings.TrimSpace(ing.String)
 			fr.MatrixSource = foodlib.NormalizeMatrixSource(msrc.String)
+			if satFat.Valid {
+				v := satFat.Float64
+				fr.SaturatedFatG = &v
+			}
+			if srvWeight.Valid {
+				v := srvWeight.Float64
+				fr.ServingWeightG = &v
+			}
 			if lag.Valid {
 				v := lag.Float64
 				fr.SolidLagMin = &v
@@ -297,9 +311,12 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 			Category:        fr.Category,
 			PhysicalForm:    fr.PhysicalForm,
 			CarbsG:          fr.CarbsG,
+			SugarG:          fr.SugarG,
 			FatG:            fr.FatG,
+			SaturatedFatG:   fr.SaturatedFatG,
 			ProteinG:        fr.ProteinG,
 			FiberG:          fr.FiberG,
+			ServingWeightG:  fr.ServingWeightG,
 			IngredientsText: fr.IngredientsText,
 		}, hint)
 		sum.LLMCalls++
@@ -448,10 +465,11 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 	// Read meals table for linked snapshot updates (2b) and ad-hoc meals (2c).
 	if len(mealCols) > 0 {
 		qMeals := fmt.Sprintf(`
-			SELECT id, %s, carbs_g, fat_g, protein_g, %s, %s, %s, %s, %s, %s
+			SELECT id, %s, carbs_g, %s, fat_g, protein_g, %s, %s, %s, %s, %s, %s
 			FROM meals
 			ORDER BY id ASC`,
 			colExpr(mealCols, "name", "''"),
+			colExpr(mealCols, "sugar_g", "0.0"),
 			colExpr(mealCols, "fiber_g", "0.0"),
 			colExpr(mealCols, "solid_lag_min", "NULL"),
 			colExpr(mealCols, "matrix_coupling", "NULL"),
@@ -466,7 +484,8 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 		type mealRecord struct {
 			id      int
 			name    string
-			c, f, p float64
+			c, s    float64
+			f, p    float64
 			fib     float64
 			lag     sql.NullFloat64
 			coup    sql.NullFloat64
@@ -479,7 +498,7 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 			var mr mealRecord
 			var name, ing, src sql.NullString
 			if scanErr := mRows.Scan(
-				&mr.id, &name, &mr.c, &mr.f, &mr.p, &mr.fib,
+				&mr.id, &name, &mr.c, &mr.s, &mr.f, &mr.p, &mr.fib,
 				&mr.lag, &mr.coup, &mr.visc, &ing, &src,
 			); scanErr != nil {
 				mRows.Close()
@@ -541,8 +560,8 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 			}
 			sum.AdhocMealsScanned++
 
-			cacheKey := fmt.Sprintf("%s|%.1f|%.1f|%.1f|%.1f",
-				strings.ToLower(mr.name), round1(mr.c), round1(mr.f), round1(mr.p), round1(mr.fib))
+			cacheKey := fmt.Sprintf("%s|%.1f|%.1f|%.1f|%.1f|%.1f",
+				strings.ToLower(mr.name), round1(mr.c), round1(mr.s), round1(mr.f), round1(mr.p), round1(mr.fib))
 			meta, cached := adhocCache[cacheKey]
 			if cached {
 				sum.AdhocCacheHits++
@@ -566,6 +585,7 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 				meta, err = vlm.EnrichFoodMatrix(ctx, foodlib.FoodMatrixInput{
 					Name:            labelName,
 					CarbsG:          mr.c,
+					SugarG:          mr.s,
 					FatG:            mr.f,
 					ProteinG:        mr.p,
 					FiberG:          mr.fib,

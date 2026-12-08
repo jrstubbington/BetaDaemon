@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -572,9 +573,12 @@ func (h *Handler) triggerMatrixEnrichment(food *FoodItem, sourceHint string) {
 			Category:        snapshot.Category,
 			PhysicalForm:    snapshot.PhysicalForm,
 			CarbsG:          snapshot.CarbsG,
+			SugarG:          snapshot.SugarG,
 			FatG:            snapshot.FatG,
+			SaturatedFatG:   snapshot.SaturatedFatG,
 			ProteinG:        snapshot.ProteinG,
 			FiberG:          snapshot.FiberG,
+			ServingWeightG:  snapshot.ServingWeightG,
 			IngredientsText: snapshot.IngredientsText,
 		}, sourceHint)
 		if err != nil || meta == nil {
@@ -642,8 +646,29 @@ func (h *Handler) handleIngredientsScan(w http.ResponseWriter, r *http.Request) 
 		if raw == "" {
 			return 0
 		}
-		v, _ := strconv.ParseFloat(raw, 64)
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return 0
+		}
 		return v
+	}
+	parseOptionalFloatField := func(key string, minAllowed float64, strictPositive bool) *float64 {
+		raw := strings.TrimSpace(r.FormValue(key))
+		if raw == "" {
+			return nil
+		}
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil
+		}
+		if strictPositive {
+			if v <= minAllowed {
+				return nil
+			}
+		} else if v < minAllowed {
+			return nil
+		}
+		return &v
 	}
 
 	var foodID int
@@ -681,9 +706,12 @@ func (h *Handler) handleIngredientsScan(w http.ResponseWriter, r *http.Request) 
 			Category:        existing.Category,
 			PhysicalForm:    existing.PhysicalForm,
 			CarbsG:          existing.CarbsG,
+			SugarG:          existing.SugarG,
 			FatG:            existing.FatG,
+			SaturatedFatG:   existing.SaturatedFatG,
 			ProteinG:        existing.ProteinG,
 			FiberG:          existing.FiberG,
+			ServingWeightG:  existing.ServingWeightG,
 			IngredientsText: ingredientsText,
 		}, MatrixSourceLLMScan)
 
@@ -705,18 +733,24 @@ func (h *Handler) handleIngredientsScan(w http.ResponseWriter, r *http.Request) 
 
 	name := strings.TrimSpace(r.FormValue("name"))
 	carbs := parseFloatField("carbs_g")
+	sugar := parseFloatField("sugar_g")
 	fat := parseFloatField("fat_g")
+	satFat := parseOptionalFloatField("saturated_fat_g", 0, false)
 	protein := parseFloatField("protein_g")
 	fiber := parseFloatField("fiber_g")
+	servingWeight := parseOptionalFloatField("serving_weight_g", 0, true)
 	if name != "" || carbs > 0 || fat > 0 || protein > 0 || fiber > 0 {
 		meta, enrichErr := h.vlm.EnrichFoodMatrix(r.Context(), FoodMatrixInput{
 			Name:            name,
 			Brand:           strings.TrimSpace(r.FormValue("brand")),
 			Category:        strings.TrimSpace(r.FormValue("category")),
 			CarbsG:          carbs,
+			SugarG:          sugar,
 			FatG:            fat,
+			SaturatedFatG:   satFat,
 			ProteinG:        protein,
 			FiberG:          fiber,
+			ServingWeightG:  servingWeight,
 			IngredientsText: ingredientsText,
 		}, MatrixSourceLLMScan)
 		if meta != nil {

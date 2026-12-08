@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -56,11 +57,124 @@ func TestClampFoodMatrix(t *testing.T) {
 	}
 }
 
+func TestClampFoodMatrixForMacros(t *testing.T) {
+	// Fat-free sugar gel (Fruit Snacks: 17C, 0F, 1P) -> coup capped at 0.15
+	lag1, coup1, visc1 := ClampFoodMatrixForMacros(5.0, 0.75, 0.25, FoodMatrixInput{
+		Name: "Fruit Snacks", CarbsG: 17, FatG: 0, ProteinG: 1,
+	})
+	if lag1 != 5.0 || coup1 != 0.15 || visc1 != 0.25 {
+		t.Fatalf("Fruit Snacks clamp = (%.1f, %.2f, %.2f), want (5.0, 0.15, 0.25)", lag1, coup1, visc1)
+	}
+
+	// Low-fat grain (Cheerios: 30C, 2F, 3P -> fat/total = 5.7% < 10%) -> coup capped at 0.25
+	lag2, coup2, visc2 := ClampFoodMatrixForMacros(5.0, 0.65, 0.25, FoodMatrixInput{
+		Name: "Cheerios", CarbsG: 30, FatG: 2, ProteinG: 3,
+	})
+	if lag2 != 5.0 || coup2 != 0.25 || visc2 != 0.25 {
+		t.Fatalf("Cheerios clamp = (%.1f, %.2f, %.2f), want (5.0, 0.25, 0.25)", lag2, coup2, visc2)
+	}
+
+	// High-fat meal (Pizza: 44C, 11F, 15P -> fat/total = 15.7%) -> unchanged
+	lag3, coup3, visc3 := ClampFoodMatrixForMacros(30.0, 0.75, 0.60, FoodMatrixInput{
+		Name: "Pizza", CarbsG: 44, FatG: 11, ProteinG: 15,
+	})
+	if lag3 != 30.0 || coup3 != 0.75 || visc3 != 0.60 {
+		t.Fatalf("Pizza clamp = (%.1f, %.2f, %.2f), want (30.0, 0.75, 0.60)", lag3, coup3, visc3)
+	}
+
+	// Liquid drink -> solid_lag_min capped at 5.0m
+	lag4, coup4, visc4 := ClampFoodMatrixForMacros(25.0, 0.10, 0.10, FoodMatrixInput{
+		Name: "Iced Tea", PhysicalForm: "liquid", CarbsG: 20, FatG: 0, ProteinG: 0,
+	})
+	if lag4 != 5.0 || coup4 != 0.10 || visc4 != 0.10 {
+		t.Fatalf("Liquid clamp = (%.1f, %.2f, %.2f), want (5.0, 0.10, 0.10)", lag4, coup4, visc4)
+	}
+}
+
+func TestFormatNormalizedMacrosForPrompt_PortionInvariant(t *testing.T) {
+	sat1 := 6.0
+	w1 := 100.0
+	p1 := formatNormalizedMacrosForPrompt(FoodMatrixInput{
+		Name:           "Pizza Slice",
+		CarbsG:         36.0,
+		SugarG:         4.0,
+		FiberG:         2.0,
+		FatG:           12.0,
+		SaturatedFatG:  &sat1,
+		ProteinG:       12.0,
+		ServingWeightG: &w1,
+	})
+
+	sat2 := 12.0
+	w2 := 200.0
+	p2 := formatNormalizedMacrosForPrompt(FoodMatrixInput{
+		Name:           "Pizza Slice",
+		CarbsG:         72.0,
+		SugarG:         8.0,
+		FiberG:         4.0,
+		FatG:           24.0,
+		SaturatedFatG:  &sat2,
+		ProteinG:       24.0,
+		ServingWeightG: &w2,
+	})
+	if p1 != p2 {
+		t.Fatalf("expected 2x scaled macros+weight to be portion-invariant:\np1=%s\np2=%s", p1, p2)
+	}
+	if !strings.Contains(p1, "Per-100g composition:") || !strings.Contains(p1, "saturated=6.0g") {
+		t.Fatalf("expected Per-100g composition and saturated=6.0g, got:\n%s", p1)
+	}
+
+	satA := 3.0
+	r1 := formatNormalizedMacrosForPrompt(FoodMatrixInput{
+		Name:          "Mystery Curry",
+		CarbsG:        20.0,
+		SugarG:        2.0,
+		FiberG:        4.0,
+		FatG:          10.0,
+		SaturatedFatG: &satA,
+		ProteinG:      10.0,
+	})
+	satB := 9.0
+	r2 := formatNormalizedMacrosForPrompt(FoodMatrixInput{
+		Name:          "Mystery Curry",
+		CarbsG:        60.0,
+		SugarG:        6.0,
+		FiberG:        12.0,
+		FatG:          30.0,
+		SaturatedFatG: &satB,
+		ProteinG:      30.0,
+	})
+	if r1 != r2 {
+		t.Fatalf("expected 3x scaled macros without weight to be portion-invariant:\nr1=%s\nr2=%s", r1, r2)
+	}
+	if strings.Contains(r1, "Per-100g composition:") {
+		t.Fatalf("did not expect Per-100g composition when serving weight is nil, got:\n%s", r1)
+	}
+
+	nilSat := formatNormalizedMacrosForPrompt(FoodMatrixInput{
+		Name:     "Chips",
+		CarbsG:   15.0,
+		FatG:     10.0,
+		ProteinG: 2.0,
+	})
+	if !strings.Contains(nilSat, "saturated_fat=unknown") {
+		t.Fatalf("expected nil SaturatedFatG to print saturated_fat=unknown, got:\n%s", nilSat)
+	}
+
+	zeroMacro := formatNormalizedMacrosForPrompt(FoodMatrixInput{Name: "Black Coffee"})
+	if !strings.Contains(zeroMacro, "zero/trace macros") {
+		t.Fatalf("expected zero/trace macros for 0g input, got:\n%s", zeroMacro)
+	}
+}
+
 func TestEnrichFoodMatrixAndExtractIngredients(t *testing.T) {
+	var capturedTextSystemPrompt string
+	var capturedTextUserPrompt string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct {
-				Content any `json:"content"`
+				Role    string `json:"role"`
+				Content any    `json:"content"`
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -69,6 +183,11 @@ func TestEnrichFoodMatrixAndExtractIngredients(t *testing.T) {
 		if len(req.Messages) > 1 {
 			if _, isArr := req.Messages[1].Content.([]any); isArr {
 				contentStr = `{"ingredients_text": "Ingredients: Enriched wheat flour, mozzarella cheese, olive oil"}`
+			} else if userStr, isStr := req.Messages[1].Content.(string); isStr && len(req.Messages) > 0 {
+				capturedTextUserPrompt = userStr
+				if sysStr, ok := req.Messages[0].Content.(string); ok {
+					capturedTextSystemPrompt = sysStr
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -89,18 +208,50 @@ func TestEnrichFoodMatrixAndExtractIngredients(t *testing.T) {
 		t.Fatalf("ExtractIngredients = %q, want %q", ingText, wantIng)
 	}
 
+	satFat := 6.0
+	servingWeight := 140.0
 	meta, err := vlm.EnrichFoodMatrix(context.Background(), FoodMatrixInput{
 		Name:            "Cheese Pizza",
 		CarbsG:          38,
+		SugarG:          4,
+		FiberG:          2,
 		FatG:            12,
+		SaturatedFatG:   &satFat,
 		ProteinG:        14,
+		ServingWeightG:  &servingWeight,
 		IngredientsText: ingText,
 	}, MatrixSourceLLMScan)
 	if err != nil {
 		t.Fatalf("EnrichFoodMatrix: %v", err)
 	}
+	if !strings.Contains(capturedTextSystemPrompt, "Calibration anchors") ||
+		!strings.Contains(capturedTextSystemPrompt, "Crisp / puffed / extruded snack") ||
+		!strings.Contains(capturedTextSystemPrompt, "independent of portion size") {
+		t.Fatalf("expected calibration anchors and portion-size guardrail in system prompt, got:\n%s", capturedTextSystemPrompt)
+	}
+	if !strings.Contains(capturedTextUserPrompt, "Per-100g composition:") ||
+		!strings.Contains(capturedTextUserPrompt, "saturated=") ||
+		strings.Contains(capturedTextUserPrompt, "Per serving macros:") {
+		t.Fatalf("expected normalized Per-100g macro summary in user prompt, got:\n%s", capturedTextUserPrompt)
+	}
 	if meta.SolidLagMin != 60.0 || meta.MatrixCoupling != 0.91 || meta.Viscosity != 0.62 || meta.MatrixSource != MatrixSourceLLMScan {
 		t.Fatalf("unexpected enriched metadata: %+v", meta)
+	}
+
+	// Verify EnrichFoodMatrix enforces the deterministic low-fat safety clamp even
+	// when the mock LLM returns high coupling for a 0g-fat item.
+	zeroFatMeta, err := vlm.EnrichFoodMatrix(context.Background(), FoodMatrixInput{
+		Name:     "Fruit Snacks",
+		CarbsG:   17,
+		SugarG:   10,
+		FatG:     0,
+		ProteinG: 1,
+	}, MatrixSourceLLMNameOnly)
+	if err != nil {
+		t.Fatalf("EnrichFoodMatrix (0g fat): %v", err)
+	}
+	if zeroFatMeta.MatrixCoupling != 0.15 {
+		t.Fatalf("expected EnrichFoodMatrix to cap 0g-fat coupling at 0.15, got %.2f", zeroFatMeta.MatrixCoupling)
 	}
 }
 

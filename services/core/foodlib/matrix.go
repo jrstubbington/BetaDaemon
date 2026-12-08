@@ -21,15 +21,18 @@ const (
 // FoodMatrixInput carries the name, macros, and optional ingredients used to
 // estimate physical food-matrix digestion parameters.
 type FoodMatrixInput struct {
-	Name            string  `json:"name"`
-	Brand           string  `json:"brand,omitempty"`
-	Category        string  `json:"category,omitempty"`
-	PhysicalForm    string  `json:"physical_form,omitempty"`
-	CarbsG          float64 `json:"carbs_g"`
-	FatG            float64 `json:"fat_g"`
-	ProteinG        float64 `json:"protein_g"`
-	FiberG          float64 `json:"fiber_g"`
-	IngredientsText string  `json:"ingredients_text,omitempty"`
+	Name            string   `json:"name"`
+	Brand           string   `json:"brand,omitempty"`
+	Category        string   `json:"category,omitempty"`
+	PhysicalForm    string   `json:"physical_form,omitempty"`
+	CarbsG          float64  `json:"carbs_g"`
+	SugarG          float64  `json:"sugar_g"`
+	FatG            float64  `json:"fat_g"`
+	SaturatedFatG   *float64 `json:"saturated_fat_g,omitempty"`
+	ProteinG        float64  `json:"protein_g"`
+	FiberG          float64  `json:"fiber_g"`
+	ServingWeightG  *float64 `json:"serving_weight_g,omitempty"`
+	IngredientsText string   `json:"ingredients_text,omitempty"`
 }
 
 // FoodMatrixMetadata stores the three food-matrix descriptors, their source,
@@ -103,6 +106,39 @@ func ClampFoodMatrix(lagMin, coupling, viscosity float64) (float64, float64, flo
 	return clampFiniteRange(lagMin, 0.0, 60.0, 10.0),
 		clampFiniteRange(coupling, 0.0, 1.0, 100.0),
 		clampFiniteRange(viscosity, 0.0, 1.0, 100.0)
+}
+
+// ClampFoodMatrixForMacros applies deterministic physical bounds on top of
+// ClampFoodMatrix using macronutrient ratios and physical form so LLM outputs
+// cannot assign high fat-starch coupling to fat-free/low-fat foods or multi-
+// minute solid trituration lags to liquids.
+func ClampFoodMatrixForMacros(lagMin, coupling, viscosity float64, in FoodMatrixInput) (float64, float64, float64) {
+	lag, coup, visc := ClampFoodMatrix(lagMin, coupling, viscosity)
+
+	carbs := cleanNonNegMacro(in.CarbsG)
+	fat := cleanNonNegMacro(in.FatG)
+	protein := cleanNonNegMacro(in.ProteinG)
+	macroTotal := carbs + fat + protein
+
+	if macroTotal <= 0 || fat <= 0.5 {
+		if coup > 0.15 {
+			coup = 0.15
+		}
+	} else if fat/macroTotal < 0.10 {
+		if coup > 0.25 {
+			coup = 0.25
+		}
+	}
+
+	form := strings.TrimSpace(in.PhysicalForm)
+	if form == "" {
+		form = ClassifyPhysicalForm(in.Name, in.Category)
+	}
+	if strings.EqualFold(form, "liquid") && lag > 5.0 {
+		lag = 5.0
+	}
+
+	return lag, coup, visc
 }
 
 // DefaultMatrixSourceForFood resolves default provenance from the underlying food
@@ -222,6 +258,77 @@ func ComputeWeightedMealMatrixSnapshot(components []MealMatrixComponent) FoodMat
 	return snap
 }
 
+func cleanNonNegMacro(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func formatNormalizedMacrosForPrompt(in FoodMatrixInput) string {
+	carbs := cleanNonNegMacro(in.CarbsG)
+	sugar := cleanNonNegMacro(in.SugarG)
+	fiber := cleanNonNegMacro(in.FiberG)
+	fat := cleanNonNegMacro(in.FatG)
+	protein := cleanNonNegMacro(in.ProteinG)
+
+	hasSatFat := in.SaturatedFatG != nil && !math.IsNaN(*in.SaturatedFatG) && !math.IsInf(*in.SaturatedFatG, 0) && *in.SaturatedFatG >= 0
+	var satFat float64
+	if hasSatFat {
+		satFat = *in.SaturatedFatG
+	}
+
+	var lines []string
+	if in.ServingWeightG != nil && !math.IsNaN(*in.ServingWeightG) && !math.IsInf(*in.ServingWeightG, 0) && *in.ServingWeightG > 0 {
+		scale := 100.0 / *in.ServingWeightG
+		satDisplay := "unknown"
+		if hasSatFat {
+			satDisplay = fmt.Sprintf("%.1fg", satFat*scale)
+		}
+		lines = append(lines, fmt.Sprintf(
+			"Per-100g composition: carbs=%.1fg (sugar=%.1fg, fiber=%.1fg), fat=%.1fg (saturated=%s), protein=%.1fg",
+			carbs*scale, sugar*scale, fiber*scale, fat*scale, satDisplay, protein*scale,
+		))
+	}
+
+	macroTotal := carbs + fat + protein
+	if macroTotal <= 0 {
+		lines = append(lines, "Normalized macro composition (portion-independent): zero/trace macros (0% carbs, 0% fat, 0% protein)")
+		return strings.Join(lines, "\n")
+	}
+
+	carbsShare := 100.0 * carbs / macroTotal
+	fatShare := 100.0 * fat / macroTotal
+	proteinShare := 100.0 * protein / macroTotal
+
+	sugarShare := "n/a"
+	fiberShare := "n/a"
+	if carbs > 0 {
+		sugarShare = fmt.Sprintf("%.0f%% of carbs", 100.0*math.Min(sugar, carbs)/carbs)
+		fiberShare = fmt.Sprintf("%.0f%% of carbs", 100.0*math.Min(fiber, carbs)/carbs)
+	}
+
+	satFatShare := "unknown"
+	if fat == 0 {
+		satFatShare = "n/a"
+	} else if hasSatFat {
+		satFatShare = fmt.Sprintf("%.0f%% of fat", 100.0*math.Min(satFat, fat)/fat)
+	}
+
+	fatCarbRatio := "0.00"
+	if carbs > 0 {
+		fatCarbRatio = fmt.Sprintf("%.2f", fat/carbs)
+	} else if fat > 0 {
+		fatCarbRatio = "fat-dominant"
+	}
+
+	lines = append(lines, fmt.Sprintf(
+		"Normalized macro composition (portion-independent): %.0f%% carbs, %.0f%% fat, %.0f%% protein | sugar=%s | fiber=%s | saturated_fat=%s | fat:carb=%s",
+		carbsShare, fatShare, proteinShare, sugarShare, fiberShare, satFatShare, fatCarbRatio,
+	))
+	return strings.Join(lines, "\n")
+}
+
 // EnrichFoodMatrix asks the configured LLM to estimate mechanical trituration lag,
 // fat-starch matrix coupling, and chyme viscosity from food name, macros, and optional
 // ingredients text, clamping outputs into valid bounds.
@@ -246,11 +353,18 @@ Output ONLY one valid JSON object with NO markdown fences or extra text:
   "viscosity": number,
   "rationale": string
 }
-Scoring guide:
-- solid_lag_min (0 to 60 minutes): 0 for clear liquids/gels/soda, 10-15 for soft starches/cooked grains, 30-45 for dense baked/chewy solids or pizza crust/meats.
-- matrix_coupling (0.0 to 1.0): physical fat-starch/protein entanglement (0.1 for lean sugar or fat separate from starch, 0.8-0.95 for melted cheese/dough, peanut butter crackers, fried batter, chocolate truffles).
-- viscosity (0.0 to 1.0): chyme bulk/viscosity (0.05 water/juice, 0.3-0.5 cooked grains/dairy, 0.65-0.9 viscous soups, soluble fiber, mushrooms, thick spreads).
-- rationale: 1 concise sentence explaining the structural matrix cues.`
+Scoring rules:
+- Score the food's intrinsic physical structure independent of portion size; the downstream ODE already scales by total grams consumed.
+- solid_lag_min (0 to 60 minutes): mechanical trituration lag before gastric emptying begins. Use fine-grained values (not just multiples of 15). Brittle, puffed, or extruded snacks dissolve rapidly once chewed (5-10m), NOT 30-45m. Melting desserts and custards (ice cream, gelato, flan, chocolate) soften/liquefy rapidly at 37°C body temperature (2-10m) even when fat coupling is high. High simple-sugar foods with low fiber dissolve faster unless trapped in dense saturated fat (e.g., chocolate truffle/fudge vs. soda/candy).
+- matrix_coupling (0.0 to 1.0): physical fat-starch/protein entanglement. Higher fat:carb ratios and higher saturated-fat shares (cheese, butter, cream, fatty meat, chocolate) form a more solid/occlusive lipid coating at body temperature and raise matrix_coupling; low-fat foods (fat < 10% of macros or trace macros) should stay <= 0.25.
+- viscosity (0.0 to 1.0): chyme bulk/viscosity in the stomach. Dry crisp snacks form low-viscosity chyme (0.15-0.25); higher fiber shares (fiber >= 15% of carbs, oatmeal, legumes), creamy sauces, and thick stews increase viscosity (0.45-0.75).
+- rationale: 1 concise sentence citing the structural matrix and macro cues (do not describe milk or dairy emulsions as a "clear liquid").
+
+Calibration anchors (match the closest physical structure):
+1. Liquid / dairy drink / melting custard (Coffee, soda, milk, gelato, flan): solid_lag_min=0-10, matrix_coupling=0.05-0.20 (higher 0.50-0.80 only if high-fat gelato/chocolate custard), viscosity=0.05-0.45 (e.g., black coffee: lag=0, coup=0.05, visc=0.05; milk: lag=2, coup=0.15, visc=0.15; gelato/flan: lag=5, coup=0.60, visc=0.40).
+2. Crisp / puffed / extruded snack (Potato chips, Doritos, Cheetos, crackers): solid_lag_min=5-10, matrix_coupling=0.55-0.75, viscosity=0.15-0.25 (e.g., Cheetos/chips: lag=8, coup=0.65, visc=0.20).
+3. Soft cooked starch / soluble fiber (Plain oatmeal, cooked rice, pasta): solid_lag_min=10-15, matrix_coupling=0.15-0.35, viscosity=0.45-0.65 (e.g., plain oatmeal: lag=12, coup=0.20, visc=0.55).
+4. Dense solid / cheesy / chewy matrix (Pizza, smoked brisket bowl, fried/sauced wings, butter chicken): solid_lag_min=25-45, matrix_coupling=0.70-0.90, viscosity=0.50-0.75 (e.g., brisket bowl/pizza: lag=35-45, coup=0.80-0.90, visc=0.60-0.70; wings: lag=30, coup=0.70, visc=0.50).`
 
 	ingDisplay := strings.TrimSpace(in.IngredientsText)
 	if ingDisplay == "" {
@@ -260,13 +374,14 @@ Scoring guide:
 	if formDisplay == "" {
 		formDisplay = ClassifyPhysicalForm(in.Name, in.Category)
 	}
+	macroDisplay := formatNormalizedMacrosForPrompt(in)
 	userPrompt := fmt.Sprintf(
-		"Food: %s\nBrand: %s\nCategory: %s\nPhysical Form: %s\nPer serving macros: carbs=%.1fg, fat=%.1fg, protein=%.1fg, fiber=%.1fg\nIngredients: %s",
+		"Food: %s\nBrand: %s\nCategory: %s\nPhysical Form: %s\n%s\nIngredients: %s",
 		strings.TrimSpace(in.Name),
 		strings.TrimSpace(in.Brand),
 		strings.TrimSpace(in.Category),
 		formDisplay,
-		in.CarbsG, in.FatG, in.ProteinG, in.FiberG,
+		macroDisplay,
 		ingDisplay,
 	)
 
@@ -306,7 +421,7 @@ Scoring guide:
 		}
 	}
 
-	lag, coup, visc := ClampFoodMatrix(*parsed.SolidLagMin, *parsed.MatrixCoupling, *parsed.Viscosity)
+	lag, coup, visc := ClampFoodMatrixForMacros(*parsed.SolidLagMin, *parsed.MatrixCoupling, *parsed.Viscosity, in)
 	src := NormalizeMatrixSource(sourceHint)
 	if src == "" {
 		src = DefaultMatrixSourceForFood("", in.IngredientsText)
