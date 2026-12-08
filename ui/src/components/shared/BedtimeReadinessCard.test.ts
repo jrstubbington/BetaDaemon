@@ -5,6 +5,7 @@ import type { BedtimeReadiness } from '../../types';
 import { BedtimeReadinessCard } from './BedtimeReadinessCard';
 import {
   formatBedtimeTimestamp,
+  isBedtimeReadinessWindow,
   presentBedtimeReadinessStatus,
 } from './bedtimeReadinessPresentation';
 
@@ -33,6 +34,24 @@ describe('bedtimeReadinessPresentation', () => {
     expect(formatBedtimeTimestamp('not-a-date', 'America/Chicago')).toBeNull();
     // 2026-12-08T04:17:00Z is 10:17 PM CST (UTC-6)
     expect(formatBedtimeTimestamp('2026-12-08T04:17:00Z', 'America/Chicago')).toBe('10:17 PM');
+  });
+
+  it('shows bedtime readiness strictly between 20:00 and 05:00 local time', () => {
+    // America/Chicago in December is CST (UTC-6):
+    // 10:30 AM CST = 16:30Z -> hidden
+    expect(isBedtimeReadinessWindow(new Date('2026-12-08T16:30:00Z'), 'America/Chicago')).toBe(false);
+    // 7:59 PM CST = 01:59Z next UTC day -> hidden
+    expect(isBedtimeReadinessWindow(new Date('2026-12-09T01:59:00Z'), 'America/Chicago')).toBe(false);
+    // 8:00 PM CST = 02:00Z next UTC day -> visible
+    expect(isBedtimeReadinessWindow(new Date('2026-12-09T02:00:00Z'), 'America/Chicago')).toBe(true);
+    // 11:30 PM CST = 05:30Z next UTC day -> visible
+    expect(isBedtimeReadinessWindow(new Date('2026-12-09T05:30:00Z'), 'America/Chicago')).toBe(true);
+    // 12:00 AM CST = 06:00Z -> visible
+    expect(isBedtimeReadinessWindow(new Date('2026-12-08T06:00:00Z'), 'America/Chicago')).toBe(true);
+    // 4:59 AM CST = 10:59Z -> visible
+    expect(isBedtimeReadinessWindow(new Date('2026-12-08T10:59:00Z'), 'America/Chicago')).toBe(true);
+    // 5:00 AM CST = 11:00Z -> hidden
+    expect(isBedtimeReadinessWindow(new Date('2026-12-08T11:00:00Z'), 'America/Chicago')).toBe(false);
   });
 });
 
@@ -132,5 +151,71 @@ describe('BedtimeReadinessCard', () => {
     expect(html).toContain('tone-amber');
     expect(html).not.toContain('bedtime-timing-row');
     expect(html).not.toContain('Est. clear');
+  });
+
+  it('hides eveningOnly card during daytime/evening-before-20:00 and shows during 20:00-05:00', () => {
+    const readiness: BedtimeReadiness = {
+      status: 'green',
+      headline: 'Steady & clear — safe to sleep',
+      reasons: ['BG 118 mg/dL · Steady'],
+    };
+
+    // 10:30 AM CST -> hidden
+    expect(
+      renderToStaticMarkup(
+        React.createElement(BedtimeReadinessCard, {
+          readiness,
+          eveningOnly: true,
+          now: new Date('2026-12-08T16:30:00Z'),
+          timeZone: 'America/Chicago',
+        })
+      )
+    ).toBe('');
+
+    // 7:59 PM CST -> hidden
+    expect(
+      renderToStaticMarkup(
+        React.createElement(BedtimeReadinessCard, {
+          readiness,
+          eveningOnly: true,
+          now: new Date('2026-12-09T01:59:00Z'),
+          timeZone: 'America/Chicago',
+        })
+      )
+    ).toBe('');
+
+    // 5:00 AM CST -> hidden
+    expect(
+      renderToStaticMarkup(
+        React.createElement(BedtimeReadinessCard, {
+          readiness,
+          eveningOnly: true,
+          now: new Date('2026-12-08T11:00:00Z'),
+          timeZone: 'America/Chicago',
+        })
+      )
+    ).toBe('');
+
+    // 8:00 PM CST -> visible
+    const htmlAt8Pm = renderToStaticMarkup(
+      React.createElement(BedtimeReadinessCard, {
+        readiness,
+        eveningOnly: true,
+        now: new Date('2026-12-09T02:00:00Z'),
+        timeZone: 'America/Chicago',
+      })
+    );
+    expect(htmlAt8Pm).toContain('Safe to Sleep?');
+
+    // 1:15 AM CST -> visible
+    const htmlAt1Am = renderToStaticMarkup(
+      React.createElement(BedtimeReadinessCard, {
+        readiness,
+        eveningOnly: true,
+        now: new Date('2026-12-08T07:15:00Z'),
+        timeZone: 'America/Chicago',
+      })
+    );
+    expect(htmlAt1Am).toContain('Safe to Sleep?');
   });
 });

@@ -247,4 +247,35 @@ describe('FluxTugOfWarChart', () => {
     expect(html).toContain('Peak Carbs ~11:10 PM');
     expect(html).toContain('Peak Insulin ~10:15 PM');
   });
+
+  it('renders embedded mode without outer glass-panel card chrome or duplicate heading', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(FluxTugOfWarChart, {
+        embedded: true,
+        timeline: [
+          {
+            timestamp: '2026-12-08T04:00:00Z',
+            offset_min: 0,
+            carb_pull_mg_dl_min: 1.5,
+            insulin_pull_mg_dl_min: 0.4,
+            net_flux_mg_dl_min: 1.1,
+          },
+        ],
+        summary: {
+          leader: 'carbs',
+          crossover_at: '2026-12-08T05:15:00Z',
+          peak_carb_at: '2026-12-08T04:20:00Z',
+        },
+        timeZone: 'America/Chicago',
+      })
+    );
+
+    expect(html).toContain('flux-tug-embedded');
+    expect(html).not.toContain('flux-tug-card glass-panel');
+    expect(html).not.toContain('<h3>Flux Tug-of-War</h3>');
+    expect(html).toContain('Carb Surge');
+    expect(html).toContain('+Carb');
+    expect(html).toContain('-Insulin');
+    expect(html).toContain('Peak Carbs ~10:20 PM');
+  });
 });

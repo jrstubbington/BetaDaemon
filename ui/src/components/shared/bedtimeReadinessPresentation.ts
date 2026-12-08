@@ -33,6 +33,38 @@ export function presentBedtimeReadinessStatus(
   }
 }
 
+export const BEDTIME_WINDOW_START_HOUR = 20;
+export const BEDTIME_WINDOW_END_HOUR = 5;
+
+/** Resolves the 24-hour local hour (0-23) for a timestamp in the optional IANA timeZone. */
+export function getLocalHour(date: Date = new Date(), timeZone?: string): number {
+  if (timeZone) {
+    try {
+      const hourStr = new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        hourCycle: 'h23',
+        timeZone,
+      }).format(date);
+      const parsed = Number.parseInt(hourStr, 10);
+      if (Number.isFinite(parsed)) {
+        return parsed === 24 ? 0 : parsed;
+      }
+    } catch {
+      // Fall back to system local hour below on invalid timeZone strings.
+    }
+  }
+  return date.getHours();
+}
+
+/**
+ * Returns true during the evening/overnight window (20:00 inclusive through 05:00 exclusive)
+ * so the Safe to Sleep card stays out of daytime dashboard clutter.
+ */
+export function isBedtimeReadinessWindow(date: Date = new Date(), timeZone?: string): boolean {
+  const hour = getLocalHour(date, timeZone);
+  return hour >= BEDTIME_WINDOW_START_HOUR || hour < BEDTIME_WINDOW_END_HOUR;
+}
+
 /** Formats an optional ISO timestamp to compact local clock time, or returns null when absent/invalid. */
 export function formatBedtimeTimestamp(iso?: string, timeZone?: string): string | null {
   if (!iso) return null;

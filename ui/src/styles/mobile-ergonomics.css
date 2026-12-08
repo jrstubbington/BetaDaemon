@@ -21,7 +21,7 @@
   }
 
   /* Mobile vertical hierarchy: hero BG → IOB/COB + summary pills → Safe to Sleep?
-     → Glucose Trajectory chart → Flux Tug-of-War → logging actions → observability. */
+     (20:00–05:00 only) → Unified Trajectory/Flux card → logging actions → observability. */
   .bg-hero-card { order: 1; }
   .dashboard-top-bar { order: 2; }
   .bedtime-readiness-card {
@@ -35,7 +35,17 @@
   .bedtime-reason-chip {
     font-size: 0.7rem;
   }
-  .dashboard-chart { order: 4; }
+  .dashboard-chart {
+    order: 4;
+    padding: 0.85rem 0.85rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .chart-view-toggle-btn {
+    padding: 0.22rem 0.52rem;
+    font-size: 0.69rem;
+  }
   .flux-tug-card {
     order: 5;
     padding: 0.72rem 0.75rem 0.65rem;

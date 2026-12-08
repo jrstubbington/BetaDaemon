@@ -3,12 +3,15 @@ import { Clock, Moon } from 'lucide-react';
 import type { BedtimeReadiness } from '../../types';
 import {
   formatBedtimeTimestamp,
+  isBedtimeReadinessWindow,
   presentBedtimeReadinessStatus,
 } from './bedtimeReadinessPresentation';
 
 export interface BedtimeReadinessCardProps {
   readiness?: BedtimeReadiness | null;
   timeZone?: string;
+  eveningOnly?: boolean;
+  now?: Date;
 }
 
 /**
@@ -19,8 +22,11 @@ export interface BedtimeReadinessCardProps {
 export const BedtimeReadinessCard: React.FC<BedtimeReadinessCardProps> = ({
   readiness,
   timeZone,
+  eveningOnly = false,
+  now,
 }) => {
   if (!readiness) return null;
+  if (eveningOnly && !isBedtimeReadinessWindow(now, timeZone)) return null;
 
   const pres = presentBedtimeReadinessStatus(readiness.status);
   const reasons = Array.isArray(readiness.reasons) ? readiness.reasons.filter(Boolean) : [];

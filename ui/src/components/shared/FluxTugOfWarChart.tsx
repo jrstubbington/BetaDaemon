@@ -28,6 +28,7 @@ export interface FluxTugOfWarChartProps {
   timeline?: FluxPoint[] | null;
   summary?: FluxSummary | null;
   timeZone?: string;
+  embedded?: boolean;
 }
 
 interface FluxTooltipInjectedProps {
@@ -88,6 +89,7 @@ export const FluxTugOfWarChart: React.FC<FluxTugOfWarChartProps> = ({
   timeline,
   summary,
   timeZone,
+  embedded = false,
 }) => {
   const safeTimeline = timeline ?? undefined;
   const safeSummary = summary ?? undefined;
@@ -99,30 +101,41 @@ export const FluxTugOfWarChart: React.FC<FluxTugOfWarChartProps> = ({
   const peakCarbClock = formatFluxClock(safeSummary?.peak_carb_at, timeZone);
   const peakInsulinClock = formatFluxClock(safeSummary?.peak_insulin_at, timeZone);
 
-  return (
-    <section className="flux-tug-card glass-panel" aria-label="Live Flux Tug-of-War">
-      <div className="flux-tug-header">
-        <div className="flux-tug-title-group">
-          <Flame size={15} className="flux-tug-icon" aria-hidden="true" />
-          <h3>Flux Tug-of-War</h3>
-          <span className="flux-tug-unit">mg/dL/min</span>
-        </div>
+  const legend = (
+    <div className="flux-tug-legend" aria-label="Flux chart legend">
+      <span className="flux-tug-legend-item">
+        <span className="flux-dot carb" aria-hidden="true" />
+        +Carb
+      </span>
+      <span className="flux-tug-legend-item">
+        <span className="flux-dot insulin" aria-hidden="true" />
+        -Insulin
+      </span>
+      <span className="flux-tug-legend-item">
+        <span className="flux-line-swatch" aria-hidden="true" />
+        Net
+      </span>
+    </div>
+  );
 
-        <div className="flux-tug-legend" aria-label="Flux chart legend">
-          <span className="flux-tug-legend-item">
-            <span className="flux-dot carb" aria-hidden="true" />
-            +Carb
-          </span>
-          <span className="flux-tug-legend-item">
-            <span className="flux-dot insulin" aria-hidden="true" />
-            -Insulin
-          </span>
-          <span className="flux-tug-legend-item">
-            <span className="flux-line-swatch" aria-hidden="true" />
-            Net
-          </span>
+  const body = (
+    <>
+      {embedded ? (
+        <div className="flux-tug-embedded-meta">
+          <span className="flux-tug-unit">mg/dL/min</span>
+          {legend}
         </div>
-      </div>
+      ) : (
+        <div className="flux-tug-header">
+          <div className="flux-tug-title-group">
+            <Flame size={15} className="flux-tug-icon" aria-hidden="true" />
+            <h3>Flux Tug-of-War</h3>
+            <span className="flux-tug-unit">mg/dL/min</span>
+          </div>
+
+          {legend}
+        </div>
+      )}
 
       <div className={`flux-tug-callout ${callout.toneClass}`}>
         <span className="flux-tug-callout-pill">{callout.leaderLabel}</span>
@@ -235,6 +248,20 @@ export const FluxTugOfWarChart: React.FC<FluxTugOfWarChartProps> = ({
           )}
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flux-tug-embedded" aria-label="Live Flux Tug-of-War">
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <section className="flux-tug-card glass-panel" aria-label="Live Flux Tug-of-War">
+      {body}
     </section>
   );
 };

@@ -10,6 +10,8 @@ import ContextTagControl from '../shared/ContextTagControl';
 import { SleepSummaryChip } from '../shared/SleepTelemetry';
 import { BedtimeReadinessCard } from '../shared/BedtimeReadinessCard';
 import { FluxTugOfWarChart } from '../shared/FluxTugOfWarChart';
+import { DashboardChartHeader } from '../shared/DashboardChartHeader';
+import { DEFAULT_DASHBOARD_CHART_VIEW, type DashboardChartView } from '../shared/dashboardChartPresentation';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -230,6 +232,9 @@ const DashboardTab: React.FC<{
   const [showOdeBaseline, setShowOdeBaseline] = useState<boolean>(true);
   // Off-by-default observational heart-rate overlay toggle.
   const [showHeartRate, setShowHeartRate] = useState<boolean>(false);
+  // Unified Glucose Trajectory / Flux Tug-of-War card tab, defaulting to Trajectory.
+  const [chartView, setChartView] = useState<DashboardChartView>(DEFAULT_DASHBOARD_CHART_VIEW);
+  const [clockNow, setClockNow] = useState<Date>(() => new Date());
   const [editingEvent, setEditingEvent] = useState<EditableEvent | null>(null);
   const [deletingEvent, setDeletingEvent] = useState<EditableEvent | null>(null);
   const [siteChangeModalOpen, setSiteChangeModalOpen] = useState<boolean>(false);
@@ -498,6 +503,11 @@ useEffect(() => {
     controller.abort();
   };
 }, [loadDashboard, refreshKey, isDocumentVisible]);
+
+useEffect(() => {
+  const timer = setInterval(() => setClockNow(new Date()), 60000);
+  return () => clearInterval(timer);
+}, []);
 
 const handleEventMutated = useCallback(async (updatedState?: CurrentStateResponse) => {
   if (updatedState) {
@@ -1074,18 +1084,26 @@ const getBGColor = (bg: number | null) => {
         </div>
 
         {currentState?.bedtime_readiness && (
-          <BedtimeReadinessCard readiness={currentState.bedtime_readiness} />
+          <BedtimeReadinessCard
+            readiness={currentState.bedtime_readiness}
+            eveningOnly
+            now={clockNow}
+          />
         )}
 
-        {/* Prediction Chart (Elevated Above the Fold) */}
-        <div className="dashboard-chart glass-panel">
-          <div className="dashboard-chart-header">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <div>
-                <h2>Glucose Trajectory</h2>
-                <span className="text-muted">Last 6 hours with projected trajectory</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+        {/* Unified Prediction & Flux Chart Card */}
+        {(() => {
+          const hasFluxPanel = Boolean(currentState && currentState.mode !== 'no_data');
+          const effectiveChartView: DashboardChartView = hasFluxPanel ? chartView : 'trajectory';
+          return (
+            <div className="dashboard-chart glass-panel">
+              <DashboardChartHeader
+                view={effectiveChartView}
+                onChangeView={setChartView}
+                hasFlux={hasFluxPanel}
+                fluxSummary={currentState?.flux_summary}
+                fluxTimeline={currentState?.flux_timeline}
+              >
                 {visibleExclusions.map((w) => (
                   <span
                     key={`excl-badge-${w.id}`}
@@ -1220,170 +1238,172 @@ const getBGColor = (bg: number | null) => {
                     LSTM: Idle
                   </span>
                 )}
-              </div>
+              </DashboardChartHeader>
+              {effectiveChartView === 'flux' ? (
+                <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.35rem' }}>
+                  <FluxTugOfWarChart
+                    embedded
+                    timeline={currentState?.flux_timeline}
+                    summary={currentState?.flux_summary}
+                  />
+                </div>
+              ) : (
+                <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.35rem' }}>
+                  {chartData.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart data={chartData} margin={{ top: 10, right: 14, left: -20, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} />
+                        <XAxis
+                          dataKey="timestampMs"
+                          type="number"
+                          scale="time"
+                          domain={chartDomain}
+                          tickFormatter={(ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          stroke="var(--text-muted)"
+                          fontSize={11}
+                          minTickGap={45}
+                        />
+                        <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
+                        {showHeartRate && (
+                          <YAxis
+                            yAxisId={HEART_RATE_Y_AXIS_ID}
+                            orientation="right"
+                            domain={[40, 200]}
+                            stroke="var(--text-muted)"
+                            fontSize={11}
+                            width={34}
+                            tickFormatter={(v: number) => `${Math.round(v)}`}
+                          />
+                        )}
+                        <Tooltip content={renderTrajectoryTooltip} />
+                        <ReferenceLine y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 4" />
+                        <ReferenceLine y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 4" />
+                        <ReferenceLine y={120} stroke="rgba(16, 185, 129, 0.22)" strokeDasharray="3 6" />
+                        <ReferenceLine
+                          x={nowMarkerMs}
+                          stroke="rgba(148,163,184,0.45)"
+                          strokeDasharray="3 3"
+                          label={{ value: 'NOW', position: 'insideTopRight', fill: '#94a3b8', fontSize: 10 }}
+                        />
+                        {visibleExclusions.map((w) => (
+                          <ReferenceArea
+                            key={`excl-area-${w.id}`}
+                            x1={w.clampedStartMs}
+                            x2={w.clampedEndMs}
+                            fill="rgba(245, 158, 11, 0.11)"
+                            stroke="rgba(245, 158, 11, 0.35)"
+                            strokeDasharray="3 3"
+                            ifOverflow="extendDomain"
+                          />
+                        ))}
+
+                        {/* Pure-ODE baseline: subtle dashed line behind the hybrid forecast */}
+                        {showOdeBaseline && (
+                          <Line
+                            type="monotone"
+                            dataKey="ode_baseline"
+                            stroke="var(--accent-primary)"
+                            strokeWidth={1.5}
+                            strokeOpacity={0.55}
+                            strokeDasharray="5 5"
+                            dot={false}
+                            isAnimationActive={false}
+                            connectNulls={true}
+                            name="Pure ODE"
+                          />
+                        )}
+                        <Area
+                          type="monotone"
+                          dataKey="hist_est_band"
+                          stroke="none"
+                          fill="var(--accent-cyan)"
+                          fillOpacity={0.10}
+                          isAnimationActive={false}
+                          connectNulls={true}
+                          name="EnKF Uncertainty"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="hist_est_mean"
+                          stroke="var(--accent-cyan)"
+                          strokeWidth={2}
+                          strokeOpacity={0.85}
+                          dot={false}
+                          isAnimationActive={false}
+                          connectNulls={true}
+                          name="Model Estimate"
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="pred_band"
+                          stroke="none"
+                          fill="var(--accent-secondary)"
+                          fillOpacity={0.18}
+                          isAnimationActive={false}
+                          connectNulls={true}
+                          name="Forecast Range"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="pred_mean"
+                          stroke="var(--accent-secondary)"
+                          strokeWidth={2}
+                          dot={false}
+                          strokeDasharray="4 4"
+                          isAnimationActive={false}
+                          connectNulls={true}
+                          name="Forecast"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="cgm_bg"
+                          stroke="var(--accent-cyan)"
+                          strokeWidth={2.5}
+                          dot={{ r: 2, fill: 'var(--accent-cyan)' }}
+                          isAnimationActive={false}
+                          connectNulls={true}
+                          name="CGM Glucose"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="fingerstick_bg"
+                          stroke="none"
+                          dot={{ r: 5.5, fill: '#38bdf8', stroke: '#ffffff', strokeWidth: 1.5 }}
+                          isAnimationActive={false}
+                          connectNulls={false}
+                          name="Fingerstick"
+                        />
+                        {/* Observational heart-rate overlay: thin line on an
+                            independent right-hand bpm axis. connectNulls={false}
+                            keeps null/absent samples as visible gaps — never 0,
+                            never bridged, never forecast. */}
+                        {showHeartRate && (
+                          <Line
+                            type="monotone"
+                            yAxisId={HEART_RATE_Y_AXIS_ID}
+                            dataKey={HEART_RATE_DATA_KEY}
+                            stroke={HEART_RATE_COLOR}
+                            strokeWidth={HEART_RATE_STROKE_WIDTH}
+                            strokeOpacity={0.35}
+                            dot={false}
+                            isAnimationActive={false}
+                            connectNulls={false}
+                            name={HEART_RATE_SERIES_NAME}
+                          />
+                        )}
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="loading-screen" style={{ height: '100%' }}>
+                      <div className="loader-spinner" />
+                      <p className="text-muted">Loading glucose data...</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          </div>
-          <div style={{ flex: 1, minHeight: 0, width: '100%', marginTop: '0.35rem' }}>
-            {chartData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={chartData} margin={{ top: 10, right: 14, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'} />
-                  <XAxis
-                    dataKey="timestampMs"
-                    type="number"
-                    scale="time"
-                    domain={chartDomain}
-                    tickFormatter={(ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    stroke="var(--text-muted)"
-                    fontSize={11}
-                    minTickGap={45}
-                  />
-                  <YAxis domain={[40, (dataMax: number) => Math.max(300, Math.ceil((dataMax + 20) / 50) * 50)]} stroke="var(--text-muted)" fontSize={11} />
-                  {showHeartRate && (
-                    <YAxis
-                      yAxisId={HEART_RATE_Y_AXIS_ID}
-                      orientation="right"
-                      domain={[40, 200]}
-                      stroke="var(--text-muted)"
-                      fontSize={11}
-                      width={34}
-                      tickFormatter={(v: number) => `${Math.round(v)}`}
-                    />
-                  )}
-                  <Tooltip content={renderTrajectoryTooltip} />
-                  <ReferenceLine y={180} stroke="rgba(245, 158, 11, 0.35)" strokeDasharray="6 4" />
-                  <ReferenceLine y={70} stroke="rgba(239, 68, 68, 0.4)" strokeDasharray="6 4" />
-                  <ReferenceLine y={120} stroke="rgba(16, 185, 129, 0.22)" strokeDasharray="3 6" />
-                  <ReferenceLine
-                    x={nowMarkerMs}
-                    stroke="rgba(148,163,184,0.45)"
-                    strokeDasharray="3 3"
-                    label={{ value: 'NOW', position: 'insideTopRight', fill: '#94a3b8', fontSize: 10 }}
-                  />
-                  {visibleExclusions.map((w) => (
-                    <ReferenceArea
-                      key={`excl-area-${w.id}`}
-                      x1={w.clampedStartMs}
-                      x2={w.clampedEndMs}
-                      fill="rgba(245, 158, 11, 0.11)"
-                      stroke="rgba(245, 158, 11, 0.35)"
-                      strokeDasharray="3 3"
-                      ifOverflow="extendDomain"
-                    />
-                  ))}
-
-                  {/* Pure-ODE baseline: subtle dashed line behind the hybrid forecast */}
-                  {showOdeBaseline && (
-                    <Line
-                      type="monotone"
-                      dataKey="ode_baseline"
-                      stroke="var(--accent-primary)"
-                      strokeWidth={1.5}
-                      strokeOpacity={0.55}
-                      strokeDasharray="5 5"
-                      dot={false}
-                      isAnimationActive={false}
-                      connectNulls={true}
-                      name="Pure ODE"
-                    />
-                  )}
-                  <Area
-                    type="monotone"
-                    dataKey="hist_est_band"
-                    stroke="none"
-                    fill="var(--accent-cyan)"
-                    fillOpacity={0.10}
-                    isAnimationActive={false}
-                    connectNulls={true}
-                    name="EnKF Uncertainty"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="hist_est_mean"
-                    stroke="var(--accent-cyan)"
-                    strokeWidth={2}
-                    strokeOpacity={0.85}
-                    dot={false}
-                    isAnimationActive={false}
-                    connectNulls={true}
-                    name="Model Estimate"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="pred_band"
-                    stroke="none"
-                    fill="var(--accent-secondary)"
-                    fillOpacity={0.18}
-                    isAnimationActive={false}
-                    connectNulls={true}
-                    name="Forecast Range"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="pred_mean"
-                    stroke="var(--accent-secondary)"
-                    strokeWidth={2}
-                    dot={false}
-                    strokeDasharray="4 4"
-                    isAnimationActive={false}
-                    connectNulls={true}
-                    name="Forecast"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="cgm_bg"
-                    stroke="var(--accent-cyan)"
-                    strokeWidth={2.5}
-                    dot={{ r: 2, fill: 'var(--accent-cyan)' }}
-                    isAnimationActive={false}
-                    connectNulls={true}
-                    name="CGM Glucose"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="fingerstick_bg"
-                    stroke="none"
-                    dot={{ r: 5.5, fill: '#38bdf8', stroke: '#ffffff', strokeWidth: 1.5 }}
-                    isAnimationActive={false}
-                    connectNulls={false}
-                    name="Fingerstick"
-                  />
-                  {/* Observational heart-rate overlay: thin line on an
-                      independent right-hand bpm axis. connectNulls={false}
-                      keeps null/absent samples as visible gaps — never 0,
-                      never bridged, never forecast. */}
-                  {showHeartRate && (
-                    <Line
-                      type="monotone"
-                      yAxisId={HEART_RATE_Y_AXIS_ID}
-                      dataKey={HEART_RATE_DATA_KEY}
-                      stroke={HEART_RATE_COLOR}
-                      strokeWidth={HEART_RATE_STROKE_WIDTH}
-                      strokeOpacity={0.35}
-                      dot={false}
-                      isAnimationActive={false}
-                      connectNulls={false}
-                      name={HEART_RATE_SERIES_NAME}
-                    />
-                  )}
-                </ComposedChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="loading-screen" style={{ height: '100%' }}>
-                <div className="loader-spinner" />
-                <p className="text-muted">Loading glucose data...</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Live Tug-of-War Flux Chart (Carb Absorption vs Insulin Action) */}
-        {currentState && currentState.mode !== 'no_data' && (
-          <FluxTugOfWarChart
-            timeline={currentState.flux_timeline}
-            summary={currentState.flux_summary}
-          />
-        )}
+          );
+        })()}
 
         {/* Live Metabolic Telemetry Stat Bars (Progressive Disclosure) */}
         {currentState?.bio_stats?.stats && currentState.bio_stats.stats.length > 0 && (
