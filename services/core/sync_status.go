@@ -347,7 +347,8 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 	}
 	resp.Streams = append(resp.Streams, ghStream)
 
-	// 4. Active 24h bolus-vs-carb mismatch detector (catches silent missing-bolus days like May 27)
+	// 4. Active 24h per-meal missing-bolus detector (excludes hypo-rescue carbs,
+	// small snacks, and intentionally unbolused rising meals).
 	winStart := now.Add(-24 * time.Hour)
 	var carbs24h float64
 	_ = conn.QueryRow(`SELECT COALESCE(SUM(carbs_g), 0) FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
@@ -356,17 +357,14 @@ func GetSyncStatus(now time.Time) SyncStatusResponse {
 	resp.Carbs24h = math.Round(carbs24h*10.0) / 10.0
 	resp.Bolus24h = math.Round(bolus24h*100.0) / 100.0
 
-	clinicalICR := GetUserSettings().ICR
-	if clinicalICR <= 0 {
-		clinicalICR = 10.0
-	}
-	if carbs24h >= 80.0 && (bolus24h <= 0 || carbs24h/bolus24h > 2.0*clinicalICR) {
+	clinicalICR := getActiveClinicalICR(conn)
+	suspectMeals, _ := detectMissingBolusMeals(conn, winStart, now, now, true)
+	if len(suspectMeals) > 0 {
 		resp.Alerts = append(resp.Alerts, SyncAlert{
 			Code:     "bolus_carb_mismatch",
 			Severity: "error",
 			Title:    "Possible Missing Bolus Logs",
-			Message: fmt.Sprintf("%.0fg carbs logged in the last 24h with %.1fU rapid insulin (vs your 1:%.0fg ICR). Check pump sync or log missing boluses.",
-				carbs24h, bolus24h, clinicalICR),
+			Message:  formatMissingBolusSyncAlertMessage(suspectMeals, clinicalICR),
 		})
 	}
 

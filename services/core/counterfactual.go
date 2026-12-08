@@ -179,33 +179,6 @@ func runClinicalCounterfactual(
 	}
 }
 
-func getUserSettingsFromConn(conn *sql.DB) UserSettings {
-	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0}
-	if conn == nil {
-		return settings
-	}
-	rows, err := conn.Query(`SELECT key, value FROM user_settings`)
-	if err != nil {
-		return settings
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		var value float64
-		if err := rows.Scan(&key, &value); err == nil {
-			switch key {
-			case "icr":
-				settings.ICR = value
-			case "cf":
-				settings.CF = value
-			case "target_bg":
-				settings.TargetBG = value
-			}
-		}
-	}
-	return settings
-}
-
 func classifyCounterfactualOutcome(actualPeak, actualMin, actualTIR, cfPeak, cfMin, cfTIR float64) (string, string) {
 	if cfMin < 70.0 && actualMin >= 70.0 {
 		return "win", "Avoided simulated hypo (<70 mg/dL)"

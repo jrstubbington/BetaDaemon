@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -398,9 +399,8 @@ type UserSettings struct {
 	TargetBG float64 `json:"target_bg"` // Target blood glucose
 }
 
-func GetUserSettings() UserSettings {
+func getUserSettingsFromConn(conn *sql.DB) UserSettings {
 	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0}
-	conn := getDB()
 	if conn == nil {
 		return settings
 	}
@@ -412,18 +412,46 @@ func GetUserSettings() UserSettings {
 	for rows.Next() {
 		var key string
 		var value float64
-		if err := rows.Scan(&key, &value); err == nil {
-			switch key {
-			case "icr":
+		if err := rows.Scan(&key, &value); err != nil {
+			continue
+		}
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "icr":
+			if value >= 1.0 && value <= 100.0 {
 				settings.ICR = value
-			case "cf":
+			}
+		case "cf":
+			if value >= 1.0 && value <= 400.0 {
 				settings.CF = value
-			case "target_bg":
+			}
+		case "target_bg":
+			if value >= 70.0 && value <= 180.0 {
 				settings.TargetBG = value
 			}
 		}
 	}
 	return settings
+}
+
+func GetUserSettings() UserSettings {
+	return getUserSettingsFromConn(getDB())
+}
+
+func getActiveClinicalICR(conn *sql.DB) float64 {
+	if conn == nil {
+		conn = getDB()
+	}
+	return getUserSettingsFromConn(conn).ICR
+}
+
+func formatICRValue(icr float64) string {
+	if icr <= 0 || math.IsNaN(icr) || math.IsInf(icr, 0) {
+		icr = 10.0
+	}
+	return strconv.FormatFloat(math.Round(icr*10.0)/10.0, 'f', -1, 64)
 }
 
 // GetPatientWeightKg returns the user's configured weight (kg) from patient_profile,
@@ -830,48 +858,48 @@ type AutoDetectSummary struct {
 }
 
 // CheckDayDataCoherence verifies that the local calendar day containing eventTime has
-// plausible carb-to-bolus ratios relative to clinicalICR (preventing partial-sync days
-// like missing pump boluses from corrupting Case Studies or System ID calibration).
+// no unlogged-bolus substantial non-rescue meals and plausible carb-to-bolus ratios
+// relative to clinicalICR (preventing partial-sync days like missing pump boluses from
+// corrupting Case Studies or System ID calibration while not false-flagging hypo rescues).
 func CheckDayDataCoherence(eventTime time.Time, clinicalICR float64) (ok bool, reason string, carbsG float64, bolusU float64) {
-	if db == nil {
+	conn := getDB()
+	if conn == nil {
 		return true, "", 0, 0
 	}
-	if clinicalICR <= 0 {
-		clinicalICR = 10.0
+	if clinicalICR < 1.0 || clinicalICR > 100.0 || math.IsNaN(clinicalICR) || math.IsInf(clinicalICR, 0) {
+		clinicalICR = getActiveClinicalICR(conn)
 	}
 	localT := eventTime.Local()
 	dayStartLocal := time.Date(localT.Year(), localT.Month(), localT.Day(), 0, 0, 0, 0, localT.Location())
 	dayEndLocal := dayStartLocal.AddDate(0, 0, 1)
 	dayStartUTC := dayStartLocal.UTC()
 	dayEndUTC := dayEndLocal.UTC()
-
-	_ = db.QueryRow(`SELECT COALESCE(SUM(carbs_g), 0) FROM meals
-		WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		dayStartUTC.Format("2006-01-02 15:04:05"), dayEndUTC.Format("2006-01-02 15:04:05")).Scan(&carbsG)
-	bolusU = queryDeduplicatedBolusSum(db, dayStartUTC, dayEndUTC)
-
 	dayLabel := dayStartLocal.Format("2006-01-02")
-	if carbsG >= 60.0 {
-		if bolusU <= 0 {
-			return false, fmt.Sprintf("no rapid boluses logged for %.0fg carbs on %s", carbsG, dayLabel), carbsG, bolusU
-		}
-		impliedRatio := carbsG / bolusU
-		if impliedRatio > 2.0*clinicalICR {
-			return false, fmt.Sprintf("implied day ratio 1:%.1fg on %s exceeds 2x clinical ICR (1:%.0fg) — likely missing pump boluses",
-				impliedRatio, dayLabel, clinicalICR), carbsG, bolusU
-		}
+
+	suspects, nonRescueCarbsG := detectMissingBolusMeals(conn, dayStartUTC, dayEndUTC, time.Now().UTC(), false)
+	bolusU = queryDeduplicatedBolusSum(conn, dayStartUTC, dayEndUTC)
+
+	if len(suspects) > 0 {
+		first := suspects[0]
+		return false, fmt.Sprintf("likely missing bolus log on %s: %.0fg meal at %s had no bolus within [-45m, +90m] (%s; configured 1:%sg ICR)",
+			dayLabel, first.CarbsG, first.Time.Local().Format("15:04"), first.SignalDetail, formatICRValue(clinicalICR)), nonRescueCarbsG, bolusU
+	}
+
+	if nonRescueCarbsG >= 60.0 && bolusU > 0 {
+		impliedRatio := nonRescueCarbsG / bolusU
 		if impliedRatio < 0.35*clinicalICR {
-			return false, fmt.Sprintf("implied day ratio 1:%.1fg on %s below 0.35x clinical ICR (1:%.0fg) — likely missing meal logs",
-				impliedRatio, dayLabel, clinicalICR), carbsG, bolusU
+			return false, fmt.Sprintf("implied day ratio 1:%.1fg on %s below 0.35x clinical ICR (1:%sg) — likely missing meal logs",
+				impliedRatio, dayLabel, formatICRValue(clinicalICR)), nonRescueCarbsG, bolusU
 		}
 	}
-	return true, "", carbsG, bolusU
+	return true, "", nonRescueCarbsG, bolusU
 }
 
 // CheckEventWindowCoherence validates that a candidate Case Study window has sufficient
-// CGM coverage, day-level carb/bolus coherence, and no unlogged-bolus large-meal mismatch.
+// CGM coverage and passes day-level missing-bolus / missing-meal coherence checks.
 func CheckEventWindowCoherence(eventTime time.Time, eventType string, carbsG, nearbyBolusU, startingBG, clinicalICR float64) (bool, string) {
-	if db == nil {
+	conn := getDB()
+	if conn == nil {
 		return true, ""
 	}
 	evUTC := eventTime.UTC()
@@ -880,9 +908,9 @@ func CheckEventWindowCoherence(eventTime time.Time, eventType string, carbsG, ne
 	evalEnd := evUTC.Add(6 * time.Hour).Format("2006-01-02 15:04:05")
 
 	var ctxCGM, evalCGM int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+	_ = conn.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 		ctxStart, evStr).Scan(&ctxCGM)
-	_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
+	_ = conn.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''),'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
 		evStr, evalEnd).Scan(&evalCGM)
 	if ctxCGM < 50 || evalCGM < 50 {
 		return false, fmt.Sprintf("insufficient CGM coverage around %s (context=%d, eval=%d; need >=50)",
@@ -891,17 +919,6 @@ func CheckEventWindowCoherence(eventTime time.Time, eventType string, carbsG, ne
 
 	if ok, reason, _, _ := CheckDayDataCoherence(eventTime, clinicalICR); !ok {
 		return false, reason
-	}
-
-	if eventType == "meal" && carbsG >= 50.0 && nearbyBolusU <= 0 && startingBG > 0 {
-		var maxBG sql.NullFloat64
-		winEnd := evUTC.Add(3 * time.Hour).Format("2006-01-02 15:04:05")
-		_ = db.QueryRow(`SELECT MAX(value_mgdl) FROM bg_readings WHERE value_mgdl > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
-			evStr, winEnd).Scan(&maxBG)
-		if maxBG.Valid && (maxBG.Float64-startingBG) < 120.0 {
-			return false, fmt.Sprintf("large meal (%.0fg) with 0U bolus logged and only +%.0f mg/dL BG rise — likely unlogged bolus",
-				carbsG, maxBG.Float64-startingBG)
-		}
 	}
 
 	return true, ""
@@ -1084,7 +1101,7 @@ func AutoDetectCaseStudiesWithSummary(scanHours int) (AutoDetectSummary, error) 
 
 		nearbyBolusU := c.insulinU
 		if c.eventType == "meal" {
-			nearbyBolusU = queryDeduplicatedBolusSum(db, c.timestamp.Add(-30*time.Minute), c.timestamp.Add(45*time.Minute))
+			nearbyBolusU = queryDeduplicatedBolusSum(db, c.timestamp.Add(-45*time.Minute), c.timestamp.Add(90*time.Minute))
 			if c.insulinU == 0 {
 				labelBolus := queryDeduplicatedBolusSum(db, c.timestamp.Add(-15*time.Minute), c.timestamp.Add(15*time.Minute))
 				if labelBolus > 0 {

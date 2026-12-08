@@ -139,16 +139,16 @@ func TestSyncStatusDetection(t *testing.T) {
 	}
 
 	// Case 2: CGM disconnected (>12h) WITH fingerstick <24h -> fingerstick mode (no cgm_stale alarm),
-	// PLUS stale pump (>24h), expired OAuth, and 24h carb/bolus mismatch -> "alert"
+	// PLUS stale pump (>24h), expired OAuth, and unbolused substantial meal -> "alert"
 	_, _ = conn.Exec(`DELETE FROM bg_readings`)
 	_, _ = conn.Exec(`INSERT INTO bg_readings (timestamp, value_mgdl, source) VALUES (?, 140, 'cgm'), (?, 155, 'fingerstick')`,
 		now.Add(-48*time.Hour).Format(time.RFC3339), now.Add(-2*time.Hour).Format(time.RFC3339))
 	_, _ = conn.Exec(`DELETE FROM insulin_doses`)
 	_, _ = conn.Exec(`DELETE FROM basal_rates`)
+	_, _ = conn.Exec(`DELETE FROM meals`)
 	_, _ = conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 5.0, 'deliveredBolus')`, now.Add(-36*time.Hour).Format(time.RFC3339))
 	_, _ = conn.Exec(`UPDATE oauth_tokens SET expiry = ? WHERE provider = 'google_health'`, now.Add(-2*time.Hour).Format(time.RFC3339))
-	_, _ = conn.Exec(`INSERT INTO meals (timestamp, carbs_g) VALUES (?, 180)`, now.Add(-1*time.Hour).Format(time.RFC3339))
-	_, _ = conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 4.0, 'rapid')`, now.Add(-1*time.Hour).Format(time.RFC3339))
+	_, _ = conn.Exec(`INSERT INTO meals (timestamp, carbs_g) VALUES (?, 60)`, now.Add(-2*time.Hour).Format(time.RFC3339))
 
 	alertResp := GetSyncStatus(now)
 	if !alertResp.FingerstickMode {
@@ -448,4 +448,409 @@ func TestPumpObservedMarkerRefreshesStaleBolusStream(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedHealthySyncBase(t *testing.T, conn *sql.DB, now time.Time, icr float64) {
+	t.Helper()
+	if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', ?), ('cf', 40.0), ('target_bg', 110.0)`, icr); err != nil {
+		t.Fatalf("seed user_settings: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 4.0, 'deliveredBolus')`,
+		now.Add(-20*time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed deliveredBolus: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, 1.0)`,
+		now.Add(-12*time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed basal: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO activity_data (timestamp, steps) VALUES (?, 800)`,
+		now.Add(-2*time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed activity: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT OR REPLACE INTO oauth_tokens (provider, expiry) VALUES ('google_health', ?)`,
+		now.Add(24*time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed oauth: %v", err)
+	}
+}
+
+func TestSyncStatusNoFalseAlertOnHypoRescueAndLightMeals(t *testing.T) {
+	conn := setupTestSyncCoherenceDB(t)
+	defer conn.Close()
+	dbMu.Lock()
+	oldDB := db
+	db = conn
+	dbMu.Unlock()
+	t.Cleanup(func() {
+		dbMu.Lock()
+		db = oldDB
+		dbMu.Unlock()
+	})
+
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	seedHealthySyncBase(t, conn, now, 10.0)
+
+	hypoTime := now.Add(-6 * time.Hour)
+	seedCGMBetween(t, conn, now.Add(-10*time.Hour), now, func(ts time.Time) float64 {
+		diffMin := ts.Sub(hypoTime).Minutes()
+		if diffMin >= -15 && diffMin <= 15 {
+			return 68.0
+		}
+		if diffMin > 15 && diffMin <= 60 {
+			return 68.0 + (diffMin-15.0)*1.05
+		}
+		return 115.0
+	})
+
+	// 34g hypo-rescue carbs (+15m after <75 BG) + 5g coffee + 16g light meal, 0U bolus in last 19h.
+	if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 34, 'Hypo Rescue'), (?, 5, 'Coffee'), (?, 16, 'Light Meal')`,
+		hypoTime.Add(15*time.Minute).Format(time.RFC3339),
+		now.Add(-4*time.Hour).Format(time.RFC3339),
+		now.Add(-2*time.Hour).Format(time.RFC3339),
+	); err != nil {
+		t.Fatalf("insert meals: %v", err)
+	}
+
+	resp := GetSyncStatus(now)
+	for _, a := range resp.Alerts {
+		if a.Code == "bolus_carb_mismatch" {
+			t.Fatalf("unexpected bolus_carb_mismatch alert on hypo rescue + small meals: %+v", a)
+		}
+	}
+	if resp.OverallStatus != "healthy" {
+		t.Errorf("overall_status = %q, want healthy (alerts=%+v)", resp.OverallStatus, resp.Alerts)
+	}
+
+	// Pre-low boundary (-10m before <75 BG) is also excluded as hypo-rescue carbs.
+	if _, err := conn.Exec(`DELETE FROM meals`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 34, 'Pre-Low Rescue'), (?, 5, 'Coffee'), (?, 16, 'Light Meal')`,
+		hypoTime.Add(-10*time.Minute).Format(time.RFC3339),
+		now.Add(-4*time.Hour).Format(time.RFC3339),
+		now.Add(-2*time.Hour).Format(time.RFC3339),
+	); err != nil {
+		t.Fatal(err)
+	}
+	respPreLow := GetSyncStatus(now)
+	for _, a := range respPreLow.Alerts {
+		if a.Code == "bolus_carb_mismatch" {
+			t.Fatalf("unexpected bolus_carb_mismatch alert on pre-low [-15m] rescue carbs: %+v", a)
+		}
+	}
+
+	// Intentionally unbolused 35g meal whose BG rises in line with the unbolused ODE prediction
+	// (no negative residual and not flat/falling) must NOT trigger a missing-bolus alert.
+	if _, err := conn.Exec(`DELETE FROM meals`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`DELETE FROM bg_readings`); err != nil {
+		t.Fatal(err)
+	}
+	mealTime := now.Add(-3 * time.Hour)
+	seedCGMBetween(t, conn, now.Add(-5*time.Hour), now, func(ts time.Time) float64 {
+		dt := ts.Sub(mealTime).Minutes()
+		if dt <= 0 {
+			return 110.0
+		}
+		if dt <= 90 {
+			return 110.0 + 125.0*(dt/90.0)
+		}
+		return 235.0 - 45.0*((dt-90.0)/90.0)
+	})
+	if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 35, 'Intentionally Unbolused Snack')`,
+		mealTime.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	respRising := GetSyncStatus(now)
+	for _, a := range respRising.Alerts {
+		if a.Code == "bolus_carb_mismatch" {
+			t.Fatalf("unexpected bolus_carb_mismatch alert on rising unbolused meal: %+v", a)
+		}
+	}
+}
+
+func TestSyncStatusTriggersOnLargeUnbolusedMealWithFlatOrDroppingBG(t *testing.T) {
+	conn := setupTestSyncCoherenceDB(t)
+	defer conn.Close()
+	dbMu.Lock()
+	oldDB := db
+	db = conn
+	dbMu.Unlock()
+	t.Cleanup(func() {
+		dbMu.Lock()
+		db = oldDB
+		dbMu.Unlock()
+	})
+
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	seedHealthySyncBase(t, conn, now, 10.0)
+
+	mealTime := now.Add(-3 * time.Hour)
+	seedCGMBetween(t, conn, now.Add(-6*time.Hour), now, func(ts time.Time) float64 {
+		dt := ts.Sub(mealTime).Minutes()
+		if dt <= 0 {
+			return 140.0
+		}
+		return 140.0 - 30.0*(dt/180.0) // flat/dropping BG despite 60g carbs
+	})
+
+	if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 60, 'Unlogged Bolus Dinner')`,
+		mealTime.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := GetSyncStatus(now)
+	if resp.OverallStatus != "alert" {
+		t.Errorf("overall_status = %q, want alert", resp.OverallStatus)
+	}
+	var mismatch *SyncAlert
+	for i := range resp.Alerts {
+		if resp.Alerts[i].Code == "bolus_carb_mismatch" {
+			mismatch = &resp.Alerts[i]
+			break
+		}
+	}
+	if mismatch == nil {
+		t.Fatalf("expected bolus_carb_mismatch alert for 60g meal with 0U bolus and dropping BG; alerts=%+v", resp.Alerts)
+	}
+	if mismatch.Title != "Possible Missing Bolus Logs" {
+		t.Errorf("alert title = %q, want Possible Missing Bolus Logs", mismatch.Title)
+	}
+	if !strings.Contains(mismatch.Message, "1:10g ICR") || strings.Contains(mismatch.Message, "1:6g") {
+		t.Errorf("alert message = %q, want active 1:10g ICR and never stale 1:6g", mismatch.Message)
+	}
+
+	// Verify configured ICR updates propagate (both integer and fractional).
+	for _, tc := range []struct {
+		icr  float64
+		want string
+	}{
+		{12.0, "1:12g ICR"},
+		{8.5, "1:8.5g ICR"},
+	} {
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', ?)`, tc.icr); err != nil {
+			t.Fatal(err)
+		}
+		r := GetSyncStatus(now)
+		found := false
+		for _, a := range r.Alerts {
+			if a.Code == "bolus_carb_mismatch" {
+				found = true
+				if !strings.Contains(a.Message, tc.want) {
+					t.Errorf("ICR=%.1f alert message = %q, want substring %q", tc.icr, a.Message, tc.want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected bolus_carb_mismatch alert when ICR=%.1f", tc.icr)
+		}
+	}
+
+	// Bolus within [-45m, +90m] resolves the alert (check both -40m pre-bolus and +75m late bolus).
+	for _, offset := range []time.Duration{-40 * time.Minute, 75 * time.Minute} {
+		if _, err := conn.Exec(`DELETE FROM insulin_doses WHERE timestamp > ?`, now.Add(-10*time.Hour).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 6.0, 'rapid')`,
+			mealTime.Add(offset).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+		cleared := GetSyncStatus(now)
+		for _, a := range cleared.Alerts {
+			if a.Code == "bolus_carb_mismatch" {
+				t.Errorf("unexpected bolus_carb_mismatch alert when bolus logged at offset %v: %+v", offset, a)
+			}
+		}
+	}
+}
+
+func TestCaseStudiesDoNotMisclassifyHypoRescueDays(t *testing.T) {
+	t.Run("hypo rescue plus snacks and coherent afternoon meal stays coherent", func(t *testing.T) {
+		conn := setupTestSyncCoherenceDB(t)
+		defer conn.Close()
+		dbMu.Lock()
+		oldDB := db
+		db = conn
+		dbMu.Unlock()
+		t.Cleanup(func() {
+			dbMu.Lock()
+			db = oldDB
+			dbMu.Unlock()
+		})
+
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', 10.0), ('cf', 40.0), ('target_bg', 110.0)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES ('2026-01-01 00:00:00', 1.0)`); err != nil {
+			t.Fatal(err)
+		}
+
+		localNow := time.Now().Local()
+		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-2, 0, 0, 0, 0, localNow.Location())
+		hypoTime := day.Add(8 * time.Hour)
+		mealTime := day.Add(14 * time.Hour)
+
+		seedCGMBetween(t, conn, day.Add(-7*time.Hour), day.Add(24*time.Hour), func(ts time.Time) float64 {
+			if dt := ts.Sub(hypoTime).Minutes(); dt >= -10 && dt <= 10 {
+				return 65.0
+			}
+			if dt := ts.Sub(mealTime).Minutes(); dt >= 0 && dt <= 180 {
+				if dt <= 60 {
+					return 120.0 + 35.0*(dt/60.0)
+				}
+				return 155.0 - 30.0*((dt-60.0)/120.0)
+			}
+			return 115.0
+		})
+
+		// 34g rescue (+20m), 5g coffee, 16g light snack (all 0U), plus bolused 60g meal (6.0U).
+		if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 34, 'Hypo Rescue'), (?, 5, 'Coffee'), (?, 16, 'Light Snack'), (?, 60, 'Afternoon Meal')`,
+			hypoTime.Add(20*time.Minute).UTC().Format(time.RFC3339),
+			day.Add(10*time.Hour).UTC().Format(time.RFC3339),
+			day.Add(11*time.Hour+30*time.Minute).UTC().Format(time.RFC3339),
+			mealTime.UTC().Format(time.RFC3339),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, 6.0, 'rapid')`,
+			mealTime.UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+
+		ok, reason, nonRescueCarbs, bolusU := CheckDayDataCoherence(mealTime.UTC(), 10.0)
+		if !ok {
+			t.Fatalf("expected coherent day, got ok=false reason=%q (nonRescueCarbs=%.1f, bolusU=%.2f)", reason, nonRescueCarbs, bolusU)
+		}
+
+		summary, err := AutoDetectCaseStudiesWithSummary(96)
+		if err != nil {
+			t.Fatalf("AutoDetectCaseStudiesWithSummary: %v", err)
+		}
+		if summary.Pinned < 1 {
+			t.Fatalf("expected >=1 pinned case study on coherent hypo-rescue day, got pinned=%d skipped=%d reasons=%v",
+				summary.Pinned, summary.Skipped, summary.SkippedReasons)
+		}
+		for _, r := range summary.SkippedReasons {
+			if strings.Contains(r, "missing bolus") || strings.Contains(r, "exceeds 2x clinical ICR") {
+				t.Errorf("hypo-rescue day should not be skipped as missing-bolus: %q", r)
+			}
+		}
+
+		// Verify GET /api/casestudies does not mark pinned windows incoherent and SystemID includes them.
+		req := httptest.NewRequest(http.MethodGet, "/api/casestudies", nil)
+		rec := httptest.NewRecorder()
+		handleGetCaseStudies(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/casestudies status=%d", rec.Code)
+		}
+		var csResp CaseStudyResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &csResp); err != nil {
+			t.Fatalf("decode /api/casestudies: %v", err)
+		}
+		if len(csResp.Windows) == 0 {
+			t.Fatal("expected at least 1 case study window in response")
+		}
+		for _, w := range csResp.Windows {
+			if w.Incoherent {
+				t.Errorf("case study %d (%s) falsely marked incoherent: %q", w.CaseStudyID, w.Label, w.IncoherentReason)
+			}
+		}
+
+		calWins, _, err := FetchCaseStudyCalibrationWindows()
+		if err != nil {
+			t.Fatalf("FetchCaseStudyCalibrationWindows: %v", err)
+		}
+		if len(calWins) == 0 {
+			t.Errorf("expected FetchCaseStudyCalibrationWindows to retain coherent window(s), got 0")
+		}
+	})
+
+	t.Run("hypo-rescue-only day with 0U rapid bolus stays coherent", func(t *testing.T) {
+		conn := setupTestSyncCoherenceDB(t)
+		defer conn.Close()
+		dbMu.Lock()
+		oldDB := db
+		db = conn
+		dbMu.Unlock()
+		t.Cleanup(func() {
+			dbMu.Lock()
+			db = oldDB
+			dbMu.Unlock()
+		})
+
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', 10.0), ('cf', 40.0), ('target_bg', 110.0)`); err != nil {
+			t.Fatal(err)
+		}
+
+		localNow := time.Now().Local()
+		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-2, 0, 0, 0, 0, localNow.Location())
+		hypo1 := day.Add(8 * time.Hour)
+		hypo2 := day.Add(16 * time.Hour)
+		seedCGMBetween(t, conn, day.Add(-2*time.Hour), day.Add(22*time.Hour), func(ts time.Time) float64 {
+			if ts.Equal(hypo1) {
+				return 62.0
+			}
+			if ts.Equal(hypo2) {
+				return 68.0
+			}
+			return 112.0
+		})
+		if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 34, 'AM Rescue'), (?, 30, 'PM Rescue'), (?, 5, 'Coffee'), (?, 16, 'Snack')`,
+			hypo1.Add(15*time.Minute).UTC().Format(time.RFC3339),
+			hypo2.Add(20*time.Minute).UTC().Format(time.RFC3339),
+			day.Add(10*time.Hour).UTC().Format(time.RFC3339),
+			day.Add(13*time.Hour).UTC().Format(time.RFC3339),
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		ok, reason, nonRescueCarbs, _ := CheckDayDataCoherence(day.Add(13*time.Hour).UTC(), 10.0)
+		if !ok {
+			t.Fatalf("expected hypo-rescue-only day to be coherent, got reason=%q (nonRescueCarbs=%.1f)", reason, nonRescueCarbs)
+		}
+		if nonRescueCarbs != 21.0 {
+			t.Errorf("nonRescueCarbs = %.1f, want 21.0 (5g coffee + 16g snack)", nonRescueCarbs)
+		}
+	})
+
+	t.Run("non-rescue meal outside +45m hypo window with 0U bolus and flat BG is flagged", func(t *testing.T) {
+		conn := setupTestSyncCoherenceDB(t)
+		defer conn.Close()
+		dbMu.Lock()
+		oldDB := db
+		db = conn
+		dbMu.Unlock()
+		t.Cleanup(func() {
+			dbMu.Lock()
+			db = oldDB
+			dbMu.Unlock()
+		})
+
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES ('icr', 10.0), ('cf', 40.0), ('target_bg', 110.0)`); err != nil {
+			t.Fatal(err)
+		}
+
+		localNow := time.Now().Local()
+		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-2, 0, 0, 0, 0, localNow.Location())
+		hypoTime := day.Add(8 * time.Hour)
+		mealTime := hypoTime.Add(60 * time.Minute) // outside [-15m, +45m]
+		seedCGMBetween(t, conn, day.Add(-2*time.Hour), day.Add(20*time.Hour), func(ts time.Time) float64 {
+			if ts.Equal(hypoTime) {
+				return 68.0
+			}
+			return 135.0
+		})
+		if _, err := conn.Exec(`INSERT INTO meals (timestamp, carbs_g, name) VALUES (?, 60, 'Unbolused Late Meal')`,
+			mealTime.UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+
+		ok, reason, _, _ := CheckDayDataCoherence(mealTime.UTC(), 10.0)
+		if ok {
+			t.Fatalf("expected 60g meal outside +45m rescue window with 0U bolus and flat BG to be flagged incoherent")
+		}
+		if !strings.Contains(reason, "1:10g ICR") {
+			t.Errorf("incoherent reason = %q, want configured 1:10g ICR", reason)
+		}
+	})
 }
