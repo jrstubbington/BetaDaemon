@@ -89,9 +89,11 @@ func configureDB(conn *sql.DB) {
 		timestamp DATETIME NOT NULL,
 		units REAL NOT NULL DEFAULT 0,
 		type TEXT NOT NULL DEFAULT 'rapid',
-		duration_min INTEGER NOT NULL DEFAULT 0
+		duration_min INTEGER NOT NULL DEFAULT 0,
+		decision_id INTEGER
 	)`)
 	_, _ = conn.Exec(`ALTER TABLE insulin_doses ADD COLUMN duration_min INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE insulin_doses ADD COLUMN decision_id INTEGER`)
 	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS basal_rates (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		timestamp DATETIME NOT NULL,
@@ -242,6 +244,12 @@ func configureDB(conn *sql.DB) {
 		recommended_delayed REAL NOT NULL DEFAULT 0,
 		recommended_delay_min INTEGER NOT NULL DEFAULT 0,
 		recommended_prebolus_min INTEGER NOT NULL DEFAULT 0,
+		recommended_extended REAL NOT NULL DEFAULT 0,
+		recommended_extended_duration_min INTEGER NOT NULL DEFAULT 0,
+		recommended_extended_start_min INTEGER NOT NULL DEFAULT 0,
+		recommended_followup REAL NOT NULL DEFAULT 0,
+		recommended_followup_min INTEGER NOT NULL DEFAULT 0,
+		delivery_mode TEXT NOT NULL DEFAULT '',
 		actual_dose REAL,
 		user_notes TEXT,
 		p_is REAL NOT NULL DEFAULT 1.0,
@@ -249,15 +257,21 @@ func configureDB(conn *sql.DB) {
 		p_abg REAL NOT NULL DEFAULT 1.0,
 		outcome_2hr_bg REAL,
 		outcome_notes TEXT,
-		predicted_trajectory TEXT
+		predicted_trajectory TEXT,
+		user_action TEXT
 	)`)
 	if err != nil {
 		log.Printf("Failed to create recommendation_log table: %v", err)
 	}
-	// Migration for predicted_trajectory if table already existed
+	// Additive migrations for existing recommendation_log tables
 	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN predicted_trajectory TEXT`)
-	// Migration for user_action label
 	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN user_action TEXT`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN recommended_extended REAL NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN recommended_extended_duration_min INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN recommended_extended_start_min INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN recommended_followup REAL NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN recommended_followup_min INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE recommendation_log ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT ''`)
 
 	// Medication doses table — tracks stimulant and other medication doses
 	// that affect glucose metabolism via sympathetic drive, cortisol, etc.
@@ -535,29 +549,60 @@ func SaveUserSettings(s UserSettings) error {
 	return err
 }
 
+// LogbookBolusEvent describes an actual logged bolus associated with a logbook decision.
+type LogbookBolusEvent struct {
+	ID          int64   `json:"id"`
+	Timestamp   string  `json:"timestamp"`
+	OffsetMin   float64 `json:"offset_min"`
+	Units       float64 `json:"units"`
+	Type        string  `json:"type"`
+	DurationMin int     `json:"duration_min"`
+	DecisionID  *int64  `json:"decision_id,omitempty"`
+	IsFuture    bool    `json:"is_future"`
+}
+
+// LogbookAccuracy summarizes predicted vs actual BG accuracy inside a decision window.
+type LogbookAccuracy struct {
+	Count            int     `json:"count"`
+	FingerstickCount int     `json:"fingerstick_count"`
+	CGMCount         int     `json:"cgm_count"`
+	MAE              float64 `json:"mae"`
+	Bias             float64 `json:"bias"`
+}
+
 // RecommendationLogEntry represents a single logbook entry
 type RecommendationLogEntry struct {
-	ID                   int       `json:"id"`
-	CreatedAt            string    `json:"created_at"`
-	StartingBG           float64   `json:"starting_bg"`
-	ModelName            string    `json:"model_name"`
-	LSTMEnabled          bool      `json:"lstm_enabled"`
-	MealCarbsG           float64   `json:"meal_carbs_g"`
-	MealFatG             float64   `json:"meal_fat_g"`
-	MealProteinG         float64   `json:"meal_protein_g"`
-	RecommendedImmediate float64   `json:"recommended_immediate"`
-	RecommendedDelayed   float64   `json:"recommended_delayed"`
-	RecommendedDelayMin  int       `json:"recommended_delay_min"`
-	RecommendedPrebolus  int       `json:"recommended_prebolus_min"`
-	ActualDose           *float64  `json:"actual_dose"`
-	UserNotes            *string   `json:"user_notes"`
-	PIS                  float64   `json:"p_is"`
-	PIA                  float64   `json:"p_ia"`
-	PABG                 float64   `json:"p_abg"`
-	Outcome2hrBG         *float64  `json:"outcome_2hr_bg"`
-	OutcomeNotes         *string   `json:"outcome_notes"`
-	PredictedTrajectory  []float64 `json:"predicted_trajectory"`
-	UserAction           *string   `json:"user_action"`
+	ID                             int                 `json:"id"`
+	CreatedAt                      string              `json:"created_at"`
+	StartingBG                     float64             `json:"starting_bg"`
+	ModelName                      string              `json:"model_name"`
+	LSTMEnabled                    bool                `json:"lstm_enabled"`
+	MealCarbsG                     float64             `json:"meal_carbs_g"`
+	MealFatG                       float64             `json:"meal_fat_g"`
+	MealProteinG                   float64             `json:"meal_protein_g"`
+	RecommendedImmediate           float64             `json:"recommended_immediate"`
+	RecommendedDelayed             float64             `json:"recommended_delayed"`
+	RecommendedDelayMin            int                 `json:"recommended_delay_min"`
+	RecommendedPrebolus            int                 `json:"recommended_prebolus_min"`
+	RecommendedExtended            float64             `json:"recommended_extended"`
+	RecommendedExtendedDurationMin int                 `json:"recommended_extended_duration_min"`
+	RecommendedExtendedStartMin    int                 `json:"recommended_extended_start_min"`
+	RecommendedFollowUp            float64             `json:"recommended_followup"`
+	RecommendedFollowUpMin         int                 `json:"recommended_followup_min"`
+	DeliveryMode                   string              `json:"delivery_mode,omitempty"`
+	ActualDose                     *float64            `json:"actual_dose"`
+	UserNotes                      *string             `json:"user_notes"`
+	PIS                            float64             `json:"p_is"`
+	PIA                            float64             `json:"p_ia"`
+	PABG                           float64             `json:"p_abg"`
+	Outcome2hrBG                   *float64            `json:"outcome_2hr_bg"`
+	OutcomeNotes                   *string             `json:"outcome_notes"`
+	PredictedTrajectory            []float64           `json:"predicted_trajectory"`
+	UserAction                     *string             `json:"user_action"`
+	MatchedBoluses                 []LogbookBolusEvent `json:"matched_boluses,omitempty"`
+	AutoActualDose                 *float64            `json:"auto_actual_dose,omitempty"`
+	AutoUserAction                 string              `json:"auto_user_action,omitempty"`
+	Accuracy                       *LogbookAccuracy    `json:"accuracy,omitempty"`
 }
 
 // SaveRecommendationLog inserts a new logbook entry
@@ -568,6 +613,16 @@ func SaveRecommendationLog(entry RecommendationLogEntry) (int64, error) {
 	champParams := FetchChampionParameters()
 	pIS, pIA, pABG := champParams[0], champParams[3], champParams[8]
 
+	// Keep legacy collapsed fields populated when structured schedule fields are provided.
+	if (entry.RecommendedExtended > 0 || entry.RecommendedFollowUp > 0) && entry.RecommendedDelayed == 0 {
+		entry.RecommendedDelayed = math.Round((entry.RecommendedExtended+entry.RecommendedFollowUp)*10.0) / 10.0
+		if entry.RecommendedExtended > 0 {
+			entry.RecommendedDelayMin = entry.RecommendedExtendedStartMin
+		} else {
+			entry.RecommendedDelayMin = entry.RecommendedFollowUpMin
+		}
+	}
+
 	// Serialize the predicted trajectory as JSON
 	var trajJSON *string
 	if len(entry.PredictedTrajectory) > 0 {
@@ -576,15 +631,20 @@ func SaveRecommendationLog(entry RecommendationLogEntry) (int64, error) {
 		trajJSON = &s
 	}
 
+	createdAt := nowUTC().UTC().Format("2006-01-02 15:04:05")
 	result, err := db.Exec(`INSERT INTO recommendation_log 
 		(created_at, starting_bg, model_name, lstm_enabled, meal_carbs_g, meal_fat_g, meal_protein_g,
 		 recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
+		 recommended_extended, recommended_extended_duration_min, recommended_extended_start_min,
+		 recommended_followup, recommended_followup_min, delivery_mode,
 		 actual_dose, user_notes, p_is, p_ia, p_abg, predicted_trajectory)
-		VALUES (datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.StartingBG, entry.ModelName, entry.LSTMEnabled,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		createdAt, entry.StartingBG, entry.ModelName, entry.LSTMEnabled,
 		entry.MealCarbsG, entry.MealFatG, entry.MealProteinG,
 		entry.RecommendedImmediate, entry.RecommendedDelayed,
 		entry.RecommendedDelayMin, entry.RecommendedPrebolus,
+		entry.RecommendedExtended, entry.RecommendedExtendedDurationMin, entry.RecommendedExtendedStartMin,
+		entry.RecommendedFollowUp, entry.RecommendedFollowUpMin, entry.DeliveryMode,
 		entry.ActualDose, entry.UserNotes,
 		pIS, pIA, pABG, trajJSON,
 	)
@@ -592,6 +652,22 @@ func SaveRecommendationLog(entry RecommendationLogEntry) (int64, error) {
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+// LinkInsulinDosesToDecision associates inserted insulin_doses rows with a saved recommendation_log entry.
+func LinkInsulinDosesToDecision(doseIDs []int64, decisionID int64) error {
+	if db == nil || decisionID <= 0 || len(doseIDs) == 0 {
+		return nil
+	}
+	for _, doseID := range doseIDs {
+		if doseID <= 0 {
+			continue
+		}
+		if _, err := db.Exec(`UPDATE insulin_doses SET decision_id = ? WHERE id = ?`, decisionID, doseID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FetchRecommendationLog retrieves recent logbook entries (newest first)
@@ -605,6 +681,8 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 	rows, err := db.Query(`SELECT id, created_at, starting_bg, model_name, lstm_enabled,
 		meal_carbs_g, meal_fat_g, meal_protein_g,
 		recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
+		COALESCE(recommended_extended, 0), COALESCE(recommended_extended_duration_min, 0), COALESCE(recommended_extended_start_min, 0),
+		COALESCE(recommended_followup, 0), COALESCE(recommended_followup_min, 0), COALESCE(delivery_mode, ''),
 		actual_dose, user_notes, p_is, p_ia, p_abg, outcome_2hr_bg, outcome_notes, predicted_trajectory, user_action
 		FROM recommendation_log ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
@@ -620,6 +698,8 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 		err := rows.Scan(&e.ID, &e.CreatedAt, &e.StartingBG, &e.ModelName, &e.LSTMEnabled,
 			&e.MealCarbsG, &e.MealFatG, &e.MealProteinG,
 			&e.RecommendedImmediate, &e.RecommendedDelayed, &e.RecommendedDelayMin, &e.RecommendedPrebolus,
+			&e.RecommendedExtended, &e.RecommendedExtendedDurationMin, &e.RecommendedExtendedStartMin,
+			&e.RecommendedFollowUp, &e.RecommendedFollowUpMin, &e.DeliveryMode,
 			&e.ActualDose, &e.UserNotes, &e.PIS, &e.PIA, &e.PABG, &e.Outcome2hrBG, &e.OutcomeNotes, &trajJSON, &e.UserAction)
 		if err != nil {
 			log.Printf("Failed to scan recommendation log row: %v", err)
@@ -630,7 +710,304 @@ func FetchRecommendationLog(limit int) []RecommendationLogEntry {
 		}
 		entries = append(entries, e)
 	}
+	enrichRecommendationLogEntries(entries)
 	return entries
+}
+
+func decisionBolusWindowEnd(e RecommendationLogEntry) time.Duration {
+	pre := e.RecommendedPrebolus
+	if pre < 0 {
+		pre = 0
+	}
+	fuWindowMin := e.RecommendedFollowUpMin + pre + 30
+	if fuWindowMin < 240 {
+		fuWindowMin = 240
+	}
+	if fuWindowMin > 360 {
+		fuWindowMin = 360
+	}
+	return time.Duration(fuWindowMin) * time.Minute
+}
+
+func recommendedTotalUnits(e RecommendationLogEntry) float64 {
+	if e.RecommendedExtended > 0 || e.RecommendedFollowUp > 0 {
+		return e.RecommendedImmediate + e.RecommendedExtended + e.RecommendedFollowUp
+	}
+	return e.RecommendedImmediate + e.RecommendedDelayed
+}
+
+func interpolateTrajectoryAtMinute(traj []float64, offsetMin float64) float64 {
+	if len(traj) == 0 {
+		return 0
+	}
+	exactStep := offsetMin / 5.0
+	lo := int(math.Floor(exactStep))
+	if lo < 0 {
+		lo = 0
+	}
+	if lo >= len(traj)-1 {
+		return traj[len(traj)-1]
+	}
+	hi := lo + 1
+	frac := exactStep - float64(lo)
+	return traj[lo]*(1.0-frac) + traj[hi]*frac
+}
+
+func enrichRecommendationLogEntries(entries []RecommendationLogEntry) {
+	if db == nil || len(entries) == 0 {
+		return
+	}
+
+	now := nowUTC().UTC()
+	createdTS := make([]time.Time, len(entries))
+	validCreated := make([]bool, len(entries))
+	entryByID := make(map[int64]int, len(entries))
+	idPlaceholders := make([]string, 0, len(entries))
+	args := make([]any, 0, len(entries)+2)
+
+	var minTS, maxTS time.Time
+	hasValid := false
+	for i := range entries {
+		entryByID[int64(entries[i].ID)] = i
+		idPlaceholders = append(idPlaceholders, "?")
+		args = append(args, int64(entries[i].ID))
+		if ts, err := parseFlexibleTimestamp(entries[i].CreatedAt); err == nil {
+			createdTS[i] = ts
+			validCreated[i] = true
+			if !hasValid || ts.Before(minTS) {
+				minTS = ts
+			}
+			if !hasValid || ts.After(maxTS) {
+				maxTS = ts
+			}
+			hasValid = true
+		}
+	}
+	if !hasValid {
+		return
+	}
+
+	// 1. Batch-fetch boluses overlapping any decision window or explicitly linked via decision_id.
+	windowStart := minTS.Add(-10 * time.Minute).UTC().Format("2006-01-02 15:04:05")
+	windowEnd := maxTS.Add(360 * time.Minute).UTC().Format("2006-01-02 15:04:05")
+	args = append(args, windowStart, windowEnd)
+
+	type rawBolus struct {
+		event LogbookBolusEvent
+		ts    time.Time
+	}
+	matchedByEntry := make([][]rawBolus, len(entries))
+
+	insulinQuery := fmt.Sprintf(`SELECT id, timestamp, units, type, COALESCE(duration_min, 0), decision_id
+		FROM insulin_doses
+		WHERE units > 0 AND type != 'basal'
+		  AND (decision_id IN (%s) OR (datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)))
+		ORDER BY datetime(timestamp) ASC`, strings.Join(idPlaceholders, ","))
+	if dRows, err := db.Query(insulinQuery, args...); err == nil {
+		defer dRows.Close()
+		for dRows.Next() {
+			var id int64
+			var tsStr, typ string
+			var units float64
+			var durMin int
+			var decID sql.NullInt64
+			if err := dRows.Scan(&id, &tsStr, &units, &typ, &durMin, &decID); err != nil {
+				continue
+			}
+			ts, err := parseFlexibleTimestamp(tsStr)
+			if err != nil {
+				continue
+			}
+
+			var decPtr *int64
+			if decID.Valid {
+				v := decID.Int64
+				decPtr = &v
+			}
+
+			targetIdx := -1
+			if decPtr != nil {
+				if idx, ok := entryByID[*decPtr]; ok && validCreated[idx] {
+					targetIdx = idx
+				}
+			}
+			// Fallback for unlinked boluses: assign to the single latest decision whose window contains it
+			// so consecutive decisions do not double-count the same bolus.
+			if targetIdx < 0 {
+				var bestTS time.Time
+				bestID := -1
+				for i := range entries {
+					if !validCreated[i] {
+						continue
+					}
+					wStart := createdTS[i].Add(-10 * time.Minute)
+					wEnd := createdTS[i].Add(decisionBolusWindowEnd(entries[i]))
+					if ts.Before(wStart) || ts.After(wEnd) {
+						continue
+					}
+					if targetIdx < 0 || createdTS[i].After(bestTS) || (createdTS[i].Equal(bestTS) && entries[i].ID > bestID) {
+						targetIdx = i
+						bestTS = createdTS[i]
+						bestID = entries[i].ID
+					}
+				}
+			}
+			if targetIdx < 0 {
+				continue
+			}
+
+			ev := LogbookBolusEvent{
+				ID:          id,
+				Timestamp:   ts.UTC().Format(time.RFC3339),
+				OffsetMin:   math.Round(ts.Sub(createdTS[targetIdx]).Minutes()*10.0) / 10.0,
+				Units:       math.Round(units*100.0) / 100.0,
+				Type:        typ,
+				DurationMin: durMin,
+				DecisionID:  decPtr,
+				IsFuture:    ts.After(now),
+			}
+			matchedByEntry[targetIdx] = append(matchedByEntry[targetIdx], rawBolus{event: ev, ts: ts})
+		}
+	}
+
+	for i := range entries {
+		if !validCreated[i] {
+			continue
+		}
+		rawList := matchedByEntry[i]
+		// Suppress Glooko deliveredBolus duplicates when a matching manual/rapid bolus is within ±2m.
+		filtered := make([]rawBolus, 0, len(rawList))
+		for _, item := range rawList {
+			if strings.EqualFold(item.event.Type, "deliveredBolus") {
+				isDup := false
+				for _, other := range rawList {
+					if strings.EqualFold(other.event.Type, "deliveredBolus") {
+						continue
+					}
+					if math.Abs(other.event.Units-item.event.Units) <= 0.05 && math.Abs(other.ts.Sub(item.ts).Minutes()) <= 2.0 {
+						isDup = true
+						break
+					}
+				}
+				if isDup {
+					continue
+				}
+			}
+			filtered = append(filtered, item)
+		}
+
+		sort.Slice(filtered, func(a, b int) bool {
+			if !filtered[a].ts.Equal(filtered[b].ts) {
+				return filtered[a].ts.Before(filtered[b].ts)
+			}
+			return filtered[a].event.ID < filtered[b].event.ID
+		})
+
+		recTotal := recommendedTotalUnits(entries[i])
+		if len(filtered) > 0 {
+			events := make([]LogbookBolusEvent, 0, len(filtered))
+			actualTotal := 0.0
+			hasFuture := false
+			actHasExt := false
+			for _, item := range filtered {
+				events = append(events, item.event)
+				actualTotal += item.event.Units
+				if item.event.IsFuture {
+					hasFuture = true
+				}
+				if strings.EqualFold(item.event.Type, "extended") || item.event.DurationMin > 0 {
+					actHasExt = true
+				}
+			}
+			entries[i].MatchedBoluses = events
+			roundedActual := math.Round(actualTotal*100.0) / 100.0
+			entries[i].AutoActualDose = &roundedActual
+
+			if hasFuture {
+				entries[i].AutoUserAction = "pending"
+			} else {
+				doseMatches := math.Abs(actualTotal-recTotal) <= math.Max(0.25, 0.10*recTotal)
+				hasStructuredType := entries[i].RecommendedExtended > 0 || entries[i].RecommendedFollowUp > 0 || entries[i].DeliveryMode != "" || entries[i].RecommendedDelayed == 0
+				recHasExt := entries[i].RecommendedExtended > 0
+				typeMatches := !hasStructuredType || (recHasExt == actHasExt)
+				if doseMatches && typeMatches {
+					entries[i].AutoUserAction = "followed"
+				} else {
+					entries[i].AutoUserAction = "deviated"
+				}
+			}
+		} else {
+			elapsed := now.Sub(createdTS[i])
+			if recTotal > 0 && elapsed >= 0 && elapsed < 30*time.Minute {
+				entries[i].AutoUserAction = "pending"
+			} else if recTotal == 0 {
+				entries[i].AutoUserAction = "followed"
+			}
+		}
+	}
+
+	// 2. Batch-fetch BG readings across [minTS, maxTS + 600m] for post-mortem accuracy metrics.
+	bgStart := minTS.UTC().Format("2006-01-02 15:04:05")
+	bgEnd := maxTS.Add(600 * time.Minute).UTC().Format("2006-01-02 15:04:05")
+	type bgSample struct {
+		ts     time.Time
+		val    float64
+		source string
+	}
+	var bgSamples []bgSample
+	if bRows, err := db.Query(`SELECT timestamp, value_mgdl, COALESCE(source, 'cgm')
+		FROM bg_readings
+		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
+		ORDER BY datetime(timestamp) ASC`, bgStart, bgEnd); err == nil {
+		defer bRows.Close()
+		for bRows.Next() {
+			var tsStr, src string
+			var val float64
+			if err := bRows.Scan(&tsStr, &val, &src); err != nil {
+				continue
+			}
+			ts, err := parseFlexibleTimestamp(tsStr)
+			if err != nil {
+				continue
+			}
+			bgSamples = append(bgSamples, bgSample{ts: ts, val: val, source: src})
+		}
+	}
+
+	for i := range entries {
+		if !validCreated[i] || len(entries[i].PredictedTrajectory) < 2 {
+			continue
+		}
+		maxTrajMin := math.Min(600.0, float64((len(entries[i].PredictedTrajectory)-1)*5))
+		var count, fsCount, cgmCount int
+		var sumAbs, sumSigned float64
+		for _, r := range bgSamples {
+			offsetMin := r.ts.Sub(createdTS[i]).Minutes()
+			if offsetMin < 0 || offsetMin > maxTrajMin {
+				continue
+			}
+			pred := interpolateTrajectoryAtMinute(entries[i].PredictedTrajectory, offsetMin)
+			residual := r.val - pred // actual - predicted
+			count++
+			if strings.EqualFold(r.source, "fingerstick") || strings.EqualFold(r.source, "fingerstick_hi") {
+				fsCount++
+			} else {
+				cgmCount++
+			}
+			sumAbs += math.Abs(residual)
+			sumSigned += residual
+		}
+		if count > 0 {
+			nf := float64(count)
+			entries[i].Accuracy = &LogbookAccuracy{
+				Count:            count,
+				FingerstickCount: fsCount,
+				CGMCount:         cgmCount,
+				MAE:              round1Clean(sumAbs / nf),
+				Bias:             round1Clean(sumSigned / nf),
+			}
+		}
+	}
 }
 
 // UpdateRecommendationLog updates outcome fields on an existing entry

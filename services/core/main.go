@@ -1661,7 +1661,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UTC()
+	now := nowUTC().UTC()
 	var mealTime, immTime time.Time
 	if req.PreBolusMin >= 0 {
 		immTime = now
@@ -1671,12 +1671,16 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 		immTime = now.Add(time.Duration(-req.PreBolusMin) * time.Minute)
 	}
 
+	var linkedDoseIDs []int64
+
 	// 1. Immediate Bolus
 	if req.ImmediateUnits > 0 {
-		if err := LogInsulinWithDuration(immTime, req.ImmediateUnits, "rapid", 0); err != nil {
+		doseID, err := LogInsulinWithDurationID(immTime, req.ImmediateUnits, "rapid", 0)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		linkedDoseIDs = append(linkedDoseIDs, doseID)
 	}
 
 	// 2. Meal
@@ -1695,10 +1699,12 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			extOffset = 0
 		}
 		extTime := now.Add(time.Duration(extOffset) * time.Minute)
-		if err := LogInsulinWithDuration(extTime, req.ExtendedUnits, "extended", req.ExtendedDurationMin); err != nil {
+		doseID, err := LogInsulinWithDurationID(extTime, req.ExtendedUnits, "extended", req.ExtendedDurationMin)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		linkedDoseIDs = append(linkedDoseIDs, doseID)
 	}
 
 	// 4. Optional Follow-Up Bolus (relative to meal start)
@@ -1708,10 +1714,12 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			fuOffset = 0
 		}
 		followTime := mealTime.Add(time.Duration(fuOffset) * time.Minute)
-		if err := LogInsulinWithDuration(followTime, req.FollowUpUnits, "rapid", 0); err != nil {
+		doseID, err := LogInsulinWithDurationID(followTime, req.FollowUpUnits, "rapid", 0)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		linkedDoseIDs = append(linkedDoseIDs, doseID)
 	}
 
 	// 5. Legacy / Auto-Safe Split Delayed Bolus (DelayMin is measured from simulation t=0 / now)
@@ -1721,10 +1729,12 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			delayOffset = 0
 		}
 		delayedTime := now.Add(time.Duration(delayOffset) * time.Minute)
-		if err := LogInsulinWithDuration(delayedTime, req.DelayedUnits, "rapid", 0); err != nil {
+		doseID, err := LogInsulinWithDurationID(delayedTime, req.DelayedUnits, "rapid", 0)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		linkedDoseIDs = append(linkedDoseIDs, doseID)
 	}
 
 	// 4. Save to Logbook
@@ -1732,6 +1742,9 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if err := LinkInsulinDosesToDecision(linkedDoseIDs, id); err != nil {
+		log.Printf("[ExecutePlan] Warning: failed to link insulin_doses %v to decision %d: %v", linkedDoseIDs, id, err)
 	}
 
 	invalidateOptCache()
@@ -2407,7 +2420,7 @@ func buildAPIMux() *http.ServeMux {
 		}
 	})
 
-	// CGM range query for logbook prediction overlay
+	// BG range query for logbook prediction overlay (CGM + fingersticks)
 	mux.HandleFunc("/api/cgm", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		startStr := r.URL.Query().Get("start")
@@ -2417,16 +2430,18 @@ func buildAPIMux() *http.ServeMux {
 				durationMin = v
 			}
 		}
-		startTime, err := time.Parse("2006-01-02 15:04:05", startStr)
+		startTime, err := parseFlexibleTimestamp(startStr)
 		if err != nil {
-			startTime, err = time.Parse(time.RFC3339, startStr)
-			if err != nil {
-				http.Error(w, "invalid start param", http.StatusBadRequest)
-				return
-			}
+			http.Error(w, "invalid start param", http.StatusBadRequest)
+			return
 		}
 		endTime := startTime.Add(time.Duration(durationMin) * time.Minute)
-		rows, err := db.Query(`SELECT timestamp, value_mgdl FROM bg_readings WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC`, startTime, endTime)
+		startBound := startTime.UTC().Format("2006-01-02 15:04:05")
+		endBound := endTime.UTC().Format("2006-01-02 15:04:05")
+		rows, err := db.Query(`SELECT timestamp, value_mgdl, COALESCE(source, 'cgm')
+			FROM bg_readings
+			WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
+			ORDER BY datetime(timestamp) ASC`, startBound, endBound)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -2435,14 +2450,28 @@ func buildAPIMux() *http.ServeMux {
 		type Point struct {
 			MinOffset float64 `json:"min"`
 			Value     float64 `json:"value"`
+			Source    string  `json:"source"`
+			Timestamp string  `json:"timestamp"`
 		}
 		var points []Point
 		for rows.Next() {
-			var ts time.Time
+			var tsStr, source string
 			var val float64
-			if err := rows.Scan(&ts, &val); err == nil {
+			if err := rows.Scan(&tsStr, &val, &source); err == nil {
+				ts, parseErr := parseFlexibleTimestamp(tsStr)
+				if parseErr != nil {
+					continue
+				}
 				offset := ts.Sub(startTime).Minutes()
-				points = append(points, Point{MinOffset: offset, Value: val})
+				if offset < -0.01 || offset > float64(durationMin)+0.01 {
+					continue
+				}
+				points = append(points, Point{
+					MinOffset: math.Round(offset*10.0) / 10.0,
+					Value:     val,
+					Source:    source,
+					Timestamp: ts.UTC().Format(time.RFC3339),
+				})
 			}
 		}
 		if points == nil {

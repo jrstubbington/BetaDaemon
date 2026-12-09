@@ -466,6 +466,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
     setLogbookSaving(true);
     const { logCarbs, logFat, logProtein } = resolveMealMacros();
     const note = executeNote.trim() || null;
+    const deliveryMode = results.delivery_mode || formData.delivery_mode;
     const entry = {
       starting_bg: results.bg_curve[0],
       model_name: MODEL_NAMES[formData.model_type] || formData.model_type,
@@ -473,6 +474,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       meal_carbs_g: logCarbs,
       meal_fat_g: logFat,
       meal_protein_g: logProtein,
+      delivery_mode: deliveryMode,
       recommended_immediate: executeOverride.immediate,
       recommended_delayed: !isSplit
         ? Math.round((executeOverride.extendedUnits + executeOverride.followUpUnits) * 10) / 10
@@ -483,6 +485,11 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           : executeOverride.followUpMin
         : executeOverride.delayMin,
       recommended_prebolus_min: executeOverride.preBolusMin,
+      recommended_extended: !isSplit ? executeOverride.extendedUnits : 0,
+      recommended_extended_duration_min: !isSplit ? executeOverride.extendedDurationMin : 0,
+      recommended_extended_start_min: !isSplit ? executeOverride.extendedStartMin : 0,
+      recommended_followup: !isSplit ? executeOverride.followUpUnits : 0,
+      recommended_followup_min: !isSplit ? executeOverride.followUpMin : 0,
       user_notes: note,
       predicted_trajectory: results.bg_curve,
     };
@@ -501,6 +508,15 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
     setLogbookSaving(true);
     const { logCarbs, logFat, logProtein, logSugar, logFiber, logGlycemicIndex, logName } = resolveMealMacros();
     const note = executeNote.trim() || null;
+    const deliveryMode = results.delivery_mode || formData.delivery_mode;
+    const recDelayed = !isSplit
+      ? Math.round((baseExtU + baseFollowU) * 10) / 10
+      : baseDel;
+    const recDelayMin = !isSplit
+      ? baseExtU > 0
+        ? baseExtStart
+        : baseFollowMin
+      : baseDelMin;
     const logbookEntry = {
       starting_bg: results.bg_curve[0],
       model_name: MODEL_NAMES[formData.model_type] || formData.model_type,
@@ -508,10 +524,16 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       meal_carbs_g: logCarbs,
       meal_fat_g: logFat,
       meal_protein_g: logProtein,
-      recommended_immediate: results.bolus_plan.ImmediateUnits,
-      recommended_delayed: results.bolus_plan.DelayedUnits,
-      recommended_delay_min: results.bolus_plan.DelayMin,
-      recommended_prebolus_min: results.bolus_plan.PreBolusMin,
+      delivery_mode: deliveryMode,
+      recommended_immediate: baseImm,
+      recommended_delayed: recDelayed,
+      recommended_delay_min: recDelayMin,
+      recommended_prebolus_min: basePre,
+      recommended_extended: !isSplit ? baseExtU : 0,
+      recommended_extended_duration_min: !isSplit ? baseExtDur : 0,
+      recommended_extended_start_min: !isSplit ? baseExtStart : 0,
+      recommended_followup: !isSplit ? baseFollowU : 0,
+      recommended_followup_min: !isSplit ? baseFollowMin : 0,
       user_notes: note,
       predicted_trajectory: results.bg_curve,
     };

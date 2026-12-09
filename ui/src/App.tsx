@@ -15,6 +15,12 @@ import PhysiologicalDiagram from './components/optimize/PhysiologicalDiagram';
 import SimsLoadingScreen from './components/shared/SimsLoadingScreen';
 import HistoryMetrics from './components/history/HistoryMetrics';
 import LogbookChart from './components/history/LogbookChart';
+import {
+  formatAccuracyPill,
+  formatActualDosePlan,
+  formatRecommendedPlan,
+  resolveEffectiveStatus,
+} from './components/history/logbookHelpers';
 import { attachClinicalCurveToPoints } from './components/optimize/counterfactualHelpers';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
@@ -1973,24 +1979,54 @@ function App() {
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                      {logbookEntries.map((entry) => (
+                      {logbookEntries.map((entry) => {
+                        const recPlan = formatRecommendedPlan(entry);
+                        const actualPlan = formatActualDosePlan(entry);
+                        const resolvedStatus = resolveEffectiveStatus(entry);
+                        const accuracyPill = formatAccuracyPill(entry.accuracy);
+                        const statusStyle =
+                          resolvedStatus.status === 'followed'
+                            ? {
+                                bg: 'var(--status-ok-soft)',
+                                fg: 'var(--status-ok)',
+                                border: 'var(--status-ok-border)',
+                              }
+                            : resolvedStatus.status === 'deviated'
+                              ? {
+                                  bg: 'var(--status-warn-soft)',
+                                  fg: 'var(--status-warn)',
+                                  border: 'var(--status-warn-border)',
+                                }
+                              : resolvedStatus.status === 'pending'
+                                ? {
+                                    bg: 'var(--accent-primary-soft)',
+                                    fg: 'var(--accent-primary)',
+                                    border: 'var(--accent-primary-border)',
+                                  }
+                                : {
+                                    bg: 'var(--status-crit-soft)',
+                                    fg: 'var(--status-crit-text)',
+                                    border: 'var(--status-crit-border)',
+                                  };
+
+                        return (
                         <div key={entry.id} className="inset-panel" style={{ padding: '1rem' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.7rem', gap: '0.75rem' }}>
                             <div>
                               <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--accent-primary)', fontWeight: 700 }}>
                                 {new Date(entry.created_at.includes('T') ? entry.created_at : entry.created_at.replace(' ', 'T') + 'Z').toLocaleString()}
                               </span>
-                              {entry.user_action && (
+                              {resolvedStatus.status && (
                                 <span style={{
                                   fontSize: '0.65rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em',
                                   padding: '0.15rem 0.45rem', borderRadius: '999px', marginLeft: '0.5rem',
-                                  background: entry.user_action === 'followed' ? 'var(--status-ok-soft)' : entry.user_action === 'deviated' ? 'var(--status-warn-soft)' : 'var(--status-crit-soft)',
-                                  color: entry.user_action === 'followed' ? 'var(--status-ok)' : entry.user_action === 'deviated' ? 'var(--status-warn)' : 'var(--status-crit-text)',
-                                  border: `1px solid ${entry.user_action === 'followed' ? 'var(--status-ok-border)' : entry.user_action === 'deviated' ? 'var(--status-warn-border)' : 'var(--status-crit-border)'}`
-                                }}>{entry.user_action}</span>
+                                  background: statusStyle.bg,
+                                  color: statusStyle.fg,
+                                  border: `1px solid ${statusStyle.border}`
+                                }}>{resolvedStatus.status}</span>
                               )}
                               <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
-                                {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} · Starting BG: {entry.starting_bg} mg/dL
+                                {entry.model_name}{entry.lstm_enabled ? ' + LSTM' : ''} · Starting BG: {Math.round(entry.starting_bg)} mg/dL
                               </div>
                             </div>
                             <button
@@ -2002,20 +2038,41 @@ function App() {
                             </button>
                           </div>
 
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.6rem', marginBottom: '0.65rem' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.6rem', marginBottom: '0.65rem' }}>
                             <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
                               <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Recommended</div>
-                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--accent-primary)' }}>{entry.recommended_immediate.toFixed(1)}U</div>
-                              {entry.recommended_delayed > 0 && <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>+{entry.recommended_delayed.toFixed(1)}U @ {entry.recommended_delay_min}m</div>}
+                              <div className="tabular-nums" style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--accent-primary)' }}>
+                                Total: {recPlan.totalU.toFixed(1)}U
+                              </div>
+                              <div className="tabular-nums" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', lineHeight: 1.4, marginTop: '2px' }}>
+                                {recPlan.lines.map((line, i) => (
+                                  <div key={i}>{line}</div>
+                                ))}
+                              </div>
                             </div>
                             <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
-                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Actual Dose</div>
-                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: entry.actual_dose != null ? 'var(--status-warn)' : 'var(--text-muted)' }}>{entry.actual_dose != null ? `${entry.actual_dose.toFixed(1)}U` : '—'}</div>
+                              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>
+                                Actual Dose{actualPlan.isManual ? ' (Manual)' : ''}
+                              </div>
+                              <div className="tabular-nums" style={{ fontSize: '1.05rem', fontWeight: 700, color: actualPlan.totalU != null ? (resolvedStatus.status === 'followed' ? 'var(--status-ok)' : resolvedStatus.status === 'pending' ? 'var(--accent-primary)' : 'var(--status-warn)') : 'var(--text-muted)' }}>
+                                {actualPlan.totalU != null ? `Total: ${actualPlan.totalU.toFixed(1)}U` : '—'}
+                              </div>
+                              {actualPlan.lines.length > 0 && (
+                                <div className="tabular-nums" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.4, marginTop: '2px' }}>
+                                  {actualPlan.lines.map((line, i) => (
+                                    <div key={i}>{line}</div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                             <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
                               <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Meal</div>
-                              <div className="tabular-nums" style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-main)' }}>{entry.meal_carbs_g > 0 ? `${entry.meal_carbs_g}g` : 'None'}</div>
-                              {entry.meal_fat_g > 0 && <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>F:{entry.meal_fat_g}g · P:{entry.meal_protein_g}g</div>}
+                              <div className="tabular-nums" style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-main)' }}>{entry.meal_carbs_g > 0 ? `${Number(entry.meal_carbs_g.toFixed(1))}g` : 'None'}</div>
+                              {(entry.meal_fat_g > 0 || entry.meal_protein_g > 0) && (
+                                <div className="tabular-nums" style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                                  F:{Number(entry.meal_fat_g.toFixed(1))}g · P:{Number(entry.meal_protein_g.toFixed(1))}g
+                                </div>
+                              )}
                             </div>
                             <div style={{ padding: '0.55rem 0.65rem', borderRadius: '8px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', textAlign: 'center' }}>
                               <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Model Params</div>
@@ -2041,20 +2098,42 @@ function App() {
 
                           {entry.predicted_trajectory && entry.predicted_trajectory.length > 0 && (
                             <div style={{ marginTop: '0.45rem' }}>
-                              <button
-                                type="button"
-                                className="btn-ghost"
-                                style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem' }}
-                                aria-expanded={Boolean(expandedLogbookIds[entry.id])}
-                                onClick={() => {
-                                  setExpandedLogbookIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }));
-                                }}
-                              >
-                                <TrendingUp size={13} /> {entry.predicted_trajectory.length}-pt trajectory vs actual
-                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn-ghost"
+                                  style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem' }}
+                                  aria-expanded={Boolean(expandedLogbookIds[entry.id])}
+                                  onClick={() => {
+                                    setExpandedLogbookIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }));
+                                  }}
+                                >
+                                  <TrendingUp size={13} /> {entry.predicted_trajectory.length}-pt trajectory vs actual
+                                </button>
+                                {accuracyPill && (
+                                  <span
+                                    className="tabular-nums"
+                                    style={{
+                                      fontSize: '0.72rem',
+                                      fontWeight: 600,
+                                      padding: '0.18rem 0.55rem',
+                                      borderRadius: '999px',
+                                      background: 'var(--bg-surface)',
+                                      border: '1px solid var(--border-subtle)',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {accuracyPill}
+                                  </span>
+                                )}
+                              </div>
                               {expandedLogbookIds[entry.id] && (
-                                <div style={{ marginTop: '0.5rem', height: '140px' }}>
-                                  <LogbookChart prediction={entry.predicted_trajectory} createdAt={entry.created_at} />
+                                <div style={{ marginTop: '0.5rem', height: '185px' }}>
+                                  <LogbookChart
+                                    prediction={entry.predicted_trajectory}
+                                    createdAt={entry.created_at}
+                                    boluses={entry.matched_boluses}
+                                  />
                                 </div>
                               )}
                             </div>
@@ -2064,7 +2143,14 @@ function App() {
                             <div style={{ marginTop: '0.65rem', padding: '0.8rem', background: 'var(--bg-surface)', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
                               <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '0.5rem', alignItems: 'center' }}>
                                 <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Actual Dose (U)</label>
-                                <input type="number" step="0.1" value={logbookEditData.actual_dose} onChange={e => setLogbookEditData({...logbookEditData, actual_dose: e.target.value})} style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  placeholder={entry.auto_actual_dose != null ? `Auto: ${entry.auto_actual_dose.toFixed(1)}U` : 'e.g. 12.0'}
+                                  value={logbookEditData.actual_dose}
+                                  onChange={e => setLogbookEditData({...logbookEditData, actual_dose: e.target.value})}
+                                  style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }}
+                                />
                                 <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Notes</label>
                                 <input type="text" placeholder="Why did you follow/deviate?" value={logbookEditData.user_notes} onChange={e => setLogbookEditData({...logbookEditData, user_notes: e.target.value})} style={{ padding: '0.4rem 0.6rem', borderRadius: '7px', border: '1px solid var(--border-subtle)', background: 'var(--bg-inset)', color: 'var(--text-main)', fontSize: '0.82rem' }} />
                                 <label style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>Outcome</label>
@@ -2097,7 +2183,8 @@ function App() {
                             </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

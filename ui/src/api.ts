@@ -124,11 +124,12 @@ export const fetchLatestPrediction = async (signal?: AbortSignal) => {
 };
 
 // ── CGM ─────────────────────────────────────────────────
-/** One CGM sample from GET /api/cgm. */
+/** One CGM or fingerstick sample from GET /api/cgm. */
 export interface CGMPoint {
   timestamp?: string;
   min?: number;
   value: number;
+  source?: string;
 }
 
 export const fetchCGM = (start: string, duration: number, signal?: AbortSignal) =>
@@ -671,6 +672,27 @@ export const triggerPhysiologyCalibration = () =>
   post<PhysiologyCalibrationResponse>('/api/physiology/calibrate', {});
 
 // ── Logbook ─────────────────────────────────────────────
+/** One actual logged bolus matched to a Decision Logbook entry. */
+export interface LogbookBolusEvent {
+  id: number;
+  timestamp: string;
+  offset_min: number;
+  units: number;
+  type: string;
+  duration_min: number;
+  decision_id?: number | null;
+  is_future: boolean;
+}
+
+/** Post-mortem accuracy metrics for BG readings inside the decision window. */
+export interface LogbookAccuracy {
+  count: number;
+  fingerstick_count: number;
+  cgm_count: number;
+  mae: number;
+  bias: number;
+}
+
 /** One saved optimizer-run logbook entry from GET /api/logbook. */
 export interface LogbookEntry {
   id: number;
@@ -681,6 +703,13 @@ export interface LogbookEntry {
   recommended_immediate: number;
   recommended_delayed: number;
   recommended_delay_min: number;
+  recommended_prebolus_min?: number;
+  recommended_extended?: number;
+  recommended_extended_duration_min?: number;
+  recommended_extended_start_min?: number;
+  recommended_followup?: number;
+  recommended_followup_min?: number;
+  delivery_mode?: string;
   actual_dose?: number | null;
   meal_carbs_g: number;
   meal_fat_g: number;
@@ -692,6 +721,10 @@ export interface LogbookEntry {
   outcome_notes?: string | null;
   user_action?: string | null;
   predicted_trajectory?: number[];
+  matched_boluses?: LogbookBolusEvent[];
+  auto_actual_dose?: number | null;
+  auto_user_action?: string;
+  accuracy?: LogbookAccuracy | null;
 }
 
 export const fetchLogbook = () =>
