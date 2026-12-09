@@ -29,6 +29,9 @@ type StubbingtonModel struct {
 	EnableGlucagonResponse bool
 	SiteAgeHours           float64
 	SensorAgeHours         float64
+	HasWakeTime            bool
+	MinutesSinceWake       float64
+	CaffeineDoses          []CaffeineDose
 
 	// Disposal cascade baseline — computed from initial basal rate.
 	// T1D SubQ pump insulin bypasses hepatic first-pass, so peripheral I
@@ -142,6 +145,8 @@ type StubbingtonParameters struct {
 	Bio            float64
 	KtrMultiplier  float64
 	RenalThreshold float64
+	ADawn          float64 // Circadian dawn EGP_glyc amplitude [0.0, 0.50]
+	AFotf          float64 // Feet-on-the-Floor EGP_glyc amplitude [0.0, 0.45]
 }
 
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
@@ -151,6 +156,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 		BasalRateUHr:           basalRateUHr,
 		CurrentTimeSinceMeal:   timeSinceMeal,
 		WallClockHour:          -1,
+		MinutesSinceWake:       -1,
 		EnableGlucagonResponse: true,
 		EnableMITL:             true,
 	}
@@ -305,6 +311,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.IAS = 1.0
 	p.Bio = 1.0
 	p.KtrMultiplier = 1.0
+	p.ADawn = DefaultADawn
+	p.AFotf = DefaultAFotf
 
 	// Immutable snapshot of the untuned base parameters. ApplyTuning applies all
 	// of its multipliers relative to THIS copy so that repeated ApplyTuning calls
@@ -370,6 +378,8 @@ func (m *StubbingtonModel) wireSubsystems() {
 		KEpiEGP: p.KEpiEGP,
 		// Glucagon response gate (default true — see StubbingtonModel field)
 		EnableGlucagonResponse: m.EnableGlucagonResponse,
+		ADawn:                  ClampADawn(p.ADawn),
+		AFotf:                  ClampAFotf(p.AFotf),
 	}
 
 	m.Disposal = DisposalSubsystem{
@@ -902,6 +912,9 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 		BasalInsulinRate: effBasal * 6000.0 / 60.0,
 		SiteAgeHours:     m.SiteAgeHours,
 		SensorAgeHours:   m.SensorAgeHours,
+		HasWakeTime:      m.HasWakeTime,
+		MinutesSinceWake: m.MinutesSinceWake,
+		CaffeineNorm:     NormalizedCaffeineLoad(m.ActiveCaffeineLoadMg()),
 	}
 
 	// 1. Read current endocrine effectors from state (pure, no struct mutation)
@@ -969,6 +982,10 @@ func (m *StubbingtonModel) Clone() solver.Model {
 	c := *m
 	c.State = make([]float64, len(m.State))
 	copy(c.State, m.State)
+	if len(m.CaffeineDoses) > 0 {
+		c.CaffeineDoses = make([]CaffeineDose, len(m.CaffeineDoses))
+		copy(c.CaffeineDoses, m.CaffeineDoses)
+	}
 	return &c
 }
 
@@ -1335,6 +1352,18 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		m.Liver.SympNHGUInhib = params[19]
 	}
 
+	// p[20] = ADawn (circadian dawn EGP_glyc amplitude [0.0, 0.50])
+	if len(params) >= 21 {
+		p.ADawn = ClampADawn(params[20])
+		m.Liver.ADawn = p.ADawn
+	}
+
+	// p[21] = AFotf (wake-triggered FOTF EGP_glyc amplitude [0.0, 0.45])
+	if len(params) >= 22 {
+		p.AFotf = ClampAFotf(params[21])
+		m.Liver.AFotf = p.AFotf
+	}
+
 	if len(params) >= 15 {
 		m.Endocrine.EnableSympathetic = m.Endocrine.SympGain > 0 || m.Endocrine.SympWithdrawGain > 0
 	}
@@ -1361,6 +1390,14 @@ type DiagnosticSnapshot struct {
 	GPortal, QgutFat                   float64
 	Glycogen                           float64
 	RaI                                float64
+	ADawn, AFotf                       float64
+	DawnMult, FOTFMult                 float64
+	HasWakeTime                        bool
+	MinutesSinceWake                   float64
+	ActiveCaffeineMg                   float64
+	CaffeineNorm                       float64
+	CaffeineISFactor                   float64
+	CaffeineEGPMult                    float64
 }
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
@@ -1369,6 +1406,9 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 	Gp := s[StateGp]
 	Gt := s[StateGt]
 	G := Gp / p.VG
+
+	activeCaffMg := m.ActiveCaffeineLoadMg()
+	caffNorm := NormalizedCaffeineLoad(activeCaffMg)
 
 	// Recompute subsystem fluxes to populate the diagnostic snapshot.
 	// These are transient rates that Equations() computes and discards.
@@ -1380,6 +1420,9 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		BW:               p.BW,
 		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
 		SiteAgeHours:     m.SiteAgeHours,
+		HasWakeTime:      m.HasWakeTime,
+		MinutesSinceWake: m.MinutesSinceWake,
+		CaffeineNorm:     caffNorm,
 	}
 
 	insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
@@ -1391,28 +1434,125 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		insOut, endoOut, gutOut, Gp, Gt, dispOut.EffectiveX, s[StateXs], m.EGPOffset)
 
 	return DiagnosticSnapshot{
-		BG:         G,
-		Ra:         gutOut.EffectiveRa,
-		EGP:        liverOut.EGP,
-		Uid:        dispOut.Uid,
-		Uii:        dispOut.Uii,
-		NIMGU:      dispOut.UidNIMGU,
-		NHGU:       liverOut.NHGUDisposal,
-		E:          liverOut.RenalExcretion,
-		SRGlucagon: s[StateSRGlucagon],
-		EpiEffect:  s[StateEpiEffect],
-		X:          s[StateX],
-		Xs:         s[StateXs],
-		XReceptor:  s[StateXReceptor],
-		I:          insOut.I,
-		Rup:        s[StateRup],
-		Qsto:       s[StateQsto1Carb] + s[StateQsto2Carb],
-		Qgut:       s[StateQgutCarb],
-		TotalDepot: insOut.TotalDepot,
-		GPortal:    s[StateGPortal],
-		QgutFat:    s[StateQgutFat],
-		Glycogen:   s[StateGlycogen],
-		RaI:        insOut.RaI,
+		BG:               G,
+		Ra:               gutOut.EffectiveRa,
+		EGP:              liverOut.EGP,
+		Uid:              dispOut.Uid,
+		Uii:              dispOut.Uii,
+		NIMGU:            dispOut.UidNIMGU,
+		NHGU:             liverOut.NHGUDisposal,
+		E:                liverOut.RenalExcretion,
+		SRGlucagon:       s[StateSRGlucagon],
+		EpiEffect:        s[StateEpiEffect],
+		X:                s[StateX],
+		Xs:               s[StateXs],
+		XReceptor:        s[StateXReceptor],
+		I:                insOut.I,
+		Rup:              s[StateRup],
+		Qsto:             s[StateQsto1Carb] + s[StateQsto2Carb],
+		Qgut:             s[StateQgutCarb],
+		TotalDepot:       insOut.TotalDepot,
+		GPortal:          s[StateGPortal],
+		QgutFat:          s[StateQgutFat],
+		Glycogen:         s[StateGlycogen],
+		RaI:              insOut.RaI,
+		ADawn:            m.Liver.ADawn,
+		AFotf:            m.Liver.AFotf,
+		DawnMult:         liverOut.DawnMult,
+		FOTFMult:         liverOut.FOTFMult,
+		HasWakeTime:      m.HasWakeTime,
+		MinutesSinceWake: m.MinutesSinceWake,
+		ActiveCaffeineMg: activeCaffMg,
+		CaffeineNorm:     caffNorm,
+		CaffeineISFactor: dispOut.CaffeineISFactor,
+		CaffeineEGPMult:  liverOut.CaffeineEGPMult,
+	}
+}
+
+// --- Dawn, FOTF & Caffeine forcing helpers ---
+
+// SetDawnAndFOTF configures bounded Dawn Phenomenon and FOTF amplitudes.
+func (m *StubbingtonModel) SetDawnAndFOTF(aDawn, aFotf float64) {
+	m.Params.ADawn = ClampADawn(aDawn)
+	m.Params.AFotf = ClampAFotf(aFotf)
+	m.Liver.ADawn = m.Params.ADawn
+	m.Liver.AFotf = m.Params.AFotf
+}
+
+// SetMinutesSinceWake sets elapsed minutes since the daily wake event for FOTF.
+func (m *StubbingtonModel) SetMinutesSinceWake(minutes float64) {
+	if math.IsNaN(minutes) || math.IsInf(minutes, 0) {
+		m.ClearWakeTime()
+		return
+	}
+	m.HasWakeTime = true
+	m.MinutesSinceWake = minutes
+}
+
+// ClearWakeTime disables the wake-triggered FOTF pulse when no wake event is available.
+func (m *StubbingtonModel) ClearWakeTime() {
+	m.HasWakeTime = false
+	m.MinutesSinceWake = -1
+}
+
+func (m *StubbingtonModel) pruneExpiredCaffeineDoses() {
+	if len(m.CaffeineDoses) == 0 {
+		return
+	}
+	kept := m.CaffeineDoses[:0]
+	for _, d := range m.CaffeineDoses {
+		if d.DoseMg > 0 && d.ElapsedMin <= CaffeineWindowMin {
+			kept = append(kept, d)
+		}
+	}
+	m.CaffeineDoses = kept
+}
+
+// AddCaffeineDose appends a newly ingested caffeine dose (mg) at t=0.
+func (m *StubbingtonModel) AddCaffeineDose(doseMg float64) {
+	m.AddCaffeineDoseAtOffset(0.0, doseMg)
+}
+
+// AddCaffeineDoseAtOffset appends a caffeine dose (mg) ingested elapsedMin minutes ago.
+func (m *StubbingtonModel) AddCaffeineDoseAtOffset(elapsedMin, doseMg float64) {
+	if math.IsNaN(doseMg) || math.IsInf(doseMg, 0) || doseMg <= 0 ||
+		math.IsNaN(elapsedMin) || math.IsInf(elapsedMin, 0) || elapsedMin < 0 || elapsedMin > CaffeineWindowMin {
+		return
+	}
+	m.pruneExpiredCaffeineDoses()
+	m.CaffeineDoses = append(m.CaffeineDoses, CaffeineDose{
+		ElapsedMin: elapsedMin,
+		DoseMg:     doseMg,
+	})
+}
+
+// SetCaffeineDoses replaces the active caffeine dose history with a deep copy.
+func (m *StubbingtonModel) SetCaffeineDoses(doses []CaffeineDose) {
+	m.CaffeineDoses = nil
+	for _, d := range doses {
+		m.AddCaffeineDoseAtOffset(d.ElapsedMin, d.DoseMg)
+	}
+}
+
+// ActiveCaffeineLoadMg returns the current total analytical plasma-equivalent caffeine (mg).
+func (m *StubbingtonModel) ActiveCaffeineLoadMg() float64 {
+	return ActiveCaffeineLoadMg(m.CaffeineDoses)
+}
+
+// AdvanceForcingClocks advances wake-relative FOTF and caffeine Bateman elapsed clocks
+// without modifying WallClockHour.
+func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
+	if math.IsNaN(dtMinutes) || math.IsInf(dtMinutes, 0) || dtMinutes <= 0 {
+		return
+	}
+	if m.HasWakeTime {
+		m.MinutesSinceWake += dtMinutes
+	}
+	if len(m.CaffeineDoses) > 0 {
+		for i := range m.CaffeineDoses {
+			m.CaffeineDoses[i].ElapsedMin += dtMinutes
+		}
+		m.pruneExpiredCaffeineDoses()
 	}
 }
 
@@ -1423,6 +1563,7 @@ func (m *StubbingtonModel) SetEGPOffset(offset float64) { m.EGPOffset = offset }
 func (m *StubbingtonModel) GetWallClockHour() float64   { return m.WallClockHour }
 func (m *StubbingtonModel) AdvanceWallClock(dtMinutes float64) {
 	m.WallClockHour = math.Mod(m.WallClockHour+dtMinutes/60.0, 24.0)
+	m.AdvanceForcingClocks(dtMinutes)
 }
 func (m *StubbingtonModel) GetActivityLevelValue() float64 { return m.ActivityLevel }
 

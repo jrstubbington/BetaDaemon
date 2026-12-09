@@ -64,6 +64,7 @@ import {
   scaleMealComponents,
 } from './utils/mealQuantity';
 import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
+import { inferCaffeineMg } from './utils/caffeine';
 import type {
   SyncStatusResponse,
   HistoricalData,
@@ -132,6 +133,7 @@ function App() {
     fat_g: 0.0,
     protein_g: 0.0,
     fiber_g: 0.0,
+    caffeine_mg: 0.0,
     glycemic_index: 0,
     infusion_site: 'Abdomen',
     model_type: 'stubbington',
@@ -188,6 +190,7 @@ function App() {
   // There is no stored last-good multiplier — resolution is derived below.
   const [mealBuilderRows, setMealBuilderRows] = useState<MealBuilderRow[]>([]);
   const [manualMacrosOpen, setManualMacrosOpen] = useState(true);
+  const [caffeineTouched, setCaffeineTouched] = useState(false);
   const [modalContext, setModalContext] = useState<'log' | 'optimize'>('log');
   const [foodLibFromOptimize, setFoodLibFromOptimize] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
@@ -850,8 +853,19 @@ function App() {
     if (type === 'checkbox') {
       const checked = (e.target as HTMLInputElement).checked;
       setFormData({ ...formData, [name]: checked });
+    } else if (name === 'name') {
+      setFormData((prev) => ({
+        ...prev,
+        name: value,
+        ...(mealBuilderRows.length === 0 && !caffeineTouched
+          ? { caffeine_mg: inferCaffeineMg(value) }
+          : {}),
+      }));
+    } else if (name === 'caffeine_mg') {
+      setCaffeineTouched(true);
+      setFormData({ ...formData, caffeine_mg: Math.max(0, parseFloat(value) || 0) });
     } else {
-      setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type' || name === 'name') ? value : parseFloat(value) || 0 });
+      setFormData({ ...formData, [name]: (name === 'infusion_site' || name === 'model_type') ? value : parseFloat(value) || 0 });
     }
   };
 
@@ -885,6 +899,7 @@ function App() {
         let finalProtein = formData.protein_g;
         let finalSugar = formData.sugar_g;
         let finalFiber = formData.fiber_g;
+        let finalCaffeine = formData.caffeine_mg;
         let finalGI = 0;
         let finalName = String(formData.name ?? '').trim();
         let foodLinks: { food_id: number; servings: number }[] | undefined;
@@ -901,6 +916,7 @@ function App() {
           finalProtein = mealTotals.protein_g;
           finalSugar = mealTotals.sugar_g;
           finalFiber = mealTotals.fiber_g;
+          finalCaffeine = mealTotals.caffeine_mg;
           finalGI = mealTotals.effectiveGI;
           // Base-serving multipliers, unrounded — never grams/counts and never
           // the rounded hint. Scaled macros are submitted alongside them.
@@ -926,6 +942,7 @@ function App() {
           protein_g: finalProtein,
           sugar_g: finalSugar,
           fiber_g: finalFiber,
+          caffeine_mg: finalCaffeine,
           glycemic_index: finalGI,
           ...(foodLinks ? { food_links: foodLinks, food_ids: foodIds } : {}),
         });
@@ -957,7 +974,8 @@ function App() {
       if (logType !== 'meal') {
         setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
       } else {
-        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0 });
+        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0 });
+        setCaffeineTouched(false);
         setMealBuilderRows([]);
       }
       await handleEventsMutated();
@@ -981,6 +999,7 @@ function App() {
     sugar_g: meal.sugar_g ?? 0,
     fiber_g: meal.fiber_g ?? 0,
     glycemic_index: meal.glycemic_index ?? 0,
+    caffeine_mg: meal.caffeine_mg ?? 0,
   });
 
   const handleSimulate = async (e: { preventDefault: () => void }) => {
@@ -992,6 +1011,7 @@ function App() {
       let finalProtein = formData.protein_g;
       let finalSugar = formData.sugar_g;
       let finalFiber = formData.fiber_g;
+      let finalCaffeine = formData.caffeine_mg;
 
       let finalGlycemicIndex = 0;
 
@@ -1007,13 +1027,14 @@ function App() {
         finalProtein = mealTotals.protein_g;
         finalSugar = mealTotals.sugar_g;
         finalFiber = mealTotals.fiber_g;
+        finalCaffeine = mealTotals.caffeine_mg;
         finalGlycemicIndex = mealTotals.effectiveGI;
       }
 
       // Weight always resolves to a positive value: the mobile-collapsed field
       // (or a cleared input, which the shared handler coerces to 0) falls back
       // to the profile weight instead of sending a degenerate 0 kg to the solver.
-      const simData = { ...formData, weight: resolveLogWeight(formData.weight), carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, glycemic_index: finalGlycemicIndex };
+      const simData = { ...formData, weight: resolveLogWeight(formData.weight), carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, caffeine_mg: finalCaffeine, glycemic_index: finalGlycemicIndex };
 
       const data = await runOptimizer(simData);
       setResults(data);
@@ -1644,6 +1665,7 @@ function App() {
                               <span>F {Math.round(mealTotals.fat_g * 10) / 10}g</span>
                               <span>S {Math.round(mealTotals.sugar_g * 10) / 10}g</span>
                               <span>Fib {Math.round(mealTotals.fiber_g * 10) / 10}g</span>
+                              {mealTotals.caffeine_mg > 0 && <span>Caff {Math.round(mealTotals.caffeine_mg)}mg</span>}
                             </>
                           ) : (
                             <span style={{ color: 'var(--status-warn-text, #f59e0b)' }}>
@@ -1689,7 +1711,8 @@ function App() {
                           <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Sugar (g)</label><input type="number" name="sugar_g" value={formData.sugar_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
                           <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Fat (g)</label><input type="number" name="fat_g" value={formData.fat_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
                           <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Protein (g)</label><input type="number" name="protein_g" value={formData.protein_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
-                          <div className="input-group" style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '0.7rem' }}>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Fiber (g)</label><input type="number" name="fiber_g" value={formData.fiber_g} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
+                          <div className="input-group"><label style={{ fontSize: '0.7rem' }}>Caffeine (mg)</label><input type="number" name="caffeine_mg" min="0" step="1" value={formData.caffeine_mg} onChange={handleInputChange} disabled={mealBuilderRows.length > 0} /></div>
                         </div>
                       )}
                     </div>
@@ -1718,7 +1741,7 @@ function App() {
                               <div className="tabular-nums" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                             </div>
                             <div className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                              {meal.carbs_g}g C · {meal.fat_g}g F · {meal.protein_g}g P{meal.sugar_g ? ` · ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` · ${meal.fiber_g}g Fib` : ''}
+                              {meal.carbs_g}g C · {meal.fat_g}g F · {meal.protein_g}g P{meal.sugar_g ? ` · ${meal.sugar_g}g S` : ''}{meal.fiber_g ? ` · ${meal.fiber_g}g Fib` : ''}{(meal.caffeine_mg ?? 0) > 0 ? ` · ${Math.round(meal.caffeine_mg!)}mg Caff` : ''}
                             </div>
                             <div style={{ display: 'flex', gap: '0.65rem' }}>
                               <button type="button" onClick={() => setEditingEvent(mealToEditableEvent(meal))} style={{ background: 'transparent', color: 'var(--accent-primary)', border: 'none', cursor: 'pointer', fontSize: '0.73rem', fontWeight: 600, padding: 0 }}>Edit</button>

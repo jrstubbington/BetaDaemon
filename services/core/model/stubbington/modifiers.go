@@ -214,3 +214,170 @@ func smoothChargeDecayRate(state, input, kCharge, tauDecay float64) float64 {
 	}
 	return -(state - input) / tauDecay // relax back toward the input
 }
+
+// =============================================================================
+// Dawn Phenomenon, Feet-on-the-Floor (FOTF), and Caffeine PK/PD Forcing
+// =============================================================================
+//
+// Zero-state analytical forcing functions that modulate hepatic glycogenolysis
+// (EGP_glyc) and peripheral muscle insulin sensitivity (U_mus) without adding
+// ODE state variables (keeping NumStates = 47 unchanged).
+
+const (
+	// Dawn Phenomenon parameters: Gaussian EGP surge centered at 06:30 local.
+	DefaultADawn   = 0.20
+	MinADawn       = 0.0
+	MaxADawn       = 0.50
+	DawnCenterHour = 6.5
+	DawnSigmaHours = 1.5
+
+	// Feet-on-the-Floor (FOTF) parameters: wake-triggered alpha pulse peaking at 45 min.
+	DefaultAFotf       = 0.20
+	MinAFotf           = 0.0
+	MaxAFotf           = 0.45
+	FOTFPeakMin        = 45.0
+	FOTFMaxDurationMin = 240.0
+
+	// Caffeine 1-compartment Bateman PK/PD parameters (peaking ~45 min, t_1/2 ~4.6h).
+	CaffeineKa        = 0.045
+	CaffeineKe        = 0.0025
+	CaffeineRefDoseMg = 150.0
+	CaffeineWindowMin = 1080.0 // 18 hours
+)
+
+// CaffeineDose represents a logged caffeine intake with elapsed time since ingestion.
+type CaffeineDose struct {
+	ElapsedMin float64
+	DoseMg     float64
+}
+
+func clampForcingParam(val, minVal, maxVal float64) float64 {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0.0
+	}
+	if val < minVal {
+		return minVal
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
+}
+
+// ClampADawn clamps the Dawn Phenomenon amplitude to [MinADawn, MaxADawn] ([0.0, 0.50]).
+func ClampADawn(a float64) float64 {
+	return clampForcingParam(a, MinADawn, MaxADawn)
+}
+
+// ClampAFotf clamps the Feet-on-the-Floor amplitude to [MinAFotf, MaxAFotf] ([0.0, 0.45]).
+func ClampAFotf(a float64) float64 {
+	return clampForcingParam(a, MinAFotf, MaxAFotf)
+}
+
+// CircadianDawnEGPFactor returns the smooth Gaussian circadian multiplier
+// m_dawn(h) = 1.0 + A_dawn * exp(-0.5 * ((h - 6.5) / 1.5)^2) for EGP_glyc.
+// Returns 1.0 when wallClockHour < 0 (unknown clock) or aDawn <= 0.
+func CircadianDawnEGPFactor(wallClockHour, aDawn float64) float64 {
+	if math.IsNaN(wallClockHour) || math.IsInf(wallClockHour, 0) || wallClockHour < 0 {
+		return 1.0
+	}
+	amp := ClampADawn(aDawn)
+	if amp <= 0 {
+		return 1.0
+	}
+	h := math.Mod(wallClockHour, 24.0)
+	if h < 0 {
+		h += 24.0
+	}
+	dh := h - DawnCenterHour
+	if dh > 12.0 {
+		dh -= 24.0
+	} else if dh < -12.0 {
+		dh += 24.0
+	}
+	z := dh / DawnSigmaHours
+	return 1.0 + amp*math.Exp(-0.5*z*z)
+}
+
+// FOTFPulse evaluates the normalized alpha-function wake pulse
+// f_fotf(dt) = (dt / 45.0) * exp(1.0 - dt / 45.0) for 0 < dt <= 240 min.
+func FOTFPulse(minutesSinceWake float64) float64 {
+	if math.IsNaN(minutesSinceWake) || math.IsInf(minutesSinceWake, 0) ||
+		minutesSinceWake <= 0 || minutesSinceWake > FOTFMaxDurationMin {
+		return 0.0
+	}
+	r := minutesSinceWake / FOTFPeakMin
+	return r * math.Exp(1.0-r)
+}
+
+// FOTFEGPFactor returns the wake-triggered EGP_glyc multiplier 1.0 + A_fotf * f_fotf(dt).
+func FOTFEGPFactor(minutesSinceWake, aFotf float64) float64 {
+	amp := ClampAFotf(aFotf)
+	if amp <= 0 {
+		return 1.0
+	}
+	pulse := FOTFPulse(minutesSinceWake)
+	if pulse <= 0 {
+		return 1.0
+	}
+	return 1.0 + amp*pulse
+}
+
+// CaffeineBatemanMg returns the analytical 1-compartment Bateman plasma-equivalent
+// caffeine load (mg) at elapsedMin minutes after a doseMg intake.
+func CaffeineBatemanMg(doseMg, elapsedMin float64) float64 {
+	if math.IsNaN(doseMg) || math.IsInf(doseMg, 0) ||
+		math.IsNaN(elapsedMin) || math.IsInf(elapsedMin, 0) ||
+		doseMg <= 0 || elapsedMin <= 0 || elapsedMin > CaffeineWindowMin {
+		return 0.0
+	}
+	scale := CaffeineKa / (CaffeineKa - CaffeineKe)
+	load := doseMg * scale * (math.Exp(-CaffeineKe*elapsedMin) - math.Exp(-CaffeineKa*elapsedMin))
+	if load < 0 || math.IsNaN(load) || math.IsInf(load, 0) {
+		return 0.0
+	}
+	return load
+}
+
+// ActiveCaffeineLoadMg sums the analytical Bateman curves over all recent caffeine doses.
+func ActiveCaffeineLoadMg(doses []CaffeineDose) float64 {
+	total := 0.0
+	for _, d := range doses {
+		total += CaffeineBatemanMg(d.DoseMg, d.ElapsedMin)
+	}
+	return total
+}
+
+// NormalizedCaffeineLoad normalizes an active caffeine load (mg) to the 150 mg reference dose.
+func NormalizedCaffeineLoad(activeMg float64) float64 {
+	if math.IsNaN(activeMg) || math.IsInf(activeMg, 0) || activeMg <= 0 || CaffeineRefDoseMg <= 0 {
+		return 0.0
+	}
+	return activeMg / CaffeineRefDoseMg
+}
+
+// CaffeinePeripheralISFactor returns the transient peripheral insulin-sensitivity
+// multiplier b_caff = 1.0 - min(0.25, 0.12 * c_norm) applied to muscle GLUT4 disposal.
+func CaffeinePeripheralISFactor(cNorm float64) float64 {
+	if math.IsNaN(cNorm) || math.IsInf(cNorm, 0) || cNorm <= 0 {
+		return 1.0
+	}
+	reduction := 0.12 * cNorm
+	if reduction > 0.25 {
+		reduction = 0.25
+	}
+	return 1.0 - reduction
+}
+
+// CaffeineHepaticEGPFactor returns the mild catecholamine hepatic EGP_glyc boost
+// 1.0 + min(0.15, 0.06 * c_norm).
+func CaffeineHepaticEGPFactor(cNorm float64) float64 {
+	if math.IsNaN(cNorm) || math.IsInf(cNorm, 0) || cNorm <= 0 {
+		return 1.0
+	}
+	boost := 0.06 * cNorm
+	if boost > 0.15 {
+		boost = 0.15
+	}
+	return 1.0 + boost
+}

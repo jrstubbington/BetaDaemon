@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"betadaemon/core/foodlib"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/pkg/dbschema"
@@ -82,7 +83,8 @@ func configureDB(conn *sql.DB) {
 		sugar_g REAL NOT NULL DEFAULT 0,
 		name TEXT NOT NULL DEFAULT '',
 		fiber_g REAL NOT NULL DEFAULT 0,
-		glycemic_index INTEGER NOT NULL DEFAULT 0
+		glycemic_index INTEGER NOT NULL DEFAULT 0,
+		caffeine_mg REAL NOT NULL DEFAULT 0.0
 	)`)
 	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS insulin_doses (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,6 +140,7 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+	_, _ = conn.Exec(`ALTER TABLE meals ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
 
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,6 +231,8 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL NOT NULL DEFAULT 1.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_dawn REAL NOT NULL DEFAULT 0.20`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.20`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy'`)
 
 	// Recommendation logbook — tracks what the model suggested vs what the user did
@@ -1614,6 +1619,7 @@ type Meal struct {
 	SugarG          float64   `json:"sugar_g"`
 	FiberG          float64   `json:"fiber_g"`
 	GlycemicIndex   int       `json:"glycemic_index"`
+	CaffeineMg      float64   `json:"caffeine_mg"`
 	FoodIDs         []int     `json:"food_ids,omitempty"`
 	SolidLagMin     *float64  `json:"solid_lag_min,omitempty"`
 	MatrixCoupling  *float64  `json:"matrix_coupling,omitempty"`
@@ -1623,7 +1629,7 @@ type Meal struct {
 }
 
 const mealSelectCols = `id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
-	solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
+	COALESCE(caffeine_mg, 0.0), solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
 
 func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
 	var tsStr string
@@ -1631,7 +1637,7 @@ func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
 	var ing, src sql.NullString
 	if err := scanner.Scan(
 		&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex,
-		&lag, &coup, &visc, &ing, &src,
+		&m.CaffeineMg, &lag, &coup, &visc, &ing, &src,
 	); err != nil {
 		return err
 	}
@@ -1813,11 +1819,12 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 		bucketTimeStr, bucketEndStr).Scan(&avgBg, &bgSrc)
 
-	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI sql.NullFloat64
+	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, sumCaffeine sql.NullFloat64
 	_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
-		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END
+		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
+		SUM(COALESCE(caffeine_mg, 0.0))
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine)
 
 	sumInsulinVal := queryDeduplicatedBolusSum(conn, bucketTime, bucketEnd)
 	var sumInsulin sql.NullFloat64
@@ -1883,6 +1890,9 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	}
 	if weightedGI.Valid {
 		step.GlycemicIndex = weightedGI.Float64
+	}
+	if sumCaffeine.Valid && sumCaffeine.Float64 > 0 {
+		step.CaffeineMg = sumCaffeine.Float64
 	}
 	if sumInsulin.Valid {
 		step.ActiveInsulin = sumInsulin.Float64
@@ -2176,7 +2186,7 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 
 	// 1. Scheduled meals
 	mealRows, err := conn.Query(
-		`SELECT timestamp, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index
+		`SELECT timestamp, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0)
 		 FROM meals
 		 WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		 ORDER BY datetime(timestamp) ASC`,
@@ -2186,11 +2196,11 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 		defer mealRows.Close()
 		for mealRows.Next() {
 			var tsStr string
-			var carbs, fat, protein, sugar, fiber, gi float64
-			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein, &sugar, &fiber, &gi); scanErr != nil {
+			var carbs, fat, protein, sugar, fiber, gi, caffeineMg float64
+			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg); scanErr != nil {
 				continue
 			}
-			if carbs+fat+protein+fiber <= 0 {
+			if carbs+fat+protein+fiber+caffeineMg <= 0 {
 				continue
 			}
 			ts, parseErr := parseFlexibleTimestamp(tsStr)
@@ -2210,6 +2220,7 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 				ProteinG:      protein,
 				FiberG:        fiber,
 				GlycemicIndex: gi,
+				CaffeineMg:    caffeineMg,
 			})
 			if ts.After(now) {
 				summary.UpcomingCarbsG += carbs
@@ -2398,9 +2409,16 @@ func nullTrimmedString(s string) sql.NullString {
 }
 
 func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, links []MealFoodLink) (int64, error) {
+	return LogMealWithFoodsAndCaffeine(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, 0.0, links)
+}
+
+func LogMealWithFoodsAndCaffeine(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg float64, links []MealFoodLink) (int64, error) {
 	conn := getDB()
 	if conn == nil {
 		return 0, fmt.Errorf("database unavailable")
+	}
+	if math.IsNaN(caffeineMg) || math.IsInf(caffeineMg, 0) || caffeineMg < 0 {
+		caffeineMg = 0
 	}
 
 	// Snapshot Food Matrix fields from linked Food Library items before inserting
@@ -2475,10 +2493,10 @@ func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fib
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`
 			INSERT INTO meals (
-				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
+				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, caffeine_mg,
 				solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg,
 			nullFloat64Ptr(mealSnap.SolidLagMin),
 			nullFloat64Ptr(mealSnap.MatrixCoupling),
 			nullFloat64Ptr(mealSnap.Viscosity),
@@ -2900,6 +2918,7 @@ type MealEvent struct {
 	SugarG        float64 `json:"sugar_g"`
 	FiberG        float64 `json:"fiber_g"`
 	GlycemicIndex int     `json:"glycemic_index"`
+	CaffeineMg    float64 `json:"caffeine_mg"`
 }
 
 type InsulinEvent struct {
@@ -2984,7 +3003,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	}
 
 	// Fetch Meals
-	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0) FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
@@ -2992,9 +3011,9 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	for mealRows.Next() {
 		var id int
 		var tsStr, name string
-		var carbs, fat, protein, sugar, fiber float64
+		var carbs, fat, protein, sugar, fiber, caffeineMg float64
 		var gi int
-		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi); err == nil {
+		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg); err == nil {
 			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
 				data.Meals = append(data.Meals, MealEvent{
 					ID:            id,
@@ -3006,6 +3025,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 					SugarG:        sugar,
 					FiberG:        fiber,
 					GlycemicIndex: gi,
+					CaffeineMg:    caffeineMg,
 				})
 			}
 		}
@@ -3468,6 +3488,45 @@ func FetchCaseStudyCalibrationWindowsWithConfig(cfg optimizer.DynamicWindowConfi
 	return windows, label, nil
 }
 
+type caffeineDoseEvent struct {
+	ts time.Time
+	mg float64
+}
+
+// QueryCaffeineDosesInRange returns all logged caffeinated meals/drinks in [startUTC, endUTC).
+func QueryCaffeineDosesInRange(conn *sql.DB, startUTC, endUTC time.Time) []caffeineDoseEvent {
+	if conn == nil || !endUTC.After(startUTC) {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT timestamp, COALESCE(caffeine_mg, 0.0)
+		 FROM meals
+		 WHERE COALESCE(caffeine_mg, 0.0) > 0
+		   AND datetime(timestamp) >= datetime(?)
+		   AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		startUTC.UTC().Format("2006-01-02 15:04:05"),
+		endUTC.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var out []caffeineDoseEvent
+	for rows.Next() {
+		var tsStr string
+		var mg float64
+		if scanErr := rows.Scan(&tsStr, &mg); scanErr != nil || mg <= 0 {
+			continue
+		}
+		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+			out = append(out, caffeineDoseEvent{ts: ts.UTC(), mg: mg})
+		}
+	}
+	return out
+}
+
 // FetchChampionParameters fetches the current valid champion tuning parameters from the database.
 // Filters out legacy or rail-pinned / high-RMSE fits so corrupted calibrations fall back cleanly.
 func FetchChampionParameters() []float64 {
@@ -3478,17 +3537,18 @@ func FetchChampionParameters() []float64 {
 
 	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG float64
 	var pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult float64
-	var pSympWithdraw, pSympNHGUInhib float64
+	var pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf float64
 	err := db.QueryRow(`
 		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg,
 		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult,
-		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0)
+		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0),
+		       COALESCE(p_a_dawn, 0.20), COALESCE(p_a_fotf, 0.20)
 		FROM patient_parameters
 		WHERE ` + validChampionWhere + `
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
 		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,
-		&pSympWithdraw, &pSympNHGUInhib)
+		&pSympWithdraw, &pSympNHGUInhib, &pADawn, &pAFotf)
 	if err != nil {
 		return defaultParams
 	}
@@ -3496,7 +3556,7 @@ func FetchChampionParameters() []float64 {
 	return []float64{
 		pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG,
 		pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult,
-		pSympWithdraw, pSympNHGUInhib,
+		pSympWithdraw, pSympNHGUInhib, stubbington.ClampADawn(pADawn), stubbington.ClampAFotf(pAFotf),
 	}
 }
 
@@ -3590,6 +3650,14 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 19 {
 		pSympNHGUInhib = params[19]
 	}
+	var pADawn float64 = stubbington.DefaultADawn
+	if len(params) > 20 {
+		pADawn = stubbington.ClampADawn(params[20])
+	}
+	var pAFotf float64 = stubbington.DefaultAFotf
+	if len(params) > 21 {
+		pAFotf = stubbington.ClampAFotf(params[21])
+	}
 
 	// Auto-migrate columns if needed
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL DEFAULT 0.02`)
@@ -3600,12 +3668,14 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_dawn REAL NOT NULL DEFAULT 0.20`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.20`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT DEFAULT 'legacy'`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, model_version, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, "stubbington_map_v4", rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, p_a_dawn, p_a_fotf, model_version, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, "stubbington_map_v4", rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

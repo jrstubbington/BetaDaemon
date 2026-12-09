@@ -61,10 +61,27 @@ type CurrentStateResponse struct {
 	NextMealInMin          int             `json:"next_meal_in_min,omitempty"`
 	UpcomingBolusU         float64         `json:"upcoming_bolus_u,omitempty"`
 	NextBolusInMin         int             `json:"next_bolus_in_min,omitempty"`
-	PureODEForecast        []float64         `json:"pure_ode_forecast,omitempty"`
-	BedtimeReadiness       *BedtimeReadiness `json:"bedtime_readiness,omitempty"`
-	FluxTimeline           []FluxPoint       `json:"flux_timeline,omitempty"`
-	FluxSummary            *FluxSummary      `json:"flux_summary,omitempty"`
+	PureODEForecast        []float64                `json:"pure_ode_forecast,omitempty"`
+	BedtimeReadiness       *BedtimeReadiness        `json:"bedtime_readiness,omitempty"`
+	FluxTimeline           []FluxPoint              `json:"flux_timeline,omitempty"`
+	FluxSummary            *FluxSummary             `json:"flux_summary,omitempty"`
+	MorningForcing         *MorningForcingTelemetry `json:"morning_forcing,omitempty"`
+}
+
+// MorningForcingTelemetry exposes the zero-state analytical Dawn Phenomenon,
+// Feet-on-the-Floor (FOTF), and Caffeine PK/PD contributions at "now".
+type MorningForcingTelemetry struct {
+	ADawn            float64  `json:"a_dawn"`
+	AFotf            float64  `json:"a_fotf"`
+	DawnMult         float64  `json:"dawn_mult"`
+	FOTFMult         float64  `json:"fotf_mult"`
+	FOTFActive       bool     `json:"fotf_active"`
+	WakeTimeUTC      *string  `json:"wake_time_utc,omitempty"`
+	MinutesSinceWake *float64 `json:"minutes_since_wake,omitempty"`
+	ActiveCaffeineMg float64  `json:"active_caffeine_mg"`
+	CaffeineNorm     float64  `json:"caffeine_norm"`
+	CaffeineISFactor float64  `json:"caffeine_is_factor"`
+	CaffeineEGPMult  float64  `json:"caffeine_egp_mult"`
 }
 
 // NextCheck recommends when the user should take their next high-value
@@ -377,6 +394,7 @@ type LiveEnKFSnapshot struct {
 	LastSite            *SiteChangeRecord
 	LastSensor          *SensorChangeRecord
 	MedicationDoses     []MedicationDose
+	WakeTime            *time.Time
 	HistoryCoveredUntil time.Time
 	Fingerprint         string
 }
@@ -426,15 +444,16 @@ func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) stri
 		sql  string
 	}{
 		{"bg", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(value_mgdl), 0) FROM bg_readings`},
-		{"meal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(carbs_g + fat_g + protein_g + sugar_g + fiber_g + glycemic_index), 0) FROM meals`},
+		{"meal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(carbs_g + fat_g + protein_g + sugar_g + fiber_g + glycemic_index + COALESCE(caffeine_mg, 0)), 0) FROM meals`},
 		{"ins", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(units + COALESCE(duration_min, 0) * 0.001), 0) FROM insulin_doses`},
 		{"basal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(rate_u_hr), 0) FROM basal_rates`},
 		{"act", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(steps), 0) FROM activity_data`},
 		{"med", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(dose_mg), 0) FROM medication_doses`},
+		{"sleep", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(end_utc), ''), 0.0 FROM sleep_sessions`},
 		{"site", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM site_changes`},
 		{"sens", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), 0.0 FROM sensor_changes`},
 		{"excl", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(end_ts), ''), 0.0 FROM exclusion_windows`},
-		{"param", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), ''), COALESCE(SUM(p_is + p_ger + p_egp + p_ktr_mult), 0) FROM patient_parameters WHERE is_champion = 1`},
+		{"param", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), ''), COALESCE(SUM(p_is + p_ger + p_egp + p_ktr_mult + COALESCE(p_a_dawn, 0.20) + COALESCE(p_a_fotf, 0.20)), 0) FROM patient_parameters WHERE is_champion = 1`},
 	}
 
 	for _, q := range queries {
@@ -643,7 +662,16 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		for _, sm := range enkf.Models {
 			medDoseIdx = optimizer.PreseedStimulantPKState(sm, simStart, optMedDoses)
 		}
+		priorCaff := QueryCaffeineDosesInRange(getDB(), simStart.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), simStart)
+		for _, cd := range priorCaff {
+			elapsedMin := simStart.Sub(cd.ts).Minutes()
+			if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
+				enkf.AddCaffeineDoseAtOffset(elapsedMin, cd.mg)
+			}
+		}
 	}
+
+	sleepSessions := QuerySleepSessionsForReplay(getDB(), simStart, now)
 
 	evalStartIdx := 0
 	if len(simHistory) > 72 {
@@ -730,6 +758,13 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		activityLevel := step.StepRate / 120.0
 		if activityLevel > 1.0 {
 			activityLevel = 1.0
+		}
+
+		if !stepTime.IsZero() {
+			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, time.Local); wakeTS != nil {
+				step.HasWakeTime = true
+				step.MinutesSinceWake = stepTime.Sub(*wakeTS).Minutes()
+			}
 		}
 
 		enkf.PredictStep(step, stepTime, activityLevel)
@@ -834,6 +869,20 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		High:      estHigh,
 	})
 
+	nowWake := ResolveDailyWakeTimeFromSessions(sleepSessions, now, time.Local)
+	if nowWake != nil {
+		minSinceWake := now.Sub(*nowWake).Minutes()
+		enkf.SetWakeMinutes(true, minSinceWake)
+		if postModel != nil {
+			postModel.SetMinutesSinceWake(minSinceWake)
+		}
+	} else {
+		enkf.SetWakeMinutes(false, -1)
+		if postModel != nil {
+			postModel.ClearWakeTime()
+		}
+	}
+
 	if postModel != nil {
 		// Align the sensor state with the live EnKF estimate (cgm or plasma in fingerstick mode)
 		// without altering StateGp/StateGt, so physModel.GetBG() matches EstimatedBG bit-for-bit.
@@ -877,6 +926,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		LastSite:              lastSite,
 		LastSensor:            lastSensor,
 		MedicationDoses:       medicationDoses,
+		WakeTime:              nowWake,
 		HistoryCoveredUntil:   historyCoverageEnd(history, now),
 		Fingerprint:           fp,
 	}
@@ -1198,6 +1248,24 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		RecentBoluses:      snap.RecentBoluses,
 	})
 
+	morningForcing := &MorningForcingTelemetry{
+		ADawn:            math.Round(nowDiag.ADawn*1000.0) / 1000.0,
+		AFotf:            math.Round(nowDiag.AFotf*1000.0) / 1000.0,
+		DawnMult:         math.Round(nowDiag.DawnMult*1000.0) / 1000.0,
+		FOTFMult:         math.Round(nowDiag.FOTFMult*1000.0) / 1000.0,
+		FOTFActive:       nowDiag.HasWakeTime && nowDiag.MinutesSinceWake > 0 && nowDiag.MinutesSinceWake <= stubbington.FOTFMaxDurationMin,
+		ActiveCaffeineMg: math.Round(nowDiag.ActiveCaffeineMg*10.0) / 10.0,
+		CaffeineNorm:     math.Round(nowDiag.CaffeineNorm*1000.0) / 1000.0,
+		CaffeineISFactor: math.Round(nowDiag.CaffeineISFactor*1000.0) / 1000.0,
+		CaffeineEGPMult:  math.Round(nowDiag.CaffeineEGPMult*1000.0) / 1000.0,
+	}
+	if snap.WakeTime != nil {
+		wakeStr := snap.WakeTime.UTC().Format(time.RFC3339)
+		minWake := math.Round(nowDiag.MinutesSinceWake*10.0) / 10.0
+		morningForcing.WakeTimeUTC = &wakeStr
+		morningForcing.MinutesSinceWake = &minWake
+	}
+
 	lastBGVal := last.ValueMgDl
 	resp := &CurrentStateResponse{
 		Mode:                   mode,
@@ -1228,6 +1296,7 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		BedtimeReadiness:       bedtimeReadiness,
 		FluxTimeline:           fluxTimeline,
 		FluxSummary:            fluxSummary,
+		MorningForcing:         morningForcing,
 	}
 	return resp, nil
 }

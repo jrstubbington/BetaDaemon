@@ -77,8 +77,12 @@ func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float
 	if basalRate <= 0 {
 		basalRate = 0.75
 	}
-	base := make([]float64, 20)
-	copy(base, []float64{1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0, 0.0, 0.0})
+	base := make([]float64, 22)
+	copy(base, []float64{
+		1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0,
+		0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0, 0.0, 0.0,
+		stubbington.DefaultADawn, stubbington.DefaultAFotf,
+	})
 	for i := 0; i < len(champParams) && i < len(base); i++ {
 		if i == 0 || i == 2 || i == 1 || i == 16 || i == 8 || i == 17 {
 			if champParams[i] > 0 {
@@ -237,6 +241,27 @@ func (f *EnKF) AddStimulantDose(doseMg float64, isXR bool) {
 	}
 }
 
+// SetWakeMinutes sets or clears the daily wake-relative FOTF clock across all members.
+func (f *EnKF) SetWakeMinutes(hasWake bool, minutesSinceWake float64) {
+	for _, sm := range f.Models {
+		if hasWake {
+			sm.SetMinutesSinceWake(minutesSinceWake)
+		} else {
+			sm.ClearWakeTime()
+		}
+	}
+}
+
+// AddCaffeineDoseAtOffset injects a caffeine intake (mg) logged elapsedMin minutes ago.
+func (f *EnKF) AddCaffeineDoseAtOffset(elapsedMin, doseMg float64) {
+	if doseMg <= 0 {
+		return
+	}
+	for _, sm := range f.Models {
+		sm.AddCaffeineDoseAtOffset(elapsedMin, doseMg)
+	}
+}
+
 // PredictStep advances all ensemble members through one 5-minute timeline bucket
 // and applies gentle anomaly inflation when ensemble spread is narrow (<30 mg/dL).
 func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel float64) {
@@ -259,6 +284,11 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
 		}
 		sm.SetActivityLevel(activityLevel)
+		if step.HasWakeTime {
+			sm.SetMinutesSinceWake(step.MinutesSinceWake)
+		} else {
+			sm.ClearWakeTime()
+		}
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 			// Preserve and damp ensemble EGPOffset anomalies across meals instead of
@@ -273,6 +303,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 				step.GlycemicIndex,
 			)
 			sm.EGPOffset = prevEGP * 0.5
+		}
+		if step.CaffeineMg > 0 {
+			sm.AddCaffeineDose(step.CaffeineMg)
 		}
 		if step.ActiveInsulin > 0 {
 			sm.AddInsulin(step.ActiveInsulin)
@@ -290,6 +323,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			}
 			next := solver.IntegrateFast(sub, sm.GetStateVector(), 1.0, sm.EquationsInto, f.Scratches[idx])
 			sm.SetStateVector(next)
+			sm.AdvanceForcingClocks(1.0)
 		}
 
 		if useBasalWave {

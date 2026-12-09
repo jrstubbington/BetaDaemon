@@ -36,6 +36,9 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
     ? Math.max(0, food.sodium_mg)
     : null;
   const dvSodium = sodiumMg != null ? Math.round((sodiumMg / 2300) * 100) : null;
+  const caffeineMg = food.caffeine_mg != null && Number.isFinite(food.caffeine_mg) && food.caffeine_mg > 0
+    ? food.caffeine_mg
+    : null;
   const dvCarbs = Math.round((carbs / 275) * 100);
   const dvFiber = Math.round((fiber / 28) * 100);
   const dvProtein = Math.round((protein / 50) * 100);
@@ -118,6 +121,15 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
           </span>
           <span className="fda-dv tabular-nums">{dvProtein}%</span>
         </div>
+
+        {caffeineMg != null && (
+          <div className="fda-row fda-row-sub">
+            <span className="fda-row-label">
+              Caffeine <span className="tabular-nums">{Math.round(caffeineMg)} mg</span>
+            </span>
+            <span className="fda-dv tabular-nums">—</span>
+          </div>
+        )}
       </div>
 
       <div className="fda-macro-breakdown">

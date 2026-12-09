@@ -350,7 +350,9 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		reduction := 0.40 * (excessFFA / (excessFFA + 450.0))
 		randleBrake = 1.0 - reduction
 	}
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake
+	caffISFactor := CaffeinePeripheralISFactor(ctx.CaffeineNorm)
+	output.CaffeineISFactor = caffISFactor
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.

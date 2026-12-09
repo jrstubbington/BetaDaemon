@@ -3,6 +3,7 @@ package mpc
 import (
 	"math"
 
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/solver"
 )
 
@@ -16,6 +17,7 @@ type ScheduledMeal struct {
 	ProteinG      float64
 	FiberG        float64
 	GlycemicIndex float64
+	CaffeineMg    float64
 }
 
 // ScheduledBolus represents an already-logged future or in-progress insulin dose within
@@ -87,6 +89,7 @@ func (s *FutureSchedule) CloneWithCarbScale(carbScale float64) *FutureSchedule {
 			ProteinG:      m.ProteinG * carbScale,
 			FiberG:        m.FiberG * carbScale,
 			GlycemicIndex: m.GlycemicIndex,
+			CaffeineMg:    m.CaffeineMg,
 		}
 	}
 	boluses := make([]ScheduledBolus, len(s.Boluses))
@@ -117,6 +120,11 @@ func (s *FutureSchedule) ApplyAtMinute(physModel solver.Model, minute int, carbS
 		return 0
 	}
 	for _, m := range s.Meals {
+		if m.CaffeineMg > 0 && minute == m.OffsetMin {
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.AddCaffeineDose(m.CaffeineMg)
+			}
+		}
 		if m.CarbsG <= 0 && m.FatG <= 0 && m.ProteinG <= 0 {
 			continue
 		}

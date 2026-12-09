@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Area, Line, ComposedChart, XAxis, YAxis, CartesianGrid, ReferenceLine, ReferenceArea, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2, HeartPulse } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Clock, Zap, Coffee, Sun, Syringe, Droplet, Radio, AlertTriangle, Utensils, Brain, Activity, Moon, Gauge, Flame, ChevronDown, ChevronRight, Pencil, Trash2, HeartPulse } from 'lucide-react';
 import { fetchHistory, fetchLatestPrediction, fetchCurrentState, logBG, fetchExclusions, deleteExclusion, fetchLatestSiteChange, fetchLatestSensorChange, errorMessage, isAbortError } from '../../api';
 import type { HistoricalData, CurrentStateResponse, EditableEvent, ExclusionWindow } from '../../types';
 import { EventEditModal, EventDeleteConfirmModal } from '../modals/EventEditModal';
@@ -683,6 +683,7 @@ const getBGColor = (bg: number | null) => {
           sugar_g: m.sugar_g ?? 0,
           fiber_g: m.fiber_g ?? 0,
           glycemic_index: m.glycemic_index ?? 0,
+          caffeine_mg: m.caffeine_mg ?? 0,
         },
       });
     });
@@ -1426,6 +1427,7 @@ const getBGColor = (bg: number | null) => {
                 : <ChevronDown size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
             </div>
             {!telemetryCollapsed && (
+            <>
             <div className="bio-stats-grid">
               {currentState.bio_stats.stats.map((stat) => {
                 const isAlert =
@@ -1521,6 +1523,59 @@ const getBGColor = (bg: number | null) => {
                 );
               })}
             </div>
+            {currentState.morning_forcing && (() => {
+              const mf = currentState.morning_forcing;
+              const wakeLabel = mf.wake_time_utc
+                ? `Wake ${new Date(mf.wake_time_utc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : 'No wake data';
+              return (
+                <div
+                  className="inset-panel tabular-nums"
+                  style={{
+                    marginTop: '0.75rem',
+                    padding: '0.65rem 0.8rem',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                    gap: '0.55rem 0.9rem',
+                    fontSize: '0.76rem',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <Sun size={12} color="var(--status-warn)" />
+                      <span>Dawn (A_dawn +{Math.round(mf.a_dawn * 100)}%)</span>
+                    </div>
+                    <div style={{ color: 'var(--text-main)', fontWeight: 700, marginTop: '0.15rem' }}>
+                      EGP {mf.dawn_mult.toFixed(2)}x
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <Activity size={12} color="var(--accent-primary)" />
+                      <span>FOTF (A_fotf +{Math.round(mf.a_fotf * 100)}%)</span>
+                    </div>
+                    <div style={{ color: 'var(--text-main)', fontWeight: 700, marginTop: '0.15rem' }}>
+                      EGP {mf.fotf_mult.toFixed(2)}x · <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>{wakeLabel}</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <Coffee size={12} color="var(--status-info)" />
+                      <span>Caffeine Load</span>
+                    </div>
+                    <div style={{ color: 'var(--text-main)', fontWeight: 700, marginTop: '0.15rem' }}>
+                      {mf.active_caffeine_mg.toFixed(0)} mg
+                      {mf.active_caffeine_mg > 0 && (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                          {' '}· U_mus {(mf.caffeine_is_factor * 100).toFixed(0)}% · EGP {mf.caffeine_egp_mult.toFixed(2)}x
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+            </>
             )}
           </div>
         )}

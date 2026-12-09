@@ -209,7 +209,7 @@ describe('scaleMealComponents — acceptance examples', () => {
 
   it('returns zeros for an empty component list (manual-only mode)', () => {
     expect(scaleMealComponents([], foods)).toEqual({
-      carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0,
+      carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0,
       giWeightedSum: 0, carbsForGI: 0, effectiveGI: 0,
     });
   });
@@ -310,5 +310,28 @@ describe('formatting helpers', () => {
     expect(r.quantity).toBe('1');
     expect(r.unit).toBe('servings');
     expect(createMealBuilderRow(42).id).not.toBe(r.id);
+  });
+
+  it('scaleMealComponents scales caffeine_mg at full precision and defaults omitted caffeine to 0', () => {
+    const espresso: FoodItem = {
+      ...rollsFood(),
+      id: 99,
+      name: 'Espresso',
+      carbs_g: 2,
+      fat_g: 0,
+      protein_g: 0,
+      sugar_g: 0,
+      fiber_g: 0,
+      caffeine_mg: 130,
+    };
+    const t = scaleMealComponents(
+      [
+        { foodId: 99, servings: 1.5 },
+        { foodId: 42, servings: 2 },
+      ],
+      [espresso, rollsFood()],
+    );
+    expect(t.caffeine_mg).toBeCloseTo(195, 10);
+    expect(t.carbs_g).toBeCloseTo(63, 10);
   });
 });

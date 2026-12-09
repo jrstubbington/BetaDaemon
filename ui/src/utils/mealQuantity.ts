@@ -274,6 +274,7 @@ export interface ScaledMealTotals {
   protein_g: number;
   sugar_g: number;
   fiber_g: number;
+  caffeine_mg: number;
   /** Carb-weighted GI sum (only foods with positive GI and carbs contribute). */
   giWeightedSum: number;
   /** Carb grams eligible for the weighted-GI average. */
@@ -292,6 +293,7 @@ const ZERO_TOTALS: ScaledMealTotals = {
   protein_g: 0,
   sugar_g: 0,
   fiber_g: 0,
+  caffeine_mg: 0,
   giWeightedSum: 0,
   carbsForGI: 0,
   effectiveGI: 0,
@@ -318,6 +320,7 @@ export function scaleMealComponents(
     totals.protein_g += f.protein_g * mc.servings;
     totals.sugar_g += f.sugar_g * mc.servings;
     totals.fiber_g += f.fiber_g * mc.servings;
+    totals.caffeine_mg += (f.caffeine_mg ?? 0) * mc.servings;
     const foodGI = f.glycemic_index || giTierToIndex(f.gi_tier || '');
     if (foodGI > 0 && f.carbs_g > 0) {
       totals.giWeightedSum += foodGI * f.carbs_g * mc.servings;

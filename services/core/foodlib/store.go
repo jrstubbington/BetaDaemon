@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -44,6 +45,7 @@ type FoodItem struct {
 	SaturatedFatG    *float64 `json:"saturated_fat_g,omitempty"`
 	AdditivesCount   *int     `json:"additives_count,omitempty"`
 	SodiumMg         *float64 `json:"sodium_mg,omitempty"`
+	CaffeineMg       float64  `json:"caffeine_mg"`
 	PhysicalForm     string   `json:"physical_form"`
 	NutriscoreSource string   `json:"nutriscore_source,omitempty"`
 	NovaSource       string   `json:"nova_source,omitempty"`
@@ -91,6 +93,7 @@ type FoodUpsertRequest struct {
 	SaturatedFatG      *float64 `json:"saturated_fat_g,omitempty"`
 	AdditivesCount     *int     `json:"additives_count,omitempty"`
 	SodiumMg           *float64 `json:"sodium_mg,omitempty"`
+	CaffeineMg         *float64 `json:"caffeine_mg,omitempty"`
 	PhysicalForm       *string  `json:"physical_form,omitempty"`
 	NutriscoreSource   *string  `json:"nutriscore_source,omitempty"`
 	NovaSource         *string  `json:"nova_source,omitempty"`
@@ -214,6 +217,7 @@ func EnsureSchema(db *sql.DB) error {
 		{"viscosity", `ALTER TABLE foods ADD COLUMN viscosity REAL`},
 		{"matrix_source", `ALTER TABLE foods ADD COLUMN matrix_source TEXT`},
 		{"matrix_rationale", `ALTER TABLE foods ADD COLUMN matrix_rationale TEXT`},
+		{"caffeine_mg", `ALTER TABLE foods ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`},
 	}
 
 	for _, m := range migrations {
@@ -312,7 +316,8 @@ const foodSelectCols = `id, name, category, serving_desc, carbs_g, fat_g, protei
 	barcode, brand, ingredients_text, serving_weight_g, gi_rationale, source, gi_clamped, updated_at,
 	nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
 	physical_form, nutriscore_source, nova_source, serving_count, serving_unit,
-	solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale`
+	solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale,
+	COALESCE(caffeine_mg, 0.0)`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -335,6 +340,7 @@ func scanFoodRow(scanner rowScanner) (FoodItem, error) {
 		&physicalForm, &nutriSource, &novaSource,
 		&servingCount, &servingUnit,
 		&solidLagMin, &matrixCoupling, &viscosity, &matrixSource, &matrixRationale,
+		&f.CaffeineMg,
 	)
 	if err != nil {
 		return FoodItem{}, err
@@ -690,6 +696,14 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		sodiumVal = sql.NullFloat64{Float64: so, Valid: true}
 	}
 
+	caffeineMg := 0.0
+	if req.CaffeineMg != nil {
+		if *req.CaffeineMg < 0 || math.IsNaN(*req.CaffeineMg) || math.IsInf(*req.CaffeineMg, 0) {
+			return nil, invalidFoodInput("caffeine_mg", "must be finite and non-negative")
+		}
+		caffeineMg = sanitizeCaffeineMg(*req.CaffeineMg)
+	}
+
 	// Explicit serving metadata: presence-aware semantics. Omitted or null
 	// stores SQL NULL on create; a value must be finite/positive (count) or
 	// a short nonblank label (unit).
@@ -751,8 +765,9 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 			nova_group, nutriscore_grade, saturated_fat_g, additives_count, sodium_mg,
 			physical_form, nutriscore_source, nova_source,
 			serving_count, serving_unit,
-			solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			solid_lag_min, matrix_coupling, viscosity, matrix_source, matrix_rationale,
+			caffeine_mg
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
 		giTier, gi,
@@ -762,6 +777,7 @@ func (s *Store) AddFood(req FoodUpsertRequest) (*FoodItem, error) {
 		physicalForm, nutriSourceVal, novaSourceVal,
 		servingCountVal, servingUnitVal,
 		solidLagVal, couplingVal, viscosityVal, matrixSourceVal, matrixRationaleVal,
+		caffeineMg,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -1038,6 +1054,14 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		matrixRationale = strings.TrimSpace(*req.MatrixRationale)
 	}
 
+	caffeineMg := existing.CaffeineMg
+	if req.CaffeineMg != nil {
+		if *req.CaffeineMg < 0 || math.IsNaN(*req.CaffeineMg) || math.IsInf(*req.CaffeineMg, 0) {
+			return nil, invalidFoodInput("caffeine_mg", "must be finite and non-negative")
+		}
+		caffeineMg = sanitizeCaffeineMg(*req.CaffeineMg)
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	_, err = tx.Exec(`
@@ -1050,7 +1074,8 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 			nova_group = ?, nutriscore_grade = ?, saturated_fat_g = ?, additives_count = ?, sodium_mg = ?,
 			physical_form = ?, nutriscore_source = ?, nova_source = ?,
 			serving_count = ?, serving_unit = ?,
-			solid_lag_min = ?, matrix_coupling = ?, viscosity = ?, matrix_source = ?, matrix_rationale = ?
+			solid_lag_min = ?, matrix_coupling = ?, viscosity = ?, matrix_source = ?, matrix_rationale = ?,
+			caffeine_mg = ?
 		WHERE id = ?`,
 		name, category, servingDesc,
 		round1(req.CarbsG), round1(req.FatG), round1(req.ProteinG), round1(req.SugarG), round1(req.FiberG),
@@ -1061,6 +1086,7 @@ func (s *Store) UpdateFood(id int, req FoodUpsertRequest) (*FoodItem, error) {
 		physicalForm, nullStr(gradeSrc), nullStr(novaSrc),
 		nullFloat(servingCount), nullStrPtr(servingUnit),
 		nullFloat(solidLagMin), nullFloat(matrixCoupling), nullFloat(viscosity), nullStr(matrixSource), nullStr(matrixRationale),
+		caffeineMg,
 		id,
 	)
 	if err != nil {

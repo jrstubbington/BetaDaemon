@@ -142,6 +142,9 @@ type StepContext struct {
 	BasalInsulinRate float64 // Current basal insulin delivery (pmol/min)
 	SiteAgeHours     float64 // Infusion site age in hours (0.0 - 72.0+)
 	SensorAgeHours   float64 // CGM sensor age in hours (0.0 - 240.0+)
+	HasWakeTime      bool    // True when a daily wake timestamp is available for FOTF
+	MinutesSinceWake float64 // Minutes elapsed since daily wake (0–240 active)
+	CaffeineNorm     float64 // Active plasma caffeine load normalized to 150 mg reference
 }
 
 // GutOutput carries values from the gut subsystem to liver and core.
@@ -175,18 +178,22 @@ type DisposalOutput struct {
 	UidTEF   float64 // Thermic effect of food disposal boost (mg/kg/min)
 
 	// Tissue-specific breakdown (Phase 3)
-	UidMuscle   float64 // Skeletal muscle GLUT4 disposal (mg/kg/min)
-	UidAdipose  float64 // Adipose tissue GLUT4 disposal (mg/kg/min)
-	UidExercise float64 // AMPK-mediated contraction uptake (mg/kg/min)
-	EffectiveX  float64 // Final GLUT4 effector value for liver cross-coupling
+	UidMuscle        float64 // Skeletal muscle GLUT4 disposal (mg/kg/min)
+	UidAdipose       float64 // Adipose tissue GLUT4 disposal (mg/kg/min)
+	UidExercise      float64 // AMPK-mediated contraction uptake (mg/kg/min)
+	EffectiveX       float64 // Final GLUT4 effector value for liver cross-coupling
+	CaffeineISFactor float64 // Caffeine peripheral insulin-sensitivity factor (1.0 = neutral)
 }
 
 // LiverOutput carries values from the liver subsystem to core.
 type LiverOutput struct {
-	EGP            float64 // Endogenous glucose production (mg/kg/min)
-	FPIABoost      float64 // First-Phase Insulin Absence hepatic surge (mg/kg/min)
-	NHGUDisposal   float64 // Net hepatic glucose uptake (mg/kg/min)
-	RenalExcretion float64 // Renal glucose clearance (mg/kg/min)
+	EGP             float64 // Endogenous glucose production (mg/kg/min)
+	FPIABoost       float64 // First-Phase Insulin Absence hepatic surge (mg/kg/min)
+	NHGUDisposal    float64 // Net hepatic glucose uptake (mg/kg/min)
+	RenalExcretion  float64 // Renal glucose clearance (mg/kg/min)
+	DawnMult        float64 // Circadian dawn EGP_glyc multiplier (1.0 = neutral)
+	FOTFMult        float64 // Feet-on-the-Floor EGP_glyc multiplier (1.0 = neutral)
+	CaffeineEGPMult float64 // Caffeine catecholamine EGP_glyc multiplier (1.0 = neutral)
 }
 
 // EndocrineOutput carries counter-regulatory signals to liver and disposal.

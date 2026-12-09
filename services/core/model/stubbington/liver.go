@@ -168,6 +168,10 @@ type LiverSubsystem struct {
 	// ─── Sympathetic Drive ──────────────────────────────────────────────
 	SympEGPGain   float64 // Additional EGP from sympathetic activation
 	SympNHGUInhib float64 // Beta2-adrenergic inhibition of hepatic glycogen synthase / NHGU
+
+	// ─── Morning & Caffeine Analytical Forcing ──────────────────────────
+	ADawn float64 // Circadian dawn EGP_glyc peak boost amplitude [0.0, 0.50]
+	AFotf float64 // Feet-on-the-Floor EGP_glyc pulse amplitude [0.0, 0.45]
 }
 
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
@@ -263,7 +267,17 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	gutEGPBrake := incretinBrake * vagalBrake
 
-	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost * gutEGPBrake
+	dawnMult := CircadianDawnEGPFactor(ctx.WallClockHour, l.ADawn)
+	fotfMult := 1.0
+	if ctx.HasWakeTime {
+		fotfMult = FOTFEGPFactor(ctx.MinutesSinceWake, l.AFotf)
+	}
+	caffEGPMult := CaffeineHepaticEGPFactor(ctx.CaffeineNorm)
+	output.DawnMult = dawnMult
+	output.FOTFMult = fotfMult
+	output.CaffeineEGPMult = caffEGPMult
+
+	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost * gutEGPBrake * dawnMult * fotfMult * caffEGPMult
 
 	// =====================================================================
 	// PATHWAY 2: GLUCONEOGENESIS (GNG)

@@ -297,3 +297,106 @@ func GetSleepSummary24h(ctx context.Context, conn *sql.DB, at time.Time) (SleepS
 	}
 	return SummarizeSleepSessions(sessions, start, end)
 }
+
+// ResolveDailyWakeTimeFromSessions determines the causal morning wake timestamp
+// for the local calendar day of `at` from stored sleep_sessions. It ignores
+// explicit naps (is_nap == true), merges fragments within a 90-minute gap, and
+// selects the episode ending in [03:00, min(14:00, at)] whose total merged sleep
+// duration is >= 60 minutes. Returns nil when no qualifying wake event exists.
+func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc *time.Location) *time.Time {
+	if at.IsZero() || len(sessions) == 0 {
+		return nil
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	atUTC := at.UTC()
+	localAt := atUTC.In(loc)
+	dayStart := time.Date(localAt.Year(), localAt.Month(), localAt.Day(), 0, 0, 0, 0, loc)
+	wakeMin := dayStart.Add(3 * time.Hour).UTC()
+	wakeMax := dayStart.Add(14 * time.Hour).UTC()
+	if atUTC.Before(wakeMin) {
+		return nil
+	}
+	if atUTC.Before(wakeMax) {
+		wakeMax = atUTC
+	}
+
+	type sleepSpan struct {
+		start time.Time
+		end   time.Time
+	}
+	spans := make([]sleepSpan, 0, len(sessions))
+	for _, s := range sessions {
+		if s.IsNap != nil && *s.IsNap {
+			continue
+		}
+		st, err := parseCanonicalUTC(s.StartUTC)
+		if err != nil {
+			continue
+		}
+		en, err := parseCanonicalUTC(s.EndUTC)
+		if err != nil || !en.After(st) {
+			continue
+		}
+		spans = append(spans, sleepSpan{start: st, end: en})
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+
+	sort.Slice(spans, func(i, j int) bool {
+		if !spans[i].start.Equal(spans[j].start) {
+			return spans[i].start.Before(spans[j].start)
+		}
+		return spans[i].end.Before(spans[j].end)
+	})
+
+	const maxGap = 90 * time.Minute
+	const minSleepDur = 60 * time.Minute
+
+	type sleepEpisode struct {
+		start time.Time
+		end   time.Time
+	}
+	episodes := []sleepEpisode{{start: spans[0].start, end: spans[0].end}}
+	for _, sp := range spans[1:] {
+		last := &episodes[len(episodes)-1]
+		if !sp.start.After(last.end.Add(maxGap)) {
+			if sp.end.After(last.end) {
+				last.end = sp.end
+			}
+		} else {
+			episodes = append(episodes, sleepEpisode{start: sp.start, end: sp.end})
+		}
+	}
+
+	var bestWake *time.Time
+	for _, ep := range episodes {
+		if ep.end.Sub(ep.start) < minSleepDur {
+			continue
+		}
+		if ep.end.Before(wakeMin) || ep.end.After(wakeMax) {
+			continue
+		}
+		if bestWake == nil || ep.end.After(*bestWake) {
+			w := ep.end.UTC()
+			bestWake = &w
+		}
+	}
+	return bestWake
+}
+
+// QuerySleepSessionsForReplay reads stored sleep sessions overlapping [start-18h, end)
+// for causal wake-time resolution during EnKF replay, returning nil gracefully if the
+// database or sleep_sessions table is unavailable.
+func QuerySleepSessionsForReplay(conn *sql.DB, start, end time.Time) []SleepSession {
+	if conn == nil || !end.After(start) {
+		return nil
+	}
+	sessions, err := ReadSleepSessionsRange(context.Background(), conn, start.Add(-18*time.Hour), end, "")
+	if err != nil {
+		return nil
+	}
+	return sessions
+}

@@ -464,6 +464,7 @@ export const updateMeal = (
     sugar_g?: number;
     fiber_g?: number;
     glycemic_index?: number;
+    caffeine_mg?: number;
   }
 ) => put<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 
@@ -478,6 +479,7 @@ export const patchMeal = (
     sugar_g: number;
     fiber_g: number;
     glycemic_index: number;
+    caffeine_mg: number;
   }>
 ) => patch<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 
@@ -654,6 +656,8 @@ export interface PhysiologyResponse {
   peak_action_min?: number;
   ktr_multiplier?: number;
   km0_multiplier?: number;
+  a_dawn?: number;
+  a_fotf?: number;
 }
 
 /** POST /api/physiology/calibrate response. */

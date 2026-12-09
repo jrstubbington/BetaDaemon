@@ -62,6 +62,7 @@ import {
   giTierToIndex,
 } from './giTiers';
 import { describeSanityIssue } from './offSanity';
+import { inferCaffeineMg } from '../../utils/caffeine';
 import PerspectiveCropper from './PerspectiveCropper';
 import type { WarpedImageResult } from './perspectiveWarp';
 import FoodServingFields from './FoodServingFields';
@@ -113,6 +114,8 @@ interface FormState {
   additives_count: string;
   physical_form: FoodPhysicalForm;
   sodium_mg: string;
+  caffeine_mg: number;
+  caffeine_touched: boolean;
   /** Provenance captured at load time; used to detect user edits below. */
   nutriscore_source: string;
   nova_source: string;
@@ -158,6 +161,8 @@ function emptyFormState(): FormState {
     // Defaults: solid form, no sodium, no provenance, nothing user-touched yet.
     physical_form: 'solid',
     sodium_mg: '',
+    caffeine_mg: 0,
+    caffeine_touched: false,
     nutriscore_source: '',
     nova_source: '',
     nova_touched: false,
@@ -208,6 +213,8 @@ function formStateFromFood(food: FoodItem): FormState {
     physical_form: food.physical_form || 'solid',
     sodium_mg:
       food.sodium_mg !== undefined && food.sodium_mg !== null ? String(food.sodium_mg) : '',
+    caffeine_mg: food.caffeine_mg ?? 0,
+    caffeine_touched: true,
     nutriscore_source: food.nutriscore_source || '',
     nova_source: food.nova_source || '',
     nova_touched: false,
@@ -260,6 +267,8 @@ function formStateFromPreview(p: ScannedFoodPreview): FormState {
         : '',
     physical_form: p.physical_form || 'solid',
     sodium_mg: p.sodium_mg !== undefined && p.sodium_mg !== null ? String(p.sodium_mg) : '',
+    caffeine_mg: p.caffeine_mg ?? inferCaffeineMg(p.name || ''),
+    caffeine_touched: false,
     nutriscore_source: p.nutriscore_source || '',
     nova_source: p.nova_source || '',
     nova_touched: false,
@@ -713,6 +722,7 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
       additives_count: Number.isFinite(parsedAdditives) && parsedAdditives >= 0 ? parsedAdditives : -1,
       physical_form: form.physical_form || 'solid',
       sodium_mg: Number.isFinite(parsedSodium) && parsedSodium >= 0 ? parsedSodium : null,
+      caffeine_mg: Math.max(0, Number(form.caffeine_mg) || 0),
       nutriscore_source: nutriscoreSource,
       nova_source: novaSource,
       ...(hasFoodMatrix(form)
@@ -1007,7 +1017,16 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             type="text"
             required
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onChange={(e) => {
+              const nextName = e.target.value;
+              setForm({
+                ...form,
+                name: nextName,
+                ...( !isEditing && !form.caffeine_touched
+                  ? { caffeine_mg: inferCaffeineMg(nextName) }
+                  : {}),
+              });
+            }}
             placeholder="e.g. Organic Rolled Oats"
           />
         </div>
@@ -1149,6 +1168,23 @@ const ScanAddFoodModal: React.FC<ScanAddFoodModalProps> = ({
             step="0.1"
             value={form.fiber_g}
             onChange={(e) => setForm({ ...form, fiber_g: parseFloat(e.target.value) || 0 })}
+          />
+        </div>
+        <div className="input-group">
+          <label>Caffeine (mg)</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={form.caffeine_mg}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                caffeine_mg: Math.max(0, parseFloat(e.target.value) || 0),
+                caffeine_touched: true,
+              })
+            }
+            placeholder="0"
           />
         </div>
       </div>

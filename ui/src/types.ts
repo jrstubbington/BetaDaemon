@@ -51,6 +51,7 @@ export interface FoodItem {
   nova_source?: NovaSource | null;
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
+  caffeine_mg?: number;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
   solid_lag_min?: number | null;
@@ -114,6 +115,7 @@ export interface FoodUpsertPayload {
   nova_source?: NovaSource | null;
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
+  caffeine_mg?: number;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
   solid_lag_min?: number | null;
@@ -194,6 +196,7 @@ export interface ScannedFoodPreview {
   nova_source?: NovaSource | null;
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
+  caffeine_mg?: number;
   additives_count?: number | null;
   solid_lag_min?: number | null;
   matrix_coupling?: number | null;
@@ -353,6 +356,20 @@ export interface FluxSummary {
   peak_insulin_at?: string;
 }
 
+export interface MorningForcingTelemetry {
+  a_dawn: number;
+  a_fotf: number;
+  dawn_mult: number;
+  fotf_mult: number;
+  fotf_active: boolean;
+  wake_time_utc?: string | null;
+  minutes_since_wake?: number | null;
+  active_caffeine_mg: number;
+  caffeine_norm: number;
+  caffeine_is_factor: number;
+  caffeine_egp_mult: number;
+}
+
 export interface CurrentStateResponse {
   mode: 'cgm' | 'fingerstick' | 'no_data';
   last_bg?: number | null;
@@ -382,6 +399,7 @@ export interface CurrentStateResponse {
   bedtime_readiness?: BedtimeReadiness;
   flux_timeline?: FluxPoint[];
   flux_summary?: FluxSummary;
+  morning_forcing?: MorningForcingTelemetry;
 }
 
 export interface HistoricalBGReading {
@@ -402,6 +420,7 @@ export interface HistoricalMealEvent {
   sugar_g?: number;
   fiber_g?: number;
   glycemic_index?: number;
+  caffeine_mg?: number;
 }
 
 export interface HistoricalInsulinEvent {
@@ -458,6 +477,7 @@ export type EditableEvent =
       sugar_g: number;
       fiber_g: number;
       glycemic_index: number;
+      caffeine_mg?: number;
     }
   | {
       kind: 'bolus';

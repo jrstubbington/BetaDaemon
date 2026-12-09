@@ -49,7 +49,8 @@ func InitDB(filepath string) *sql.DB {
 		carbs_g REAL NOT NULL,
 		fat_g REAL NOT NULL,
 		protein_g REAL NOT NULL,
-		sugar_g REAL NOT NULL
+		sugar_g REAL NOT NULL,
+		caffeine_mg REAL NOT NULL DEFAULT 0.0
 	);
 
 	CREATE TABLE IF NOT EXISTS foods (
@@ -60,7 +61,8 @@ func InitDB(filepath string) *sql.DB {
 		carbs_g REAL NOT NULL,
 		fat_g REAL NOT NULL,
 		protein_g REAL NOT NULL,
-		sugar_g REAL NOT NULL
+		sugar_g REAL NOT NULL,
+		caffeine_mg REAL NOT NULL DEFAULT 0.0
 	);
 
 	CREATE TABLE IF NOT EXISTS activity_data (
@@ -94,6 +96,9 @@ func InitDB(filepath string) *sql.DB {
 	if err != nil {
 		log.Fatalf("Failed to create tables: %v", err)
 	}
+
+	_, _ = db.Exec(`ALTER TABLE meals ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
+	_, _ = db.Exec(`ALTER TABLE foods ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
 
 	// Track A: additive, versioned, reversible basal telemetry schema.
 	// Failure is fatal: the collector must not ingest into an uninitialized

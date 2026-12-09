@@ -149,6 +149,8 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
               const ktrVal = physiologyData.ktr_multiplier ?? 1.0;
               const bioVal = physiologyData.carb_bioavailability_multiplier ?? 1.0;
               const km0Val = physiologyData.km0_multiplier ?? 1.0;
+              const aDawnVal = physiologyData.a_dawn ?? 0.20;
+              const aFotfVal = physiologyData.a_fotf ?? 0.20;
               return (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem' }}>
                   <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
@@ -196,6 +198,22 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
                     <div className="stat-value" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>{km0Val.toFixed(2)}x</div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
                       {describeMult(km0Val, 'Cells dispose of glucose more efficiently at normal ranges.', 'Cells dispose of glucose less efficiently at normal ranges.')}
+                    </div>
+                  </div>
+
+                  <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                    <span className="stat-label">Dawn Phenomenon (A_dawn)</span>
+                    <div className="stat-value tabular-nums" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>+{Math.round(aDawnVal * 100)}%</div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      Peak circadian EGP_glyc surge centered at 06:30 local time (bounds 0–50%).
+                    </div>
+                  </div>
+
+                  <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>
+                    <span className="stat-label">Feet-on-the-Floor (A_fotf)</span>
+                    <div className="stat-value tabular-nums" style={{ fontSize: '1.55rem', margin: '0.3rem 0' }}>+{Math.round(aFotfVal * 100)}%</div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      Wake-triggered cortisol EGP_glyc pulse peaking 45 min after wake (bounds 0–45%).
                     </div>
                   </div>
                 </div>
