@@ -159,6 +159,9 @@ type DisposalSubsystem struct {
 	// Wired from Params.EpiIR in wireSubsystems (was a dead hard-coded 0.25).
 	EpiIR float64
 
+	// ─── Wake-Triggered FOTF Peripheral IR ──────────────────────────────
+	AFotfIR float64 // [0.0, 0.50] transient morning peripheral insulin sensitivity reduction
+
 	// ─── Glucose Toxicity ───────────────────────────────────────────────
 
 	EnableGlucoseToxicity bool
@@ -351,8 +354,13 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		randleBrake = 1.0 - reduction
 	}
 	caffISFactor := CaffeinePeripheralISFactor(ctx.CaffeineNorm)
+	fotfISFactor := 1.0
+	if ctx.HasWakeTime {
+		fotfISFactor = FOTFPeripheralISFactor(ctx.MinutesSinceWake, d.AFotfIR)
+	}
 	output.CaffeineISFactor = caffISFactor
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor
+	output.FOTFISFactor = fotfISFactor
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.

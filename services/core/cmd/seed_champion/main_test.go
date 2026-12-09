@@ -89,7 +89,7 @@ func TestSeedChampionDryRunAndApplyAndRevert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run failed: %v", err)
 	}
-	if !strings.Contains(dryOut.String(), "DRY RUN") || !strings.Contains(dryOut.String(), "GSymp=0.1524") {
+	if !strings.Contains(dryOut.String(), "DRY RUN") || !strings.Contains(dryOut.String(), "GSymp=0.3000") {
 		t.Fatalf("unexpected dry-run output:\n%s", dryOut.String())
 	}
 
@@ -148,11 +148,12 @@ func TestSeedChampionDryRunAndApplyAndRevert(t *testing.T) {
 	}
 
 	var id int64
-	var ism, ger, egp, ias, ktr, symp, withdraw, rmse float64
+	var ism, ger, egp, ias, ktr, symp, withdraw, aDawn, aFotf, aFotfIR, rmse float64
 	if err := db.QueryRow(`
-		SELECT id, p_is, p_ger, p_egp, p_ia, p_ktr_mult, p_symp_gain, p_symp_withdraw, eval_rmse
+		SELECT id, p_is, p_ger, p_egp, p_ia, p_ktr_mult, p_symp_gain, p_symp_withdraw,
+		       p_a_dawn, p_a_fotf, p_a_fotf_ir, eval_rmse
 		FROM patient_parameters WHERE is_champion = 1
-	`).Scan(&id, &ism, &ger, &egp, &ias, &ktr, &symp, &withdraw, &rmse); err != nil {
+	`).Scan(&id, &ism, &ger, &egp, &ias, &ktr, &symp, &withdraw, &aDawn, &aFotf, &aFotfIR, &rmse); err != nil {
 		t.Fatalf("fetch new champion: %v", err)
 	}
 	if id != 2 {
@@ -163,8 +164,10 @@ func TestSeedChampionDryRunAndApplyAndRevert(t *testing.T) {
 		t.Fatalf("unexpected seeded values: ism=%.4f ger=%.4f egp=%.4f ias=%.4f ktr=%.4f rmse=%.2f",
 			ism, ger, egp, ias, ktr, rmse)
 	}
-	if math.Abs(symp-0.152371) > 1e-6 || math.Abs(withdraw-0.199715) > 1e-6 {
-		t.Fatalf("expected preserved GSymp=0.152371 / GWithdraw=0.199715, got %.6f / %.6f", symp, withdraw)
+	if math.Abs(symp-SeedSympGain) > 1e-6 || math.Abs(withdraw-0.199715) > 1e-6 ||
+		math.Abs(aDawn-SeedADawn) > 1e-6 || math.Abs(aFotf-SeedAFotf) > 1e-6 || math.Abs(aFotfIR-SeedAFotfIR) > 1e-6 {
+		t.Fatalf("expected GSymp=%.4f GWithdraw=0.199715 ADawn=%.2f AFotf=%.2f AFotfIR=%.2f, got %.6f / %.6f / %.2f / %.2f / %.2f",
+			SeedSympGain, SeedADawn, SeedAFotf, SeedAFotfIR, symp, withdraw, aDawn, aFotf, aFotfIR)
 	}
 
 	// 3. Revert restores id=1 as sole champion.

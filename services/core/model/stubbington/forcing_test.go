@@ -11,6 +11,15 @@ func TestNumStatesUnchanged(t *testing.T) {
 	if NumStates != 47 {
 		t.Fatalf("NumStates = %d, want 47 (zero-state forcing invariant)", NumStates)
 	}
+	if DefaultADawn != 0.20 || DefaultAFotf != 0.40 || DefaultAFotfIR != 0.0 || DefaultSympGain != 0.30 {
+		t.Fatalf("unexpected validated defaults: ADawn=%.2f AFotf=%.2f AFotfIR=%.2f SympGain=%.2f",
+			DefaultADawn, DefaultAFotf, DefaultAFotfIR, DefaultSympGain)
+	}
+	m := NewStubbingtonModel(81.87, 110.0, 1.0, 360.0)
+	if m.Params.ADawn != 0.20 || m.Params.AFotf != 0.40 || m.Params.AFotfIR != 0.0 || m.Endocrine.SympGain != 0.30 {
+		t.Fatalf("model init defaults mismatch: ADawn=%.2f AFotf=%.2f AFotfIR=%.2f SympGain=%.2f",
+			m.Params.ADawn, m.Params.AFotf, m.Params.AFotfIR, m.Endocrine.SympGain)
+	}
 }
 
 func TestZeroForcingMatchesBaseline(t *testing.T) {
@@ -243,5 +252,58 @@ func TestCaffeinePKPD(t *testing.T) {
 		if d0[i] != d4[i] {
 			t.Fatalf("clock invariance broken at state[%d]: Equations(0)=%.12f vs Equations(4)=%.12f", i, d0[i], d4[i])
 		}
+	}
+}
+
+func TestFOTFPeripheralIR(t *testing.T) {
+	if NumStates != 47 {
+		t.Fatalf("NumStates = %d, want 47", NumStates)
+	}
+	if got := ClampAFotfIR(-0.1); got != MinAFotfIR {
+		t.Fatalf("ClampAFotfIR(-0.1) = %.3f, want %.3f", got, MinAFotfIR)
+	}
+	if got := ClampAFotfIR(0.9); got != MaxAFotfIR {
+		t.Fatalf("ClampAFotfIR(0.9) = %.3f, want %.3f", got, MaxAFotfIR)
+	}
+
+	if got := FOTFPeripheralISFactor(45.0, 0.0); got != 1.0 {
+		t.Fatalf("FOTFPeripheralISFactor(45, 0) = %.6f, want 1.0", got)
+	}
+	if got := FOTFPeripheralISFactor(-5.0, 0.30); got != 1.0 {
+		t.Fatalf("FOTFPeripheralISFactor(-5, 0.30) = %.6f, want 1.0", got)
+	}
+	if got := FOTFPeripheralISFactor(245.0, 0.30); got != 1.0 {
+		t.Fatalf("FOTFPeripheralISFactor(245, 0.30) = %.6f, want 1.0", got)
+	}
+	if got := FOTFPeripheralISFactor(45.0, 0.30); math.Abs(got-0.70) > 1e-12 {
+		t.Fatalf("FOTFPeripheralISFactor(45, 0.30) = %.12f, want 0.70", got)
+	}
+
+	makeActive := func(aFotfIR float64) *StubbingtonModel {
+		m := NewStubbingtonModel(81.87, 130.0, 1.125, 360.0)
+		m.SetDawnAndFOTF(0, 0)
+		m.SetFOTFPeripheralIR(aFotfIR)
+		m.SetMinutesSinceWake(35.0)
+		m.AddInsulin(1.0)
+		for min := 0; min < 10; min++ {
+			next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
+			m.SetStateVector(next)
+			m.AdvanceWallClock(1.0)
+		}
+		return m
+	}
+
+	mOff := makeActive(0.0)
+	mIR := makeActive(0.30)
+	dOff := mOff.GetDiagnostics()
+	dIR := mIR.GetDiagnostics()
+	if dOff.FOTFISFactor != 1.0 {
+		t.Fatalf("expected neutral FOTFISFactor=1.0 when AFotfIR=0, got %.6f", dOff.FOTFISFactor)
+	}
+	if math.Abs(dIR.FOTFISFactor-0.70) > 1e-12 {
+		t.Fatalf("expected peak FOTFISFactor=0.70 at dt=45m with AFotfIR=0.30, got %.6f", dIR.FOTFISFactor)
+	}
+	if dIR.Uid >= dOff.Uid {
+		t.Fatalf("expected AFotfIR=0.30 to reduce Uid: off=%.4f ir=%.4f", dOff.Uid, dIR.Uid)
 	}
 }

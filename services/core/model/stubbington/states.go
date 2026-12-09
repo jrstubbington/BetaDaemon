@@ -183,6 +183,7 @@ type DisposalOutput struct {
 	UidExercise      float64 // AMPK-mediated contraction uptake (mg/kg/min)
 	EffectiveX       float64 // Final GLUT4 effector value for liver cross-coupling
 	CaffeineISFactor float64 // Caffeine peripheral insulin-sensitivity factor (1.0 = neutral)
+	FOTFISFactor     float64 // FOTF peripheral insulin-sensitivity factor (1.0 = neutral)
 }
 
 // LiverOutput carries values from the liver subsystem to core.

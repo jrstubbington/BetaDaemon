@@ -208,6 +208,7 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL NOT NULL DEFAULT 0.02`)
 
 	// Add migration for CGM Sensor Lag Time Constant
 	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_tau_cgm REAL NOT NULL DEFAULT 1.0`)
@@ -216,7 +217,7 @@ func configureDB(conn *sql.DB) {
 	}
 
 	// Add migration for Symp Gain
-	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL NOT NULL DEFAULT 0.15`)
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL NOT NULL DEFAULT 0.30`)
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
@@ -232,8 +233,10 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_dawn REAL NOT NULL DEFAULT 0.20`)
-	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.20`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.40`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf_ir REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy'`)
+	applyMorningForcingDefaultsMigration(conn)
 
 	// Recommendation logbook — tracks what the model suggested vs what the user did
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS recommendation_log (
@@ -3527,6 +3530,47 @@ func QueryCaffeineDosesInRange(conn *sql.DB, startUTC, endUTC time.Time) []caffe
 	return out
 }
 
+const morningForcingDefaultsMigrationID = "morning_forcing_v2_2026_12_09"
+
+// applyMorningForcingDefaultsMigration runs once per SQLite DB to promote the
+// validated morning-forcing and stimulant defaults (p_a_dawn=0.20, p_a_fotf=0.40,
+// p_a_fotf_ir=0.00, p_symp_gain=0.30) onto any existing active champion row while
+// leaving locked MAP parameters (p_is, p_ger, p_egp, p_ktr_mult) and withdrawal untouched.
+func applyMorningForcingDefaultsMigration(conn *sql.DB) {
+	if conn == nil {
+		return
+	}
+	if _, err := conn.Exec(`CREATE TABLE IF NOT EXISTS core_migrations (
+		name TEXT PRIMARY KEY,
+		applied_at DATETIME NOT NULL
+	)`); err != nil {
+		return
+	}
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM core_migrations WHERE name = ?`, morningForcingDefaultsMigrationID).Scan(&count); err != nil || count > 0 {
+		return
+	}
+	tx, err := conn.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+
+	_, _ = tx.Exec(`UPDATE patient_parameters
+		SET p_a_dawn = ?, p_a_fotf = ?, p_a_fotf_ir = ?, p_symp_gain = ?
+		WHERE is_champion = 1`,
+		stubbington.DefaultADawn,
+		stubbington.DefaultAFotf,
+		stubbington.DefaultAFotfIR,
+		stubbington.DefaultSympGain,
+	)
+	if _, err := tx.Exec(`INSERT INTO core_migrations (name, applied_at) VALUES (?, ?)`,
+		morningForcingDefaultsMigrationID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return
+	}
+	_ = tx.Commit()
+}
+
 // FetchChampionParameters fetches the current valid champion tuning parameters from the database.
 // Filters out legacy or rail-pinned / high-RMSE fits so corrupted calibrations fall back cleanly.
 func FetchChampionParameters() []float64 {
@@ -3537,18 +3581,18 @@ func FetchChampionParameters() []float64 {
 
 	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG float64
 	var pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult float64
-	var pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf float64
+	var pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, pAFotfIR float64
 	err := db.QueryRow(`
 		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg,
 		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult,
 		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0),
-		       COALESCE(p_a_dawn, 0.20), COALESCE(p_a_fotf, 0.20)
+		       COALESCE(p_a_dawn, 0.20), COALESCE(p_a_fotf, 0.40), COALESCE(p_a_fotf_ir, 0.0)
 		FROM patient_parameters
 		WHERE ` + validChampionWhere + `
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
 		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,
-		&pSympWithdraw, &pSympNHGUInhib, &pADawn, &pAFotf)
+		&pSympWithdraw, &pSympNHGUInhib, &pADawn, &pAFotf, &pAFotfIR)
 	if err != nil {
 		return defaultParams
 	}
@@ -3556,7 +3600,7 @@ func FetchChampionParameters() []float64 {
 	return []float64{
 		pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG,
 		pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult,
-		pSympWithdraw, pSympNHGUInhib, stubbington.ClampADawn(pADawn), stubbington.ClampAFotf(pAFotf),
+		pSympWithdraw, pSympNHGUInhib, stubbington.ClampADawn(pADawn), stubbington.ClampAFotf(pAFotf), stubbington.ClampAFotfIR(pAFotfIR),
 	}
 }
 
@@ -3626,7 +3670,7 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 13 {
 		pTauCGM = params[13]
 	}
-	var pSympGain float64 = 0.15
+	var pSympGain float64 = stubbington.DefaultSympGain
 	if len(params) > 14 {
 		pSympGain = params[14]
 	}
@@ -3658,24 +3702,29 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 21 {
 		pAFotf = stubbington.ClampAFotf(params[21])
 	}
+	var pAFotfIR float64 = stubbington.DefaultAFotfIR
+	if len(params) > 22 {
+		pAFotfIR = stubbington.ClampAFotfIR(params[22])
+	}
 
 	// Auto-migrate columns if needed
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_kg4 REAL DEFAULT 0.02`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_tau_cgm REAL DEFAULT 1.0`)
-	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL DEFAULT 0.15`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_gain REAL DEFAULT 0.30`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_km0 REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_ktr_mult REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_renal_mult REAL DEFAULT 1.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_withdraw REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_symp_nhgu_inhib REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_dawn REAL NOT NULL DEFAULT 0.20`)
-	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.20`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.40`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf_ir REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT DEFAULT 'legacy'`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, p_a_dawn, p_a_fotf, model_version, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, "stubbington_map_v4", rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, p_a_dawn, p_a_fotf, p_a_fotf_ir, model_version, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, pAFotfIR, "stubbington_map_v4", rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)

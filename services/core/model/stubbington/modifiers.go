@@ -232,9 +232,13 @@ const (
 	DawnSigmaHours = 1.5
 
 	// Feet-on-the-Floor (FOTF) parameters: wake-triggered alpha pulse peaking at 45 min.
-	DefaultAFotf       = 0.20
+	DefaultAFotf       = 0.40
 	MinAFotf           = 0.0
 	MaxAFotf           = 0.45
+	DefaultAFotfIR     = 0.0
+	MinAFotfIR         = 0.0
+	MaxAFotfIR         = 0.50
+	DefaultSympGain    = 0.30
 	FOTFPeakMin        = 45.0
 	FOTFMaxDurationMin = 240.0
 
@@ -272,6 +276,11 @@ func ClampADawn(a float64) float64 {
 // ClampAFotf clamps the Feet-on-the-Floor amplitude to [MinAFotf, MaxAFotf] ([0.0, 0.45]).
 func ClampAFotf(a float64) float64 {
 	return clampForcingParam(a, MinAFotf, MaxAFotf)
+}
+
+// ClampAFotfIR clamps the FOTF peripheral IR amplitude to [MinAFotfIR, MaxAFotfIR] ([0.0, 0.50]).
+func ClampAFotfIR(a float64) float64 {
+	return clampForcingParam(a, MinAFotfIR, MaxAFotfIR)
 }
 
 // CircadianDawnEGPFactor returns the smooth Gaussian circadian multiplier
@@ -321,6 +330,24 @@ func FOTFEGPFactor(minutesSinceWake, aFotf float64) float64 {
 		return 1.0
 	}
 	return 1.0 + amp*pulse
+}
+
+// FOTFPeripheralISFactor returns the wake-triggered transient peripheral insulin
+// sensitivity multiplier b_fotf(dt) = 1.0 - min(0.50, A_fotf_ir * f_fotf(dt)) applied to U_mus.
+func FOTFPeripheralISFactor(minutesSinceWake, aFotfIR float64) float64 {
+	amp := ClampAFotfIR(aFotfIR)
+	if amp <= 0 {
+		return 1.0
+	}
+	pulse := FOTFPulse(minutesSinceWake)
+	if pulse <= 0 {
+		return 1.0
+	}
+	reduction := amp * pulse
+	if reduction > MaxAFotfIR {
+		reduction = MaxAFotfIR
+	}
+	return 1.0 - reduction
 }
 
 // CaffeineBatemanMg returns the analytical 1-compartment Bateman plasma-equivalent

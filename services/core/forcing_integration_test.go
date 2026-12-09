@@ -276,3 +276,44 @@ func TestResolveDailyWakeTimeFromSessions_ProdShapesAndUTCContainer(t *testing.T
 		t.Fatalf("EnKF WallClockHour on UTC host with Chicago stepTime = %.3f, want 9.500", gotHour)
 	}
 }
+
+func TestMorningForcingDefaultsMigrationIdempotent(t *testing.T) {
+	setupTestDB(t)
+
+	// Simulate a pre-migration legacy champion on prod (p_is=1.0881, p_ger=1.0125,
+	// p_egp=1.0308, p_ktr_mult=1.0, p_symp_gain=0.1524, p_a_dawn=0.20, p_a_fotf=0.20).
+	if _, err := db.Exec(`DELETE FROM core_migrations WHERE name = ?`, morningForcingDefaultsMigrationID); err != nil {
+		t.Fatalf("clear migration row: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO patient_parameters (
+			created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_ktr_mult,
+			p_symp_gain, p_symp_withdraw, p_a_dawn, p_a_fotf, p_a_fotf_ir, model_version, eval_rmse
+		) VALUES ('2026-12-08 19:19:17', 1, 1.0881, 1.0125, 1.0308, 1.0, 1.0, 0.152371, 0.199715, 0.20, 0.20, 0.0, 'stubbington_map_v4', 51.43)
+	`); err != nil {
+		t.Fatalf("seed legacy champion: %v", err)
+	}
+
+	// First migration pass updates champion to 0.20 / 0.40 / 0.00 / 0.30 while keeping locked 4D MAP params.
+	applyMorningForcingDefaultsMigration(db)
+	params := FetchChampionParameters()
+	if math.Abs(params[0]-1.0881) > 1e-4 || math.Abs(params[1]-1.0125) > 1e-4 ||
+		math.Abs(params[2]-1.0308) > 1e-4 || math.Abs(params[16]-1.0) > 1e-4 {
+		t.Fatalf("locked 4D MAP parameters altered: ISM=%.4f GER=%.4f EGP=%.4f Ktr=%.4f", params[0], params[1], params[2], params[16])
+	}
+	if math.Abs(params[14]-0.30) > 1e-6 || math.Abs(params[18]-0.199715) > 1e-6 ||
+		math.Abs(params[20]-0.20) > 1e-6 || math.Abs(params[21]-0.40) > 1e-6 || math.Abs(params[22]-0.0) > 1e-6 {
+		t.Fatalf("expected validated defaults (GSymp=0.30, Withdraw=0.199715, ADawn=0.20, AFotf=0.40, AFotfIR=0.00), got %.4f / %.6f / %.2f / %.2f / %.2f",
+			params[14], params[18], params[20], params[21], params[22])
+	}
+
+	// Simulate a later manual/calibrated adjustment; re-running migration must remain idempotent.
+	if _, err := db.Exec(`UPDATE patient_parameters SET p_a_fotf = 0.25 WHERE is_champion = 1`); err != nil {
+		t.Fatalf("update test champion: %v", err)
+	}
+	applyMorningForcingDefaultsMigration(db)
+	after := FetchChampionParameters()
+	if math.Abs(after[21]-0.25) > 1e-6 {
+		t.Fatalf("expected idempotent migration not to overwrite subsequent p_a_fotf=0.25, got %.2f", after[21])
+	}
+}

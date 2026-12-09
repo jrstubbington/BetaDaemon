@@ -147,6 +147,7 @@ type StubbingtonParameters struct {
 	RenalThreshold float64
 	ADawn          float64 // Circadian dawn EGP_glyc amplitude [0.0, 0.50]
 	AFotf          float64 // Feet-on-the-Floor EGP_glyc amplitude [0.0, 0.45]
+	AFotfIR        float64 // Feet-on-the-Floor peripheral IR amplitude [0.0, 0.50]
 }
 
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
@@ -313,6 +314,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KtrMultiplier = 1.0
 	p.ADawn = DefaultADawn
 	p.AFotf = DefaultAFotf
+	p.AFotfIR = DefaultAFotfIR
 
 	// Immutable snapshot of the untuned base parameters. ApplyTuning applies all
 	// of its multipliers relative to THIS copy so that repeated ApplyTuning calls
@@ -400,7 +402,8 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableMIIR:                      true, // Re-enabled Meal-Induced Insulin Resistance
 		TEFGain:                         p.TEFGain, TEFRef: p.TEFRef,
 		// Epinephrine peripheral IR (Params.EpiIR replaces a dead 0.25 literal)
-		EpiIR: p.EpiIR,
+		EpiIR:   p.EpiIR,
+		AFotfIR: ClampAFotfIR(p.AFotfIR),
 	}
 
 	m.Endocrine = EndocrineSubsystem{
@@ -418,11 +421,12 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableSympathetic:   true,
 		SympKa:              0.01167, // 0.7/hr -> per-minute oral absorption rate (IR Tmax ~3h)
 		SympKe:              0.00105, // 0.063/hr -> per-minute blended d/l-amphetamine elimination (t1/2 ~11h)
-		SympGain:            0.15,
+		SympGain:            DefaultSympGain,
 		SympWithdrawGain:    0.0,
 		SympTolTau:          240.0,
 		SympDoseRef:         20.0,
 	}
+	m.SympGain = DefaultSympGain
 
 	m.Sensor = SensorSubsystem{TauCGM: p.TauCGM}
 }
@@ -1364,6 +1368,12 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 		m.Liver.AFotf = p.AFotf
 	}
 
+	// p[22] = AFotfIR (wake-triggered FOTF peripheral IR amplitude [0.0, 0.50])
+	if len(params) >= 23 {
+		p.AFotfIR = ClampAFotfIR(params[22])
+		m.Disposal.AFotfIR = p.AFotfIR
+	}
+
 	if len(params) >= 15 {
 		m.Endocrine.EnableSympathetic = m.Endocrine.SympGain > 0 || m.Endocrine.SympWithdrawGain > 0
 	}
@@ -1390,8 +1400,9 @@ type DiagnosticSnapshot struct {
 	GPortal, QgutFat                   float64
 	Glycogen                           float64
 	RaI                                float64
-	ADawn, AFotf                       float64
+	ADawn, AFotf, AFotfIR              float64
 	DawnMult, FOTFMult                 float64
+	FOTFISFactor                       float64
 	HasWakeTime                        bool
 	MinutesSinceWake                   float64
 	ActiveCaffeineMg                   float64
@@ -1458,8 +1469,10 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		RaI:              insOut.RaI,
 		ADawn:            m.Liver.ADawn,
 		AFotf:            m.Liver.AFotf,
+		AFotfIR:          m.Disposal.AFotfIR,
 		DawnMult:         liverOut.DawnMult,
 		FOTFMult:         liverOut.FOTFMult,
+		FOTFISFactor:     dispOut.FOTFISFactor,
 		HasWakeTime:      m.HasWakeTime,
 		MinutesSinceWake: m.MinutesSinceWake,
 		ActiveCaffeineMg: activeCaffMg,
@@ -1477,6 +1490,22 @@ func (m *StubbingtonModel) SetDawnAndFOTF(aDawn, aFotf float64) {
 	m.Params.AFotf = ClampAFotf(aFotf)
 	m.Liver.ADawn = m.Params.ADawn
 	m.Liver.AFotf = m.Params.AFotf
+}
+
+// SetFOTFPeripheralIR configures bounded FOTF peripheral insulin resistance [0.0, 0.50].
+func (m *StubbingtonModel) SetFOTFPeripheralIR(aFotfIR float64) {
+	m.Params.AFotfIR = ClampAFotfIR(aFotfIR)
+	m.Disposal.AFotfIR = m.Params.AFotfIR
+}
+
+// SetSympGain configures the daytime sympathetic stimulant EGP gain on this model.
+func (m *StubbingtonModel) SetSympGain(gain float64) {
+	if math.IsNaN(gain) || math.IsInf(gain, 0) || gain < 0 {
+		gain = 0
+	}
+	m.SympGain = gain
+	m.Endocrine.SympGain = gain
+	m.Endocrine.EnableSympathetic = gain > 0 || m.Endocrine.SympWithdrawGain > 0
 }
 
 // SetMinutesSinceWake sets elapsed minutes since the daily wake event for FOTF.

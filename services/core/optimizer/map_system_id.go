@@ -74,31 +74,32 @@ func DefaultMAPOptimizeOptions() MAPOptimizeOptions {
 	}
 }
 
-// DefaultStubbingtonParams returns the calibrated 22-element neutral physics vector.
+// DefaultStubbingtonParams returns the calibrated 23-element neutral physics vector.
 func DefaultStubbingtonParams() []float64 {
 	return []float64{
-		1.0,                       // 0: ISM
-		1.0,                       // 1: GER
-		1.0,                       // 2: EGP
-		1.0,                       // 3: IAS
-		1.0,                       // 4: Carb Bio (unused in AddMeal, retained for vector shape)
-		0.0,                       // 5: Fasting EGP Decay
-		1.0,                       // 6: Fat Delay
-		1.0,                       // 7: Protein Delay
-		1.5,                       // 8: Auto-Basal Gain
-		1.0,                       // 9: VG Multiplier
-		0.002,                     // 10: Glucagon Sensitivity (Kg1)
-		0.005,                     // 11: Glucagon Rate Response (Kg2)
-		0.0,                       // 12: T1D Paradoxical Glucagon (Kg4)
-		1.0,                       // 13: Sensor Lag (TauCGM)
-		0.15,                      // 14: Sympathetic EGP Gain
-		1.0,                       // 15: Km0 (fixed at calibrated physical constant)
-		1.0,                       // 16: KtrMultiplier
-		1.0,                       // 17: RenalThresholdMultiplier
-		0.0,                       // 18: SympWithdrawGain (biphasic evening withdrawal gain)
-		0.0,                       // 19: SympNHGUInhib (sympathetic inhibition of glycogen storage)
-		stubbington.DefaultADawn,  // 20: ADawn (circadian dawn EGP_glyc amplitude)
-		stubbington.DefaultAFotf,  // 21: AFotf (wake-triggered FOTF EGP_glyc amplitude)
+		1.0,                        // 0: ISM
+		1.0,                        // 1: GER
+		1.0,                        // 2: EGP
+		1.0,                        // 3: IAS
+		1.0,                        // 4: Carb Bio (unused in AddMeal, retained for vector shape)
+		0.0,                        // 5: Fasting EGP Decay
+		1.0,                        // 6: Fat Delay
+		1.0,                        // 7: Protein Delay
+		1.5,                        // 8: Auto-Basal Gain
+		1.0,                        // 9: VG Multiplier
+		0.002,                      // 10: Glucagon Sensitivity (Kg1)
+		0.005,                      // 11: Glucagon Rate Response (Kg2)
+		0.0,                        // 12: T1D Paradoxical Glucagon (Kg4)
+		1.0,                        // 13: Sensor Lag (TauCGM)
+		stubbington.DefaultSympGain,// 14: Sympathetic EGP Gain
+		1.0,                        // 15: Km0 (fixed at calibrated physical constant)
+		1.0,                        // 16: KtrMultiplier
+		1.0,                        // 17: RenalThresholdMultiplier
+		0.0,                        // 18: SympWithdrawGain (biphasic evening withdrawal gain)
+		0.0,                        // 19: SympNHGUInhib (sympathetic inhibition of glycogen storage)
+		stubbington.DefaultADawn,   // 20: ADawn (circadian dawn EGP_glyc amplitude)
+		stubbington.DefaultAFotf,   // 21: AFotf (wake-triggered FOTF EGP_glyc amplitude)
+		stubbington.DefaultAFotfIR, // 22: AFotfIR (wake-triggered FOTF peripheral IR amplitude)
 	}
 }
 

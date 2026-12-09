@@ -150,7 +150,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
               const bioVal = physiologyData.carb_bioavailability_multiplier ?? 1.0;
               const km0Val = physiologyData.km0_multiplier ?? 1.0;
               const aDawnVal = physiologyData.a_dawn ?? 0.20;
-              const aFotfVal = physiologyData.a_fotf ?? 0.20;
+              const aFotfVal = physiologyData.a_fotf ?? 0.40;
               return (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem' }}>
                   <div className="stat-card" style={{ background: 'var(--bg-surface)' }}>

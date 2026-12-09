@@ -36,7 +36,11 @@ const (
 	FallbackGlucagonRate  = 0.005
 	FallbackKg4           = 0.0
 	FallbackTauCGM        = 1.0
-	FallbackSympGain      = 0.1524
+	FallbackSympGain      = 0.30
+	SeedSympGain          = 0.30
+	SeedADawn             = 0.20
+	SeedAFotf             = 0.40
+	SeedAFotfIR           = 0.00
 	FallbackKm0           = 1.0
 	FallbackRenalMult     = 1.0
 	FallbackSympWithdraw  = 0.1997
@@ -67,6 +71,9 @@ type paramRow struct {
 	PRenalMult    float64
 	PSympWithdraw float64
 	PSympNHGU     float64
+	PADawn        float64
+	PAFotf        float64
+	PAFotfIR      float64
 	ModelVersion  string
 	EvalRMSE      float64
 }
@@ -108,6 +115,9 @@ func baseFallbackRow() paramRow {
 		PRenalMult:    FallbackRenalMult,
 		PSympWithdraw: FallbackSympWithdraw,
 		PSympNHGU:     FallbackSympNHGUInhib,
+		PADawn:        SeedADawn,
+		PAFotf:        SeedAFotf,
+		PAFotfIR:      SeedAFotfIR,
 		ModelVersion:  SeedModelVersion,
 		EvalRMSE:      DefaultEvalRMSE,
 	}
@@ -163,6 +173,52 @@ func scanParamRow(row *sql.Row) (*paramRow, error) {
 	return &r, nil
 }
 
+func scanParamRowWithForcing(conn *sql.DB, query string, args ...interface{}) (*paramRow, error) {
+	hasDawn := hasParamColumn(conn, "p_a_dawn")
+	hasFotf := hasParamColumn(conn, "p_a_fotf")
+	hasFotfIR := hasParamColumn(conn, "p_a_fotf_ir")
+
+	r, err := scanParamRow(conn.QueryRow(query, args...))
+	if err != nil || r == nil {
+		return r, err
+	}
+	r.PADawn = SeedADawn
+	r.PAFotf = SeedAFotf
+	r.PAFotfIR = SeedAFotfIR
+	var dCol, fCol, irCol = "0.20", "0.40", "0.0"
+	if hasDawn {
+		dCol = "COALESCE(p_a_dawn, 0.20)"
+	}
+	if hasFotf {
+		fCol = "COALESCE(p_a_fotf, 0.40)"
+	}
+	if hasFotfIR {
+		irCol = "COALESCE(p_a_fotf_ir, 0.0)"
+	}
+	_ = conn.QueryRow(`SELECT `+dCol+`, `+fCol+`, `+irCol+` FROM patient_parameters WHERE id = ?`, r.ID).
+		Scan(&r.PADawn, &r.PAFotf, &r.PAFotfIR)
+	return r, nil
+}
+
+func hasParamColumn(conn *sql.DB, column string) bool {
+	rows, err := conn.Query(`PRAGMA table_info(patient_parameters)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk) == nil && strings.EqualFold(name, column) {
+			return true
+		}
+	}
+	return false
+}
+
 func openTargetDB(absPath string, apply bool) (*sql.DB, error) {
 	info, err := os.Stat(absPath)
 	if err != nil {
@@ -185,9 +241,9 @@ func formatRowSummary(label string, r *paramRow) string {
 		return fmt.Sprintf("%s: <none>", label)
 	}
 	return fmt.Sprintf(
-		"%s (id=%d, version=%s, rmse=%.2f): ISM=%.4f GER=%.4f EGP=%.4f IAS=%.4f KtrMult=%.4f GSymp=%.4f GWithdraw=%.4f",
+		"%s (id=%d, version=%s, rmse=%.2f): ISM=%.4f GER=%.4f EGP=%.4f IAS=%.4f KtrMult=%.4f GSymp=%.4f GWithdraw=%.4f ADawn=%.2f AFotf=%.2f AFotfIR=%.2f",
 		label, r.ID, r.ModelVersion, r.EvalRMSE,
-		r.PIS, r.PGER, r.PEGP, r.PIA, r.PKtrMult, r.PSympGain, r.PSympWithdraw,
+		r.PIS, r.PGER, r.PEGP, r.PIA, r.PKtrMult, r.PSympGain, r.PSympWithdraw, r.PADawn, r.PAFotf, r.PAFotfIR,
 	)
 }
 
@@ -211,13 +267,13 @@ func runSeed(opts seedOptions, out io.Writer) error {
 	}
 	defer db.Close()
 
-	currentChamp, err := scanParamRow(db.QueryRow(`SELECT ` + selectColumns + ` FROM patient_parameters WHERE is_champion = 1 ORDER BY id DESC LIMIT 1`))
+	currentChamp, err := scanParamRowWithForcing(db, `SELECT `+selectColumns+` FROM patient_parameters WHERE is_champion = 1 ORDER BY id DESC LIMIT 1`)
 	if err != nil {
 		return fmt.Errorf("query active champion: %w", err)
 	}
 
 	if opts.RevertID > 0 {
-		target, qErr := scanParamRow(db.QueryRow(`SELECT `+selectColumns+` FROM patient_parameters WHERE id = ?`, opts.RevertID))
+		target, qErr := scanParamRowWithForcing(db, `SELECT `+selectColumns+` FROM patient_parameters WHERE id = ?`, opts.RevertID)
 		if qErr != nil {
 			return fmt.Errorf("query revert target id=%d: %w", opts.RevertID, qErr)
 		}
@@ -249,7 +305,7 @@ func runSeed(opts seedOptions, out io.Writer) error {
 		return nil
 	}
 
-	latestRow, err := scanParamRow(db.QueryRow(`SELECT ` + selectColumns + ` FROM patient_parameters ORDER BY id DESC LIMIT 1`))
+	latestRow, err := scanParamRowWithForcing(db, `SELECT `+selectColumns+` FROM patient_parameters ORDER BY id DESC LIMIT 1`)
 	if err != nil {
 		return fmt.Errorf("query latest patient_parameters row: %w", err)
 	}
@@ -269,6 +325,10 @@ func runSeed(opts seedOptions, out io.Writer) error {
 	next.PEGP = SeedEGP
 	next.PIA = SeedIAS
 	next.PKtrMult = SeedKtrMult
+	next.PSympGain = SeedSympGain
+	next.PADawn = SeedADawn
+	next.PAFotf = SeedAFotf
+	next.PAFotfIR = SeedAFotfIR
 	next.ModelVersion = SeedModelVersion
 	next.EvalRMSE = opts.EvalRMSE
 
@@ -294,6 +354,22 @@ func runSeed(opts seedOptions, out io.Writer) error {
 		return fmt.Errorf("demote active champions: %w", err)
 	}
 
+	if !hasParamColumn(db, "p_a_dawn") {
+		if _, err := tx.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_dawn REAL NOT NULL DEFAULT 0.20`); err != nil {
+			return fmt.Errorf("add p_a_dawn column: %w", err)
+		}
+	}
+	if !hasParamColumn(db, "p_a_fotf") {
+		if _, err := tx.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.40`); err != nil {
+			return fmt.Errorf("add p_a_fotf column: %w", err)
+		}
+	}
+	if !hasParamColumn(db, "p_a_fotf_ir") {
+		if _, err := tx.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf_ir REAL NOT NULL DEFAULT 0.0`); err != nil {
+			return fmt.Errorf("add p_a_fotf_ir column: %w", err)
+		}
+	}
+
 	res, err := tx.Exec(`
 		INSERT INTO patient_parameters (
 			created_at, is_champion, p_is, p_ger, p_egp, p_ia,
@@ -301,14 +377,16 @@ func runSeed(opts seedOptions, out io.Writer) error {
 			p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate,
 			p_kg4, p_tau_cgm, p_symp_gain, p_km0,
 			p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib,
+			p_a_dawn, p_a_fotf, p_a_fotf_ir,
 			model_version, eval_rmse
-		) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		now.UTC(), next.PIS, next.PGER, next.PEGP, next.PIA,
 		next.PMeal, next.PDecay, next.PFat, next.PProtein,
 		next.PAutoBasal, next.PVG, next.PGlucagonSens, next.PGlucagonRate,
 		next.PKg4, next.PTauCGM, next.PSympGain, next.PKm0,
 		next.PKtrMult, next.PRenalMult, next.PSympWithdraw, next.PSympNHGU,
+		next.PADawn, next.PAFotf, next.PAFotfIR,
 		next.ModelVersion, next.EvalRMSE,
 	)
 	if err != nil {

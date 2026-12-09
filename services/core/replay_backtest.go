@@ -120,23 +120,37 @@ func fetchChampionParamsFromConn(conn *sql.DB) []float64 {
 	var pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG float64
 	var pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult float64
 	var pSympWithdraw, pSympNHGUInhib float64
+	aDawnCol := "0.20"
+	if connTableHasColumn(conn, "patient_parameters", "p_a_dawn") {
+		aDawnCol = "COALESCE(p_a_dawn, 0.20)"
+	}
+	aFotfCol := "0.40"
+	if connTableHasColumn(conn, "patient_parameters", "p_a_fotf") {
+		aFotfCol = "COALESCE(p_a_fotf, 0.40)"
+	}
+	aFotfIRCol := "0.0"
+	if connTableHasColumn(conn, "patient_parameters", "p_a_fotf_ir") {
+		aFotfIRCol = "COALESCE(p_a_fotf_ir, 0.0)"
+	}
+	var pADawn, pAFotf, pAFotfIR float64
 	err := conn.QueryRow(`
 		SELECT p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg,
 		       p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult,
-		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0)
+		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0),
+		       `+aDawnCol+`, `+aFotfCol+`, `+aFotfIRCol+`
 		FROM patient_parameters
 		WHERE `+validChampionWhere+`
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
 		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,
-		&pSympWithdraw, &pSympNHGUInhib)
+		&pSympWithdraw, &pSympNHGUInhib, &pADawn, &pAFotf, &pAFotfIR)
 	if err != nil {
 		return defaultParams
 	}
 	return []float64{
 		pIS, pGER, pEGP, pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG,
 		pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult,
-		pSympWithdraw, pSympNHGUInhib,
+		pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, pAFotfIR,
 	}
 }
 

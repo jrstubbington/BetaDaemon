@@ -427,15 +427,18 @@ func AggregateEnKFResiduals(
 	return resp
 }
 
-// EnKFReplayForcingConfig parameterizes Dawn, FOTF, and Caffeine forcing
+// EnKFReplayForcingConfig parameterizes Dawn, FOTF, Stimulant, and Caffeine forcing
 // during causal EnKF residual replay (used by production breakdown and local diagnostics).
 type EnKFReplayForcingConfig struct {
-	UseCustomForcing bool
-	ADawn            float64
-	AFotf            float64
-	DisableFOTF      bool
-	DisableCaffeine  bool
-	BackfillCaffeine bool
+	UseCustomForcing  bool
+	ADawn             float64
+	AFotf             float64
+	AFotfIR           float64
+	UseCustomSympGain bool
+	SympGain          float64
+	DisableFOTF       bool
+	DisableCaffeine   bool
+	BackfillCaffeine  bool
 }
 
 func connTableHasColumn(conn *sql.DB, table, column string) bool {
@@ -562,9 +565,33 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		return resp, nil, nil
 	}
 
+	// Preload linked food caffeine for BackfillCaffeine (prefers food.caffeine_mg * servings, e.g. Coffee=150mg).
+	linkedMealCaff := make(map[int64]float64)
+	if cfg.BackfillCaffeine && connTableHasColumn(conn, "meal_food_links", "food_id") && connTableHasColumn(conn, "foods", "caffeine_mg") {
+		if lRows, lErr := conn.Query(`SELECT l.meal_id, l.servings, COALESCE(f.caffeine_mg, 0), f.name
+			FROM meal_food_links l JOIN foods f ON f.id = l.food_id`); lErr == nil {
+			for lRows.Next() {
+				var mealID int64
+				var servings, fCaff float64
+				var fName string
+				if lRows.Scan(&mealID, &servings, &fCaff, &fName) == nil && servings > 0 {
+					c := fCaff
+					if c <= 0 {
+						c = foodlib.InferDefaultCaffeineMg(fName)
+					}
+					if c > 0 {
+						linkedMealCaff[mealID] += c * servings
+					}
+				}
+			}
+			lRows.Close()
+		}
+	}
+
 	// Bulk-load meals (including prior 18h window for caffeine pre-seeding), boluses,
 	// programmed basals, activity steps, site/sensor changes, sleep sessions, and meds.
 	type residualMeal struct {
+		id                                  int64
 		ts                                  time.Time
 		name                                string
 		carbs, fat, protein, su, fi, gi, cf float64
@@ -576,20 +603,24 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	}
 	mealQueryStartStr := startUTC.Add(-18 * time.Hour).Format("2006-01-02 15:04:05")
 	var allMeals []residualMeal
-	if rows, err := conn.Query(`SELECT timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0), `+mealCaffSelect+`
+	if rows, err := conn.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0), `+mealCaffSelect+`
 		FROM meals
 		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		ORDER BY datetime(timestamp) ASC`, mealQueryStartStr, endStr); err == nil {
 		for rows.Next() {
 			var tsStr string
 			var rm residualMeal
-			if scanErr := rows.Scan(&tsStr, &rm.name, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi, &rm.cf); scanErr == nil {
+			if scanErr := rows.Scan(&rm.id, &tsStr, &rm.name, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi, &rm.cf); scanErr == nil {
 				if ts, pErr := parseFlexibleTimestamp(tsStr); pErr == nil {
 					rm.ts = ts.UTC()
 					if cfg.DisableCaffeine {
 						rm.cf = 0
 					} else if cfg.BackfillCaffeine && rm.cf <= 0 {
-						rm.cf = foodlib.InferDefaultCaffeineMg(rm.name)
+						if lc := linkedMealCaff[rm.id]; lc > 0 {
+							rm.cf = lc
+						} else {
+							rm.cf = foodlib.InferDefaultCaffeineMg(rm.name)
+						}
 					}
 					allMeals = append(allMeals, rm)
 				}
@@ -788,6 +819,12 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	if cfg.UseCustomForcing {
 		for _, sm := range enkf.Models {
 			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)
+			sm.SetFOTFPeripheralIR(cfg.AFotfIR)
+		}
+	}
+	if cfg.UseCustomSympGain {
+		for _, sm := range enkf.Models {
+			sm.SetSympGain(cfg.SympGain)
 		}
 	}
 	if !cfg.DisableCaffeine {

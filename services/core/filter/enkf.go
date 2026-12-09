@@ -77,11 +77,11 @@ func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float
 	if basalRate <= 0 {
 		basalRate = 0.75
 	}
-	base := make([]float64, 22)
+	base := make([]float64, 23)
 	copy(base, []float64{
 		1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0,
-		0.01, 0.02, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0, 0.0, 0.0,
-		stubbington.DefaultADawn, stubbington.DefaultAFotf,
+		0.01, 0.02, 0.0, 1.0, stubbington.DefaultSympGain, 1.0, 1.0, 1.0, 0.0, 0.0,
+		stubbington.DefaultADawn, stubbington.DefaultAFotf, stubbington.DefaultAFotfIR,
 	})
 	for i := 0; i < len(champParams) && i < len(base); i++ {
 		if i == 0 || i == 2 || i == 1 || i == 16 || i == 8 || i == 17 {

@@ -27,6 +27,9 @@ func preserveBiphasicBase(currentChampion []float64) []float64 {
 	if len(currentChampion) > 21 {
 		base[21] = currentChampion[21]
 	}
+	if len(currentChampion) > 22 {
+		base[22] = currentChampion[22]
+	}
 	return base
 }
 
