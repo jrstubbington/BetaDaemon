@@ -518,6 +518,31 @@
   gap: 0.45rem;
 }
 
+.endo-about-callout {
+  padding: 0.72rem 0.95rem;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--text-muted);
+}
+
+.endo-about-title {
+  margin: 0 0 0.25rem;
+  font-family: var(--font-title);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.endo-about-body {
+  margin: 0;
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 @media (max-width: 960px) {
   .endo-hero-grid,
   .endo-insights-grid {
@@ -727,6 +752,28 @@
     border: 1px solid #cbd5e1 !important;
     box-shadow: none !important;
     backdrop-filter: none !important;
+  }
+
+  .endo-about-callout {
+    padding: 7px 10px !important;
+    background: #f8fafc !important;
+    border: 1px solid #cbd5e1 !important;
+    border-left: 3px solid #64748b !important;
+    border-radius: 6px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .endo-about-title {
+    font-size: 9pt !important;
+    margin-bottom: 3px !important;
+    color: #0f172a !important;
+  }
+
+  .endo-about-body {
+    font-size: 8.5pt !important;
+    line-height: 1.35 !important;
+    color: #334155 !important;
   }
 
   .glass-panel::before {

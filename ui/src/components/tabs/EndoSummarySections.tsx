@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Clock, CalendarDays, AlertOctagon } from 'lucide-react';
+import { Award, Clock, CalendarDays, AlertOctagon, Info } from 'lucide-react';
 import type {
   EndoBestDay,
   EndoDayGroupStats,
@@ -387,4 +387,19 @@ export const WeekdayWeekendCard: React.FC<{
       <DayGroupColumn title="Weekends" subtitle="Sat–Sun" stats={data.weekend} />
     </div>
   </div>
+);
+
+export const AboutReportCallout: React.FC = () => (
+  <section
+    className="glass-panel endo-section endo-print-card endo-about-callout"
+    aria-label="About This Report (BetaDaemon)"
+  >
+    <h3 className="endo-about-title">
+      <Info size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
+      <span>About This Report (BetaDaemon)</span>
+    </h3>
+    <p className="endo-about-body">
+      Custom physiological digital twin built by the patient (a software engineer) to simulate personal glucose–insulin dynamics, macronutrient absorption delays (fat/protein/fiber), and extended-bolus timing—created because standard fixed ICR and 15-minute pre-bolus rules consistently caused early lows or delayed highs. Because meals and capillary fingersticks are logged here for real-time simulation rather than in the Omnipod PDM, this report supplements the standard pump download. All raw fingerstick readings, meal macros, and insulin doses are actual patient-recorded events; continuous TIR and trajectory curves are model-based estimates (calibrated ODE + EnKF) for personal pattern analysis and are not FDA-cleared CGM data.
+    </p>
+  </section>
 );

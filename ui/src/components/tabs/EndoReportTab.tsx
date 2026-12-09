@@ -14,6 +14,7 @@ import {
 import { fetchEndoReport, errorMessage } from '../../api';
 import type { EndoAGPPoint, EndoHourlyAGP, EndoReportResponse } from '../../types';
 import {
+  AboutReportCallout,
   BestDayCard,
   DeltaBadgePill,
   EventSummaryStrip,
@@ -1085,6 +1086,8 @@ const EndoReportTab: React.FC<{ theme: string }> = ({ theme }) => {
             {k.total_readings > 0 && report.event_summary && (
               <EventSummaryStrip events={report.event_summary} />
             )}
+
+            <AboutReportCallout />
 
             {report.best_day && (
               <BestDayCard bestDay={report.best_day} theme={theme} />

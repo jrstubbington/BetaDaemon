@@ -7,6 +7,7 @@ import {
   formatMealDisplayName,
 } from './endoReportHelpers';
 import {
+  AboutReportCallout,
   BestDayCard,
   DeltaBadgePill,
   EventSummaryStrip,
@@ -197,5 +198,14 @@ describe('Endo summary section rendering', () => {
     expect(html).toContain('Weekday vs. Weekend Comparison');
     expect(html).toContain('78.5%');
     expect(html).toContain('—');
+  });
+
+  it('renders AboutReportCallout with exact clinician context copy and print card classes', () => {
+    const html = renderToStaticMarkup(React.createElement(AboutReportCallout));
+    expect(html).toContain('endo-print-card endo-about-callout');
+    expect(html).toContain('About This Report (BetaDaemon)');
+    expect(html).toContain(
+      'Custom physiological digital twin built by the patient (a software engineer) to simulate personal glucose–insulin dynamics, macronutrient absorption delays (fat/protein/fiber), and extended-bolus timing—created because standard fixed ICR and 15-minute pre-bolus rules consistently caused early lows or delayed highs. Because meals and capillary fingersticks are logged here for real-time simulation rather than in the Omnipod PDM, this report supplements the standard pump download. All raw fingerstick readings, meal macros, and insulin doses are actual patient-recorded events; continuous TIR and trajectory curves are model-based estimates (calibrated ODE + EnKF) for personal pattern analysis and are not FDA-cleared CGM data.',
+    );
   });
 });
