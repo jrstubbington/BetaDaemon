@@ -301,3 +301,199 @@ func TestExecutePlanSplitDelayAndExtendedWaveFutureForecast(t *testing.T) {
 			waveState.PureODEForecast[36], baseState.PureODEForecast[36])
 	}
 }
+
+func TestSpreadMealMacrosConservesMassAtTrailingEdge(t *testing.T) {
+	// Meal with 293g total macro mass => mealDurationMin=14 => nominal steps=3.
+	const (
+		carbs   = 161.0
+		fat     = 71.0
+		protein = 45.0
+		sugars  = 18.0
+		fiber   = 16.0
+		gi      = 55.0
+	)
+
+	makeHistory := func(mealIdx int) []mpc.TimeStep {
+		h := make([]mpc.TimeStep, 6)
+		base := time.Date(2026, 12, 8, 18, 25, 0, 0, time.UTC)
+		for i := range h {
+			h[i].Timestamp = base.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339)
+		}
+		h[mealIdx].CarbsG = carbs
+		h[mealIdx].FatG = fat
+		h[mealIdx].ProteinG = protein
+		h[mealIdx].SugarsG = sugars
+		h[mealIdx].FiberG = fiber
+		h[mealIdx].GlycemicIndex = gi
+		return h
+	}
+
+	assertMassConserved := func(t *testing.T, label string, spread []mpc.TimeStep) {
+		t.Helper()
+		var sumC, sumF, sumP, sumS, sumFib float64
+		for _, s := range spread {
+			sumC += s.CarbsG
+			sumF += s.FatG
+			sumP += s.ProteinG
+			sumS += s.SugarsG
+			sumFib += s.FiberG
+		}
+		if math.Abs(sumC-carbs) > 1e-9 || math.Abs(sumF-fat) > 1e-9 ||
+			math.Abs(sumP-protein) > 1e-9 || math.Abs(sumS-sugars) > 1e-9 ||
+			math.Abs(sumFib-fiber) > 1e-9 {
+			t.Fatalf("[%s] macro mass not conserved: C=%.6f F=%.6f P=%.6f S=%.6f Fib=%.6f",
+				label, sumC, sumF, sumP, sumS, sumFib)
+		}
+	}
+
+	// Case 1: final bucket (i = len-1, availSteps = 1) gets 100% of every macro and preserves GI.
+	spreadLast := spreadMealMacros(makeHistory(5))
+	assertMassConserved(t, "final_bucket", spreadLast)
+	if math.Abs(spreadLast[5].CarbsG-carbs) > 1e-9 || math.Abs(spreadLast[5].FatG-fat) > 1e-9 {
+		t.Fatalf("final_bucket: expected full meal in bucket 5, got C=%.4f F=%.4f", spreadLast[5].CarbsG, spreadLast[5].FatG)
+	}
+	if math.Abs(spreadLast[5].GlycemicIndex-gi) > 1e-9 {
+		t.Fatalf("final_bucket: expected GI %.1f, got %.4f", gi, spreadLast[5].GlycemicIndex)
+	}
+
+	// Case 2: second-to-last bucket (i = len-2, availSteps = 2) splits 50/50 across buckets 4 and 5.
+	spreadPenult := spreadMealMacros(makeHistory(4))
+	assertMassConserved(t, "penultimate_bucket", spreadPenult)
+	for _, idx := range []int{4, 5} {
+		if math.Abs(spreadPenult[idx].CarbsG-carbs/2.0) > 1e-9 || math.Abs(spreadPenult[idx].FatG-fat/2.0) > 1e-9 {
+			t.Fatalf("penultimate_bucket idx %d: expected 50%% share (C=%.4f F=%.4f), got C=%.4f F=%.4f",
+				idx, carbs/2.0, fat/2.0, spreadPenult[idx].CarbsG, spreadPenult[idx].FatG)
+		}
+		if math.Abs(spreadPenult[idx].GlycemicIndex-gi) > 1e-9 {
+			t.Fatalf("penultimate_bucket idx %d: expected GI %.1f, got %.4f", idx, gi, spreadPenult[idx].GlycemicIndex)
+		}
+	}
+
+	// Case 3: interior bucket (i = 1, availSteps = 5 >= 3) still spreads across 3 buckets (1, 2, 3).
+	spreadMid := spreadMealMacros(makeHistory(1))
+	assertMassConserved(t, "interior_bucket", spreadMid)
+	for _, idx := range []int{1, 2, 3} {
+		if math.Abs(spreadMid[idx].CarbsG-carbs/3.0) > 1e-9 || math.Abs(spreadMid[idx].FatG-fat/3.0) > 1e-9 {
+			t.Fatalf("interior_bucket idx %d: expected 1/3 share (C=%.4f F=%.4f), got C=%.4f F=%.4f",
+				idx, carbs/3.0, fat/3.0, spreadMid[idx].CarbsG, spreadMid[idx].FatG)
+		}
+		if math.Abs(spreadMid[idx].GlycemicIndex-gi) > 1e-9 {
+			t.Fatalf("interior_bucket idx %d: expected GI %.1f, got %.4f", idx, gi, spreadMid[idx].GlycemicIndex)
+		}
+	}
+	if spreadMid[4].CarbsG != 0 || spreadMid[5].CarbsG != 0 {
+		t.Fatalf("interior_bucket: expected buckets 4-5 empty, got C=%.4f/%.4f", spreadMid[4].CarbsG, spreadMid[5].CarbsG)
+	}
+}
+
+func TestLargeRecentMealParityWithFutureBoluses(t *testing.T) {
+	setupTestDB(t)
+	invalidateOptCache()
+	t.Cleanup(invalidateOptCache)
+	seedChampionParamsForSyncTest(t)
+
+	evalAt := time.Date(2026, 12, 8, 18, 52, 0, 0, time.UTC)
+
+	// Reproduce Dec 8 sequence:
+	// -26m: 63 mg/dL fingerstick
+	// -24m: Fruit Snacks (17g C, 0g F, 0g P, 10g Sugars, 0g Fib, GI 90)
+	// -3m: 65 mg/dL fingerstick
+	// -2m: Taco Bell (161g C, 71g F, 45g P, 10g Sugars, 16g Fib, GI 55)
+	// +18m: 15.9U extended wave over 105m
+	// +223m: 5.0U rapid follow-up bolus
+	if err := LogBGReading(evalAt.Add(-26*time.Minute), 63.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading(-26m): %v", err)
+	}
+	if err := LogMealWithTime(evalAt.Add(-24*time.Minute), "Fruit Snacks", 17.0, 0.0, 0.0, 10.0, 0.0, 90); err != nil {
+		t.Fatalf("LogMealWithTime(-24m): %v", err)
+	}
+	if err := LogBGReading(evalAt.Add(-3*time.Minute), 65.0, "fingerstick", "Manual"); err != nil {
+		t.Fatalf("LogBGReading(-3m): %v", err)
+	}
+	if err := LogMealWithTime(evalAt.Add(-2*time.Minute), "Taco Bell", 161.0, 71.0, 45.0, 10.0, 16.0, 55); err != nil {
+		t.Fatalf("LogMealWithTime(-2m): %v", err)
+	}
+	if err := LogInsulinWithDuration(evalAt.Add(18*time.Minute), 15.9, "extended", 105); err != nil {
+		t.Fatalf("LogInsulinWithDuration(+18m wave): %v", err)
+	}
+	if err := LogInsulinWithDuration(evalAt.Add(223*time.Minute), 5.0, "rapid", 0); err != nil {
+		t.Fatalf("LogInsulinWithDuration(+223m rapid): %v", err)
+	}
+	invalidateOptCache()
+
+	stateNow, err := ComputeCurrentStateAt(81.87, nil, evalAt)
+	if err != nil {
+		t.Fatalf("ComputeCurrentStateAt(evalAt): %v", err)
+	}
+	if len(stateNow.Forecast) < 73 || len(stateNow.PureODEForecast) < 73 {
+		t.Fatalf("expected >= 73 forecast steps at evalAt, got %d / %d", len(stateNow.Forecast), len(stateNow.PureODEForecast))
+	}
+
+	invalidateOptCache()
+	stateLater, err := ComputeCurrentStateAt(81.87, nil, evalAt.Add(15*time.Minute))
+	if err != nil {
+		t.Fatalf("ComputeCurrentStateAt(evalAt+15m): %v", err)
+	}
+	if len(stateLater.Forecast) < 73 || len(stateLater.PureODEForecast) < 73 {
+		t.Fatalf("expected >= 73 forecast steps at evalAt+15m, got %d / %d", len(stateLater.Forecast), len(stateLater.PureODEForecast))
+	}
+
+	summarize := func(fc []ForecastPoint, ode []float64) (enkfMin, enkfPeak, enkfEnd, odeMin, odePeak, odeEnd float64) {
+		enkfMin, odeMin = math.MaxFloat64, math.MaxFloat64
+		for i := range fc {
+			m := fc[i].Mean
+			if m < enkfMin {
+				enkfMin = m
+			}
+			if m > enkfPeak {
+				enkfPeak = m
+			}
+			enkfEnd = m
+			o := ode[i]
+			if o < odeMin {
+				odeMin = o
+			}
+			if o > odePeak {
+				odePeak = o
+			}
+			odeEnd = o
+		}
+		return
+	}
+
+	enkfMin, enkfPeak, enkfEnd, odeMin, odePeak, odeEnd := summarize(stateNow.Forecast, stateNow.PureODEForecast)
+	laterMin, laterPeak, laterEnd, laterODEMin, laterODEPeak, laterODEEnd := summarize(stateLater.Forecast, stateLater.PureODEForecast)
+
+	// Overlapping wall-clock comparisons: evalAt+180m (idx 36 vs 33) and evalAt+300m (idx 60 vs 57).
+	diff180EnKF := math.Abs(stateNow.Forecast[36].Mean - stateLater.Forecast[33].Mean)
+	diff300EnKF := math.Abs(stateNow.Forecast[60].Mean - stateLater.Forecast[57].Mean)
+	diff180ODE := math.Abs(stateNow.PureODEForecast[36] - stateLater.PureODEForecast[33])
+	diff300ODE := math.Abs(stateNow.PureODEForecast[60] - stateLater.PureODEForecast[57])
+
+	t.Logf("evalAt COB=%.1fg | EnKF min/peak/end=%.1f/%.1f/%.1f | PureODE min/peak/end=%.1f/%.1f/%.1f",
+		stateNow.COB, enkfMin, enkfPeak, enkfEnd, odeMin, odePeak, odeEnd)
+	t.Logf("evalAt+15m COB=%.1fg | EnKF min/peak/end=%.1f/%.1f/%.1f | PureODE min/peak/end=%.1f/%.1f/%.1f",
+		stateLater.COB, laterMin, laterPeak, laterEnd, laterODEMin, laterODEPeak, laterODEEnd)
+	t.Logf("overlap |diff| +180m: EnKF=%.1f ODE=%.1f | +300m: EnKF=%.1f ODE=%.1f",
+		diff180EnKF, diff180ODE, diff300EnKF, diff300ODE)
+
+	if stateNow.COB < 145.0 {
+		t.Errorf("COB = %.1fg, want >= 145.0g (trailing-bucket meal mass must be conserved)", stateNow.COB)
+	}
+	// Starting BG is ~65 mg/dL right after the -3m 65 mg/dL fingerstick; forecast must rise
+	// toward ~195 mg/dL and land near ~150 mg/dL without plunging below 60 mg/dL toward the 30 mg/dL floor.
+	if enkfMin < 60.0 || enkfPeak < 180.0 || enkfEnd < 130.0 {
+		t.Errorf("EnKF forecast min/peak/end = %.1f/%.1f/%.1f mg/dL, want >= 60.0 / >= 180.0 / >= 130.0",
+			enkfMin, enkfPeak, enkfEnd)
+	}
+	if odeMin < 60.0 || odePeak < 180.0 || odeEnd < 130.0 {
+		t.Errorf("PureODE forecast min/peak/end = %.1f/%.1f/%.1f mg/dL, want >= 60.0 / >= 180.0 / >= 130.0",
+			odeMin, odePeak, odeEnd)
+	}
+	if diff180EnKF > 25.0 || diff300EnKF > 25.0 {
+		t.Errorf("EnKF forecast diverged from +15m rollout: +180m diff=%.1f, +300m diff=%.1f (want <= 25.0)", diff180EnKF, diff300EnKF)
+	}
+	if diff180ODE > 25.0 || diff300ODE > 25.0 {
+		t.Errorf("PureODE forecast diverged from +15m rollout: +180m diff=%.1f, +300m diff=%.1f (want <= 25.0)", diff180ODE, diff300ODE)
+	}
+}

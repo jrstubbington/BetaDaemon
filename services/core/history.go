@@ -1544,6 +1544,11 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 			if steps < 1 {
 				steps = 1
 			}
+			// Cap to remaining buckets so recent large meals conserve 100% of their macros
+			// instead of silently losing trailing fractions past the end of the history slice.
+			if availSteps := numSteps - i; steps > availSteps {
+				steps = availSteps
+			}
 
 			carbPerStep := history[i].CarbsG / float64(steps)
 			fatPerStep := history[i].FatG / float64(steps)
