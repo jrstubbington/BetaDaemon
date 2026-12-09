@@ -754,11 +754,15 @@ func interpolateTrajectoryAtMinute(traj []float64, offsetMin float64) float64 {
 }
 
 func enrichRecommendationLogEntries(entries []RecommendationLogEntry) {
-	if db == nil || len(entries) == 0 {
+	enrichRecommendationLogEntriesWithConn(db, nowUTC().UTC(), entries)
+}
+
+func enrichRecommendationLogEntriesWithConn(conn *sql.DB, now time.Time, entries []RecommendationLogEntry) {
+	if conn == nil || len(entries) == 0 {
 		return
 	}
 
-	now := nowUTC().UTC()
+	now = now.UTC()
 	createdTS := make([]time.Time, len(entries))
 	validCreated := make([]bool, len(entries))
 	entryByID := make(map[int64]int, len(entries))
@@ -803,7 +807,7 @@ func enrichRecommendationLogEntries(entries []RecommendationLogEntry) {
 		WHERE units > 0 AND type != 'basal'
 		  AND (decision_id IN (%s) OR (datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)))
 		ORDER BY datetime(timestamp) ASC`, strings.Join(idPlaceholders, ","))
-	if dRows, err := db.Query(insulinQuery, args...); err == nil {
+	if dRows, err := conn.Query(insulinQuery, args...); err == nil {
 		defer dRows.Close()
 		for dRows.Next() {
 			var id int64
@@ -947,6 +951,17 @@ func enrichRecommendationLogEntries(entries []RecommendationLogEntry) {
 	}
 
 	// 2. Batch-fetch BG readings across [minTS, maxTS + 600m] for post-mortem accuracy metrics.
+	hasAnyPredTraj := false
+	for i := range entries {
+		if validCreated[i] && len(entries[i].PredictedTrajectory) >= 2 {
+			hasAnyPredTraj = true
+			break
+		}
+	}
+	if !hasAnyPredTraj {
+		return
+	}
+
 	bgStart := minTS.UTC().Format("2006-01-02 15:04:05")
 	bgEnd := maxTS.Add(600 * time.Minute).UTC().Format("2006-01-02 15:04:05")
 	type bgSample struct {
@@ -955,7 +970,7 @@ func enrichRecommendationLogEntries(entries []RecommendationLogEntry) {
 		source string
 	}
 	var bgSamples []bgSample
-	if bRows, err := db.Query(`SELECT timestamp, value_mgdl, COALESCE(source, 'cgm')
+	if bRows, err := conn.Query(`SELECT timestamp, value_mgdl, COALESCE(source, 'cgm')
 		FROM bg_readings
 		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
 		ORDER BY datetime(timestamp) ASC`, bgStart, bgEnd); err == nil {

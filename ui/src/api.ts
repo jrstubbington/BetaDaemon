@@ -982,8 +982,10 @@ export const saveClinicalSettingsApi = (settings: import('./types').ClinicalSett
 export const fetchEnKFResiduals = (days = 14, signal?: AbortSignal) =>
   request<import('./types').EnKFResidualBreakdownResponse>(`/api/research/enkf-residuals?days=${days}`, { signal });
 
-export const fetchCounterfactualScorecard = (days = 14, signal?: AbortSignal) =>
-  request<import('./types').CounterfactualScorecardResponse>(`/api/research/counterfactual?days=${days}`, { signal });
+export const fetchCounterfactualScorecard = (days = 14, includeDeviated = false, signal?: AbortSignal) => {
+  const qs = includeDeviated ? `days=${days}&include_deviated=true` : `days=${days}`;
+  return request<import('./types').CounterfactualScorecardResponse>(`/api/research/counterfactual?${qs}`, { signal });
+};
 
 export const fetchMLStatus = (signal?: AbortSignal) =>
   request<import('./types').MLStatusResponse>('/api/research/ml-status', { signal });

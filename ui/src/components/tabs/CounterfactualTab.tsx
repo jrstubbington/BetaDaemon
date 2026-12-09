@@ -17,6 +17,9 @@ import {
   formatMealTimestamp,
   formatSignedDeltaMgdl,
   formatSignedDeltaPct,
+  getComparisonCellLabels,
+  getComparisonMethodBadge,
+  summarizeSkippedMeals,
   winLossBarSegments,
   type OutcomeFilter,
 } from './counterfactualTabHelpers';
@@ -34,6 +37,8 @@ const OUTCOME_LABEL: Record<CounterfactualMealRow['outcome'], string> = {
 const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ meal }) => {
   const peakTone = meal.peak_delta_mg_dl <= -10 ? 'good' : meal.peak_delta_mg_dl >= 10 ? 'bad' : 'neutral';
   const tirTone = meal.tir_delta_pct >= 5 ? 'good' : meal.tir_delta_pct <= -5 ? 'bad' : 'neutral';
+  const cellLabels = getComparisonCellLabels(meal.comparison_method);
+  const methodBadge = getComparisonMethodBadge(meal);
 
   return (
     <article className={`cf-meal-card outcome-${meal.outcome}`} aria-label={`${meal.meal_name} comparison`}>
@@ -41,6 +46,12 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
         <div className="cf-meal-title-block">
           <div className="cf-meal-title-row">
             <h4 className="cf-meal-name">{meal.meal_name || 'Optimized Meal'}</h4>
+            <span className="cf-method-pill">{methodBadge}</span>
+            {meal.adherence_status === 'deviated' && (
+              <span className="cf-adherence-pill deviated" title="Actual dosing differed from the recommended plan">
+                Deviated
+              </span>
+            )}
             {meal.sparse_obs && (
               <span className="research-low-n-pill" title={`Only ${meal.obs_count} BG readings in 0–4h`}>
                 sparse (n={meal.obs_count})
@@ -66,6 +77,12 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
             <span>BG₀ {meal.starting_bg.toFixed(0)}</span>
             <span>·</span>
             <span>IOB₀ {meal.starting_iob.toFixed(1)}U</span>
+            {meal.comparison_method === 'in_silico_ode' && (
+              <>
+                <span>·</span>
+                <span>n={meal.obs_count} BG</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -79,7 +96,7 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
 
       <div className="cf-meal-metrics tabular-nums">
         <div className="cf-meal-cell">
-          <span className="cf-cell-label">Dosing (Actual vs. Clinical Est.)</span>
+          <span className="cf-cell-label">{cellLabels.dosing}</span>
           <div className="cf-cell-values">
             <strong>{meal.actual_bolus_u.toFixed(1)}U</strong>
             <span className="cf-cell-vs">vs {meal.clinical_bolus_u.toFixed(1)}U upfront</span>
@@ -95,7 +112,7 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
         </div>
 
         <div className="cf-meal-cell">
-          <span className="cf-cell-label">Peak BG (Obs vs. Clinical Est.)</span>
+          <span className="cf-cell-label">{cellLabels.peak}</span>
           <div className="cf-cell-values">
             <strong>{meal.actual_peak_bg.toFixed(0)}</strong>
             <span className="cf-cell-vs">vs {meal.clinical_peak_bg.toFixed(0)} mg/dL</span>
@@ -106,7 +123,7 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
         </div>
 
         <div className="cf-meal-cell">
-          <span className="cf-cell-label">Nadir BG (Obs vs. Clinical Est.)</span>
+          <span className="cf-cell-label">{cellLabels.nadir}</span>
           <div className="cf-cell-values">
             <strong>{meal.actual_min_bg.toFixed(0)}</strong>
             <span className="cf-cell-vs">vs {meal.clinical_min_bg.toFixed(0)} mg/dL</span>
@@ -117,7 +134,7 @@ const CounterfactualMealCard: React.FC<{ meal: CounterfactualMealRow }> = ({ mea
         </div>
 
         <div className="cf-meal-cell">
-          <span className="cf-cell-label">0–4h TIR (Obs vs. Clinical Est.)</span>
+          <span className="cf-cell-label">{cellLabels.tir}</span>
           <div className="cf-cell-values">
             <strong>{meal.actual_tir_pct.toFixed(0)}%</strong>
             <span className="cf-cell-vs">vs {meal.clinical_tir_pct.toFixed(0)}%</span>
@@ -139,7 +156,7 @@ export const CounterfactualScorecardContent: React.FC<{
   const baselineLabel = data.baseline_label || 'Model-Estimated Clinical Counterfactual';
   const filteredMeals = filterMealsByOutcome(data.meals, outcomeFilter);
   const segs = winLossBarSegments(data.wins, data.ties, data.losses);
-  const totalSkipped = data.skipped_excluded + data.skipped_insufficient_bg + data.skipped_no_state;
+  const skipped = summarizeSkippedMeals(data);
 
   const avgPeakTone =
     data.avg_peak_delta_mg_dl == null
@@ -164,10 +181,15 @@ export const CounterfactualScorecardContent: React.FC<{
       <div className="cf-baseline-note" role="note">
         <Info size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
         <div>
-          <strong>{baselineLabel}:</strong> Each past optimized meal is compared using actual 0–4h
-          post-meal BG observations against a causal ODE rollout of a standard 100%-upfront clinical
-          bolus (<code>Carbs/{data.icr.toFixed(0)} + (BG₀−{data.target_bg.toFixed(0)})/{data.cf.toFixed(0)} − IOB₀</code>).
-          {' '}Meals where the clinical baseline outperformed BetaDaemon are shown explicitly as losses.
+          <strong>{baselineLabel}:</strong>{' '}
+          {data.include_deviated
+            ? 'Evaluates isolated meals (≥20g carbs, clean 0–4h window, ≥3 post-meal BG readings), including deviated decisions, '
+            : 'Evaluates isolated FOLLOWED meals (≥20g carbs, clean 0–4h window, ≥3 post-meal BG readings) '}
+          against a causal 100%-upfront clinical bolus (
+          <code>Carbs/{data.icr.toFixed(0)} + (BG₀−{data.target_bg.toFixed(0)})/{data.cf.toFixed(0)} − IOB₀</code>
+          ). CGM windows use <strong>Matched-Timestamp</strong> sampling at the exact CGM timestamps;
+          fingerstick-only windows use <strong>In-Silico Delivered vs. Clinical Upfront</strong> ODE rollouts
+          from the identical pre-meal EnKF state on the same 5-minute grid.
         </div>
       </div>
 
@@ -178,7 +200,7 @@ export const CounterfactualScorecardContent: React.FC<{
           <strong className="cf-kpi-value tabular-nums">{data.meals_evaluated}</strong>
           <span className="cf-kpi-sub">
             Last {data.days}d
-            {totalSkipped > 0 ? ` · ${totalSkipped} skipped` : ''}
+            {skipped.total > 0 ? ` · ${skipped.total} skipped` : ''}
           </span>
         </div>
 
@@ -263,10 +285,9 @@ export const CounterfactualScorecardContent: React.FC<{
           ))}
         </div>
 
-        {totalSkipped > 0 && (
+        {skipped.total > 0 && (
           <div className="cf-skip-summary">
-            Skipped {totalSkipped} logged meals: {data.skipped_excluded} excluded (site leak/occlusion),{' '}
-            {data.skipped_insufficient_bg} missing 0–4h post-meal BG, {data.skipped_no_state} missing pre-meal EnKF state.
+            {skipped.summaryText}
           </div>
         )}
       </section>
@@ -303,6 +324,7 @@ export const CounterfactualScorecardContent: React.FC<{
 
 const CounterfactualTab: React.FC<CounterfactualTabProps> = ({ showNotification }) => {
   const [days, setDays] = useState<number>(14);
+  const [includeDeviated, setIncludeDeviated] = useState<boolean>(false);
   const [data, setData] = useState<CounterfactualScorecardResponse | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
   const [loading, setLoading] = useState<boolean>(false);
@@ -318,7 +340,7 @@ const CounterfactualTab: React.FC<CounterfactualTabProps> = ({ showNotification 
       const activeSignal = signal ?? controller!.signal;
       setLoading(true);
       try {
-        const resp = await fetchCounterfactualScorecard(days, activeSignal);
+        const resp = await fetchCounterfactualScorecard(days, includeDeviated, activeSignal);
         if (!activeSignal.aborted) {
           setData(resp);
         }
@@ -332,7 +354,7 @@ const CounterfactualTab: React.FC<CounterfactualTabProps> = ({ showNotification 
         }
       }
     },
-    [days, showNotification]
+    [days, includeDeviated, showNotification]
   );
 
   useEffect(() => {
@@ -361,6 +383,14 @@ const CounterfactualTab: React.FC<CounterfactualTabProps> = ({ showNotification 
         </div>
 
         <div className="research-residuals-controls">
+          <label className="cf-deviated-toggle">
+            <input
+              type="checkbox"
+              checked={includeDeviated}
+              onChange={(e) => setIncludeDeviated(e.target.checked)}
+            />
+            <span>Include Deviated Meals</span>
+          </label>
           <select
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}

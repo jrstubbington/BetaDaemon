@@ -12,6 +12,9 @@ import {
   filterMealsByOutcome,
   formatSignedDeltaMgdl,
   formatSignedDeltaPct,
+  getComparisonCellLabels,
+  getComparisonMethodBadge,
+  summarizeSkippedMeals,
   winLossBarSegments,
 } from './counterfactualTabHelpers';
 
@@ -32,7 +35,10 @@ const makeMealRow = (overrides: Partial<CounterfactualMealRow> = {}): Counterfac
   recommended_delayed_u: 2.3,
   clinical_bolus_u: 7.7,
   obs_count: 24,
+  sample_count: 24,
   sparse_obs: false,
+  comparison_method: 'cgm_matched',
+  adherence_status: 'followed',
   actual_peak_bg: 154,
   clinical_peak_bg: 186,
   peak_delta_mg_dl: -32,
@@ -56,6 +62,7 @@ const makeScorecard = (
   window_start: '2026-11-23T12:00:00Z',
   window_end: '2026-12-07T12:00:00Z',
   baseline_label: 'Model-Estimated Clinical Counterfactual',
+  include_deviated: false,
   icr: 10,
   cf: 40,
   target_bg: 110,
@@ -69,6 +76,10 @@ const makeScorecard = (
   skipped_excluded: 1,
   skipped_insufficient_bg: 2,
   skipped_no_state: 0,
+  skipped_overlapping: 3,
+  skipped_small_snack: 4,
+  skipped_deviated: 2,
+  skipped_unoptimized: 5,
   meals: [
     makeMealRow({ id: 1, meal_name: 'Chicken Bowl', outcome: 'win', hypo_avoided: true, clinical_min_bg: 64 }),
     makeMealRow({
@@ -167,6 +178,24 @@ describe('retrospective counterfactual helpers', () => {
     expect(segs.tiePct).toBe(25);
     expect(segs.lossPct).toBe(25);
   });
+
+  it('builds method badges, cell labels, and skipped meal breakdown', () => {
+    const cgmRow = makeMealRow({ comparison_method: 'cgm_matched', sample_count: 18, obs_count: 18 });
+    expect(getComparisonMethodBadge(cgmRow)).toBe('Matched-Timestamp CGM (n=18)');
+    expect(getComparisonCellLabels('cgm_matched').tir).toBe('0–4h TIR (CGM vs. Matched Clinical)');
+
+    const odeRow = makeMealRow({ comparison_method: 'in_silico_ode', sample_count: 49, obs_count: 3, mode: 'fingerstick' });
+    expect(getComparisonMethodBadge(odeRow)).toBe('In-Silico Delivered vs. Clinical Upfront');
+    expect(getComparisonCellLabels('in_silico_ode').peak).toBe('Peak BG (Delivered ODE vs. Clinical)');
+
+    const skipped = summarizeSkippedMeals(makeScorecard());
+    expect(skipped.total).toBe(17);
+    expect(skipped.summaryText).toContain('3 overlapping window');
+    expect(skipped.summaryText).toContain('2 sparse (<3 BG)');
+    expect(skipped.summaryText).toContain('4 small snack (<20g)');
+    expect(skipped.summaryText).toContain('7 deviated/unoptimized');
+    expect(skipped.summaryText).toContain('1 site leak/occlusion');
+  });
 });
 
 describe('CounterfactualScorecardContent render', () => {
@@ -180,6 +209,8 @@ describe('CounterfactualScorecardContent render', () => {
     );
 
     expect(html).toContain('Model-Estimated Clinical Counterfactual');
+    expect(html).toContain('Matched-Timestamp');
+    expect(html).toContain('In-Silico Delivered vs. Clinical Upfront');
     expect(html).toContain('1 Wins');
     expect(html).toContain('1 Ties');
     expect(html).toContain('1 Losses');
@@ -189,6 +220,45 @@ describe('CounterfactualScorecardContent render', () => {
     expect(html).toContain('Bagel Snack');
     expect(html).toContain('Clinical Beat BetaDaemon');
     expect(html).toContain('Actual hypo (&lt;70 mg/dL); clinical stayed &gt;=70');
+    expect(html).toContain('3 overlapping window');
+    expect(html).toContain('2 sparse (&lt;3 BG)');
+    expect(html).toContain('4 small snack (&lt;20g)');
+    expect(html).toContain('7 deviated/unoptimized');
+  });
+
+  it('renders In-Silico Delivered card labels and Deviated pill when present', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(CounterfactualScorecardContent, {
+        data: makeScorecard({
+          include_deviated: true,
+          meals_evaluated: 1,
+          wins: 0,
+          ties: 1,
+          losses: 0,
+          meals: [
+            makeMealRow({
+              id: 9,
+              meal_name: 'Fingerstick Chili',
+              mode: 'fingerstick',
+              comparison_method: 'in_silico_ode',
+              adherence_status: 'deviated',
+              obs_count: 3,
+              sample_count: 49,
+              outcome: 'tie',
+              outcome_reason: 'Equivalent glycemic outcome',
+            }),
+          ],
+        }),
+        outcomeFilter: 'all',
+        onOutcomeFilterChange: () => {},
+      })
+    );
+
+    expect(html).toContain('In-Silico Delivered vs. Clinical Upfront');
+    expect(html).toContain('Peak BG (Delivered ODE vs. Clinical)');
+    expect(html).toContain('0–4h TIR (Delivered ODE vs. Clinical)');
+    expect(html).toContain('Deviated');
+    expect(html).toContain('n=3 BG');
   });
 
   it('renders em-dash placeholders when no meals were evaluated', () => {
@@ -204,6 +274,10 @@ describe('CounterfactualScorecardContent render', () => {
           losses: 0,
           skipped_excluded: 0,
           skipped_insufficient_bg: 0,
+          skipped_overlapping: 0,
+          skipped_small_snack: 0,
+          skipped_deviated: 0,
+          skipped_unoptimized: 0,
           meals: [],
         }),
         outcomeFilter: 'all',

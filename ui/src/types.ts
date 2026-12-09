@@ -1091,6 +1091,8 @@ export interface MLStatusResponse {
 }
 
 export type CounterfactualOutcome = 'win' | 'tie' | 'loss';
+export type CounterfactualComparisonMethod = 'cgm_matched' | 'in_silico_ode';
+export type CounterfactualAdherenceStatus = 'followed' | 'deviated';
 
 export interface CounterfactualMealRow {
   id: number;
@@ -1109,7 +1111,10 @@ export interface CounterfactualMealRow {
   recommended_delayed_u: number;
   clinical_bolus_u: number;
   obs_count: number;
+  sample_count: number;
   sparse_obs: boolean;
+  comparison_method: CounterfactualComparisonMethod;
+  adherence_status: CounterfactualAdherenceStatus;
   actual_peak_bg: number;
   clinical_peak_bg: number;
   peak_delta_mg_dl: number;
@@ -1130,6 +1135,7 @@ export interface CounterfactualScorecardResponse {
   window_start: string;
   window_end: string;
   baseline_label: string;
+  include_deviated: boolean;
   icr: number;
   cf: number;
   target_bg: number;
@@ -1143,6 +1149,10 @@ export interface CounterfactualScorecardResponse {
   skipped_excluded: number;
   skipped_insufficient_bg: number;
   skipped_no_state: number;
+  skipped_overlapping: number;
+  skipped_small_snack: number;
+  skipped_deviated: number;
+  skipped_unoptimized: number;
   meals: CounterfactualMealRow[];
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"betadaemon/core/mpc"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -300,10 +301,13 @@ func TestCounterfactualScorecardEndpoint_SyntheticMealsAndCausality(t *testing.T
 		t.Fatalf("m3 exclusion: %v", err)
 	}
 
-	// Meal 4: 12 hours ago — no post-meal BG readings -> skipped_insufficient_bg.
+	// Meal 4: 12 hours ago — followed bolus, but no post-meal BG readings -> skipped_insufficient_bg.
 	m4Decision := now.Add(-12 * time.Hour)
 	if err := LogBGReading(m4Decision.Add(-5*time.Minute), 120.0, "cgm", "Dexcom"); err != nil {
 		t.Fatalf("m4 pre BG: %v", err)
+	}
+	if err := LogInsulinWithDuration(m4Decision, 4.0, "rapid", 0); err != nil {
+		t.Fatalf("m4 bolus: %v", err)
 	}
 	insertRec(m4Decision, 120.0, 40.0, 8.0, 12.0, 4.0, 0.0, 0, "Unobserved Meal")
 
@@ -337,6 +341,15 @@ func TestCounterfactualScorecardEndpoint_SyntheticMealsAndCausality(t *testing.T
 		if row.StartingIOB > 0.5 {
 			t.Errorf("meal %q starting_iob = %.2f (own bolus leaked into pre-meal state!)", row.MealName, row.StartingIOB)
 		}
+		if row.ComparisonMethod != "cgm_matched" {
+			t.Errorf("meal %q comparison_method = %q, want cgm_matched", row.MealName, row.ComparisonMethod)
+		}
+		if row.AdherenceStatus != "followed" {
+			t.Errorf("meal %q adherence_status = %q, want followed", row.MealName, row.AdherenceStatus)
+		}
+		if row.SampleCount != row.ObsCount {
+			t.Errorf("meal %q sample_count = %d, want obs_count = %d", row.MealName, row.SampleCount, row.ObsCount)
+		}
 	}
 
 	// 3. Invalid params / methods.
@@ -348,4 +361,480 @@ func TestCounterfactualScorecardEndpoint_SyntheticMealsAndCausality(t *testing.T
 	if recPost.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for POST, got %d", recPost.Code)
 	}
+}
+
+func seedCounterfactualClinicalBasics(t *testing.T, now time.Time) {
+	t.Helper()
+	for _, kv := range []struct {
+		key   string
+		value float64
+	}{{"icr", 10.0}, {"cf", 40.0}, {"target_bg", 110.0}} {
+		if _, err := db.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, kv.key, kv.value); err != nil {
+			t.Fatalf("set user setting %s: %v", kv.key, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, ?)`,
+		now.Add(-7*24*time.Hour).Format("2006-01-02 15:04:05"), 1.05); err != nil {
+		t.Fatalf("seed basal: %v", err)
+	}
+}
+
+func seedCounterfactualRec(t *testing.T, ts time.Time, startBG, carbs, fat, prot, immU, delU float64, prebolus int, notes string) int64 {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO recommendation_log
+		(created_at, starting_bg, model_name, lstm_enabled, meal_carbs_g, meal_fat_g, meal_protein_g,
+		 recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min, user_notes)
+		VALUES (?, ?, 'Stubbington-Padova', 0, ?, ?, ?, ?, ?, 60, ?, ?)`,
+		ts.UTC().Format("2006-01-02 15:04:05"),
+		startBG, carbs, fat, prot, immU, delU, prebolus, notes,
+	)
+	if err != nil {
+		t.Fatalf("insert recommendation_log: %v", err)
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func TestCounterfactualScorecard_OverlappingMealAndSmallSnackExclusion(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+	handler := enableCORS(buildAPIMux())
+
+	now := nowUTC().Truncate(time.Minute)
+	seedCounterfactualClinicalBasics(t, now)
+
+	seedPreAndPostCGM := func(tMeal time.Time, preBG float64, postBGs []float64) {
+		t.Helper()
+		for k := 12; k >= 0; k-- {
+			if err := LogBGReading(tMeal.Add(-time.Duration(k*5)*time.Minute), preBG, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("pre CGM: %v", err)
+			}
+		}
+		for idx, val := range postBGs {
+			if err := LogBGReading(tMeal.Add(time.Duration((idx+1)*15)*time.Minute), val, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("post CGM: %v", err)
+			}
+		}
+	}
+
+	// 1. 15g truffle snack (-48h) followed 60m later by a 110g pizza dinner + 22U bolus + hypo (58 mg/dL).
+	truffleTime := now.Add(-48 * time.Hour)
+	seedPreAndPostCGM(truffleTime, 120.0, []float64{130, 145, 160, 175, 140, 95, 58, 65})
+	if err := LogMealWithTime(truffleTime, "Single Truffle", 15.0, 6.0, 2.0, 10.0, 1.0, 65); err != nil {
+		t.Fatalf("truffle meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(truffleTime, 1.5, "rapid", 0); err != nil {
+		t.Fatalf("truffle bolus: %v", err)
+	}
+	seedCounterfactualRec(t, truffleTime, 120.0, 15.0, 6.0, 2.0, 1.5, 0, 0, "Single Truffle")
+
+	pizzaTime := truffleTime.Add(60 * time.Minute)
+	if err := LogMealWithTime(pizzaTime, "Pizza Feast", 110.0, 40.0, 38.0, 8.0, 4.0, 60); err != nil {
+		t.Fatalf("pizza meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(pizzaTime, 22.0, "rapid", 0); err != nil {
+		t.Fatalf("pizza bolus: %v", err)
+	}
+
+	// 2. 30g snack (-36h) followed 90m later by a 55g lunch + 5.5U bolus -> overlapping window.
+	snackTime := now.Add(-36 * time.Hour)
+	seedPreAndPostCGM(snackTime, 125.0, []float64{135, 145, 155, 170, 185, 160, 140, 120})
+	if err := LogMealWithTime(snackTime, "Granola Bar", 30.0, 5.0, 4.0, 10.0, 2.0, 60); err != nil {
+		t.Fatalf("granola meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(snackTime, 3.0, "rapid", 0); err != nil {
+		t.Fatalf("granola bolus: %v", err)
+	}
+	seedCounterfactualRec(t, snackTime, 125.0, 30.0, 5.0, 4.0, 3.0, 0, 0, "Granola Bar")
+
+	lunchTime := snackTime.Add(90 * time.Minute)
+	if err := LogMealWithTime(lunchTime, "Sandwich Lunch", 55.0, 12.0, 22.0, 5.0, 4.0, 55); err != nil {
+		t.Fatalf("lunch meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(lunchTime, 5.5, "rapid", 0); err != nil {
+		t.Fatalf("lunch bolus: %v", err)
+	}
+
+	// 3. 40g breakfast (-24h) followed 75m later by an unlinked 6.0U correction bolus -> overlapping window.
+	bfastTime := now.Add(-24 * time.Hour)
+	seedPreAndPostCGM(bfastTime, 130.0, []float64{145, 160, 180, 190, 150, 120, 105, 95})
+	if err := LogMealWithTime(bfastTime, "Toast Breakfast", 40.0, 6.0, 10.0, 4.0, 3.0, 65); err != nil {
+		t.Fatalf("bfast meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(bfastTime, 4.0, "rapid", 0); err != nil {
+		t.Fatalf("bfast bolus: %v", err)
+	}
+	seedCounterfactualRec(t, bfastTime, 130.0, 40.0, 6.0, 10.0, 4.0, 0, 0, "Toast Breakfast")
+	if err := LogInsulinWithDuration(bfastTime.Add(75*time.Minute), 6.0, "rapid", 0); err != nil {
+		t.Fatalf("unrelated correction bolus: %v", err)
+	}
+
+	// 4. Clean isolated 60g dinner (-12h) with followed 6.0U bolus and 12 post-meal CGM readings.
+	cleanTime := now.Add(-12 * time.Hour)
+	seedPreAndPostCGM(cleanTime, 128.0, []float64{135, 142, 148, 146, 140, 134, 128, 122, 118, 115, 114, 112})
+	if err := LogMealWithTime(cleanTime, "Clean Salmon Dinner", 60.0, 16.0, 35.0, 4.0, 5.0, 50); err != nil {
+		t.Fatalf("clean meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(cleanTime, 6.0, "rapid", 0); err != nil {
+		t.Fatalf("clean bolus: %v", err)
+	}
+	seedCounterfactualRec(t, cleanTime, 128.0, 60.0, 16.0, 35.0, 6.0, 0, 0, "Clean Salmon Dinner")
+
+	rec := doJSONRequest(t, handler, http.MethodGet, "/api/research/counterfactual?days=14", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET counterfactual status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp CounterfactualScorecardResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if resp.MealsEvaluated != 1 {
+		t.Fatalf("meals_evaluated = %d, want 1 (meals=%+v)", resp.MealsEvaluated, resp.Meals)
+	}
+	if resp.Meals[0].MealName != "Clean Salmon Dinner" {
+		t.Errorf("evaluated meal = %q, want Clean Salmon Dinner", resp.Meals[0].MealName)
+	}
+	if resp.SkippedSmallSnack < 1 {
+		t.Errorf("skipped_small_snack = %d, want >= 1", resp.SkippedSmallSnack)
+	}
+	if resp.SkippedOverlapping != 2 {
+		t.Errorf("skipped_overlapping = %d, want 2", resp.SkippedOverlapping)
+	}
+	if resp.SkippedUnoptimized != 2 {
+		t.Errorf("skipped_unoptimized = %d, want 2 (pizza + sandwich)", resp.SkippedUnoptimized)
+	}
+}
+
+func TestCounterfactualScorecard_SparseFingerstickExclusion(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+	handler := enableCORS(buildAPIMux())
+
+	now := nowUTC().Truncate(time.Minute)
+	seedCounterfactualClinicalBasics(t, now)
+
+	// Meal A (-36h): fingerstick-only with only n=2 post-meal readings -> skipped_insufficient_bg.
+	mA := now.Add(-36 * time.Hour)
+	for _, off := range []int{-60, -30, -5} {
+		if err := LogBGReading(mA.Add(time.Duration(off)*time.Minute), 125.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("mA pre FS: %v", err)
+		}
+	}
+	if err := LogMealWithTime(mA, "Sparse FS Meal", 45.0, 10.0, 15.0, 5.0, 2.0, 60); err != nil {
+		t.Fatalf("mA meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(mA, 4.5, "rapid", 0); err != nil {
+		t.Fatalf("mA bolus: %v", err)
+	}
+	seedCounterfactualRec(t, mA, 125.0, 45.0, 10.0, 15.0, 4.5, 0, 0, "Sparse FS Meal")
+	for _, off := range []int{60, 150} {
+		if err := LogBGReading(mA.Add(time.Duration(off)*time.Minute), 160.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("mA post FS: %v", err)
+		}
+	}
+
+	// Meal B (-18h): fingerstick-only with n=3 post-meal readings -> evaluated via in_silico_ode.
+	mB := now.Add(-18 * time.Hour)
+	for _, off := range []int{-60, -30, -5} {
+		if err := LogBGReading(mB.Add(time.Duration(off)*time.Minute), 130.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("mB pre FS: %v", err)
+		}
+	}
+	if err := LogMealWithTime(mB, "Three Check Meal", 55.0, 12.0, 20.0, 5.0, 3.0, 55); err != nil {
+		t.Fatalf("mB meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(mB, 5.5, "rapid", 0); err != nil {
+		t.Fatalf("mB bolus: %v", err)
+	}
+	seedCounterfactualRec(t, mB, 130.0, 55.0, 12.0, 20.0, 5.5, 0, 0, "Three Check Meal")
+	for _, off := range []int{60, 120, 180} {
+		if err := LogBGReading(mB.Add(time.Duration(off)*time.Minute), 145.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("mB post FS: %v", err)
+		}
+	}
+
+	rec := doJSONRequest(t, handler, http.MethodGet, "/api/research/counterfactual?days=14", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET counterfactual status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp CounterfactualScorecardResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if resp.SkippedInsufficientBG != 1 {
+		t.Errorf("skipped_insufficient_bg = %d, want 1", resp.SkippedInsufficientBG)
+	}
+	if resp.MealsEvaluated != 1 {
+		t.Fatalf("meals_evaluated = %d, want 1 (meals=%+v)", resp.MealsEvaluated, resp.Meals)
+	}
+	row := resp.Meals[0]
+	if row.MealName != "Three Check Meal" {
+		t.Errorf("evaluated meal = %q, want Three Check Meal", row.MealName)
+	}
+	if row.ComparisonMethod != "in_silico_ode" {
+		t.Errorf("comparison_method = %q, want in_silico_ode", row.ComparisonMethod)
+	}
+	if row.ObsCount != 3 || row.SampleCount != 49 || row.SparseObs {
+		t.Errorf("obs/sample/sparse = (%d, %d, %v), want (3, 49, false)", row.ObsCount, row.SampleCount, row.SparseObs)
+	}
+}
+
+func TestCounterfactualScorecard_AdherenceAndUnoptimizedFiltering(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+	handler := enableCORS(buildAPIMux())
+
+	now := nowUTC().Truncate(time.Minute)
+	seedCounterfactualClinicalBasics(t, now)
+
+	seedMealCGM := func(tMeal time.Time) {
+		t.Helper()
+		for k := 12; k >= 0; k-- {
+			if err := LogBGReading(tMeal.Add(-time.Duration(k*5)*time.Minute), 130.0, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("pre CGM: %v", err)
+			}
+		}
+		for k := 1; k <= 12; k++ {
+			if err := LogBGReading(tMeal.Add(time.Duration(k*15)*time.Minute), 140.0, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("post CGM: %v", err)
+			}
+		}
+	}
+
+	// 1. FOLLOWED: 50g carbs, rec 5.0U upfront, delivered 5.0U rapid.
+	m1 := now.Add(-60 * time.Hour)
+	seedMealCGM(m1)
+	if err := LogMealWithTime(m1, "Followed Bowl", 50.0, 10.0, 20.0, 4.0, 3.0, 55); err != nil {
+		t.Fatalf("m1 meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(m1, 5.0, "rapid", 0); err != nil {
+		t.Fatalf("m1 bolus: %v", err)
+	}
+	seedCounterfactualRec(t, m1, 130.0, 50.0, 10.0, 20.0, 5.0, 0, 0, "Followed Bowl")
+
+	// 2. DEVIATED by dose (> +-15%): 50g carbs, rec 5.0U upfront, delivered 2.0U rapid.
+	m2 := now.Add(-48 * time.Hour)
+	seedMealCGM(m2)
+	if err := LogMealWithTime(m2, "Underdosed Pasta", 50.0, 10.0, 15.0, 4.0, 2.0, 60); err != nil {
+		t.Fatalf("m2 meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(m2, 2.0, "rapid", 0); err != nil {
+		t.Fatalf("m2 bolus: %v", err)
+	}
+	seedCounterfactualRec(t, m2, 130.0, 50.0, 10.0, 15.0, 5.0, 0, 0, "Underdosed Pasta")
+
+	// 3. DEVIATED by delivery strategy: rec 2.0U imm + 4.0U extended/90m, delivered 6.0U rapid upfront.
+	m3 := now.Add(-36 * time.Hour)
+	seedMealCGM(m3)
+	if err := LogMealWithTime(m3, "Strategy Deviated Pizza", 60.0, 25.0, 22.0, 5.0, 3.0, 60); err != nil {
+		t.Fatalf("m3 meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(m3, 6.0, "rapid", 0); err != nil {
+		t.Fatalf("m3 bolus: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO recommendation_log
+		(created_at, starting_bg, model_name, lstm_enabled, meal_carbs_g, meal_fat_g, meal_protein_g,
+		 recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
+		 recommended_extended, recommended_extended_duration_min, recommended_extended_start_min, delivery_mode, user_notes)
+		VALUES (?, 130.0, 'Stubbington-Padova', 0, 60.0, 25.0, 22.0, 2.0, 4.0, 0, 0, 4.0, 90, 0, 'extended_wave', 'Strategy Deviated Pizza')`,
+		m3.UTC().Format("2006-01-02 15:04:05"),
+	); err != nil {
+		t.Fatalf("m3 rec: %v", err)
+	}
+
+	// 4. Unoptimized meal: 45g logged in meals + 4.5U bolus, no recommendation_log row.
+	m4 := now.Add(-24 * time.Hour)
+	seedMealCGM(m4)
+	if err := LogMealWithTime(m4, "Unoptimized Taco", 45.0, 12.0, 18.0, 3.0, 2.0, 55); err != nil {
+		t.Fatalf("m4 meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(m4, 4.5, "rapid", 0); err != nil {
+		t.Fatalf("m4 bolus: %v", err)
+	}
+
+	// Default include_deviated=false
+	recDefault := doJSONRequest(t, handler, http.MethodGet, "/api/research/counterfactual?days=14", nil)
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("default GET status=%d body=%s", recDefault.Code, recDefault.Body.String())
+	}
+	var respDefault CounterfactualScorecardResponse
+	if err := json.Unmarshal(recDefault.Body.Bytes(), &respDefault); err != nil {
+		t.Fatalf("decode default: %v", err)
+	}
+	if respDefault.IncludeDeviated {
+		t.Errorf("expected include_deviated=false by default")
+	}
+	if respDefault.MealsEvaluated != 1 {
+		t.Fatalf("default meals_evaluated = %d, want 1", respDefault.MealsEvaluated)
+	}
+	if respDefault.Meals[0].MealName != "Followed Bowl" || respDefault.Meals[0].AdherenceStatus != "followed" {
+		t.Errorf("unexpected default meal: %+v", respDefault.Meals[0])
+	}
+	if respDefault.SkippedDeviated != 2 || respDefault.SkippedUnoptimized != 1 {
+		t.Errorf("skips = (deviated=%d, unopt=%d), want (2, 1)", respDefault.SkippedDeviated, respDefault.SkippedUnoptimized)
+	}
+
+	// Opt-in include_deviated=true
+	recInc := doJSONRequest(t, handler, http.MethodGet, "/api/research/counterfactual?days=14&include_deviated=true", nil)
+	if recInc.Code != http.StatusOK {
+		t.Fatalf("include_deviated GET status=%d body=%s", recInc.Code, recInc.Body.String())
+	}
+	var respInc CounterfactualScorecardResponse
+	if err := json.Unmarshal(recInc.Body.Bytes(), &respInc); err != nil {
+		t.Fatalf("decode include_deviated: %v", err)
+	}
+	if !respInc.IncludeDeviated {
+		t.Errorf("expected include_deviated=true")
+	}
+	if respInc.MealsEvaluated != 3 {
+		t.Fatalf("include_deviated meals_evaluated = %d, want 3", respInc.MealsEvaluated)
+	}
+	if respInc.SkippedDeviated != 0 || respInc.SkippedUnoptimized != 1 {
+		t.Errorf("include_deviated skips = (deviated=%d, unopt=%d), want (0, 1)", respInc.SkippedDeviated, respInc.SkippedUnoptimized)
+	}
+	deviatedCount := 0
+	for _, m := range respInc.Meals {
+		if m.AdherenceStatus == "deviated" {
+			deviatedCount++
+		}
+	}
+	if deviatedCount != 2 {
+		t.Errorf("deviated rows count = %d, want 2", deviatedCount)
+	}
+
+	// Invalid include_deviated param
+	recBad := doJSONRequest(t, handler, http.MethodGet, "/api/research/counterfactual?days=14&include_deviated=invalid", nil)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid include_deviated, got %d", recBad.Code)
+	}
+}
+
+func TestCounterfactualScorecard_SamplingParity(t *testing.T) {
+	t.Run("in_silico_ode identity parity", func(t *testing.T) {
+		setupTestDB(t)
+		seedChampionParamsForSyncTest(t)
+		now := nowUTC().Truncate(time.Minute)
+		seedCounterfactualClinicalBasics(t, now)
+
+		mealTime := now.Add(-12 * time.Hour)
+		for _, off := range []int{-90, -45, -10} {
+			if err := LogBGReading(mealTime.Add(time.Duration(off)*time.Minute), 132.0, "fingerstick", "manual"); err != nil {
+				t.Fatalf("pre FS: %v", err)
+			}
+		}
+
+		cState, err := buildCausalEnKFStateAt(db, 81.87, 8, mealTime.Add(-5*time.Second))
+		if err != nil {
+			t.Fatalf("buildCausalEnKFStateAt: %v", err)
+		}
+		rawRef, ok := computeICRReferenceBolus(50.0, cState.EstMean, 110.0, 10.0, 40.0, cState.IOB)
+		if !ok {
+			t.Fatalf("computeICRReferenceBolus failed")
+		}
+		exactClinicalU := round1Clean(rawRef)
+
+		if err := LogMealWithTime(mealTime, "Parity FS Meal", 50.0, 8.0, 18.0, 4.0, 3.0, 55); err != nil {
+			t.Fatalf("meal: %v", err)
+		}
+		if err := LogInsulinWithDuration(mealTime, exactClinicalU, "rapid", 0); err != nil {
+			t.Fatalf("bolus: %v", err)
+		}
+		seedCounterfactualRec(t, mealTime, cState.EstMean, 50.0, 8.0, 18.0, exactClinicalU, 0, 0, "Parity FS Meal")
+		for _, off := range []int{60, 120, 180} {
+			if err := LogBGReading(mealTime.Add(time.Duration(off)*time.Minute), 150.0, "fingerstick", "manual"); err != nil {
+				t.Fatalf("post FS: %v", err)
+			}
+		}
+
+		resp, err := ComputeCounterfactualScorecard(db, 14, now, time.UTC)
+		if err != nil {
+			t.Fatalf("ComputeCounterfactualScorecard: %v", err)
+		}
+		if resp.MealsEvaluated != 1 {
+			t.Fatalf("meals_evaluated = %d, want 1", resp.MealsEvaluated)
+		}
+		row := resp.Meals[0]
+		if row.ComparisonMethod != "in_silico_ode" || row.SampleCount != 49 {
+			t.Fatalf("method/sample = (%q, %d), want (in_silico_ode, 49)", row.ComparisonMethod, row.SampleCount)
+		}
+		if row.ActualPeakBG != row.ClinicalPeakBG || row.ActualMinBG != row.ClinicalMinBG || row.ActualTIRPct != row.ClinicalTIRPct {
+			t.Errorf("expected identical metrics for identical upfront bolus: actual=(%.1f, %.1f, %.1f) clinical=(%.1f, %.1f, %.1f)",
+				row.ActualPeakBG, row.ActualMinBG, row.ActualTIRPct, row.ClinicalPeakBG, row.ClinicalMinBG, row.ClinicalTIRPct)
+		}
+		if row.PeakDeltaMgDl != 0 || row.MinDeltaMgDl != 0 || row.TIRDeltaPct != 0 || row.Outcome != "tie" {
+			t.Errorf("expected zero deltas and tie, got peakDelta=%.1f minDelta=%.1f tirDelta=%.1f outcome=%q",
+				row.PeakDeltaMgDl, row.MinDeltaMgDl, row.TIRDeltaPct, row.Outcome)
+		}
+	})
+
+	t.Run("cgm_matched timestamp parity", func(t *testing.T) {
+		setupTestDB(t)
+		seedChampionParamsForSyncTest(t)
+		now := nowUTC().Truncate(time.Minute)
+		seedCounterfactualClinicalBasics(t, now)
+
+		mealTime := now.Add(-12 * time.Hour)
+		for k := 12; k >= 0; k-- {
+			if err := LogBGReading(mealTime.Add(-time.Duration(k*5)*time.Minute), 135.0, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("pre CGM: %v", err)
+			}
+		}
+
+		cState, err := buildCausalEnKFStateAt(db, 81.87, 8, mealTime.Add(-5*time.Second))
+		if err != nil {
+			t.Fatalf("buildCausalEnKFStateAt: %v", err)
+		}
+		rawRef, ok := computeICRReferenceBolus(60.0, cState.EstMean, 110.0, 10.0, 40.0, cState.IOB)
+		if !ok {
+			t.Fatalf("computeICRReferenceBolus failed")
+		}
+		clinicalU := round1Clean(rawRef)
+		sched := mpc.DoseSchedule{
+			MealStartMin: 0,
+			Boluses:      []mpc.DiscreteBolus{{AtMin: 0, Units: clinicalU}},
+		}
+		cfTraj, _ := mpc.PredictScheduleTrajectory(cState.PosteriorModel.Clone(), sched, 240, 60.0, 0, 0, 0, 0, 0)
+		if len(cfTraj) == 0 {
+			t.Fatalf("empty cfTraj")
+		}
+
+		// Seed CGM readings ONLY at [15, 180, 210, 240] min (skipping the +60..+120m peak!),
+		// with exact values from the clinical trajectory at those exact timestamps.
+		sampleMins := []int{15, 180, 210, 240}
+		for _, m := range sampleMins {
+			val := interpolateTrajectoryAtMinute(cfTraj, float64(m))
+			if err := LogBGReading(mealTime.Add(time.Duration(m)*time.Minute), val, "cgm", "Dexcom"); err != nil {
+				t.Fatalf("post CGM @%dm: %v", m, err)
+			}
+		}
+		if err := LogMealWithTime(mealTime, "Matched Timestamp Meal", 60.0, 0.0, 0.0, 0.0, 0.0, 0); err != nil {
+			t.Fatalf("meal: %v", err)
+		}
+		if err := LogInsulinWithDuration(mealTime, clinicalU, "rapid", 0); err != nil {
+			t.Fatalf("bolus: %v", err)
+		}
+		seedCounterfactualRec(t, mealTime, cState.EstMean, 60.0, 0.0, 0.0, clinicalU, 0, 0, "Matched Timestamp Meal")
+
+		resp, err := ComputeCounterfactualScorecard(db, 14, now, time.UTC)
+		if err != nil {
+			t.Fatalf("ComputeCounterfactualScorecard: %v", err)
+		}
+		if resp.MealsEvaluated != 1 {
+			t.Fatalf("meals_evaluated = %d, want 1", resp.MealsEvaluated)
+		}
+		row := resp.Meals[0]
+		if row.ComparisonMethod != "cgm_matched" || row.SampleCount != 4 || row.ObsCount != 4 {
+			t.Fatalf("method/sample/obs = (%q, %d, %d), want (cgm_matched, 4, 4)", row.ComparisonMethod, row.SampleCount, row.ObsCount)
+		}
+		if row.ActualPeakBG != row.ClinicalPeakBG || row.ActualMinBG != row.ClinicalMinBG || row.ActualTIRPct != row.ClinicalTIRPct {
+			t.Errorf("expected matched-timestamp parity: actual=(%.1f, %.1f, %.1f) clinical=(%.1f, %.1f, %.1f)",
+				row.ActualPeakBG, row.ActualMinBG, row.ActualTIRPct, row.ClinicalPeakBG, row.ClinicalMinBG, row.ClinicalTIRPct)
+		}
+		if row.PeakDeltaMgDl != 0 || row.TIRDeltaPct != 0 || row.Outcome != "tie" {
+			t.Errorf("expected zero deltas and tie, got peakDelta=%.1f tirDelta=%.1f outcome=%q",
+				row.PeakDeltaMgDl, row.TIRDeltaPct, row.Outcome)
+		}
+	})
 }

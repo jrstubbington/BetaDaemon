@@ -1,6 +1,76 @@
-import type { CounterfactualMealRow, CounterfactualOutcome } from '../../types';
+import type {
+  CounterfactualComparisonMethod,
+  CounterfactualMealRow,
+  CounterfactualOutcome,
+  CounterfactualScorecardResponse,
+} from '../../types';
 
 export type OutcomeFilter = 'all' | CounterfactualOutcome;
+
+export interface ComparisonCellLabels {
+  dosing: string;
+  peak: string;
+  nadir: string;
+  tir: string;
+}
+
+export function getComparisonMethodBadge(meal: CounterfactualMealRow): string {
+  if (meal.comparison_method === 'in_silico_ode') {
+    return 'In-Silico Delivered vs. Clinical Upfront';
+  }
+  const n = meal.sample_count || meal.obs_count;
+  return `Matched-Timestamp CGM (n=${n})`;
+}
+
+export function getComparisonCellLabels(method: CounterfactualComparisonMethod): ComparisonCellLabels {
+  if (method === 'in_silico_ode') {
+    return {
+      dosing: 'Dosing (Delivered vs. Clinical Upfront)',
+      peak: 'Peak BG (Delivered ODE vs. Clinical)',
+      nadir: 'Nadir BG (Delivered ODE vs. Clinical)',
+      tir: '0–4h TIR (Delivered ODE vs. Clinical)',
+    };
+  }
+  return {
+    dosing: 'Dosing (Delivered vs. Clinical Upfront)',
+    peak: 'Peak BG (CGM vs. Matched Clinical)',
+    nadir: 'Nadir BG (CGM vs. Matched Clinical)',
+    tir: '0–4h TIR (CGM vs. Matched Clinical)',
+  };
+}
+
+export function summarizeSkippedMeals(
+  data: CounterfactualScorecardResponse
+): { total: number; summaryText: string } {
+  const overlapping = data.skipped_overlapping ?? 0;
+  const sparse = data.skipped_insufficient_bg ?? 0;
+  const smallSnack = data.skipped_small_snack ?? 0;
+  const deviated = data.skipped_deviated ?? 0;
+  const unoptimized = data.skipped_unoptimized ?? 0;
+  const excluded = data.skipped_excluded ?? 0;
+  const noState = data.skipped_no_state ?? 0;
+
+  const deviatedUnopt = deviated + unoptimized;
+  const total = overlapping + sparse + smallSnack + deviatedUnopt + excluded + noState;
+
+  const parts = [
+    `${overlapping} overlapping window`,
+    `${sparse} sparse (<3 BG)`,
+    `${smallSnack} small snack (<20g)`,
+    `${deviatedUnopt} deviated/unoptimized`,
+  ];
+  if (excluded > 0) {
+    parts.push(`${excluded} site leak/occlusion`);
+  }
+  if (noState > 0) {
+    parts.push(`${noState} missing EnKF state`);
+  }
+
+  return {
+    total,
+    summaryText: `Excluded ${total} meals: ${parts.join(' · ')}.`,
+  };
+}
 
 function round1(val: number): number {
   const r = (val < 0 ? -1 : 1) * (Math.round(Math.abs(val) * 10) / 10);
