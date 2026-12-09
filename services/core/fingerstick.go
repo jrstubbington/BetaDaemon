@@ -671,6 +671,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		}
 	}
 
+	localLoc := defaultResidualLocation()
 	sleepSessions := QuerySleepSessionsForReplay(getDB(), simStart, now)
 
 	evalStartIdx := 0
@@ -761,13 +762,13 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		}
 
 		if !stepTime.IsZero() {
-			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, time.Local); wakeTS != nil {
+			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, localLoc); wakeTS != nil {
 				step.HasWakeTime = true
 				step.MinutesSinceWake = stepTime.Sub(*wakeTS).Minutes()
 			}
 		}
 
-		enkf.PredictStep(step, stepTime, activityLevel)
+		enkf.PredictStep(step, stepTime.In(localLoc), activityLevel)
 		if step.HasBG && step.BGError > 0 {
 			src := step.BGSource
 			if src == "fingerstick_hi" {
@@ -869,7 +870,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		High:      estHigh,
 	})
 
-	nowWake := ResolveDailyWakeTimeFromSessions(sleepSessions, now, time.Local)
+	nowWake := ResolveDailyWakeTimeFromSessions(sleepSessions, now, localLoc)
 	if nowWake != nil {
 		minSinceWake := now.Sub(*nowWake).Minutes()
 		enkf.SetWakeMinutes(true, minSinceWake)

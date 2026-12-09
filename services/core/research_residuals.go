@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"betadaemon/core/filter"
+	"betadaemon/core/foodlib"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 )
@@ -425,9 +427,73 @@ func AggregateEnKFResiduals(
 	return resp
 }
 
+// EnKFReplayForcingConfig parameterizes Dawn, FOTF, and Caffeine forcing
+// during causal EnKF residual replay (used by production breakdown and local diagnostics).
+type EnKFReplayForcingConfig struct {
+	UseCustomForcing bool
+	ADawn            float64
+	AFotf            float64
+	DisableFOTF      bool
+	DisableCaffeine  bool
+	BackfillCaffeine bool
+}
+
+func connTableHasColumn(conn *sql.DB, table, column string) bool {
+	if conn == nil {
+		return false
+	}
+	rows, err := conn.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil {
+			if strings.EqualFold(name, column) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func querySensorChangeTimesFromConn(conn *sql.DB, end time.Time) []time.Time {
+	if conn == nil {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT timestamp FROM sensor_changes WHERE datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+		end.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var tsStr string
+		if rows.Scan(&tsStr) == nil {
+			if ts, pErr := parseFlexibleTimestamp(tsStr); pErr == nil {
+				out = append(out, ts.UTC())
+			}
+		}
+	}
+	return out
+}
+
 // ComputeEnKFResidualBreakdown runs a strictly causal read-only EnKF replay over
 // the trailing `days` window and aggregates signed residuals (actual - predicted).
 func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *time.Location) (*EnKFResidualBreakdownResponse, error) {
+	resp, _, err := computeEnKFResidualsWithForcing(conn, days, now, loc, EnKFReplayForcingConfig{})
+	return resp, err
+}
+
+func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc *time.Location, cfg EnKFReplayForcingConfig) (*EnKFResidualBreakdownResponse, []EnKFResidualPoint, error) {
 	if days <= 0 {
 		days = defaultResearchResidualsDays
 	}
@@ -445,7 +511,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 
 	resp := emptyEnKFResidualBreakdown(days, startUTC, endUTC)
 	if conn == nil {
-		return resp, nil
+		return resp, nil, nil
 	}
 
 	startStr := startUTC.Format("2006-01-02 15:04:05")
@@ -493,31 +559,49 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 		resp.DataMode = dataMode
 		resp.CGMCoveragePct = cgmCoveragePct
 		resp.SparseData = true
-		return resp, nil
+		return resp, nil, nil
 	}
 
-	// Bulk-load meals (within [startUTC, endUTC)), boluses (within [startUTC-4h, endUTC)),
-	// programmed basals, activity steps, site/sensor changes, and stimulant meds.
+	// Bulk-load meals (including prior 18h window for caffeine pre-seeding), boluses,
+	// programmed basals, activity steps, site/sensor changes, sleep sessions, and meds.
 	type residualMeal struct {
-		ts                            time.Time
-		carbs, fat, protein, su, fi, gi float64
+		ts                                  time.Time
+		name                                string
+		carbs, fat, protein, su, fi, gi, cf float64
 	}
-	var meals []residualMeal
-	if rows, err := conn.Query(`SELECT timestamp, carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0)
+	hasMealCaffCol := connTableHasColumn(conn, "meals", "caffeine_mg")
+	mealCaffSelect := "0.0"
+	if hasMealCaffCol {
+		mealCaffSelect = "COALESCE(caffeine_mg,0)"
+	}
+	mealQueryStartStr := startUTC.Add(-18 * time.Hour).Format("2006-01-02 15:04:05")
+	var allMeals []residualMeal
+	if rows, err := conn.Query(`SELECT timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0), `+mealCaffSelect+`
 		FROM meals
 		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
-		ORDER BY datetime(timestamp) ASC`, startStr, endStr); err == nil {
+		ORDER BY datetime(timestamp) ASC`, mealQueryStartStr, endStr); err == nil {
 		for rows.Next() {
 			var tsStr string
 			var rm residualMeal
-			if scanErr := rows.Scan(&tsStr, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi); scanErr == nil {
+			if scanErr := rows.Scan(&tsStr, &rm.name, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi, &rm.cf); scanErr == nil {
 				if ts, pErr := parseFlexibleTimestamp(tsStr); pErr == nil {
 					rm.ts = ts.UTC()
-					meals = append(meals, rm)
+					if cfg.DisableCaffeine {
+						rm.cf = 0
+					} else if cfg.BackfillCaffeine && rm.cf <= 0 {
+						rm.cf = foodlib.InferDefaultCaffeineMg(rm.name)
+					}
+					allMeals = append(allMeals, rm)
 				}
 			}
 		}
 		rows.Close()
+	}
+	var meals []residualMeal
+	for _, rm := range allMeals {
+		if !rm.ts.Before(startUTC) {
+			meals = append(meals, rm)
+		}
 	}
 
 	bolusQueryStartStr := startUTC.Add(-4 * time.Hour).Format("2006-01-02 15:04:05")
@@ -576,7 +660,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 	for _, sc := range siteChanges {
 		siteTimes = append(siteTimes, sc.ts.UTC())
 	}
-	sensorTimes, _ := GetSensorChangeTimesUpTo(endUTC)
+	sensorTimes := querySensorChangeTimesFromConn(conn, endUTC)
 	medDoses, _ := fetchMedicationDosesFromConn(conn, startUTC.Add(-48*time.Hour), endUTC.Add(5*time.Minute))
 
 	// Anchor simulation start to the earliest event in [startUTC, endUTC).
@@ -597,7 +681,12 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 		resp.DataMode = dataMode
 		resp.CGMCoveragePct = cgmCoveragePct
 		resp.SparseData = true
-		return resp, nil
+		return resp, nil, nil
+	}
+
+	var sleepSessions []SleepSession
+	if !cfg.DisableFOTF {
+		sleepSessions = QuerySleepSessionsForReplay(conn, simStart, endUTC)
 	}
 
 	steps := make([]mpc.TimeStep, numSteps)
@@ -620,7 +709,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 		localT := t.In(loc)
 		hr := float64(localT.Hour()) + float64(localT.Minute())/60.0
 
-		var sumCarbs, sumFat, sumProt, sumSugar, sumFiber, giNum float64
+		var sumCarbs, sumFat, sumProt, sumSugar, sumFiber, sumCaff, giNum float64
 		for mealPtr < len(meals) && meals[mealPtr].ts.Before(tEnd) {
 			m := meals[mealPtr]
 			sumCarbs += m.carbs
@@ -628,6 +717,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 			sumProt += m.protein
 			sumSugar += m.su
 			sumFiber += m.fi
+			sumCaff += m.cf
 			if m.carbs > 0 && m.gi > 0 {
 				giNum += m.carbs * m.gi
 			}
@@ -651,13 +741,14 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 			actPtr++
 		}
 
-		steps[i] = mpc.TimeStep{
+		tsStep := mpc.TimeStep{
 			Timestamp:     t.Format(time.RFC3339),
 			CarbsG:        sumCarbs,
 			FatG:          sumFat,
 			ProteinG:      sumProt,
 			SugarsG:       sumSugar,
 			FiberG:        sumFiber,
+			CaffeineMg:    sumCaff,
 			GlycemicIndex: weightedGI,
 			BasalRateUHr:  basalRateAt(tEnd),
 			TimeSin:       math.Sin(2.0 * math.Pi * hr / 24.0),
@@ -665,6 +756,13 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 			TimeSinceMeal: tsm,
 			StepRate:      stepSum / 5.0,
 		}
+		if !cfg.DisableFOTF {
+			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, t, loc); wakeTS != nil {
+				tsStep.HasWakeTime = true
+				tsStep.MinutesSinceWake = t.Sub(*wakeTS).Minutes()
+			}
+		}
+		steps[i] = tsStep
 	}
 
 	// Populate discrete boluses (deduplicated) and extended square waves.
@@ -687,6 +785,22 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 	champParams := fetchChampionParamsFromConn(conn)
 	firstSrc := normalizeBacktestBGSource(firstObs.source, "cgm")
 	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, firstSrc == "cgm")
+	if cfg.UseCustomForcing {
+		for _, sm := range enkf.Models {
+			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)
+		}
+	}
+	if !cfg.DisableCaffeine {
+		for _, rm := range allMeals {
+			if rm.cf <= 0 || !rm.ts.Before(simStart) {
+				continue
+			}
+			elapsedMin := simStart.Sub(rm.ts).Minutes()
+			if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
+				enkf.AddCaffeineDoseAtOffset(elapsedMin, rm.cf)
+			}
+		}
+	}
 
 	optMeds := make([]optimizer.MedicationDose, 0, len(medDoses))
 	for _, md := range medDoses {
@@ -746,7 +860,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 		if activityLevel > 1.0 {
 			activityLevel = 1.0
 		}
-		enkf.PredictStep(steps[i], t, activityLevel)
+		enkf.PredictStep(steps[i], t.In(loc), activityLevel)
 
 		for bgPtr < len(bgs) && bgs[bgPtr].ts.Before(tEnd) {
 			obs := bgs[bgPtr]
@@ -794,7 +908,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 	agg.CGMCoveragePct = cgmCoveragePct
 	agg.DataMode = dataMode
 	agg.SparseData = dataMode != "cgm" || cgmCoveragePct < 50.0 || agg.TotalObservations < residualLowSampleThreshold
-	return agg, nil
+	return agg, residualPts, nil
 }
 
 func classifyResidualDataMode(cgmCount, fsCount int, cgmCoveragePct float64) string {

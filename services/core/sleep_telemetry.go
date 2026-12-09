@@ -299,16 +299,19 @@ func GetSleepSummary24h(ctx context.Context, conn *sql.DB, at time.Time) (SleepS
 }
 
 // ResolveDailyWakeTimeFromSessions determines the causal morning wake timestamp
-// for the local calendar day of `at` from stored sleep_sessions. It ignores
-// explicit naps (is_nap == true), merges fragments within a 90-minute gap, and
-// selects the episode ending in [03:00, min(14:00, at)] whose total merged sleep
-// duration is >= 60 minutes. Returns nil when no qualifying wake event exists.
+// for the local calendar day of `at` from stored sleep_sessions. It merges
+// fragments within a 90-minute gap, excludes standalone daytime naps (all spans
+// marked is_nap == true and starting in [10:00, 20:00) local time), and
+// selects the qualifying episode ending in [03:00, min(14:00, at)] local time
+// whose total merged sleep duration is >= 60 minutes. When loc is nil it falls
+// back to defaultResidualLocation() so UTC containers preserve local wake times.
+// Returns nil when the user is still asleep or no qualifying wake event exists.
 func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc *time.Location) *time.Time {
 	if at.IsZero() || len(sessions) == 0 {
 		return nil
 	}
 	if loc == nil {
-		loc = time.Local
+		loc = defaultResidualLocation()
 	}
 	atUTC := at.UTC()
 	localAt := atUTC.In(loc)
@@ -325,12 +328,10 @@ func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc
 	type sleepSpan struct {
 		start time.Time
 		end   time.Time
+		isNap bool
 	}
 	spans := make([]sleepSpan, 0, len(sessions))
 	for _, s := range sessions {
-		if s.IsNap != nil && *s.IsNap {
-			continue
-		}
 		st, err := parseCanonicalUTC(s.StartUTC)
 		if err != nil {
 			continue
@@ -339,7 +340,18 @@ func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc
 		if err != nil || !en.After(st) {
 			continue
 		}
-		spans = append(spans, sleepSpan{start: st, end: en})
+		isNap := s.IsNap != nil && *s.IsNap
+		localStartHour := st.In(loc).Hour()
+		isStandaloneDaytimeNap := isNap && localStartHour >= 10 && localStartHour < 20
+		// Strict causality: only sessions that have concluded by `at` can define a
+		// wake event; if a non-daytime-nap session is currently in progress, return nil.
+		if en.After(atUTC) {
+			if !st.After(atUTC) && !isStandaloneDaytimeNap {
+				return nil
+			}
+			continue
+		}
+		spans = append(spans, sleepSpan{start: st, end: en, isNap: isNap})
 	}
 	if len(spans) == 0 {
 		return nil
@@ -356,24 +368,32 @@ func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc
 	const minSleepDur = 60 * time.Minute
 
 	type sleepEpisode struct {
-		start time.Time
-		end   time.Time
+		start  time.Time
+		end    time.Time
+		allNap bool
 	}
-	episodes := []sleepEpisode{{start: spans[0].start, end: spans[0].end}}
+	episodes := []sleepEpisode{{start: spans[0].start, end: spans[0].end, allNap: spans[0].isNap}}
 	for _, sp := range spans[1:] {
 		last := &episodes[len(episodes)-1]
 		if !sp.start.After(last.end.Add(maxGap)) {
 			if sp.end.After(last.end) {
 				last.end = sp.end
 			}
+			last.allNap = last.allNap && sp.isNap
 		} else {
-			episodes = append(episodes, sleepEpisode{start: sp.start, end: sp.end})
+			episodes = append(episodes, sleepEpisode{start: sp.start, end: sp.end, allNap: sp.isNap})
 		}
 	}
 
 	var bestWake *time.Time
 	for _, ep := range episodes {
 		if ep.end.Sub(ep.start) < minSleepDur {
+			continue
+		}
+		// Ignore standalone daytime naps; overnight/early-morning fragments marked
+		// is_nap=1 by Fitbit/Google Health (<3h chunks) remain eligible.
+		startHour := ep.start.In(loc).Hour()
+		if ep.allNap && startHour >= 10 && startHour < 20 {
 			continue
 		}
 		if ep.end.Before(wakeMin) || ep.end.After(wakeMax) {
@@ -387,14 +407,14 @@ func ResolveDailyWakeTimeFromSessions(sessions []SleepSession, at time.Time, loc
 	return bestWake
 }
 
-// QuerySleepSessionsForReplay reads stored sleep sessions overlapping [start-18h, end)
+// QuerySleepSessionsForReplay reads stored sleep sessions overlapping [start-24h, end)
 // for causal wake-time resolution during EnKF replay, returning nil gracefully if the
 // database or sleep_sessions table is unavailable.
 func QuerySleepSessionsForReplay(conn *sql.DB, start, end time.Time) []SleepSession {
 	if conn == nil || !end.After(start) {
 		return nil
 	}
-	sessions, err := ReadSleepSessionsRange(context.Background(), conn, start.Add(-18*time.Hour), end, "")
+	sessions, err := ReadSleepSessionsRange(context.Background(), conn, start.Add(-24*time.Hour), end, "")
 	if err != nil {
 		return nil
 	}

@@ -280,7 +280,10 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		}
 		sm.SetTimeSinceMeal(step.TimeSinceMeal)
 		if !stepTime.IsZero() {
-			localTS := stepTime.Local()
+			localTS := stepTime
+			if localTS.Location() == time.UTC {
+				localTS = stepTime.Local()
+			}
 			sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
 		}
 		sm.SetActivityLevel(activityLevel)

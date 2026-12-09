@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"betadaemon/core/filter"
 	"betadaemon/core/mpc"
+	"betadaemon/core/optimizer"
 )
 
 func TestResolveDailyWakeTimeFromSessions(t *testing.T) {
@@ -197,5 +199,80 @@ func TestZeroCarbCaffeineDrinkPreservesFastingAndCounterfactuals(t *testing.T) {
 	}
 	if math.IsNaN(stateResp.MorningForcing.ADawn) || math.IsNaN(stateResp.MorningForcing.AFotf) {
 		t.Fatalf("unexpected NaN forcing amplitudes: %+v", stateResp.MorningForcing)
+	}
+}
+
+func TestResolveDailyWakeTimeFromSessions_ProdShapesAndUTCContainer(t *testing.T) {
+	// Simulate an Alpine container whose process timezone is UTC while user sleeps
+	// and wakes in America/Chicago (CST, UTC-6).
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+	t.Setenv("TZ", "")
+	t.Setenv("BETADAEMON_TIMEZONE", "America/Chicago")
+
+	tr := true
+	sessions := []SleepSession{
+		// Dec 5: fragmented overnight sleep marked is_nap=1 by Fitbit/Google Health (<3h chunks)
+		{Source: "google_health", StartUTC: "2026-12-05T05:48:00.000000000Z", EndUTC: "2026-12-05T08:39:00.000000000Z", DurationMin: 171, IsNap: &tr},
+		{Source: "google_health", StartUTC: "2026-12-05T09:42:00.000000000Z", EndUTC: "2026-12-05T12:14:00.000000000Z", DurationMin: 152, IsNap: &tr},
+		// Dec 7: overnight NULL + morning continuation is_nap=1 ending 09:01 CST (15:01Z)
+		{Source: "google_health", StartUTC: "2026-12-07T05:34:00.000000000Z", EndUTC: "2026-12-07T13:23:00.000000000Z", DurationMin: 469, IsNap: nil},
+		{Source: "google_health", StartUTC: "2026-12-07T13:48:00.000000000Z", EndUTC: "2026-12-07T15:01:00.000000000Z", DurationMin: 73, IsNap: &tr},
+		// Dec 9 (today): single 10h 43m session ending 09:32 CST (15:32Z > 14:00Z)
+		{Source: "google_health", StartUTC: "2026-12-09T04:49:00.000000000Z", EndUTC: "2026-12-09T15:32:00.000000000Z", DurationMin: 643, IsNap: nil},
+		// Daytime afternoon nap (13:00..13:45 CST on Dec 9) must be ignored
+		{Source: "google_health", StartUTC: "2026-12-09T19:00:00.000000000Z", EndUTC: "2026-12-09T19:45:00.000000000Z", DurationMin: 45, IsNap: &tr},
+	}
+
+	// Passing loc=nil on a UTC container must resolve America/Chicago wake times accurately.
+	atTodayMorning := time.Date(2026, 12, 9, 16, 15, 0, 0, time.UTC) // 10:15 CST
+	gotToday := ResolveDailyWakeTimeFromSessions(sessions, atTodayMorning, nil)
+	wantToday := time.Date(2026, 12, 9, 15, 32, 0, 0, time.UTC)
+	if gotToday == nil || !gotToday.Equal(wantToday) {
+		t.Fatalf("today wake on UTC host (loc=nil) = %v, want %v", gotToday, wantToday)
+	}
+
+	// Still asleep at 08:30 CST (14:30Z) -> must return nil.
+	atStillAsleep := time.Date(2026, 12, 9, 14, 30, 0, 0, time.UTC)
+	if got := ResolveDailyWakeTimeFromSessions(sessions, atStillAsleep, nil); got != nil {
+		t.Fatalf("expected nil while asleep at 14:30Z, got %v", *got)
+	}
+
+	// Daytime afternoon nap must not alter Dec 9 wake at 14:30 CST (20:30Z).
+	gotAfternoon := ResolveDailyWakeTimeFromSessions(sessions, time.Date(2026, 12, 9, 20, 30, 0, 0, time.UTC), nil)
+	if gotAfternoon == nil || !gotAfternoon.Equal(wantToday) {
+		t.Fatalf("afternoon wake with nap present = %v, want %v", gotAfternoon, wantToday)
+	}
+
+	// Dec 7 fragmented overnight + morning continuation (is_nap=1) merges to 15:01Z (09:01 CST).
+	atDec7 := time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC)
+	gotDec7 := ResolveDailyWakeTimeFromSessions(sessions, atDec7, nil)
+	wantDec7 := time.Date(2026, 12, 7, 15, 1, 0, 0, time.UTC)
+	if gotDec7 == nil || !gotDec7.Equal(wantDec7) {
+		t.Fatalf("Dec 7 merged wake = %v, want %v", gotDec7, wantDec7)
+	}
+
+	// Dec 5 overnight segments marked is_nap=1 merge to 12:14Z (06:14 CST).
+	atDec5 := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	gotDec5 := ResolveDailyWakeTimeFromSessions(sessions, atDec5, nil)
+	wantDec5 := time.Date(2026, 12, 5, 12, 14, 0, 0, time.UTC)
+	if gotDec5 == nil || !gotDec5.Equal(wantDec5) {
+		t.Fatalf("Dec 5 overnight wake = %v, want %v", gotDec5, wantDec5)
+	}
+
+	// Verify EnKF.PredictStep honors explicit non-UTC location on stepTime even when time.Local == UTC.
+	chicagoLoc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	enkf := filter.NewEnKF(81.87, 1.0, 600, 100, optimizer.DefaultStubbingtonParams(), true)
+	stepTS := time.Date(2026, 12, 9, 15, 30, 0, 0, time.UTC).In(chicagoLoc) // 09:30 CST
+	enkf.PredictStep(mpc.TimeStep{BasalRateUHr: 1.0, TimeSinceMeal: 600}, stepTS, 0)
+	// PredictStep sets WallClockHour to the step timestamp's local hour (09:30 CST = 9.500),
+	// rather than UTC (15:30).
+	gotHour := enkf.Models[0].WallClockHour
+	if math.Abs(gotHour-9.5) > 0.05 {
+		t.Fatalf("EnKF WallClockHour on UTC host with Chicago stepTime = %.3f, want 9.500", gotHour)
 	}
 }
