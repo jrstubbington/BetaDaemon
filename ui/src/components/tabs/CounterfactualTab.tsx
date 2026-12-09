@@ -183,13 +183,14 @@ export const CounterfactualScorecardContent: React.FC<{
         <div>
           <strong>{baselineLabel}:</strong>{' '}
           {data.include_deviated
-            ? 'Evaluates isolated meals (≥20g carbs, clean 0–4h window, ≥3 post-meal BG readings), including deviated decisions, '
-            : 'Evaluates isolated FOLLOWED meals (≥20g carbs, clean 0–4h window, ≥3 post-meal BG readings) '}
+            ? 'Evaluates meals (≥20g carbs, ≥3 post-meal BG readings), including deviated decisions, '
+            : 'Evaluates FOLLOWED meals (≥20g carbs, ≥3 post-meal BG readings) '}
           against a causal 100%-upfront clinical bolus (
           <code>Carbs/{data.icr.toFixed(0)} + (BG₀−{data.target_bg.toFixed(0)})/{data.cf.toFixed(0)} − IOB₀</code>
-          ). CGM windows use <strong>Matched-Timestamp</strong> sampling at the exact CGM timestamps;
-          fingerstick-only windows use <strong>In-Silico Delivered vs. Clinical Upfront</strong> ODE rollouts
-          from the identical pre-meal EnKF state on the same 5-minute grid.
+          ). CGM windows exclude overlapping 0–4h meals/boluses and use <strong>Matched-Timestamp</strong>{' '}
+          sampling; fingerstick-only windows isolate each meal using{' '}
+          <strong>In-Silico Delivered vs. Clinical Upfront</strong> ODE rollouts from the identical pre-meal
+          EnKF state on the same 5-minute grid.
         </div>
       </div>
 

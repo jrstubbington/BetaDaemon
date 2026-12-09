@@ -514,6 +514,45 @@ func plannedLastBolusTimeAndGrace(rec RecommendationLogEntry, decisionTime, meal
 	return latest, grace
 }
 
+func filterDecisionOwnBoluses(rec RecommendationLogEntry, decisionTime, mealTime time.Time) []LogbookBolusEvent {
+	if len(rec.MatchedBoluses) == 0 {
+		return nil
+	}
+	plannedLast, grace := plannedLastBolusTimeAndGrace(rec, decisionTime, mealTime)
+	cutoff := plannedLast.Add(grace)
+	own := make([]LogbookBolusEvent, 0, len(rec.MatchedBoluses))
+	for _, b := range rec.MatchedBoluses {
+		if b.DecisionID != nil && *b.DecisionID == int64(rec.ID) {
+			own = append(own, b)
+			continue
+		}
+		bTS, err := parseFlexibleTimestamp(b.Timestamp)
+		if err != nil {
+			continue
+		}
+		if !bTS.UTC().After(cutoff) {
+			own = append(own, b)
+		}
+	}
+	return own
+}
+
+func withScopedBoluses(rec RecommendationLogEntry, ownBoluses []LogbookBolusEvent) RecommendationLogEntry {
+	scoped := rec
+	scoped.MatchedBoluses = ownBoluses
+	if len(ownBoluses) > 0 {
+		sum := 0.0
+		for _, b := range ownBoluses {
+			sum += b.Units
+		}
+		rounded := math.Round(sum*100.0) / 100.0
+		scoped.AutoActualDose = &rounded
+	} else {
+		scoped.AutoActualDose = nil
+	}
+	return scoped
+}
+
 func hasCounterfactualWindowOverlap(
 	idx int,
 	resolved []counterfactualResolvedRec,
@@ -796,9 +835,11 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		weight = w
 	}
 
-	startStr := startUTC.Format("2006-01-02 15:04:05")
-	endStr := endUTC.Format("2006-01-02 15:04:05")
+	queryStartStr := startUTC.Add(-time.Hour).Format("2006-01-02 15:04:05")
+	queryEndStr := endUTC.Add(5 * time.Hour).Format("2006-01-02 15:04:05")
 
+	// Query all non-ignored recommendation_log rows (including 0g correction recommendations)
+	// so Decision Logbook enrichment lets correction decisions claim their own boluses.
 	logRows, err := conn.Query(
 		`SELECT id, created_at, starting_bg, meal_carbs_g, meal_fat_g, meal_protein_g,
 		        recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min,
@@ -806,12 +847,11 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		        COALESCE(recommended_followup, 0), COALESCE(recommended_followup_min, 0), COALESCE(delivery_mode, ''),
 		        actual_dose, user_notes, user_action
 		 FROM recommendation_log
-		 WHERE meal_carbs_g > 0
-		   AND LOWER(COALESCE(user_action, '')) NOT IN ('ignored', 'skipped', 'rejected')
+		 WHERE LOWER(COALESCE(user_action, '')) NOT IN ('ignored', 'skipped', 'rejected')
 		   AND datetime(created_at) >= datetime(?)
 		   AND datetime(created_at) <= datetime(?)
 		 ORDER BY datetime(created_at) ASC, id ASC`,
-		startStr, endStr,
+		queryStartStr, queryEndStr,
 	)
 	if err != nil {
 		return nil, err
@@ -861,23 +901,35 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		return nil, err
 	}
 
-	// Deduplicate rapid re-saves of the same meal within 20 minutes and <=5g carbs (keep latest).
-	dedupLogs := make([]RecommendationLogEntry, 0, len(rawLogs))
-	createdTimes := make([]time.Time, 0, len(rawLogs))
+	// Deduplicate rapid re-saves of the same meal within 20 minutes and <=5g carbs (keep latest),
+	// never merging 0g correction entries with meal entries.
+	allRecs := make([]RecommendationLogEntry, 0, len(rawLogs))
+	allRecTimes := make([]time.Time, 0, len(rawLogs))
 	for _, item := range rawLogs {
-		if n := len(dedupLogs); n > 0 {
-			prev := dedupLogs[n-1]
-			if item.createdAt.Sub(createdTimes[n-1]) <= 20*time.Minute && math.Abs(item.entry.MealCarbsG-prev.MealCarbsG) <= 5.0 {
-				dedupLogs[n-1] = item.entry
-				createdTimes[n-1] = item.createdAt
+		if n := len(allRecs); n > 0 && item.entry.MealCarbsG > 0 && allRecs[n-1].MealCarbsG > 0 {
+			prev := allRecs[n-1]
+			if item.createdAt.Sub(allRecTimes[n-1]) <= 20*time.Minute && math.Abs(item.entry.MealCarbsG-prev.MealCarbsG) <= 5.0 {
+				allRecs[n-1] = item.entry
+				allRecTimes[n-1] = item.createdAt
 				continue
 			}
 		}
-		dedupLogs = append(dedupLogs, item.entry)
-		createdTimes = append(createdTimes, item.createdAt)
+		allRecs = append(allRecs, item.entry)
+		allRecTimes = append(allRecTimes, item.createdAt)
 	}
 
-	enrichRecommendationLogEntriesWithConn(conn, endUTC, dedupLogs)
+	enrichRecommendationLogEntriesWithConn(conn, endUTC, allRecs)
+
+	dedupLogs := make([]RecommendationLogEntry, 0, len(allRecs))
+	createdTimes := make([]time.Time, 0, len(allRecs))
+	for i, rec := range allRecs {
+		ts := allRecTimes[i]
+		if rec.MealCarbsG <= 0 || ts.Before(startUTC) || ts.After(endUTC) {
+			continue
+		}
+		dedupLogs = append(dedupLogs, rec)
+		createdTimes = append(createdTimes, ts)
+	}
 
 	loggedMeals := queryCounterfactualLoggedMeals(conn, startUTC, endUTC)
 	allBoluses := queryCounterfactualBoluses(conn, startUTC, endUTC)
@@ -974,24 +1026,6 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 			continue
 		}
 
-		anchorTime := computeCounterfactualAnchorTime(decisionTime, mealTime, rec.MatchedBoluses)
-
-		if hasCounterfactualWindowOverlap(idx, resolved, loggedMeals, allBoluses, anchorTime, postEnd) {
-			resp.SkippedOverlapping++
-			continue
-		}
-
-		adherenceStatus, actualBolusU := resolveCounterfactualAdherence(rec)
-		if adherenceStatus == "pending" || adherenceStatus == "unlogged" ||
-			adherenceStatus == "ignored" || adherenceStatus == "skipped" || adherenceStatus == "rejected" {
-			resp.SkippedDeviated++
-			continue
-		}
-		if adherenceStatus != "followed" && !includeDeviated {
-			resp.SkippedDeviated++
-			continue
-		}
-
 		obsRows, qErr := conn.Query(
 			`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm')
 			 FROM bg_readings
@@ -1037,6 +1071,29 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		}
 		if !hasCGM && len(fsObs) < counterfactualMinPostMealObs {
 			resp.SkippedInsufficientBG++
+			continue
+		}
+
+		ownBoluses := filterDecisionOwnBoluses(rec, decisionTime, mealTime)
+		scopedRec := withScopedBoluses(rec, ownBoluses)
+		anchorTime := computeCounterfactualAnchorTime(decisionTime, mealTime, ownBoluses)
+
+		// Overlap exclusion applies when observed CGM is compared directly against the Clinical ODE.
+		// In fingerstick-only in_silico_ode mode, both BetaDaemon and Clinical roll out this isolated
+		// meal from the identical pre-meal EnKF state, so subsequent meals/corrections do not contaminate either curve.
+		if hasCGM && hasCounterfactualWindowOverlap(idx, resolved, loggedMeals, allBoluses, anchorTime, postEnd) {
+			resp.SkippedOverlapping++
+			continue
+		}
+
+		adherenceStatus, actualBolusU := resolveCounterfactualAdherence(scopedRec)
+		if adherenceStatus == "pending" || adherenceStatus == "unlogged" ||
+			adherenceStatus == "ignored" || adherenceStatus == "skipped" || adherenceStatus == "rejected" {
+			resp.SkippedDeviated++
+			continue
+		}
+		if adherenceStatus != "followed" && !includeDeviated {
+			resp.SkippedDeviated++
 			continue
 		}
 
@@ -1121,7 +1178,7 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		} else {
 			comparisonMethod = "in_silico_ode"
 			rowMode = "fingerstick"
-			deliveredSched := buildDeliveredDoseSchedule(rec, decisionTime, mealTime, anchorTime, mealOffsetMin, actualBolusU)
+			deliveredSched := buildDeliveredDoseSchedule(scopedRec, decisionTime, mealTime, anchorTime, mealOffsetMin, actualBolusU)
 			deliveredFullTraj, _ := mpc.PredictScheduleTrajectoryPlasma(
 				cState.PosteriorModel.Clone(), deliveredSched, totalHorizonMin,
 				item.carbs, item.sugar, item.fat, item.protein, item.fiber, item.gi,

@@ -836,10 +836,12 @@ func enrichRecommendationLogEntriesWithConn(conn *sql.DB, now time.Time, entries
 				}
 			}
 			// Fallback for unlinked boluses: assign to the single latest decision whose window contains it
-			// so consecutive decisions do not double-count the same bolus.
+			// (preferring decisions created at or before ts+30s over later ones) so consecutive decisions
+			// do not double-count or steal earlier boluses.
 			if targetIdx < 0 {
 				var bestTS time.Time
 				bestID := -1
+				bestAtOrBefore := false
 				for i := range entries {
 					if !validCreated[i] {
 						continue
@@ -849,10 +851,14 @@ func enrichRecommendationLogEntriesWithConn(conn *sql.DB, now time.Time, entries
 					if ts.Before(wStart) || ts.After(wEnd) {
 						continue
 					}
-					if targetIdx < 0 || createdTS[i].After(bestTS) || (createdTS[i].Equal(bestTS) && entries[i].ID > bestID) {
+					atOrBefore := !createdTS[i].After(ts.Add(30 * time.Second))
+					if targetIdx < 0 ||
+						(atOrBefore && !bestAtOrBefore) ||
+						(atOrBefore == bestAtOrBefore && (createdTS[i].After(bestTS) || (createdTS[i].Equal(bestTS) && entries[i].ID > bestID))) {
 						targetIdx = i
 						bestTS = createdTS[i]
 						bestID = entries[i].ID
+						bestAtOrBefore = atOrBefore
 					}
 				}
 			}

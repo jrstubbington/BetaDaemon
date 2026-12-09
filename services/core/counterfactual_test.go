@@ -838,3 +838,127 @@ func TestCounterfactualScorecard_SamplingParity(t *testing.T) {
 		}
 	})
 }
+
+func TestCounterfactualScorecard_FingerstickCorrectionAndFollowOnMealsIsolated(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+
+	now := nowUTC().Truncate(time.Minute)
+	seedCounterfactualClinicalBasics(t, now)
+
+	// Scenario 1 (-48h): 69g Cheerios (7.6U imm + 1.8U @ 45m, 30m prebolus) followed by two 0g correction recs (+105m, +166m).
+	cDec := now.Add(-48 * time.Hour)
+	cMeal := cDec.Add(30 * time.Minute)
+	for _, off := range []int{-90, -45, -5} {
+		if err := LogBGReading(cDec.Add(time.Duration(off)*time.Minute), 165.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("cheerios pre FS: %v", err)
+		}
+	}
+	if err := LogMealWithTime(cMeal, "Cheerios", 69.0, 4.0, 8.0, 6.0, 5.0, 74); err != nil {
+		t.Fatalf("cheerios meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(cDec, 7.6, "rapid", 0); err != nil {
+		t.Fatalf("cheerios imm bolus: %v", err)
+	}
+	if err := LogInsulinWithDuration(cDec.Add(45*time.Minute), 1.8, "rapid", 0); err != nil {
+		t.Fatalf("cheerios delayed bolus: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO recommendation_log
+		(created_at, starting_bg, model_name, lstm_enabled, meal_carbs_g, meal_fat_g, meal_protein_g,
+		 recommended_immediate, recommended_delayed, recommended_delay_min, recommended_prebolus_min, user_notes)
+		VALUES (?, 165.0, 'Stubbington-Padova', 0, 69.0, 4.0, 8.0, 7.6, 1.8, 45, 30, 'Cheerios')`,
+		cDec.UTC().Format("2006-01-02 15:04:05"),
+	); err != nil {
+		t.Fatalf("cheerios rec: %v", err)
+	}
+	// Two 0g correction recommendations and boluses inside Cheerios's 4h window.
+	corr1 := cDec.Add(105 * time.Minute)
+	seedCounterfactualRec(t, corr1, 210.0, 0.0, 0.0, 0.0, 5.7, 0.0, 0, "Correction 1")
+	if err := LogInsulinWithDuration(corr1, 5.7, "rapid", 0); err != nil {
+		t.Fatalf("corr1 bolus: %v", err)
+	}
+	corr2 := cDec.Add(166 * time.Minute)
+	seedCounterfactualRec(t, corr2, 185.0, 0.0, 0.0, 0.0, 1.6, 0.0, 0, "Correction 2")
+	if err := LogInsulinWithDuration(corr2, 1.6, "rapid", 0); err != nil {
+		t.Fatalf("corr2 bolus: %v", err)
+	}
+	for _, off := range []int{60, 120, 180, 220} {
+		if err := LogBGReading(cMeal.Add(time.Duration(off)*time.Minute), 155.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("cheerios post FS: %v", err)
+		}
+	}
+
+	// Scenario 2 (-24h): 0g coffee correction (0.9U at t-1m) right before 50g Crackers (5.2U upfront, 30m prebolus),
+	// followed by a 39g Soup meal (4.7U upfront, 30m prebolus) at +193m.
+	crDec := now.Add(-24 * time.Hour)
+	crMeal := crDec.Add(30 * time.Minute)
+	for _, off := range []int{-90, -45, -10} {
+		if err := LogBGReading(crDec.Add(time.Duration(off)*time.Minute), 145.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("crackers pre FS: %v", err)
+		}
+	}
+	coffeeCorr := crDec.Add(-1 * time.Minute)
+	seedCounterfactualRec(t, coffeeCorr, 145.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0, "Coffee Correction")
+	if err := LogInsulinWithDuration(coffeeCorr, 0.9, "rapid", 0); err != nil {
+		t.Fatalf("coffee corr bolus: %v", err)
+	}
+	if err := LogMealWithTime(crMeal, "Crackers", 50.0, 14.0, 6.0, 3.0, 2.0, 65); err != nil {
+		t.Fatalf("crackers meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(crDec, 5.2, "rapid", 0); err != nil {
+		t.Fatalf("crackers bolus: %v", err)
+	}
+	seedCounterfactualRec(t, crDec, 145.0, 50.0, 14.0, 6.0, 5.2, 0.0, 30, "Crackers")
+	for _, off := range []int{60, 120, 180, 210} {
+		if err := LogBGReading(crMeal.Add(time.Duration(off)*time.Minute), 148.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("crackers post FS: %v", err)
+		}
+	}
+
+	soupDec := crDec.Add(193 * time.Minute)
+	soupMeal := soupDec.Add(30 * time.Minute)
+	if err := LogMealWithTime(soupMeal, "Loaded Soup", 39.0, 15.0, 12.0, 2.0, 2.0, 55); err != nil {
+		t.Fatalf("soup meal: %v", err)
+	}
+	if err := LogInsulinWithDuration(soupDec, 4.7, "rapid", 0); err != nil {
+		t.Fatalf("soup bolus: %v", err)
+	}
+	seedCounterfactualRec(t, soupDec, 150.0, 39.0, 15.0, 12.0, 4.7, 0.0, 30, "Loaded Soup")
+	for _, off := range []int{60, 120, 180} {
+		if err := LogBGReading(soupMeal.Add(time.Duration(off)*time.Minute), 140.0, "fingerstick", "manual"); err != nil {
+			t.Fatalf("soup post FS: %v", err)
+		}
+	}
+
+	resp, err := ComputeCounterfactualScorecard(db, 14, now, time.UTC)
+	if err != nil {
+		t.Fatalf("ComputeCounterfactualScorecard: %v", err)
+	}
+	if resp.MealsEvaluated != 3 {
+		t.Fatalf("meals_evaluated = %d, want 3 (skipped_overlapping=%d, skipped_deviated=%d, skipped_insuff=%d)",
+			resp.MealsEvaluated, resp.SkippedOverlapping, resp.SkippedDeviated, resp.SkippedInsufficientBG)
+	}
+	if resp.SkippedOverlapping != 0 || resp.SkippedDeviated != 0 {
+		t.Errorf("expected 0 overlapping/deviated skips, got overlapping=%d deviated=%d",
+			resp.SkippedOverlapping, resp.SkippedDeviated)
+	}
+
+	byName := make(map[string]CounterfactualMealRow, len(resp.Meals))
+	for _, row := range resp.Meals {
+		if row.ComparisonMethod != "in_silico_ode" || row.AdherenceStatus != "followed" || row.SampleCount != 49 {
+			t.Errorf("meal %q unexpected mode/adherence/samples = (%q, %q, %d)",
+				row.MealName, row.ComparisonMethod, row.AdherenceStatus, row.SampleCount)
+		}
+		byName[row.MealName] = row
+	}
+
+	if got := byName["Cheerios"].ActualBolusU; got != 9.4 {
+		t.Errorf("Cheerios actual_bolus_u = %.1f, want 9.4", got)
+	}
+	if got := byName["Crackers"].ActualBolusU; got != 5.2 {
+		t.Errorf("Crackers actual_bolus_u = %.1f, want 5.2", got)
+	}
+	if got := byName["Loaded Soup"].ActualBolusU; got != 4.7 {
+		t.Errorf("Loaded Soup actual_bolus_u = %.1f, want 4.7", got)
+	}
+}
