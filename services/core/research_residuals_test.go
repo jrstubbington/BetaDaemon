@@ -224,3 +224,158 @@ func TestEnKFResidualsEndpoint_EmptySparseAndPopulated(t *testing.T) {
 		t.Fatalf("expected 405 for POST, got %d", recPost.Code)
 	}
 }
+
+func TestAggregateEnKFResiduals_TimeOfDayAmericaChicagoTimezone(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+	t.Setenv("BETADAEMON_TIMEZONE", "")
+	t.Setenv("TZ", "")
+
+	// 2026-12-09 14:30 UTC == 08:30 AM America/Chicago (CST, UTC-6), which must
+	// land in Morning (06:00-12:00) and never Afternoon (12:00-18:00).
+	morningTS := time.Date(2026, 12, 9, 14, 30, 0, 0, time.UTC)
+	windowStart := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	windowEnd := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	chicagoLoc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatalf("LoadLocation(America/Chicago): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		loc  *time.Location
+	}{
+		{name: "nil location defaults to America/Chicago", loc: nil},
+		{name: "explicit America/Chicago", loc: chicagoLoc},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := AggregateEnKFResiduals(
+				[]EnKFResidualPoint{{Timestamp: morningTS, Source: "cgm", Residual: 15.0}},
+				nil,
+				nil,
+				tc.loc,
+				1,
+				windowStart,
+				windowEnd,
+			)
+			if res.ByTimeOfDay[1].Key != "morning" || res.ByTimeOfDay[1].SampleCount != 1 {
+				t.Fatalf("expected Morning bucket n=1 for 14:30 UTC (08:30 CST), got %+v", res.ByTimeOfDay)
+			}
+			if res.ByTimeOfDay[2].Key != "afternoon" || res.ByTimeOfDay[2].SampleCount != 0 {
+				t.Fatalf("expected Afternoon bucket n=0 for 14:30 UTC (08:30 CST), got %+v", res.ByTimeOfDay)
+			}
+		})
+	}
+
+	// Verify all four 6-hour local clock blocks in America/Chicago (CST = UTC-6):
+	//   02:00 CST = 08:00 UTC Dec 9  -> Overnight
+	//   08:30 CST = 14:30 UTC Dec 9  -> Morning
+	//   14:30 CST = 20:30 UTC Dec 9  -> Afternoon
+	//   20:00 CST = 02:00 UTC Dec 10 -> Evening
+	allBlocksRes := AggregateEnKFResiduals(
+		[]EnKFResidualPoint{
+			{Timestamp: time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), Source: "cgm", Residual: -5.0},
+			{Timestamp: time.Date(2026, 12, 9, 14, 30, 0, 0, time.UTC), Source: "cgm", Residual: 10.0},
+			{Timestamp: time.Date(2026, 12, 9, 20, 30, 0, 0, time.UTC), Source: "cgm", Residual: 20.0},
+			{Timestamp: time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC), Source: "cgm", Residual: -15.0},
+		},
+		nil,
+		nil,
+		nil,
+		2,
+		windowStart,
+		windowEnd,
+	)
+	for i, wantKey := range []string{"overnight", "morning", "afternoon", "evening"} {
+		if allBlocksRes.ByTimeOfDay[i].Key != wantKey || allBlocksRes.ByTimeOfDay[i].SampleCount != 1 {
+			t.Fatalf("bucket %d (%s): got %+v", i, wantKey, allBlocksRes.ByTimeOfDay[i])
+		}
+	}
+}
+
+func TestEnKFResidualsEndpoint_TimeOfDayTimezoneResolution(t *testing.T) {
+	setupTestDB(t)
+	seedChampionParamsForSyncTest(t)
+
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+	t.Setenv("BETADAEMON_TIMEZONE", "")
+	t.Setenv("TZ", "")
+
+	fixedNow := time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)
+	origNowUTC := nowUTC
+	nowUTC = func() time.Time { return fixedNow }
+	t.Cleanup(func() { nowUTC = origNowUTC })
+
+	// Warm-start reading at 13:30 UTC (07:30 CST) + out-of-sample reading at 14:30 UTC (08:30 CST).
+	if err := LogBGReading(time.Date(2026, 12, 9, 13, 30, 0, 0, time.UTC), 110.0, "cgm", "Flat"); err != nil {
+		t.Fatalf("LogBGReading warm-start: %v", err)
+	}
+	if err := LogBGReading(time.Date(2026, 12, 9, 14, 30, 0, 0, time.UTC), 125.0, "cgm", "Flat"); err != nil {
+		t.Fatalf("LogBGReading out-of-sample: %v", err)
+	}
+
+	handler := enableCORS(buildAPIMux())
+
+	cases := []struct {
+		name          string
+		path          string
+		wantMorning   int
+		wantAfternoon int
+	}{
+		{
+			name:          "default UTC host falls back to America/Chicago (08:30 CST -> Morning)",
+			path:          "/api/research/enkf-residuals?days=14",
+			wantMorning:   1,
+			wantAfternoon: 0,
+		},
+		{
+			name:          "explicit tz_offset=360 (UTC-6 -> Morning)",
+			path:          "/api/research/enkf-residuals?days=14&tz_offset=360",
+			wantMorning:   1,
+			wantAfternoon: 0,
+		},
+		{
+			name:          "explicit tz=America/Chicago (08:30 CST -> Morning)",
+			path:          "/api/research/enkf-residuals?days=14&tz=America/Chicago",
+			wantMorning:   1,
+			wantAfternoon: 0,
+		},
+		{
+			name:          "explicit tz=UTC (14:30 UTC -> Afternoon)",
+			path:          "/api/research/enkf-residuals?days=14&tz=UTC",
+			wantMorning:   0,
+			wantAfternoon: 1,
+		},
+		{
+			name:          "explicit tz_offset=0 (14:30 UTC -> Afternoon)",
+			path:          "/api/research/enkf-residuals?days=14&tz_offset=0",
+			wantMorning:   0,
+			wantAfternoon: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJSONRequest(t, handler, http.MethodGet, tc.path, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+			}
+			var resp EnKFResidualBreakdownResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.TotalObservations != 1 {
+				t.Fatalf("TotalObservations = %d, want 1", resp.TotalObservations)
+			}
+			if resp.ByTimeOfDay[1].SampleCount != tc.wantMorning || resp.ByTimeOfDay[2].SampleCount != tc.wantAfternoon {
+				t.Fatalf("got Morning=%d Afternoon=%d, want Morning=%d Afternoon=%d (full=%+v)",
+					resp.ByTimeOfDay[1].SampleCount, resp.ByTimeOfDay[2].SampleCount,
+					tc.wantMorning, tc.wantAfternoon, resp.ByTimeOfDay)
+			}
+		})
+	}
+}

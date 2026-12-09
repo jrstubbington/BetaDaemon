@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,51 @@ const (
 	defaultResearchResidualsDays = 14
 	maxResearchResidualsDays     = 90
 	residualLowSampleThreshold   = 5
+	defaultResidualTimezone      = "America/Chicago"
 )
+
+// defaultResidualLocation resolves the fallback local timezone for EnKF residual
+// time-of-day bucketing, preferring explicit profile/process configuration and
+// defaulting to America/Chicago so UTC container hosts do not shift clock blocks.
+func defaultResidualLocation() *time.Location {
+	if raw := strings.TrimSpace(os.Getenv("BETADAEMON_TIMEZONE")); raw != "" {
+		if loc, err := time.LoadLocation(raw); err == nil {
+			return loc
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("TZ")); raw != "" {
+		upper := strings.ToUpper(raw)
+		if upper != "UTC" && upper != "ETC/UTC" && upper != "GMT" {
+			if loc, err := time.LoadLocation(raw); err == nil {
+				return loc
+			}
+		}
+	}
+	if loc, err := time.LoadLocation(defaultResidualTimezone); err == nil {
+		return loc
+	}
+	if time.Local != nil {
+		return time.Local
+	}
+	return time.FixedZone("CST", -6*3600)
+}
+
+func resolveResearchResidualsLocation(r *http.Request) *time.Location {
+	if r != nil {
+		q := r.URL.Query()
+		if rawTZ := strings.TrimSpace(q.Get("tz")); rawTZ != "" {
+			if loc, err := time.LoadLocation(rawTZ); err == nil {
+				return loc
+			}
+		}
+		if rawOffset := strings.TrimSpace(q.Get("tz_offset")); rawOffset != "" {
+			if offsetMin, err := strconv.Atoi(rawOffset); err == nil && offsetMin >= -840 && offsetMin <= 840 {
+				return time.FixedZone("ClientLocal", -offsetMin*60)
+			}
+		}
+	}
+	return defaultResidualLocation()
+}
 
 // ResidualBucketStats summarizes signed EnKF prediction residuals (actual - predicted)
 // for a single slice. When SampleCount == 0, metric pointers remain nil so callers
@@ -150,7 +195,8 @@ func handleEnKFResiduals(w http.ResponseWriter, r *http.Request) {
 		days = parsed
 	}
 
-	resp, err := ComputeEnKFResidualBreakdown(getDB(), days, nowUTC(), time.Local)
+	loc := resolveResearchResidualsLocation(r)
+	resp, err := ComputeEnKFResidualBreakdown(getDB(), days, nowUTC(), loc)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -251,7 +297,7 @@ func AggregateEnKFResiduals(
 		days = defaultResearchResidualsDays
 	}
 	if loc == nil {
-		loc = time.Local
+		loc = defaultResidualLocation()
 	}
 	resp := emptyEnKFResidualBreakdown(days, startUTC, endUTC)
 
@@ -392,7 +438,7 @@ func ComputeEnKFResidualBreakdown(conn *sql.DB, days int, now time.Time, loc *ti
 		now = nowUTC()
 	}
 	if loc == nil {
-		loc = time.Local
+		loc = defaultResidualLocation()
 	}
 	endUTC := now.UTC()
 	startUTC := endUTC.AddDate(0, 0, -days)
