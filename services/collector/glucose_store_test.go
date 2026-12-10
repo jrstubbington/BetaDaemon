@@ -183,6 +183,11 @@ type dexcomFetchWindow struct {
 }
 
 func TestDexcomProviderFetchWindowsAndMapping(t *testing.T) {
+	// Dummy credentials: Authenticate() gates on DEXCOM_USERNAME/PASSWORD being
+	// set, but all requests stay on the local httptest stub below — no network.
+	t.Setenv("DEXCOM_USERNAME", "test-user")
+	t.Setenv("DEXCOM_PASSWORD", "test-password")
+
 	oldBase := dexcomBaseURL
 	defer func() { dexcomBaseURL = oldBase }()
 
@@ -231,6 +236,10 @@ func TestDexcomProviderFetchWindowsAndMapping(t *testing.T) {
 }
 
 func TestDexcomProviderFetchErrorClearsSession(t *testing.T) {
+	// Same dummy-credential setup as above; auth runs against the local stub.
+	t.Setenv("DEXCOM_USERNAME", "test-user")
+	t.Setenv("DEXCOM_PASSWORD", "test-password")
+
 	oldBase := dexcomBaseURL
 	defer func() { dexcomBaseURL = oldBase }()
 
