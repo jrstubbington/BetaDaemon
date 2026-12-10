@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"testing"
@@ -199,6 +200,83 @@ func TestZeroCarbCaffeineDrinkPreservesFastingAndCounterfactuals(t *testing.T) {
 	}
 	if math.IsNaN(stateResp.MorningForcing.ADawn) || math.IsNaN(stateResp.MorningForcing.AFotf) {
 		t.Fatalf("unexpected NaN forcing amplitudes: %+v", stateResp.MorningForcing)
+	}
+}
+
+func TestZeroCarbAlcoholDrinkCRUDAndTelemetry(t *testing.T) {
+	setupTestDB(t)
+	invalidateOptCache()
+	t.Cleanup(invalidateOptCache)
+	seedChampionParamsForSyncTest(t)
+
+	handler := enableCORS(buildAPIMux())
+
+	fixedNow := time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
+	origNowUTC := nowUTC
+	nowUTC = func() time.Time { return fixedNow }
+	t.Cleanup(func() { nowUTC = origNowUTC })
+
+	seedCounterfactualClinicalBasics(t, fixedNow)
+	for i := 12; i >= 0; i-- {
+		if err := LogBGReading(fixedNow.Add(-time.Duration(i*5)*time.Minute), 105.0, "cgm", "Dexcom"); err != nil {
+			t.Fatalf("LogBGReading: %v", err)
+		}
+	}
+
+	// Log a 0g-carb neat spirit 30 min ago directly, and another via POST /api/log/meal at fixedNow.
+	if _, err := LogMealWithFoodsAndForcing(fixedNow.Add(-30*time.Minute), "Neat Spirit / Diet Mixer", 0, 0, 0, 0, 0, 0, 0, 14.0, nil); err != nil {
+		t.Fatalf("LogMealWithFoodsAndForcing: %v", err)
+	}
+	recLog := doJSONRequest(t, handler, http.MethodPost, "/api/log/meal", map[string]interface{}{
+		"name":          "Tequila Soda",
+		"carbs_g":       0,
+		"fat_g":         0,
+		"protein_g":     0,
+		"sugar_g":       0,
+		"fiber_g":       0,
+		"alcohol_grams": 14.0,
+	})
+	if recLog.Code != http.StatusOK {
+		t.Fatalf("POST /api/log/meal status=%d body=%s", recLog.Code, recLog.Body.String())
+	}
+
+	var id int
+	var alc float64
+	if err := db.QueryRow(`SELECT id, alcohol_grams FROM meals WHERE name = 'Tequila Soda'`).Scan(&id, &alc); err != nil {
+		t.Fatalf("query Tequila Soda: %v", err)
+	}
+	if alc != 14.0 {
+		t.Fatalf("persisted alcohol_grams = %.1f, want 14.0", alc)
+	}
+
+	// Edit alcohol_grams via PUT /api/meals/{id}.
+	recPut := doJSONRequest(t, handler, http.MethodPut, fmt.Sprintf("/api/meals/%d", id), map[string]interface{}{
+		"alcohol_grams": 21.0,
+	})
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PUT /api/meals/%d status=%d body=%s", id, recPut.Code, recPut.Body.String())
+	}
+	if err := db.QueryRow(`SELECT alcohol_grams FROM meals WHERE id = ?`, id).Scan(&alc); err != nil {
+		t.Fatalf("query updated alcohol_grams: %v", err)
+	}
+	if alc != 21.0 {
+		t.Fatalf("updated alcohol_grams = %.1f, want 21.0", alc)
+	}
+
+	// /api/state/current exposes MorningForcing with ActiveAlcoholGrams > 1.0 and AlcoholEGPFactor < 1.0.
+	recState := doJSONRequest(t, handler, http.MethodGet, "/api/state/current", nil)
+	if recState.Code != http.StatusOK {
+		t.Fatalf("GET /api/state/current status=%d body=%s", recState.Code, recState.Body.String())
+	}
+	var stateResp CurrentStateResponse
+	if err := json.Unmarshal(recState.Body.Bytes(), &stateResp); err != nil {
+		t.Fatalf("decode /api/state/current: %v", err)
+	}
+	if stateResp.MorningForcing == nil {
+		t.Fatalf("expected MorningForcing telemetry")
+	}
+	if stateResp.MorningForcing.ActiveAlcoholGrams <= 1.0 || stateResp.MorningForcing.AlcoholEGPFactor >= 1.0 || stateResp.MorningForcing.AlcoholEGPFactor < 0.50 {
+		t.Fatalf("unexpected alcohol telemetry: %+v", stateResp.MorningForcing)
 	}
 }
 

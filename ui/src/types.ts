@@ -52,6 +52,7 @@ export interface FoodItem {
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
   caffeine_mg?: number;
+  alcohol_grams?: number;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
   solid_lag_min?: number | null;
@@ -116,6 +117,7 @@ export interface FoodUpsertPayload {
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
   caffeine_mg?: number;
+  alcohol_grams?: number;
   saturated_fat_g?: number | null;
   additives_count?: number | null;
   solid_lag_min?: number | null;
@@ -197,6 +199,7 @@ export interface ScannedFoodPreview {
   physical_form?: FoodPhysicalForm;
   sodium_mg?: number | null;
   caffeine_mg?: number;
+  alcohol_grams?: number;
   additives_count?: number | null;
   solid_lag_min?: number | null;
   matrix_coupling?: number | null;
@@ -368,6 +371,8 @@ export interface MorningForcingTelemetry {
   caffeine_norm: number;
   caffeine_is_factor: number;
   caffeine_egp_mult: number;
+  active_alcohol_grams?: number;
+  alcohol_egp_factor?: number;
 }
 
 export interface CurrentStateResponse {
@@ -421,6 +426,7 @@ export interface HistoricalMealEvent {
   fiber_g?: number;
   glycemic_index?: number;
   caffeine_mg?: number;
+  alcohol_grams?: number;
 }
 
 export interface HistoricalInsulinEvent {
@@ -478,6 +484,7 @@ export type EditableEvent =
       fiber_g: number;
       glycemic_index: number;
       caffeine_mg?: number;
+      alcohol_grams?: number;
     }
   | {
       kind: 'bolus';

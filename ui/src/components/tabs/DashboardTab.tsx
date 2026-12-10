@@ -684,6 +684,7 @@ const getBGColor = (bg: number | null) => {
           fiber_g: m.fiber_g ?? 0,
           glycemic_index: m.glycemic_index ?? 0,
           caffeine_mg: m.caffeine_mg ?? 0,
+          alcohol_grams: m.alcohol_grams ?? 0,
         },
       });
     });
@@ -1568,6 +1569,24 @@ const getBGColor = (bg: number | null) => {
                       {mf.active_caffeine_mg > 0 && (
                         <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
                           {' '}· U_mus {(mf.caffeine_is_factor * 100).toFixed(0)}% · EGP {mf.caffeine_egp_mult.toFixed(2)}x
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <Droplet size={12} color="var(--status-warn)" />
+                      <span>Alcohol EGP</span>
+                    </div>
+                    <div style={{ color: 'var(--text-main)', fontWeight: 700, marginTop: '0.15rem' }}>
+                      {(mf.active_alcohol_grams ?? 0).toFixed(1)} g
+                      {(mf.active_alcohol_grams ?? 0) > 1.0 ? (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                          {' '}· EGP {(mf.alcohol_egp_factor ?? 1).toFixed(2)}x (-{Math.round((1 - (mf.alcohol_egp_factor ?? 1)) * 100)}%)
+                        </span>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                          {' '}· EGP 1.00x
                         </span>
                       )}
                     </div>

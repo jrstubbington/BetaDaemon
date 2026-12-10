@@ -76,6 +76,7 @@ type ScannedFoodPreview struct {
 	SaturatedFatG      *float64  `json:"saturated_fat_g,omitempty"`
 	SodiumMg           *float64  `json:"sodium_mg,omitempty"`
 	CaffeineMg         float64   `json:"caffeine_mg,omitempty"`
+	AlcoholGrams       float64   `json:"alcohol_grams,omitempty"`
 	ProteinG           float64   `json:"protein_g"`
 	Kcal               *float64  `json:"kcal,omitempty"`
 	IngredientsText    string    `json:"ingredients_text"`

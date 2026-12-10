@@ -48,8 +48,9 @@ type EnKF struct {
 	Models            []*stubbington.StubbingtonModel
 	Scratches         []*solver.ScratchBuffer
 	Specs             []MemberSpec
-	BaseISM           float64
-	RecentInnovations []float64
+	BaseISM              float64
+	RecentInnovations    []float64
+	AlcoholContextActive bool
 
 	// Sparse-update gating bookkeeping (EnKF velocity safety plan §2).
 	// The filter tracks time since the last accepted glucose measurement so a
@@ -322,6 +323,35 @@ func (f *EnKF) AddCaffeineDoseAtOffset(elapsedMin, doseMg float64) {
 	}
 }
 
+// AddAlcoholDoseAtOffset injects an ethanol intake (grams) logged elapsedMin minutes ago.
+func (f *EnKF) AddAlcoholDoseAtOffset(elapsedMin, doseGrams float64) {
+	if doseGrams <= 0 {
+		return
+	}
+	for _, sm := range f.Models {
+		sm.AddAlcoholDoseAtOffset(elapsedMin, doseGrams)
+	}
+}
+
+// SetAlcoholContextActive sets whether an observational Alcohol context tag is active.
+func (f *EnKF) SetAlcoholContextActive(active bool) {
+	f.AlcoholContextActive = active
+}
+
+// ActiveAlcoholGrams returns the current active ethanol load (grams) across the ensemble.
+func (f *EnKF) ActiveAlcoholGrams() float64 {
+	if len(f.Models) == 0 || f.Models[0] == nil {
+		return 0.0
+	}
+	return f.Models[0].ActiveAlcoholLoadGrams()
+}
+
+// IsAlcoholISMProtected reports whether onlineISM updates must stay frozen due to
+// active ethanol (> 1.0 g) or an active Alcohol context tag.
+func (f *EnKF) IsAlcoholISMProtected() bool {
+	return f.ActiveAlcoholGrams() > stubbington.AlcoholActiveThresholdG || f.AlcoholContextActive
+}
+
 // PredictStep advances all ensemble members through one 5-minute timeline bucket
 // and applies gentle anomaly inflation when ensemble spread is narrow (<30 mg/dL).
 func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel float64) {
@@ -330,6 +360,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 	} else if activityLevel > 1.0 {
 		activityLevel = 1.0
 	}
+	f.AlcoholContextActive = step.AlcoholContextActive
 
 	for idx, sm := range f.Models {
 		spec := f.Specs[idx]
@@ -370,6 +401,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		if step.CaffeineMg > 0 {
 			sm.AddCaffeineDose(step.CaffeineMg)
 		}
+		if step.AlcoholGrams > 0 {
+			sm.AddAlcoholDose(step.AlcoholGrams)
+		}
 		if step.ActiveInsulin > 0 {
 			sm.AddInsulin(step.ActiveInsulin)
 		}
@@ -394,7 +428,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		}
 	}
 
-	f.revertOnlineISM(5.0)
+	if !f.IsAlcoholISMProtected() {
+		f.revertOnlineISM(5.0)
+	}
 	f.applyProcessNoiseAndInflation()
 
 	// Advance the simulation-time since-last-observation fallback clocks
@@ -595,20 +631,22 @@ func (f *EnKF) applyProcessNoiseAndInflation() {
 		sm.EGPOffset = v
 	}
 
-	baseISM := f.BaseISM
-	if baseISM <= 0 {
-		baseISM = 1.0
-	}
-	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
-	meanISM := f.MeanISM()
-	for _, sm := range f.Models {
-		v := meanISM + inflate*(sm.Params.ISM-meanISM)
-		if v < minISM {
-			v = minISM
-		} else if v > maxISM {
-			v = maxISM
+	if !f.IsAlcoholISMProtected() {
+		baseISM := f.BaseISM
+		if baseISM <= 0 {
+			baseISM = 1.0
 		}
-		sm.SetOnlineISM(v)
+		minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+		meanISM := f.MeanISM()
+		for _, sm := range f.Models {
+			v := meanISM + inflate*(sm.Params.ISM-meanISM)
+			if v < minISM {
+				v = minISM
+			} else if v > maxISM {
+				v = maxISM
+			}
+			sm.SetOnlineISM(v)
+		}
 	}
 }
 
@@ -640,8 +678,9 @@ type ObservationDiagnostics struct {
 	SparseReason  string  // "fingerstick_only" or "long_gap" when SparseGated
 	PreISM        float64 // Ensemble mean online ISM before the update
 	PostISM       float64 // Ensemble mean online ISM after the update
-	PreEGPOffset  float64 // Ensemble mean EGP offset before the update
-	PostEGPOffset float64 // Ensemble mean EGP offset after the update
+	PreEGPOffset        float64 // Ensemble mean EGP offset before the update
+	PostEGPOffset       float64 // Ensemble mean EGP offset after the update
+	AlcoholISMProtected bool    // onlineISM update frozen due to active ethanol or alcohol tag
 }
 
 // ObservationContext carries exact timing and stream-mode context for one BG
@@ -754,10 +793,12 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	f.lastSparse = sparse
 	f.lastSparseReason = sparseReason
 
+	alcoholISMProtected := f.IsAlcoholISMProtected()
 	diag.GapMin = gapMin
 	diag.GapKnown = gapKnown
 	diag.SparseGated = sparse
 	diag.SparseReason = sparseReason
+	diag.AlcoholISMProtected = alcoholISMProtected
 	diag.PreISM = f.MeanISM()
 	diag.PreEGPOffset = f.MeanEGPOffset()
 
@@ -983,45 +1024,47 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			},
 		)
 
-		baseISM := f.BaseISM
-		if baseISM <= 0 {
-			baseISM = 1.0
-		}
-		minISM, maxISM := 0.50*baseISM, 1.60*baseISM
-		preISMMean := f.MeanISM()
-		updateVarWithStats(
-			dhRaw, sRaw, innovRaw, alphaRaw,
-			func(i int) float64 { return f.Models[i].Params.ISM },
-			func(i int, v float64) {
-				if v < minISM {
-					v = minISM
-				} else if v > maxISM {
-					v = maxISM
-				}
-				f.Models[i].SetOnlineISM(v)
-			},
-		)
-		// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
-		// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
-		maxISMShift := 0.20 * baseISM
-		if preMeanX >= 30.0 {
-			maxISMShift = 0.45 * baseISM
-		}
-		postISMMean := f.MeanISM()
-		if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
-			clampedDelta := maxISMShift
-			if delta < 0 {
-				clampedDelta = -maxISMShift
+		if !alcoholISMProtected {
+			baseISM := f.BaseISM
+			if baseISM <= 0 {
+				baseISM = 1.0
 			}
-			adj := clampedDelta - delta
-			for _, sm := range f.Models {
-				v := sm.Params.ISM + adj
-				if v < minISM {
-					v = minISM
-				} else if v > maxISM {
-					v = maxISM
+			minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+			preISMMean := f.MeanISM()
+			updateVarWithStats(
+				dhRaw, sRaw, innovRaw, alphaRaw,
+				func(i int) float64 { return f.Models[i].Params.ISM },
+				func(i int, v float64) {
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					f.Models[i].SetOnlineISM(v)
+				},
+			)
+			// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
+			// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
+			maxISMShift := 0.20 * baseISM
+			if preMeanX >= 30.0 {
+				maxISMShift = 0.45 * baseISM
+			}
+			postISMMean := f.MeanISM()
+			if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
+				clampedDelta := maxISMShift
+				if delta < 0 {
+					clampedDelta = -maxISMShift
 				}
-				sm.SetOnlineISM(v)
+				adj := clampedDelta - delta
+				for _, sm := range f.Models {
+					v := sm.Params.ISM + adj
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
 			}
 		}
 
@@ -1067,35 +1110,42 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		}
 
 		// Maintain minimum online ISM spread so ensemble can continue adapting when insulin resistance shifts
-		ismMean := f.MeanISM()
-		var ismVar float64
-		for _, sm := range f.Models {
-			d := sm.Params.ISM - ismMean
-			ismVar += d * d
-		}
-		ismStd := math.Sqrt(ismVar / float64(n-1))
-		minISMStd := 0.12 * baseISM
-		if ismStd < minISMStd {
-			if ismStd > 1e-9 {
-				scale := minISMStd / ismStd
-				for _, sm := range f.Models {
-					v := ismMean + (sm.Params.ISM-ismMean)*scale
-					if v < minISM {
-						v = minISM
-					} else if v > maxISM {
-						v = maxISM
+		if !alcoholISMProtected {
+			baseISM := f.BaseISM
+			if baseISM <= 0 {
+				baseISM = 1.0
+			}
+			minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+			ismMean := f.MeanISM()
+			var ismVar float64
+			for _, sm := range f.Models {
+				d := sm.Params.ISM - ismMean
+				ismVar += d * d
+			}
+			ismStd := math.Sqrt(ismVar / float64(n-1))
+			minISMStd := 0.12 * baseISM
+			if ismStd < minISMStd {
+				if ismStd > 1e-9 {
+					scale := minISMStd / ismStd
+					for _, sm := range f.Models {
+						v := ismMean + (sm.Params.ISM-ismMean)*scale
+						if v < minISM {
+							v = minISM
+						} else if v > maxISM {
+							v = maxISM
+						}
+						sm.SetOnlineISM(v)
 					}
-					sm.SetOnlineISM(v)
-				}
-			} else {
-				for i, sm := range f.Models {
-					v := ismMean + (f.Specs[i].ISMScale-1.0)*0.5*baseISM
-					if v < minISM {
-						v = minISM
-					} else if v > maxISM {
-						v = maxISM
+				} else {
+					for i, sm := range f.Models {
+						v := ismMean + (f.Specs[i].ISMScale-1.0)*0.5*baseISM
+						if v < minISM {
+							v = minISM
+						} else if v > maxISM {
+							v = maxISM
+						}
+						sm.SetOnlineISM(v)
 					}
-					sm.SetOnlineISM(v)
 				}
 			}
 		}
@@ -1227,11 +1277,12 @@ func (f *EnKF) Clone() *EnKF {
 	innovs := make([]float64, len(f.RecentInnovations))
 	copy(innovs, f.RecentInnovations)
 	return &EnKF{
-		Models:            models,
-		Scratches:         scratches,
-		Specs:             specs,
-		BaseISM:           f.BaseISM,
-		RecentInnovations: innovs,
+		Models:               models,
+		Scratches:            scratches,
+		Specs:                specs,
+		BaseISM:              f.BaseISM,
+		RecentInnovations:    innovs,
+		AlcoholContextActive: f.AlcoholContextActive,
 		// Sparse-update gating bookkeeping (deep-copied so clones keep
 		// identical gap/stream context; EnKF velocity safety plan §2).
 		lastObsTime:      f.lastObsTime,

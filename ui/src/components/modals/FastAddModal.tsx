@@ -57,6 +57,9 @@ const FastAddModal: React.FC<FastAddModalProps> = ({ foods, onSelectFood, onClos
                         <span style={{ color: 'var(--text-muted)' }}>P: {f.protein_g}g</span>
                         <span style={{ color: 'var(--text-muted)' }}>Fib: {f.fiber_g}g</span>
                         <span style={{ color: 'var(--text-muted)' }}>F: {f.fat_g}g</span>
+                        {(f.alcohol_grams ?? 0) > 0 && (
+                          <span style={{ color: 'var(--text-muted)' }}>Alc: {Math.round(f.alcohol_grams! * 10) / 10}g</span>
+                        )}
                       </div>
                     </button>
                   ))}

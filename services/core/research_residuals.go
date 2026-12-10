@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"math"
 	"net/http"
@@ -588,29 +589,34 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		}
 	}
 
-	// Bulk-load meals (including prior 18h window for caffeine pre-seeding), boluses,
+	// Bulk-load meals (including prior 24h window for caffeine/alcohol pre-seeding), boluses,
 	// programmed basals, activity steps, site/sensor changes, sleep sessions, and meds.
 	type residualMeal struct {
-		id                                  int64
-		ts                                  time.Time
-		name                                string
-		carbs, fat, protein, su, fi, gi, cf float64
+		id                                       int64
+		ts                                       time.Time
+		name                                     string
+		carbs, fat, protein, su, fi, gi, cf, alc float64
 	}
 	hasMealCaffCol := connTableHasColumn(conn, "meals", "caffeine_mg")
 	mealCaffSelect := "0.0"
 	if hasMealCaffCol {
 		mealCaffSelect = "COALESCE(caffeine_mg,0)"
 	}
-	mealQueryStartStr := startUTC.Add(-18 * time.Hour).Format("2006-01-02 15:04:05")
+	hasMealAlcCol := connTableHasColumn(conn, "meals", "alcohol_grams")
+	mealAlcSelect := "0.0"
+	if hasMealAlcCol {
+		mealAlcSelect = "COALESCE(alcohol_grams,0)"
+	}
+	mealQueryStartStr := startUTC.Add(-24 * time.Hour).Format("2006-01-02 15:04:05")
 	var allMeals []residualMeal
-	if rows, err := conn.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0), `+mealCaffSelect+`
+	if rows, err := conn.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, COALESCE(sugar_g,0), COALESCE(fiber_g,0), COALESCE(glycemic_index,0), `+mealCaffSelect+`, `+mealAlcSelect+`
 		FROM meals
 		WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		ORDER BY datetime(timestamp) ASC`, mealQueryStartStr, endStr); err == nil {
 		for rows.Next() {
 			var tsStr string
 			var rm residualMeal
-			if scanErr := rows.Scan(&rm.id, &tsStr, &rm.name, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi, &rm.cf); scanErr == nil {
+			if scanErr := rows.Scan(&rm.id, &tsStr, &rm.name, &rm.carbs, &rm.fat, &rm.protein, &rm.su, &rm.fi, &rm.gi, &rm.cf, &rm.alc); scanErr == nil {
 				if ts, pErr := parseFlexibleTimestamp(tsStr); pErr == nil {
 					rm.ts = ts.UTC()
 					if cfg.DisableCaffeine {
@@ -734,13 +740,15 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		actPtr++
 	}
 
+	alcoholTags, _ := ReadContextTagsRange(context.Background(), conn, simStart, endUTC, "alcohol")
+
 	for i := 0; i < numSteps; i++ {
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
 		tEnd := t.Add(5 * time.Minute)
 		localT := t.In(loc)
 		hr := float64(localT.Hour()) + float64(localT.Minute())/60.0
 
-		var sumCarbs, sumFat, sumProt, sumSugar, sumFiber, sumCaff, giNum float64
+		var sumCarbs, sumFat, sumProt, sumSugar, sumFiber, sumCaff, sumAlc, giNum float64
 		for mealPtr < len(meals) && meals[mealPtr].ts.Before(tEnd) {
 			m := meals[mealPtr]
 			sumCarbs += m.carbs
@@ -749,6 +757,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			sumSugar += m.su
 			sumFiber += m.fi
 			sumCaff += m.cf
+			sumAlc += m.alc
 			if m.carbs > 0 && m.gi > 0 {
 				giNum += m.carbs * m.gi
 			}
@@ -773,14 +782,16 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		}
 
 		tsStep := mpc.TimeStep{
-			Timestamp:     t.Format(time.RFC3339),
-			CarbsG:        sumCarbs,
-			FatG:          sumFat,
-			ProteinG:      sumProt,
-			SugarsG:       sumSugar,
-			FiberG:        sumFiber,
-			CaffeineMg:    sumCaff,
-			GlycemicIndex: weightedGI,
+			Timestamp:            t.Format(time.RFC3339),
+			CarbsG:               sumCarbs,
+			FatG:                 sumFat,
+			ProteinG:             sumProt,
+			SugarsG:              sumSugar,
+			FiberG:               sumFiber,
+			CaffeineMg:           sumCaff,
+			AlcoholGrams:         sumAlc,
+			AlcoholContextActive: isContextTagActiveAt(t, alcoholTags),
+			GlycemicIndex:        weightedGI,
 			BasalRateUHr:  basalRateAt(tEnd),
 			TimeSin:       math.Sin(2.0 * math.Pi * hr / 24.0),
 			TimeCos:       math.Cos(2.0 * math.Pi * hr / 24.0),
@@ -836,6 +847,15 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
 				enkf.AddCaffeineDoseAtOffset(elapsedMin, rm.cf)
 			}
+		}
+	}
+	for _, rm := range allMeals {
+		if rm.alc <= 0 || !rm.ts.Before(simStart) {
+			continue
+		}
+		elapsedMin := simStart.Sub(rm.ts).Minutes()
+		if elapsedMin >= 0 && elapsedMin <= stubbington.AlcoholWindowMin {
+			enkf.AddAlcoholDoseAtOffset(elapsedMin, rm.alc)
 		}
 	}
 

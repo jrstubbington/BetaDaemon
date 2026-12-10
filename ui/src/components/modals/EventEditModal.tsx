@@ -65,6 +65,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
   const [fiber, setFiber] = useState(event.kind === 'meal' ? String(event.fiber_g) : '0');
   const [gi, setGi] = useState(event.kind === 'meal' ? String(event.glycemic_index) : '0');
   const [caffeine, setCaffeine] = useState(event.kind === 'meal' ? String(event.caffeine_mg ?? 0) : '0');
+  const [alcohol, setAlcohol] = useState(event.kind === 'meal' ? String(event.alcohol_grams ?? 0) : '0');
 
   // Bolus fields
   const [units, setUnits] = useState(event.kind === 'bolus' ? String(event.units) : '0');
@@ -110,6 +111,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
       setFiber(String(event.fiber_g));
       setGi(String(event.glycemic_index));
       setCaffeine(String(event.caffeine_mg ?? 0));
+      setAlcohol(String(event.alcohol_grams ?? 0));
     } else if (event.kind === 'bolus') {
       setUnits(String(event.units));
       setBolusType(event.type || 'rapid');
@@ -149,8 +151,9 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
         const fib = parseFloat(fiber) || 0;
         const giVal = Math.round(parseFloat(gi) || 0);
         const caff = parseFloat(caffeine) || 0;
-        if (c < 0 || s < 0 || f < 0 || p < 0 || fib < 0 || caff < 0) {
-          setError('Macronutrients and caffeine cannot be negative.');
+        const alc = parseFloat(alcohol) || 0;
+        if (c < 0 || s < 0 || f < 0 || p < 0 || fib < 0 || caff < 0 || alc < 0) {
+          setError('Macronutrients, caffeine, and alcohol cannot be negative.');
           setSaving(false);
           return;
         }
@@ -169,6 +172,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
           fiber_g: fib,
           glycemic_index: giVal,
           caffeine_mg: caff,
+          alcohol_grams: alc,
         });
         showNotification('Meal updated and metabolic state replayed', 'success');
         await onSaved(resp.state);
@@ -382,7 +386,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
                   />
                 </div>
-                <div className="input-group" style={{ gridColumn: '1 / -1' }}>
+                <div className="input-group">
                   <label>Caffeine (mg)</label>
                   <input
                     type="number"
@@ -390,6 +394,17 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                     step="1"
                     value={caffeine}
                     onChange={(e) => setCaffeine(e.target.value)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Alcohol (g)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={alcohol}
+                    onChange={(e) => setAlcohol(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
                   />
                 </div>

@@ -32,6 +32,7 @@ type StubbingtonModel struct {
 	HasWakeTime            bool
 	MinutesSinceWake       float64
 	CaffeineDoses          []CaffeineDose
+	AlcoholDoses           []AlcoholDose
 
 	// Disposal cascade baseline — computed from initial basal rate.
 	// T1D SubQ pump insulin bypasses hepatic first-pass, so peripheral I
@@ -916,9 +917,10 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 		BasalInsulinRate: effBasal * 6000.0 / 60.0,
 		SiteAgeHours:     m.SiteAgeHours,
 		SensorAgeHours:   m.SensorAgeHours,
-		HasWakeTime:      m.HasWakeTime,
-		MinutesSinceWake: m.MinutesSinceWake,
-		CaffeineNorm:     NormalizedCaffeineLoad(m.ActiveCaffeineLoadMg()),
+		HasWakeTime:        m.HasWakeTime,
+		MinutesSinceWake:   m.MinutesSinceWake,
+		CaffeineNorm:       NormalizedCaffeineLoad(m.ActiveCaffeineLoadMg()),
+		ActiveAlcoholGrams: m.ActiveAlcoholLoadGrams(),
 	}
 
 	// 1. Read current endocrine effectors from state (pure, no struct mutation)
@@ -989,6 +991,10 @@ func (m *StubbingtonModel) Clone() solver.Model {
 	if len(m.CaffeineDoses) > 0 {
 		c.CaffeineDoses = make([]CaffeineDose, len(m.CaffeineDoses))
 		copy(c.CaffeineDoses, m.CaffeineDoses)
+	}
+	if len(m.AlcoholDoses) > 0 {
+		c.AlcoholDoses = make([]AlcoholDose, len(m.AlcoholDoses))
+		copy(c.AlcoholDoses, m.AlcoholDoses)
 	}
 	return &c
 }
@@ -1409,6 +1415,8 @@ type DiagnosticSnapshot struct {
 	CaffeineNorm                       float64
 	CaffeineISFactor                   float64
 	CaffeineEGPMult                    float64
+	ActiveAlcoholGrams                 float64
+	AlcoholEGPFactor                   float64
 }
 
 func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
@@ -1420,20 +1428,22 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 
 	activeCaffMg := m.ActiveCaffeineLoadMg()
 	caffNorm := NormalizedCaffeineLoad(activeCaffMg)
+	activeAlcG := m.ActiveAlcoholLoadGrams()
 
 	// Recompute subsystem fluxes to populate the diagnostic snapshot.
 	// These are transient rates that Equations() computes and discards.
 	ctx := &StepContext{
-		T:                0,
-		TimeSinceMeal:    m.CurrentTimeSinceMeal,
-		WallClockHour:    m.WallClockHour,
-		ActivityLevel:    m.ActivityLevel,
-		BW:               p.BW,
-		BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
-		SiteAgeHours:     m.SiteAgeHours,
-		HasWakeTime:      m.HasWakeTime,
-		MinutesSinceWake: m.MinutesSinceWake,
-		CaffeineNorm:     caffNorm,
+		T:                  0,
+		TimeSinceMeal:      m.CurrentTimeSinceMeal,
+		WallClockHour:      m.WallClockHour,
+		ActivityLevel:      m.ActivityLevel,
+		BW:                 p.BW,
+		BasalInsulinRate:   m.BasalRateUHr * 6000.0 / 60.0,
+		SiteAgeHours:       m.SiteAgeHours,
+		HasWakeTime:        m.HasWakeTime,
+		MinutesSinceWake:   m.MinutesSinceWake,
+		CaffeineNorm:       caffNorm,
+		ActiveAlcoholGrams: activeAlcG,
 	}
 
 	insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
@@ -1475,10 +1485,12 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		FOTFISFactor:     dispOut.FOTFISFactor,
 		HasWakeTime:      m.HasWakeTime,
 		MinutesSinceWake: m.MinutesSinceWake,
-		ActiveCaffeineMg: activeCaffMg,
-		CaffeineNorm:     caffNorm,
-		CaffeineISFactor: dispOut.CaffeineISFactor,
-		CaffeineEGPMult:  liverOut.CaffeineEGPMult,
+		ActiveCaffeineMg:   activeCaffMg,
+		CaffeineNorm:       caffNorm,
+		CaffeineISFactor:   dispOut.CaffeineISFactor,
+		CaffeineEGPMult:    liverOut.CaffeineEGPMult,
+		ActiveAlcoholGrams: activeAlcG,
+		AlcoholEGPFactor:   liverOut.AlcoholEGPFactor,
 	}
 }
 
@@ -1568,7 +1580,51 @@ func (m *StubbingtonModel) ActiveCaffeineLoadMg() float64 {
 	return ActiveCaffeineLoadMg(m.CaffeineDoses)
 }
 
-// AdvanceForcingClocks advances wake-relative FOTF and caffeine Bateman elapsed clocks
+func (m *StubbingtonModel) pruneExpiredAlcoholDoses() {
+	if len(m.AlcoholDoses) == 0 {
+		return
+	}
+	kept := m.AlcoholDoses[:0]
+	for _, d := range m.AlcoholDoses {
+		if d.DoseGrams > 0 && d.ElapsedMin <= AlcoholWindowMin {
+			kept = append(kept, d)
+		}
+	}
+	m.AlcoholDoses = kept
+}
+
+// AddAlcoholDose appends a newly ingested ethanol dose (grams) at t=0.
+func (m *StubbingtonModel) AddAlcoholDose(doseGrams float64) {
+	m.AddAlcoholDoseAtOffset(0.0, doseGrams)
+}
+
+// AddAlcoholDoseAtOffset appends an ethanol dose (grams) ingested elapsedMin minutes ago.
+func (m *StubbingtonModel) AddAlcoholDoseAtOffset(elapsedMin, doseGrams float64) {
+	if math.IsNaN(doseGrams) || math.IsInf(doseGrams, 0) || doseGrams <= 0 ||
+		math.IsNaN(elapsedMin) || math.IsInf(elapsedMin, 0) || elapsedMin < 0 || elapsedMin > AlcoholWindowMin {
+		return
+	}
+	m.pruneExpiredAlcoholDoses()
+	m.AlcoholDoses = append(m.AlcoholDoses, AlcoholDose{
+		ElapsedMin: elapsedMin,
+		DoseGrams:  doseGrams,
+	})
+}
+
+// SetAlcoholDoses replaces the active ethanol dose history with a deep copy.
+func (m *StubbingtonModel) SetAlcoholDoses(doses []AlcoholDose) {
+	m.AlcoholDoses = nil
+	for _, d := range doses {
+		m.AddAlcoholDoseAtOffset(d.ElapsedMin, d.DoseGrams)
+	}
+}
+
+// ActiveAlcoholLoadGrams returns the current active hepatic ethanol load (grams).
+func (m *StubbingtonModel) ActiveAlcoholLoadGrams() float64 {
+	return ActiveAlcoholLoadGrams(m.AlcoholDoses, m.Params.BW)
+}
+
+// AdvanceForcingClocks advances wake-relative FOTF, caffeine, and alcohol elapsed clocks
 // without modifying WallClockHour.
 func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 	if math.IsNaN(dtMinutes) || math.IsInf(dtMinutes, 0) || dtMinutes <= 0 {
@@ -1582,6 +1638,12 @@ func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 			m.CaffeineDoses[i].ElapsedMin += dtMinutes
 		}
 		m.pruneExpiredCaffeineDoses()
+	}
+	if len(m.AlcoholDoses) > 0 {
+		for i := range m.AlcoholDoses {
+			m.AlcoholDoses[i].ElapsedMin += dtMinutes
+		}
+		m.pruneExpiredAlcoholDoses()
 	}
 }
 

@@ -102,3 +102,54 @@ func TestSchemasRefuseIncompatiblePreexistingTables(t *testing.T) {
 		t.Error("expected error adopting incompatible sleep_sessions, got nil")
 	}
 }
+
+func TestEnsureAlcoholColumnsIdempotentAndPreservesRows(t *testing.T) {
+	db := openTestDB(t)
+
+	// Missing tables should be skipped without error.
+	if err := EnsureAlcoholColumns(db); err != nil {
+		t.Fatalf("EnsureAlcoholColumns on empty db: %v", err)
+	}
+
+	// Legacy meals and foods tables without alcohol_grams.
+	if _, err := db.Exec(`
+		CREATE TABLE meals (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp DATETIME NOT NULL,
+			name TEXT NOT NULL DEFAULT '',
+			carbs_g REAL NOT NULL DEFAULT 0,
+			caffeine_mg REAL NOT NULL DEFAULT 0.0
+		);
+		CREATE TABLE foods (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			carbs_g REAL NOT NULL DEFAULT 0,
+			caffeine_mg REAL NOT NULL DEFAULT 0.0
+		);
+		INSERT INTO meals (timestamp, name, carbs_g, caffeine_mg) VALUES ('2026-12-05 12:00:00', 'Coffee', 0, 130);
+		INSERT INTO foods (name, carbs_g, caffeine_mg) VALUES ('Espresso', 0, 65);
+	`); err != nil {
+		t.Fatalf("seed legacy tables: %v", err)
+	}
+
+	if err := EnsureAlcoholColumns(db); err != nil {
+		t.Fatalf("EnsureAlcoholColumns #1: %v", err)
+	}
+	if err := EnsureAlcoholColumns(db); err != nil {
+		t.Fatalf("EnsureAlcoholColumns #2 (idempotent): %v", err)
+	}
+
+	var mealAlc, foodAlc float64
+	if err := db.QueryRow(`SELECT alcohol_grams FROM meals WHERE name = 'Coffee'`).Scan(&mealAlc); err != nil {
+		t.Fatalf("query meals.alcohol_grams: %v", err)
+	}
+	if mealAlc != 0.0 {
+		t.Errorf("legacy meal alcohol_grams = %v, want 0.0", mealAlc)
+	}
+	if err := db.QueryRow(`SELECT alcohol_grams FROM foods WHERE name = 'Espresso'`).Scan(&foodAlc); err != nil {
+		t.Fatalf("query foods.alcohol_grams: %v", err)
+	}
+	if foodAlc != 0.0 {
+		t.Errorf("legacy food alcohol_grams = %v, want 0.0", foodAlc)
+	}
+}

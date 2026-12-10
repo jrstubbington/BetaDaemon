@@ -307,3 +307,161 @@ func TestFOTFPeripheralIR(t *testing.T) {
 		t.Fatalf("expected AFotfIR=0.30 to reduce Uid: off=%.4f ir=%.4f", dOff.Uid, dIR.Uid)
 	}
 }
+
+func TestAlcoholZeroGramsIdentity(t *testing.T) {
+	if NumStates != 47 {
+		t.Fatalf("NumStates = %d, want 47", NumStates)
+	}
+	base := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+	base.SetDawnAndFOTF(0, 0)
+
+	zeroAlc := base.Clone().(*StubbingtonModel)
+	zeroAlc.AddAlcoholDose(0)
+	zeroAlc.AddAlcoholDose(-5)
+
+	dBase := base.Equations(0, base.GetStateVector())
+	dZero := zeroAlc.Equations(0, zeroAlc.GetStateVector())
+	for i := 0; i < NumStates; i++ {
+		if dBase[i] != dZero[i] {
+			t.Fatalf("state[%d] derivative mismatch for alcohol_grams=0: base=%.12f zeroAlc=%.12f", i, dBase[i], dZero[i])
+		}
+	}
+
+	diag := zeroAlc.GetDiagnostics()
+	if diag.ActiveAlcoholGrams != 0.0 || diag.AlcoholEGPFactor != 1.0 {
+		t.Fatalf("expected ActiveAlcoholGrams=0 and AlcoholEGPFactor=1.0, got active=%.6f factor=%.6f",
+			diag.ActiveAlcoholGrams, diag.AlcoholEGPFactor)
+	}
+	if got := AlcoholEGPFactor(1.0); got != 1.0 {
+		t.Fatalf("AlcoholEGPFactor(1.0) = %.6f, want 1.0 (threshold > 1.0g)", got)
+	}
+}
+
+func TestAlcoholZeroOrderClearanceAndStacking(t *testing.T) {
+	bw := 80.0 // 0.10 g/kg/hr * 80 kg = 8.0 g/hr = 2.0 g per 15 min
+	// Single 14g drink: 25-min linear absorption ramp at 0.56 g/min minus 8/60 g/min clearance.
+	at0 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 0, DoseGrams: 14.0}}, bw)
+	if at0 != 0 {
+		t.Fatalf("ActiveAlcoholLoadGrams(t=0) = %.6f, want 0 (causal)", at0)
+	}
+	at12 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 12.5, DoseGrams: 14.0}}, bw)
+	at25 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 25.0, DoseGrams: 14.0}}, bw)
+	if at12 <= 0 || at25 <= at12 {
+		t.Fatalf("expected linear absorption rise to peak at 25m: at12=%.3f at25=%.3f", at12, at25)
+	}
+	wantPeak := 14.0 - (8.0/60.0)*25.0
+	if math.Abs(at25-wantPeak) > 1e-9 {
+		t.Fatalf("at25 = %.9f, want %.9f", at25, wantPeak)
+	}
+
+	// Zero-order clearance slope: between t=40m and t=100m (1 hour), load drops by exactly 8.0g?
+	// Wait: at25 = 10.6667g; clearance takes 10.6667 / (8/60) = 80 min => hits 0 at t=105m.
+	at55 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 55.0, DoseGrams: 14.0}}, bw)
+	at85 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 85.0, DoseGrams: 14.0}}, bw)
+	if math.Abs((at55-at85)-4.0) > 1e-9 {
+		t.Fatalf("expected 4.0g zero-order clearance over 30m at 8g/hr, got %.9f (at55=%.4f at85=%.4f)", at55-at85, at55, at85)
+	}
+	at120 := ActiveAlcoholLoadGrams([]AlcoholDose{{ElapsedMin: 120.0, DoseGrams: 14.0}}, bw)
+	if at120 != 0.0 {
+		t.Fatalf("expected ethanol floored at 0 after clearance (t=120m), got %.6f", at120)
+	}
+
+	// Multi-drink stacking:
+	// 1) Two simultaneous 14g drinks equal one 28g drink.
+	simTwo := ActiveAlcoholLoadGrams([]AlcoholDose{
+		{ElapsedMin: 40.0, DoseGrams: 14.0},
+		{ElapsedMin: 40.0, DoseGrams: 14.0},
+	}, bw)
+	simOne28 := ActiveAlcoholLoadGrams([]AlcoholDose{
+		{ElapsedMin: 40.0, DoseGrams: 28.0},
+	}, bw)
+	if math.Abs(simTwo-simOne28) > 1e-9 {
+		t.Fatalf("simultaneous 2x14g (%.9f) != 1x28g (%.9f)", simTwo, simOne28)
+	}
+
+	// 2) Spaced drinks (14g at t=0, 14g at t=60m -> evaluated at t=85m, i.e., elapsed 85m & 25m):
+	// First drink contributes residual (14 - 8/60*60 = 6g at t=60m), second adds 14g over [60,85],
+	// cleared together at 8g/hr over 25m -> 6 + 14 - 8/60*25 = 16.6667g > single-drink peak (10.6667g).
+	stacked := ActiveAlcoholLoadGrams([]AlcoholDose{
+		{ElapsedMin: 85.0, DoseGrams: 14.0},
+		{ElapsedMin: 25.0, DoseGrams: 14.0},
+	}, bw)
+	if stacked <= at25 {
+		t.Fatalf("expected stacked multi-drink load (%.3f) > single-drink peak (%.3f)", stacked, at25)
+	}
+	wantStacked := 28.0 - (8.0/60.0)*85.0
+	if math.Abs(stacked-wantStacked) > 1e-9 {
+		t.Fatalf("stacked load = %.9f, want %.9f", stacked, wantStacked)
+	}
+}
+
+func TestAlcoholBoundedEGPSuppressionAndClocks(t *testing.T) {
+	// Michaelis-Menten formula check and [0.50, 1.0] bounds.
+	f7 := AlcoholEGPFactor(7.0)
+	want7 := 1.0 - 0.35*7.0/(7.0+7.0)
+	if math.Abs(f7-want7) > 1e-12 {
+		t.Fatalf("AlcoholEGPFactor(7.0) = %.12f, want %.12f", f7, want7)
+	}
+	fHuge := AlcoholEGPFactor(500.0)
+	if fHuge < 0.50 || fHuge >= 1.0 {
+		t.Fatalf("AlcoholEGPFactor(500) = %.6f outside [0.50, 1.0)", fHuge)
+	}
+
+	// Compare LiverSubsystem EGP_glyc and EGP_gng with active ethanol vs baseline.
+	makeModel := func(alcGrams float64) *StubbingtonModel {
+		m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+		m.SetDawnAndFOTF(0, 0)
+		if alcGrams > 0 {
+			m.AddAlcoholDoseAtOffset(25.0, alcGrams)
+		}
+		return m
+	}
+
+	mBase := makeModel(0)
+	mDrink := makeModel(21.0)
+	dBase := mBase.GetDiagnostics()
+	dDrink := mDrink.GetDiagnostics()
+
+	if dDrink.ActiveAlcoholGrams <= 1.0 {
+		t.Fatalf("expected ActiveAlcoholGrams > 1.0g, got %.3f", dDrink.ActiveAlcoholGrams)
+	}
+	if dDrink.AlcoholEGPFactor >= 1.0 || dDrink.AlcoholEGPFactor < 0.50 {
+		t.Fatalf("unexpected AlcoholEGPFactor = %.4f", dDrink.AlcoholEGPFactor)
+	}
+	if dDrink.EGP >= dBase.EGP {
+		t.Fatalf("expected active ethanol to suppress total EGP: drink=%.4f >= base=%.4f", dDrink.EGP, dBase.EGP)
+	}
+
+	// Also verify GNG is suppressed when glycogen is depleted.
+	mBaseNoGlyc := makeModel(0)
+	mDrinkNoGlyc := makeModel(21.0)
+	mBaseNoGlyc.State[StateGlycogen] = 0
+	mDrinkNoGlyc.State[StateGlycogen] = 0
+	if mDrinkNoGlyc.GetDiagnostics().EGP >= mBaseNoGlyc.GetDiagnostics().EGP {
+		t.Fatalf("expected active ethanol to suppress EGP_gng when glycogen=0: drink=%.4f >= base=%.4f",
+			mDrinkNoGlyc.GetDiagnostics().EGP, mBaseNoGlyc.GetDiagnostics().EGP)
+	}
+
+	// Clone deep-copies AlcoholDoses, AdvanceWallClock advances alcohol clock, and clock invariance holds.
+	clone := mDrink.Clone().(*StubbingtonModel)
+	clone.AddAlcoholDose(14.0)
+	if len(clone.AlcoholDoses) == len(mDrink.AlcoholDoses) {
+		t.Fatalf("Clone() aliased AlcoholDoses slice")
+	}
+
+	sDrink := mDrink.GetStateVector()
+	d0 := mDrink.Equations(0.0, sDrink)
+	d4 := mDrink.Equations(4.0, sDrink)
+	for i := 0; i < NumStates; i++ {
+		if d0[i] != d4[i] {
+			t.Fatalf("clock invariance broken with alcohol at state[%d]: Equations(0)=%.12f vs Equations(4)=%.12f", i, d0[i], d4[i])
+		}
+	}
+
+	before := mDrink.ActiveAlcoholLoadGrams()
+	mDrink.AdvanceForcingClocks(30.0)
+	after := mDrink.ActiveAlcoholLoadGrams()
+	if after >= before {
+		t.Fatalf("expected AdvanceForcingClocks(30m) to reduce active ethanol: before=%.3f after=%.3f", before, after)
+	}
+}

@@ -515,3 +515,31 @@ func sameContextTagTimePtr(end *time.Time, stored *string) bool {
 	}
 	return dbschema.CanonicalUTC(*end) == *stored
 }
+
+// isContextTagActiveAt reports whether any tag covers ts in the half-open interval [StartUTC, EndUTC).
+func isContextTagActiveAt(ts time.Time, tags []ContextTag) bool {
+	if ts.IsZero() || len(tags) == 0 {
+		return false
+	}
+	u := ts.UTC()
+	for _, tg := range tags {
+		start, err := parseFlexibleTimestamp(tg.StartUTC)
+		if err != nil {
+			continue
+		}
+		if u.Before(start.UTC()) {
+			continue
+		}
+		if tg.EndUTC == nil || strings.TrimSpace(*tg.EndUTC) == "" {
+			return true
+		}
+		end, err := parseFlexibleTimestamp(*tg.EndUTC)
+		if err != nil {
+			continue
+		}
+		if u.Before(end.UTC()) {
+			return true
+		}
+	}
+	return false
+}

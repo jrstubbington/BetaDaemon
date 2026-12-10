@@ -1,6 +1,9 @@
 package stubbington
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // =============================================================================
 // Shared Physiological Modifiers
@@ -247,12 +250,28 @@ const (
 	CaffeineKe        = 0.0025
 	CaffeineRefDoseMg = 150.0
 	CaffeineWindowMin = 1080.0 // 18 hours
+
+	// Ethanol zero-order hepatic clearance & EGP suppression parameters.
+	AlcoholAbsorptionMin           = 25.0   // 25-min linear absorption ramp to peak
+	AlcoholClearanceRatePerKgHr    = 0.10   // Zero-order hepatic ADH clearance (g/kg/hr)
+	AlcoholDefaultClearanceRateGHr = 9.0    // Fallback clearance (g/hr) when BW <= 0
+	AlcoholActiveThresholdG        = 1.0    // Active ethanol threshold (g) for EGP suppression & guards
+	DefaultAAlcohol                = 0.35   // Michaelis-Menten EGP suppression amplitude
+	DefaultKAlcohol                = 7.0    // Half-saturation constant (g)
+	MinAlcoholEGPFactor            = 0.50   // Lower safety bound on [0.50, 1.0]
+	AlcoholWindowMin               = 1440.0 // 24-hour causal lookback window
 )
 
 // CaffeineDose represents a logged caffeine intake with elapsed time since ingestion.
 type CaffeineDose struct {
 	ElapsedMin float64
 	DoseMg     float64
+}
+
+// AlcoholDose represents a logged ethanol intake (grams) with elapsed time since ingestion.
+type AlcoholDose struct {
+	ElapsedMin float64
+	DoseGrams  float64
 }
 
 func clampForcingParam(val, minVal, maxVal float64) float64 {
@@ -407,4 +426,105 @@ func CaffeineHepaticEGPFactor(cNorm float64) float64 {
 		boost = 0.15
 	}
 	return 1.0 + boost
+}
+
+// AlcoholClearanceRateGMin returns the zero-order hepatic ethanol clearance rate
+// in grams/min (~0.10 g/kg/hr, or 9.0 g/hr default when body weight is unknown).
+func AlcoholClearanceRateGMin(bwKg float64) float64 {
+	if !math.IsNaN(bwKg) && !math.IsInf(bwKg, 0) && bwKg > 0 {
+		return (AlcoholClearanceRatePerKgHr * bwKg) / 60.0
+	}
+	return AlcoholDefaultClearanceRateGHr / 60.0
+}
+
+// ActiveAlcoholLoadGrams evaluates the causal piecewise-linear zero-order hepatic
+// ethanol pool E_active(t) (grams) from recent drinks with DoseGrams > 0.
+// Each drink absorbs linearly over AlcoholAbsorptionMin (25 min) into a shared
+// hepatic pool cleared at a zero-order rate AlcoholClearanceRateGMin(bwKg), floored at 0.
+func ActiveAlcoholLoadGrams(doses []AlcoholDose, bwKg float64) float64 {
+	if len(doses) == 0 {
+		return 0.0
+	}
+	type drinkWindow struct {
+		start float64
+		end   float64
+		rate  float64
+	}
+	windows := make([]drinkWindow, 0, len(doses))
+	pts := make([]float64, 0, 2*len(doses)+1)
+	for _, d := range doses {
+		if math.IsNaN(d.DoseGrams) || math.IsInf(d.DoseGrams, 0) || d.DoseGrams <= 0 ||
+			math.IsNaN(d.ElapsedMin) || math.IsInf(d.ElapsedMin, 0) ||
+			d.ElapsedMin <= 0 || d.ElapsedMin > AlcoholWindowMin {
+			continue
+		}
+		start := -d.ElapsedMin
+		end := start + AlcoholAbsorptionMin
+		windows = append(windows, drinkWindow{
+			start: start,
+			end:   end,
+			rate:  d.DoseGrams / AlcoholAbsorptionMin,
+		})
+		pts = append(pts, start)
+		if end < 0.0 {
+			pts = append(pts, end)
+		}
+	}
+	if len(windows) == 0 {
+		return 0.0
+	}
+	pts = append(pts, 0.0)
+	sort.Float64s(pts)
+
+	// Deduplicate breakpoints within 1e-9 min.
+	unique := pts[:0]
+	for _, p := range pts {
+		if len(unique) == 0 || p-unique[len(unique)-1] > 1e-9 {
+			unique = append(unique, p)
+		}
+	}
+	if len(unique) < 2 {
+		return 0.0
+	}
+
+	clearRate := AlcoholClearanceRateGMin(bwKg)
+	active := 0.0
+	for i := 0; i < len(unique)-1; i++ {
+		t0, t1 := unique[i], unique[i+1]
+		dt := t1 - t0
+		if dt <= 0 {
+			continue
+		}
+		tm := 0.5 * (t0 + t1)
+		inflow := 0.0
+		for _, w := range windows {
+			if tm >= w.start && tm <= w.end {
+				inflow += w.rate
+			}
+		}
+		active += (inflow - clearRate) * dt
+		if active < 0.0 {
+			active = 0.0
+		}
+	}
+	if math.IsNaN(active) || math.IsInf(active, 0) || active < 0.0 {
+		return 0.0
+	}
+	return active
+}
+
+// AlcoholEGPFactor returns the bounded Michaelis-Menten hepatic EGP suppression
+// multiplier in [0.50, 1.0]. Returns 1.0 when activeGrams <= AlcoholActiveThresholdG (1.0 g).
+func AlcoholEGPFactor(activeGrams float64) float64 {
+	if math.IsNaN(activeGrams) || math.IsInf(activeGrams, 0) || activeGrams <= AlcoholActiveThresholdG {
+		return 1.0
+	}
+	factor := 1.0 - DefaultAAlcohol*activeGrams/(activeGrams+DefaultKAlcohol)
+	if factor < MinAlcoholEGPFactor {
+		return MinAlcoholEGPFactor
+	}
+	if factor > 1.0 {
+		return 1.0
+	}
+	return factor
 }

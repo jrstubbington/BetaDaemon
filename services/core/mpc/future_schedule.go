@@ -18,6 +18,7 @@ type ScheduledMeal struct {
 	FiberG        float64
 	GlycemicIndex float64
 	CaffeineMg    float64
+	AlcoholGrams  float64
 }
 
 // ScheduledBolus represents an already-logged future or in-progress insulin dose within
@@ -90,6 +91,7 @@ func (s *FutureSchedule) CloneWithCarbScale(carbScale float64) *FutureSchedule {
 			FiberG:        m.FiberG * carbScale,
 			GlycemicIndex: m.GlycemicIndex,
 			CaffeineMg:    m.CaffeineMg,
+			AlcoholGrams:  m.AlcoholGrams,
 		}
 	}
 	boluses := make([]ScheduledBolus, len(s.Boluses))
@@ -123,6 +125,11 @@ func (s *FutureSchedule) ApplyAtMinute(physModel solver.Model, minute int, carbS
 		if m.CaffeineMg > 0 && minute == m.OffsetMin {
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 				sm.AddCaffeineDose(m.CaffeineMg)
+			}
+		}
+		if m.AlcoholGrams > 0 && minute == m.OffsetMin {
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.AddAlcoholDose(m.AlcoholGrams)
 			}
 		}
 		if m.CarbsG <= 0 && m.FatG <= 0 && m.ProteinG <= 0 {

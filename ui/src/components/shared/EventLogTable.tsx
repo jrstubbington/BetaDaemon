@@ -33,6 +33,7 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
           fiber_g: m.fiber_g ?? 0,
           glycemic_index: m.glycemic_index ?? 0,
           caffeine_mg: m.caffeine_mg ?? 0,
+          alcohol_grams: m.alcohol_grams ?? 0,
         },
       });
     });
@@ -194,6 +195,7 @@ export const EventLogTable: React.FC<EventLogTableProps> = ({ data, onEdit, onDe
                   if (ev.fiber_g > 0) macros.push(`${ev.fiber_g}g Fib`);
                   if (ev.glycemic_index > 0) macros.push(`GI ${ev.glycemic_index}`);
                   if ((ev.caffeine_mg ?? 0) > 0) macros.push(`${Math.round(ev.caffeine_mg!)}mg Caff`);
+                  if ((ev.alcohol_grams ?? 0) > 0) macros.push(`${Math.round(ev.alcohol_grams! * 10) / 10}g Alc`);
                   details = `${ev.name || 'Unnamed Meal'} — ${macros.join(' · ')}`;
                 } else if (ev.kind === 'bolus') {
                   badgeIcon = <Syringe size={13} />;

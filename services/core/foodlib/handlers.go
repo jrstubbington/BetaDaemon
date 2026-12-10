@@ -959,6 +959,7 @@ func previewFromExistingFood(f *FoodItem) ScannedFoodPreview {
 		SaturatedFatG:      f.SaturatedFatG,
 		SodiumMg:           f.SodiumMg,
 		CaffeineMg:         f.CaffeineMg,
+		AlcoholGrams:       f.AlcoholGrams,
 		ProteinG:           f.ProteinG,
 		IngredientsText:    f.IngredientsText,
 		Barcode:            f.Barcode,

@@ -273,11 +273,13 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		fotfMult = FOTFEGPFactor(ctx.MinutesSinceWake, l.AFotf)
 	}
 	caffEGPMult := CaffeineHepaticEGPFactor(ctx.CaffeineNorm)
+	alcoholEGPMult := AlcoholEGPFactor(ctx.ActiveAlcoholGrams)
 	output.DawnMult = dawnMult
 	output.FOTFMult = fotfMult
 	output.CaffeineEGPMult = caffEGPMult
+	output.AlcoholEGPFactor = alcoholEGPMult
 
-	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost * gutEGPBrake * dawnMult * fotfMult * caffEGPMult
+	EGP_glycogenolysis := l.VmaxGlycogenolysis * glycogenFactor * glucagonGlycFactor * insulinSuppGlyc * sympBoost * gutEGPBrake * dawnMult * fotfMult * caffEGPMult * alcoholEGPMult
 
 	// =====================================================================
 	// PATHWAY 2: GLUCONEOGENESIS (GNG)
@@ -315,7 +317,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
-	EGP_gng := l.VmaxGNG * gngReciprocity * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake
+	EGP_gng := l.VmaxGNG * gngReciprocity * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake * alcoholEGPMult
 
 	// =====================================================================
 	// TOTAL EGP

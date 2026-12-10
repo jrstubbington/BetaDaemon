@@ -50,7 +50,8 @@ func InitDB(filepath string) *sql.DB {
 		fat_g REAL NOT NULL,
 		protein_g REAL NOT NULL,
 		sugar_g REAL NOT NULL,
-		caffeine_mg REAL NOT NULL DEFAULT 0.0
+		caffeine_mg REAL NOT NULL DEFAULT 0.0,
+		alcohol_grams REAL NOT NULL DEFAULT 0.0
 	);
 
 	CREATE TABLE IF NOT EXISTS foods (
@@ -62,7 +63,8 @@ func InitDB(filepath string) *sql.DB {
 		fat_g REAL NOT NULL,
 		protein_g REAL NOT NULL,
 		sugar_g REAL NOT NULL,
-		caffeine_mg REAL NOT NULL DEFAULT 0.0
+		caffeine_mg REAL NOT NULL DEFAULT 0.0,
+		alcohol_grams REAL NOT NULL DEFAULT 0.0
 	);
 
 	CREATE TABLE IF NOT EXISTS activity_data (
@@ -99,6 +101,9 @@ func InitDB(filepath string) *sql.DB {
 
 	_, _ = db.Exec(`ALTER TABLE meals ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
 	_, _ = db.Exec(`ALTER TABLE foods ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
+	if err := dbschema.EnsureAlcoholColumns(db); err != nil {
+		log.Printf("Failed to ensure alcohol_grams columns: %v", err)
+	}
 
 	// Track A: additive, versioned, reversible basal telemetry schema.
 	// Failure is fatal: the collector must not ingest into an uninitialized

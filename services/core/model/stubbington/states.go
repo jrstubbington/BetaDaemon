@@ -142,9 +142,10 @@ type StepContext struct {
 	BasalInsulinRate float64 // Current basal insulin delivery (pmol/min)
 	SiteAgeHours     float64 // Infusion site age in hours (0.0 - 72.0+)
 	SensorAgeHours   float64 // CGM sensor age in hours (0.0 - 240.0+)
-	HasWakeTime      bool    // True when a daily wake timestamp is available for FOTF
-	MinutesSinceWake float64 // Minutes elapsed since daily wake (0–240 active)
-	CaffeineNorm     float64 // Active plasma caffeine load normalized to 150 mg reference
+	HasWakeTime        bool    // True when a daily wake timestamp is available for FOTF
+	MinutesSinceWake   float64 // Minutes elapsed since daily wake (0–240 active)
+	CaffeineNorm       float64 // Active plasma caffeine load normalized to 150 mg reference
+	ActiveAlcoholGrams float64 // Active hepatic ethanol load E_active(t) in grams
 }
 
 // GutOutput carries values from the gut subsystem to liver and core.
@@ -192,9 +193,10 @@ type LiverOutput struct {
 	FPIABoost       float64 // First-Phase Insulin Absence hepatic surge (mg/kg/min)
 	NHGUDisposal    float64 // Net hepatic glucose uptake (mg/kg/min)
 	RenalExcretion  float64 // Renal glucose clearance (mg/kg/min)
-	DawnMult        float64 // Circadian dawn EGP_glyc multiplier (1.0 = neutral)
-	FOTFMult        float64 // Feet-on-the-Floor EGP_glyc multiplier (1.0 = neutral)
-	CaffeineEGPMult float64 // Caffeine catecholamine EGP_glyc multiplier (1.0 = neutral)
+	DawnMult         float64 // Circadian dawn EGP_glyc multiplier (1.0 = neutral)
+	FOTFMult         float64 // Feet-on-the-Floor EGP_glyc multiplier (1.0 = neutral)
+	CaffeineEGPMult  float64 // Caffeine catecholamine EGP_glyc multiplier (1.0 = neutral)
+	AlcoholEGPFactor float64 // Ethanol hepatic EGP suppression multiplier in [0.50, 1.0]
 }
 
 // EndocrineOutput carries counter-regulatory signals to liver and disposal.

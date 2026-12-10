@@ -367,7 +367,7 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
                         {f.category || 'Uncategorized'} · {f.serving_desc}
                       </span>
                       <span className="foodlib-row-macros tabular-nums">
-                        C {f.carbs_g}g · F {f.fat_g}g · P {f.protein_g}g · Fib {f.fiber_g}g
+                        C {f.carbs_g}g · F {f.fat_g}g · P {f.protein_g}g · Fib {f.fiber_g}g{(f.alcohol_grams ?? 0) > 0 ? ` · Alc ${Math.round(f.alcohol_grams! * 10) / 10}g` : ''}
                       </span>
                     </div>
                   </button>

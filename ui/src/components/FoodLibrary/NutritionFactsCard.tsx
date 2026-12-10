@@ -39,6 +39,9 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
   const caffeineMg = food.caffeine_mg != null && Number.isFinite(food.caffeine_mg) && food.caffeine_mg > 0
     ? food.caffeine_mg
     : null;
+  const alcoholGrams = food.alcohol_grams != null && Number.isFinite(food.alcohol_grams) && food.alcohol_grams > 0
+    ? food.alcohol_grams
+    : null;
   const dvCarbs = Math.round((carbs / 275) * 100);
   const dvFiber = Math.round((fiber / 28) * 100);
   const dvProtein = Math.round((protein / 50) * 100);
@@ -126,6 +129,15 @@ const NutritionFactsCard: React.FC<NutritionFactsCardProps> = ({ food }) => {
           <div className="fda-row fda-row-sub">
             <span className="fda-row-label">
               Caffeine <span className="tabular-nums">{Math.round(caffeineMg)} mg</span>
+            </span>
+            <span className="fda-dv tabular-nums">—</span>
+          </div>
+        )}
+
+        {alcoholGrams != null && (
+          <div className="fda-row fda-row-sub">
+            <span className="fda-row-label">
+              Alcohol <span className="tabular-nums">{Math.round(alcoholGrams * 10) / 10} g</span>
             </span>
             <span className="fda-dv tabular-nums">—</span>
           </div>

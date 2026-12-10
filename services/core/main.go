@@ -45,6 +45,7 @@ type OptimizeRequest struct {
 	FiberG        float64 `json:"fiber_g"`
 	GlycemicIndex float64 `json:"glycemic_index"`
 	CaffeineMg    float64 `json:"caffeine_mg"`
+	AlcoholGrams  float64 `json:"alcohol_grams"`
 	InfusionSite  string  `json:"infusion_site"`
 	ModelType     string  `json:"model_type"`
 	DeliveryMode  string  `json:"delivery_mode"`
@@ -937,6 +938,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			enkf.AddCaffeineDoseAtOffset(0.0, req.CaffeineMg)
 		}
 	}
+	if req.AlcoholGrams > 0 && isStubbingtonEnKF {
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			sm.AddAlcoholDose(req.AlcoholGrams)
+		}
+		if enkf != nil {
+			enkf.AddAlcoholDoseAtOffset(0.0, req.AlcoholGrams)
+		}
+	}
 
 	if req.SimulateOnly {
 		bestPlan = mpc.BolusPlan{
@@ -1334,8 +1343,8 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// Return cached result only when all inputs, clinical settings, and DB telemetry match.
 	settings := GetUserSettings()
 	fp := queryLiveStateFingerprint(getDB(), req.Weight, nowUTC())
-	cacheKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t-%t-%.4f-%.2f-%.2f-%.2f-%s",
-		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.CaffeineMg,
+	cacheKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t-%t-%.4f-%.2f-%.2f-%.2f-%s",
+		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.CaffeineMg, req.AlcoholGrams,
 		req.InfusionSite, req.ModelType, req.DeliveryMode, req.EnableLSTM, req.SimulateOnly, req.ManualBolus,
 		settings.ICR, settings.CF, settings.TargetBG, fp)
 	doseHistoryMu.Lock()
@@ -1375,8 +1384,8 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 				rawDose = resp.BolusPlan.ImmediateUnits + resp.BolusPlan.DelayedUnits
 			}
 
-			inputKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t",
-				req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.CaffeineMg,
+			inputKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t",
+				req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.CaffeineMg, req.AlcoholGrams,
 				req.InfusionSite, req.ModelType, req.DeliveryMode, req.EnableLSTM)
 			if inputKey != lastDoseInputKey {
 				log.Printf("[Optimizer] Input changed (%s → %s), resetting dose history", lastDoseInputKey, inputKey)
@@ -1568,6 +1577,7 @@ type LogMealRequest struct {
 	FiberG        float64        `json:"fiber_g"`
 	GlycemicIndex int            `json:"glycemic_index"`
 	CaffeineMg    float64        `json:"caffeine_mg"`
+	AlcoholGrams  float64        `json:"alcohol_grams"`
 	FoodLinks     []MealFoodLink `json:"food_links,omitempty"`
 	FoodIDs       []int          `json:"food_ids,omitempty"`
 }
@@ -1587,8 +1597,12 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 	if caffeineMg < 0 || math.IsNaN(caffeineMg) || math.IsInf(caffeineMg, 0) {
 		caffeineMg = 0
 	}
+	alcoholGrams := req.AlcoholGrams
+	if alcoholGrams < 0 || math.IsNaN(alcoholGrams) || math.IsInf(alcoholGrams, 0) {
+		alcoholGrams = 0
+	}
 	links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-	if _, err := LogMealWithFoodsAndCaffeine(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, links); err != nil {
+	if _, err := LogMealWithFoodsAndForcing(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, links); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1652,6 +1666,7 @@ type ExecutePlanRequest struct {
 	FiberG              float64                `json:"fiber_g"`
 	GlycemicIndex       int                    `json:"glycemic_index"`
 	CaffeineMg          float64                `json:"caffeine_mg"`
+	AlcoholGrams        float64                `json:"alcohol_grams"`
 	DeliveryMode        string                 `json:"delivery_mode"`
 	ImmediateUnits      float64                `json:"immediate_units"`
 	DelayedUnits        float64                `json:"delayed_units"`
@@ -1705,9 +1720,13 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	if caffeineMg < 0 || math.IsNaN(caffeineMg) || math.IsInf(caffeineMg, 0) {
 		caffeineMg = 0
 	}
-	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 || caffeineMg > 0 {
+	alcoholGrams := req.AlcoholGrams
+	if alcoholGrams < 0 || math.IsNaN(alcoholGrams) || math.IsInf(alcoholGrams, 0) {
+		alcoholGrams = 0
+	}
+	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 || caffeineMg > 0 || alcoholGrams > 0 {
 		links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-		if _, err := LogMealWithFoodsAndCaffeine(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, links); err != nil {
+		if _, err := LogMealWithFoodsAndForcing(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, links); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

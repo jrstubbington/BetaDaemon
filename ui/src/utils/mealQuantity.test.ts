@@ -209,7 +209,7 @@ describe('scaleMealComponents — acceptance examples', () => {
 
   it('returns zeros for an empty component list (manual-only mode)', () => {
     expect(scaleMealComponents([], foods)).toEqual({
-      carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0,
+      carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0, alcohol_grams: 0,
       giWeightedSum: 0, carbsForGI: 0, effectiveGI: 0,
     });
   });
@@ -333,5 +333,29 @@ describe('formatting helpers', () => {
     );
     expect(t.caffeine_mg).toBeCloseTo(195, 10);
     expect(t.carbs_g).toBeCloseTo(63, 10);
+    expect(t.alcohol_grams).toBe(0);
+  });
+
+  it('scaleMealComponents scales alcohol_grams at full precision and defaults omitted alcohol to 0', () => {
+    const cocktail: FoodItem = {
+      ...rollsFood(),
+      id: 100,
+      name: 'Old Fashioned',
+      carbs_g: 10,
+      fat_g: 0,
+      protein_g: 0,
+      sugar_g: 10,
+      fiber_g: 0,
+      alcohol_grams: 21,
+    };
+    const t = scaleMealComponents(
+      [
+        { foodId: 100, servings: 1.25 },
+        { foodId: 42, servings: 1 },
+      ],
+      [cocktail, rollsFood()],
+    );
+    expect(t.alcohol_grams).toBeCloseTo(26.25, 10);
+    expect(t.caffeine_mg).toBe(0);
   });
 });

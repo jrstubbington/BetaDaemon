@@ -298,3 +298,101 @@ func TestMultiWindowPipeline4DFallbackOnSmallStimSet(t *testing.T) {
 			fitted[14], fitted[18])
 	}
 }
+
+func TestMAPCalibrationMasksActiveAlcoholWindows(t *testing.T) {
+	base := DefaultStubbingtonParams()
+	t0 := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+
+	makeWindow := func(alcInContext, alcInEval float64, corruptEvalBG float64) CalibrationWindow {
+		ctx := make([]mpc.TimeStep, 24)
+		for i := range ctx {
+			ts := t0.Add(time.Duration(i*5) * time.Minute)
+			ctx[i] = mpc.TimeStep{
+				Timestamp:     ts.Format(time.RFC3339),
+				BGError:       110.0,
+				HasBG:         true,
+				BGSource:      "cgm",
+				BasalRateUHr:  1.0,
+				TimeSinceMeal: 360.0,
+			}
+			if i == 20 && alcInContext > 0 {
+				ctx[i].AlcoholGrams = alcInContext
+			}
+		}
+		eval := make([]mpc.TimeStep, 24)
+		for i := range eval {
+			ts := t0.Add(time.Duration((24+i)*5) * time.Minute)
+			bg := 110.0
+			if corruptEvalBG > 0 {
+				bg = corruptEvalBG
+			}
+			eval[i] = mpc.TimeStep{
+				Timestamp:     ts.Format(time.RFC3339),
+				BGError:       bg,
+				HasBG:         true,
+				BGSource:      "cgm",
+				BasalRateUHr:  1.0,
+				TimeSinceMeal: 360.0,
+			}
+			if i == 2 && alcInEval > 0 {
+				eval[i].AlcoholGrams = alcInEval
+			}
+		}
+		return CalibrationWindow{Context: ctx, Eval: eval}
+	}
+
+	cleanWin := makeWindow(0, 0, 0)
+	evalDrinkWin := makeWindow(0, 21.0, 250.0)
+	ctxCarryoverWin := makeWindow(21.0, 0, 250.0)
+
+	if WindowHasActiveAlcohol(cleanWin, 80.0) {
+		t.Fatalf("clean window unexpectedly flagged as having active alcohol")
+	}
+	if !WindowHasActiveAlcohol(evalDrinkWin, 80.0) {
+		t.Fatalf("eval-drink window not flagged by WindowHasActiveAlcohol")
+	}
+	if !WindowHasActiveAlcohol(ctxCarryoverWin, 80.0) {
+		t.Fatalf("context-carryover drink window not flagged by WindowHasActiveAlcohol")
+	}
+
+	kept := FilterAlcoholCalibrationWindows([]CalibrationWindow{cleanWin, evalDrinkWin, ctxCarryoverWin}, 80.0)
+	if len(kept) != 1 {
+		t.Fatalf("FilterAlcoholCalibrationWindows kept %d windows, want 1", len(kept))
+	}
+
+	// EvaluateStubbingtonWindowsRMSE must mask individual steps where ActiveAlcoholGrams > 1.0g.
+	rmseClean, obsClean := EvaluateStubbingtonWindowsRMSE(80.0, base, []CalibrationWindow{cleanWin}, nil, false)
+	rmseAllMasked, obsAllMasked := EvaluateStubbingtonWindowsRMSE(80.0, base, []CalibrationWindow{ctxCarryoverWin}, nil, false)
+	if obsClean == 0 {
+		t.Fatalf("expected >0 observations in clean window")
+	}
+	// 21g at t=-20m before a 120m eval at 8g/hr stays > 1.0g for the full 120m eval -> all 24 steps masked.
+	if obsAllMasked != 0 || rmseAllMasked != math.MaxFloat64 {
+		t.Fatalf("expected all 24 eval steps masked for 21g carryover, got obs=%d rmse=%.2f", obsAllMasked, rmseAllMasked)
+	}
+
+	// Window where a 14g drink at ctx[12] (60m before eval) clears partway through eval:
+	// at 8 g/hr (80 kg), active ethanol drops below 1.0 g at ~97.5m post-drink (eval step 7 -> 40m into eval).
+	partialWin := makeWindow(0, 0, 0)
+	partialWin.Context[12].AlcoholGrams = 14.0
+	for i := 0; i < 7; i++ {
+		partialWin.Eval[i].BGError = 250.0 // corrupted only while ActiveAlcoholGrams > 1.0 g
+	}
+	rmsePartial, obsPartial := EvaluateStubbingtonWindowsRMSE(80.0, base, []CalibrationWindow{partialWin}, nil, false)
+	if obsPartial == 0 || obsPartial >= obsClean {
+		t.Fatalf("expected partial active-alcohol masking: obsPartial=%d obsClean=%d", obsPartial, obsClean)
+	}
+	if rmsePartial > 25.0 || math.IsNaN(rmseClean) {
+		t.Fatalf("unexpected masked RMSE (rmseClean=%.2f, rmsePartial=%.2f)", rmseClean, rmsePartial)
+	}
+
+	// EvaluateStubbingtonReplayLoss must also skip active-alcohol steps in flat span replay.
+	spanWithAlcohol := append(append([]mpc.TimeStep{}, partialWin.Context...), partialWin.Eval...)
+	lossMasked, spanObs := EvaluateStubbingtonReplayLoss(80.0, base, spanWithAlcohol, nil, false, 0)
+	if spanObs >= len(spanWithAlcohol)-1 {
+		t.Fatalf("expected span replay to mask active-alcohol steps: spanObs=%d total=%d", spanObs, len(spanWithAlcohol)-1)
+	}
+	if lossMasked > 25.0 {
+		t.Fatalf("expected active-alcohol observations to be masked out of span loss, got %.2f", lossMasked)
+	}
+}

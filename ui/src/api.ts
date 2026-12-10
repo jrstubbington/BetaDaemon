@@ -465,6 +465,7 @@ export const updateMeal = (
     fiber_g?: number;
     glycemic_index?: number;
     caffeine_mg?: number;
+    alcohol_grams?: number;
   }
 ) => put<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 
@@ -480,6 +481,7 @@ export const patchMeal = (
     fiber_g: number;
     glycemic_index: number;
     caffeine_mg: number;
+    alcohol_grams: number;
   }>
 ) => patch<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 

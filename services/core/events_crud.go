@@ -83,8 +83,18 @@ func UpdateMealFull(id int, ts time.Time, name string, carbs, fat, protein, suga
 	return UpdateMealFullWithCaffeine(id, ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, existing.CaffeineMg)
 }
 
-// UpdateMealFullWithCaffeine updates all editable fields of a meal including caffeine_mg.
+// UpdateMealFullWithCaffeine updates all editable fields of a meal including caffeine_mg,
+// preserving existing alcohol_grams.
 func UpdateMealFullWithCaffeine(id int, ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg float64) (*Meal, time.Time, error) {
+	existing, err := GetMealByID(id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return UpdateMealFullWithForcing(id, ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, existing.AlcoholGrams)
+}
+
+// UpdateMealFullWithForcing updates all editable fields of a meal including caffeine_mg and alcohol_grams.
+func UpdateMealFullWithForcing(id int, ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64) (*Meal, time.Time, error) {
 	conn := getDB()
 	if conn == nil {
 		return nil, time.Time{}, fmt.Errorf("database unavailable")
@@ -96,11 +106,14 @@ func UpdateMealFullWithCaffeine(id int, ts time.Time, name string, carbs, fat, p
 	if !isFiniteNonNeg(caffeineMg) {
 		caffeineMg = 0
 	}
+	if !isFiniteNonNeg(alcoholGrams) {
+		alcoholGrams = 0
+	}
 	tsUTC := ts.UTC()
 	tsStr := tsUTC.Format("2006-01-02 15:04:05")
 	res, err := conn.Exec(
-		`UPDATE meals SET timestamp = ?, name = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?, glycemic_index = ?, caffeine_mg = ? WHERE id = ?`,
-		tsStr, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, id,
+		`UPDATE meals SET timestamp = ?, name = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?, glycemic_index = ?, caffeine_mg = ?, alcohol_grams = ? WHERE id = ?`,
+		tsStr, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, id,
 	)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -654,6 +667,7 @@ type UpdateMealRequest struct {
 	FiberG        *float64 `json:"fiber_g"`
 	GlycemicIndex *int     `json:"glycemic_index"`
 	CaffeineMg    *float64 `json:"caffeine_mg"`
+	AlcoholGrams  *float64 `json:"alcohol_grams"`
 }
 
 type UpdateBolusRequest struct {
@@ -758,6 +772,10 @@ func updateMealAndReplay(w http.ResponseWriter, id int, req UpdateMealRequest) {
 	if req.CaffeineMg != nil {
 		caffeineMg = *req.CaffeineMg
 	}
+	alcoholGrams := existing.AlcoholGrams
+	if req.AlcoholGrams != nil {
+		alcoholGrams = *req.AlcoholGrams
+	}
 
 	if !isFiniteNonNeg(carbs) || !isFiniteNonNeg(fat) || !isFiniteNonNeg(protein) || !isFiniteNonNeg(sugar) || !isFiniteNonNeg(fiber) {
 		writeJSONError(w, http.StatusBadRequest, "meal macronutrients must be finite and non-negative")
@@ -767,12 +785,16 @@ func updateMealAndReplay(w http.ResponseWriter, id int, req UpdateMealRequest) {
 		writeJSONError(w, http.StatusBadRequest, "caffeine_mg must be finite and non-negative")
 		return
 	}
+	if !isFiniteNonNeg(alcoholGrams) {
+		writeJSONError(w, http.StatusBadRequest, "alcohol_grams must be finite and non-negative")
+		return
+	}
 	if gi < 0 || gi > 150 {
 		writeJSONError(w, http.StatusBadRequest, "glycemic_index must be between 0 and 150")
 		return
 	}
 
-	updated, earliestTS, err := UpdateMealFullWithCaffeine(id, ts, name, carbs, fat, protein, sugar, fiber, gi, caffeineMg)
+	updated, earliestTS, err := UpdateMealFullWithForcing(id, ts, name, carbs, fat, protein, sugar, fiber, gi, caffeineMg, alcoholGrams)
 	if err != nil {
 		writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
 		return

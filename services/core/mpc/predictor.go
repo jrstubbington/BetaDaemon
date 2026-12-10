@@ -405,9 +405,11 @@ type TimeStep struct {
 	FatG          float64 `json:"fat_g"`
 	ProteinG      float64 `json:"protein_g"`
 	FiberG           float64 `json:"fiber_g"`
-	GlycemicIndex    float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
-	CaffeineMg       float64 `json:"caffeine_mg,omitempty"`
-	HasWakeTime      bool    `json:"-"`
+	GlycemicIndex        float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
+	CaffeineMg           float64 `json:"caffeine_mg,omitempty"`
+	AlcoholGrams         float64 `json:"alcohol_grams,omitempty"`
+	AlcoholContextActive bool    `json:"-"`
+	HasWakeTime          bool    `json:"-"`
 	MinutesSinceWake float64 `json:"-"`
 	ActiveInsulin      float64 `json:"active_insulin"`
 	ExtendedInsulinUHr float64 `json:"extended_insulin_u_hr,omitempty"`

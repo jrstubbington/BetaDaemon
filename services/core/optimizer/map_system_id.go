@@ -301,6 +301,9 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 	if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 		m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
 	}
+	if step.AlcoholGrams > 0 {
+		m.AddAlcoholDose(step.AlcoholGrams)
+	}
 	if step.ActiveInsulin > 0 {
 		m.AddInsulin(step.ActiveInsulin)
 	}
@@ -525,28 +528,35 @@ func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []flo
 
 		if i > startIdx {
 			if hasObservation(step, useHasBG) {
-				var pred float64
-				if step.BGSource == "fingerstick" {
-					pred = m.GetPlasmaBG()
+				if m.ActiveAlcoholLoadGrams() > stubbington.AlcoholActiveThresholdG {
+					if trackDeriv {
+						segPreds = append(segPreds, 0)
+						segActs = append(segActs, 0)
+					}
 				} else {
-					pred = m.GetBG()
-				}
-				diff := pred - step.BGError
-				if outResiduals != nil {
-					*outResiduals = append(*outResiduals, diff)
-				}
-				sumSE += diff * diff
-				obsCount++
-				if trackDeriv {
-					segPreds = append(segPreds, pred)
-					segActs = append(segActs, step.BGError)
-				}
+					var pred float64
+					if step.BGSource == "fingerstick" {
+						pred = m.GetPlasmaBG()
+					} else {
+						pred = m.GetBG()
+					}
+					diff := pred - step.BGError
+					if outResiduals != nil {
+						*outResiduals = append(*outResiduals, diff)
+					}
+					sumSE += diff * diff
+					obsCount++
+					if trackDeriv {
+						segPreds = append(segPreds, pred)
+						segActs = append(segActs, step.BGError)
+					}
 
-				elapsedMin := stepsSinceAnchor * 5
-				if elapsedMin >= 360 || (step.BGSource == "fingerstick" && elapsedMin >= 120) {
-					flushDerivSegment()
-					m.InjectBG(step.BGError)
-					stepsSinceAnchor = 0
+					elapsedMin := stepsSinceAnchor * 5
+					if elapsedMin >= 360 || (step.BGSource == "fingerstick" && elapsedMin >= 120) {
+						flushDerivSegment()
+						m.InjectBG(step.BGError)
+						stepsSinceAnchor = 0
+					}
 				}
 			} else if trackDeriv {
 				segPreds = append(segPreds, 0)
@@ -557,6 +567,7 @@ func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []flo
 		for t := 0.0; t < 5.0; t += 1.0 {
 			next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 		}
 		stepsSinceAnchor++
 	}
@@ -732,6 +743,7 @@ func evaluateStubbingtonWindowsLossWithFatBrake(weight float64, fullParams []flo
 			for t := 0.0; t < 5.0; t += 1.0 {
 				next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 				m.SetStateVector(next)
+				m.AdvanceForcingClocks(1.0)
 			}
 		}
 
@@ -757,12 +769,16 @@ func evaluateStubbingtonWindowsLossWithFatBrake(weight float64, fullParams []flo
 			for t := 0.0; t < 5.0; t += 1.0 {
 				next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 				m.SetStateVector(next)
+				m.AdvanceForcingClocks(1.0)
 			}
 			pred := m.GetBG()
 			if derivWeight > 0 {
 				preds[i] = pred
 			}
 			if !hasObservation(step, useHasBG) {
+				continue
+			}
+			if m.ActiveAlcoholLoadGrams() > stubbington.AlcoholActiveThresholdG {
 				continue
 			}
 			if len(exclusions) > 0 {
@@ -1299,6 +1315,56 @@ func FilterExcludedCalibrationWindows(windows []CalibrationWindow, exclusions []
 	return filtered
 }
 
+// WindowHasActiveAlcohol reports whether win has active ethanol (> 1.0 g) at any step
+// in its Eval slice (including carryover from doses logged in Context).
+func WindowHasActiveAlcohol(win CalibrationWindow, weight float64) bool {
+	var doses []stubbington.AlcoholDose
+	advanceAndPrune := func(dtMin float64) {
+		if len(doses) == 0 {
+			return
+		}
+		kept := doses[:0]
+		for _, d := range doses {
+			d.ElapsedMin += dtMin
+			if d.DoseGrams > 0 && d.ElapsedMin <= stubbington.AlcoholWindowMin {
+				kept = append(kept, d)
+			}
+		}
+		doses = kept
+	}
+	for _, step := range win.Context {
+		if step.AlcoholGrams > 0 {
+			doses = append(doses, stubbington.AlcoholDose{ElapsedMin: 0.0, DoseGrams: step.AlcoholGrams})
+		}
+		advanceAndPrune(5.0)
+	}
+	for _, step := range win.Eval {
+		if step.AlcoholGrams > 0 {
+			doses = append(doses, stubbington.AlcoholDose{ElapsedMin: 0.0, DoseGrams: step.AlcoholGrams})
+		}
+		advanceAndPrune(5.0)
+		if stubbington.ActiveAlcoholLoadGrams(doses, weight) > stubbington.AlcoholActiveThresholdG {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterAlcoholCalibrationWindows excludes calibration windows with active ethanol (> 1.0 g)
+// in their evaluation window so one-off alcoholic drinks do not skew baseline MAP parameters.
+func FilterAlcoholCalibrationWindows(windows []CalibrationWindow, weight float64) []CalibrationWindow {
+	if len(windows) == 0 {
+		return windows
+	}
+	filtered := make([]CalibrationWindow, 0, len(windows))
+	for _, win := range windows {
+		if !WindowHasActiveAlcohol(win, weight) {
+			filtered = append(filtered, win)
+		}
+	}
+	return filtered
+}
+
 // RunMultiWindowSystemIdPipeline fits the MAP subspace across curated multi-window
 // events (e.g. pinned Case Studies) using parallel 3-fold interleaved out-of-sample CV.
 func RunMultiWindowSystemIdPipeline(
@@ -1345,6 +1411,13 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 		windows = FilterExcludedCalibrationWindows(windows, exclusions)
 		if skipped := before - len(windows); skipped > 0 {
 			log.Printf("[SystemID-MAP] Skipped %d calibration window(s) overlapping exclusion windows (%d remaining)", skipped, len(windows))
+		}
+	}
+	if len(windows) > 0 {
+		before := len(windows)
+		windows = FilterAlcoholCalibrationWindows(windows, weight)
+		if skipped := before - len(windows); skipped > 0 {
+			log.Printf("[SystemID-MAP] Skipped %d calibration window(s) with active ethanol (>1.0g) (%d remaining)", skipped, len(windows))
 		}
 	}
 	if len(windows) < 6 {

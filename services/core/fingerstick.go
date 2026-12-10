@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -78,10 +79,12 @@ type MorningForcingTelemetry struct {
 	FOTFActive       bool     `json:"fotf_active"`
 	WakeTimeUTC      *string  `json:"wake_time_utc,omitempty"`
 	MinutesSinceWake *float64 `json:"minutes_since_wake,omitempty"`
-	ActiveCaffeineMg float64  `json:"active_caffeine_mg"`
-	CaffeineNorm     float64  `json:"caffeine_norm"`
-	CaffeineISFactor float64  `json:"caffeine_is_factor"`
-	CaffeineEGPMult  float64  `json:"caffeine_egp_mult"`
+	ActiveCaffeineMg   float64  `json:"active_caffeine_mg"`
+	CaffeineNorm       float64  `json:"caffeine_norm"`
+	CaffeineISFactor   float64  `json:"caffeine_is_factor"`
+	CaffeineEGPMult    float64  `json:"caffeine_egp_mult"`
+	ActiveAlcoholGrams float64  `json:"active_alcohol_grams"`
+	AlcoholEGPFactor   float64  `json:"alcohol_egp_factor"`
 }
 
 // NextCheck recommends when the user should take their next high-value
@@ -444,7 +447,7 @@ func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) stri
 		sql  string
 	}{
 		{"bg", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(value_mgdl), 0) FROM bg_readings`},
-		{"meal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(carbs_g + fat_g + protein_g + sugar_g + fiber_g + glycemic_index + COALESCE(caffeine_mg, 0)), 0) FROM meals`},
+		{"meal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(carbs_g + fat_g + protein_g + sugar_g + fiber_g + glycemic_index + COALESCE(caffeine_mg, 0) + COALESCE(alcohol_grams, 0)), 0) FROM meals`},
 		{"ins", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(units + COALESCE(duration_min, 0) * 0.001), 0) FROM insulin_doses`},
 		{"basal", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(rate_u_hr), 0) FROM basal_rates`},
 		{"act", `SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(timestamp), ''), COALESCE(SUM(steps), 0) FROM activity_data`},
@@ -671,10 +674,21 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				enkf.AddCaffeineDoseAtOffset(elapsedMin, cd.mg)
 			}
 		}
+		priorAlc := QueryAlcoholDosesInRange(getDB(), simStart.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), simStart)
+		for _, ad := range priorAlc {
+			elapsedMin := simStart.Sub(ad.ts).Minutes()
+			if elapsedMin >= 0 && elapsedMin <= stubbington.AlcoholWindowMin {
+				enkf.AddAlcoholDoseAtOffset(elapsedMin, ad.grams)
+			}
+		}
 	}
 
 	localLoc := defaultResidualLocation()
 	sleepSessions := QuerySleepSessionsForReplay(getDB(), simStart, now)
+	var alcoholTags []ContextTag
+	if conn := getDB(); conn != nil && !simStart.IsZero() {
+		alcoholTags, _ = ReadContextTagsRange(context.Background(), conn, simStart, now.Add(5*time.Minute), "alcohol")
+	}
 
 	evalStartIdx := 0
 	if len(simHistory) > 72 {
@@ -768,6 +782,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				step.HasWakeTime = true
 				step.MinutesSinceWake = stepTime.Sub(*wakeTS).Minutes()
 			}
+			step.AlcoholContextActive = isContextTagActiveAt(stepTime, alcoholTags)
 		}
 
 		enkf.PredictStep(step, stepTime.In(localLoc), activityLevel)
@@ -1263,10 +1278,12 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		DawnMult:         math.Round(nowDiag.DawnMult*1000.0) / 1000.0,
 		FOTFMult:         math.Round(nowDiag.FOTFMult*1000.0) / 1000.0,
 		FOTFActive:       nowDiag.HasWakeTime && nowDiag.MinutesSinceWake > 0 && nowDiag.MinutesSinceWake <= stubbington.FOTFMaxDurationMin,
-		ActiveCaffeineMg: math.Round(nowDiag.ActiveCaffeineMg*10.0) / 10.0,
-		CaffeineNorm:     math.Round(nowDiag.CaffeineNorm*1000.0) / 1000.0,
-		CaffeineISFactor: math.Round(nowDiag.CaffeineISFactor*1000.0) / 1000.0,
-		CaffeineEGPMult:  math.Round(nowDiag.CaffeineEGPMult*1000.0) / 1000.0,
+		ActiveCaffeineMg:   math.Round(nowDiag.ActiveCaffeineMg*10.0) / 10.0,
+		CaffeineNorm:       math.Round(nowDiag.CaffeineNorm*1000.0) / 1000.0,
+		CaffeineISFactor:   math.Round(nowDiag.CaffeineISFactor*1000.0) / 1000.0,
+		CaffeineEGPMult:    math.Round(nowDiag.CaffeineEGPMult*1000.0) / 1000.0,
+		ActiveAlcoholGrams: math.Round(nowDiag.ActiveAlcoholGrams*10.0) / 10.0,
+		AlcoholEGPFactor:   math.Round(nowDiag.AlcoholEGPFactor*1000.0) / 1000.0,
 	}
 	if snap.WakeTime != nil {
 		wakeStr := snap.WakeTime.UTC().Format(time.RFC3339)

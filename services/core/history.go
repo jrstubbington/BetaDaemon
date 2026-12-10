@@ -41,6 +41,9 @@ func InitDB() {
 	}
 
 	configureDB(db)
+	if _, err := foodlib.SeedBarDrinkPresets(db); err != nil {
+		log.Printf("Failed to seed bar drink presets: %v", err)
+	}
 
 	// Start periodic health check
 	go dbHealthLoop()
@@ -84,7 +87,8 @@ func configureDB(conn *sql.DB) {
 		name TEXT NOT NULL DEFAULT '',
 		fiber_g REAL NOT NULL DEFAULT 0,
 		glycemic_index INTEGER NOT NULL DEFAULT 0,
-		caffeine_mg REAL NOT NULL DEFAULT 0.0
+		caffeine_mg REAL NOT NULL DEFAULT 0.0,
+		alcohol_grams REAL NOT NULL DEFAULT 0.0
 	)`)
 	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS insulin_doses (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,6 +145,9 @@ func configureDB(conn *sql.DB) {
 		// This will commonly error if the column already exists, which is fine
 	}
 	_, _ = conn.Exec(`ALTER TABLE meals ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
+	if err := dbschema.EnsureAlcoholColumns(conn); err != nil {
+		log.Printf("Failed to ensure alcohol_grams columns: %v", err)
+	}
 
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1623,6 +1630,7 @@ type Meal struct {
 	FiberG          float64   `json:"fiber_g"`
 	GlycemicIndex   int       `json:"glycemic_index"`
 	CaffeineMg      float64   `json:"caffeine_mg"`
+	AlcoholGrams    float64   `json:"alcohol_grams"`
 	FoodIDs         []int     `json:"food_ids,omitempty"`
 	SolidLagMin     *float64  `json:"solid_lag_min,omitempty"`
 	MatrixCoupling  *float64  `json:"matrix_coupling,omitempty"`
@@ -1632,7 +1640,7 @@ type Meal struct {
 }
 
 const mealSelectCols = `id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
-	COALESCE(caffeine_mg, 0.0), solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
+	COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0), solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
 
 func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
 	var tsStr string
@@ -1640,7 +1648,7 @@ func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
 	var ing, src sql.NullString
 	if err := scanner.Scan(
 		&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex,
-		&m.CaffeineMg, &lag, &coup, &visc, &ing, &src,
+		&m.CaffeineMg, &m.AlcoholGrams, &lag, &coup, &visc, &ing, &src,
 	); err != nil {
 		return err
 	}
@@ -1822,12 +1830,12 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 		bucketTimeStr, bucketEndStr).Scan(&avgBg, &bgSrc)
 
-	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, sumCaffeine sql.NullFloat64
+	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, sumCaffeine, sumAlcohol sql.NullFloat64
 	_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
 		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
-		SUM(COALESCE(caffeine_mg, 0.0))
+		SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine)
+		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
 
 	sumInsulinVal := queryDeduplicatedBolusSum(conn, bucketTime, bucketEnd)
 	var sumInsulin sql.NullFloat64
@@ -1896,6 +1904,9 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	}
 	if sumCaffeine.Valid && sumCaffeine.Float64 > 0 {
 		step.CaffeineMg = sumCaffeine.Float64
+	}
+	if sumAlcohol.Valid && sumAlcohol.Float64 > 0 {
+		step.AlcoholGrams = sumAlcohol.Float64
 	}
 	if sumInsulin.Valid {
 		step.ActiveInsulin = sumInsulin.Float64
@@ -2189,7 +2200,7 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 
 	// 1. Scheduled meals
 	mealRows, err := conn.Query(
-		`SELECT timestamp, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0)
+		`SELECT timestamp, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0)
 		 FROM meals
 		 WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		 ORDER BY datetime(timestamp) ASC`,
@@ -2199,11 +2210,11 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 		defer mealRows.Close()
 		for mealRows.Next() {
 			var tsStr string
-			var carbs, fat, protein, sugar, fiber, gi, caffeineMg float64
-			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg); scanErr != nil {
+			var carbs, fat, protein, sugar, fiber, gi, caffeineMg, alcoholGrams float64
+			if scanErr := mealRows.Scan(&tsStr, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg, &alcoholGrams); scanErr != nil {
 				continue
 			}
-			if carbs+fat+protein+fiber+caffeineMg <= 0 {
+			if carbs+fat+protein+fiber+caffeineMg+alcoholGrams <= 0 {
 				continue
 			}
 			ts, parseErr := parseFlexibleTimestamp(tsStr)
@@ -2224,6 +2235,7 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 				FiberG:        fiber,
 				GlycemicIndex: gi,
 				CaffeineMg:    caffeineMg,
+				AlcoholGrams:  alcoholGrams,
 			})
 			if ts.After(now) {
 				summary.UpcomingCarbsG += carbs
@@ -2412,16 +2424,23 @@ func nullTrimmedString(s string) sql.NullString {
 }
 
 func LogMealWithFoods(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, links []MealFoodLink) (int64, error) {
-	return LogMealWithFoodsAndCaffeine(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, 0.0, links)
+	return LogMealWithFoodsAndForcing(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, 0.0, 0.0, links)
 }
 
 func LogMealWithFoodsAndCaffeine(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg float64, links []MealFoodLink) (int64, error) {
+	return LogMealWithFoodsAndForcing(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, 0.0, links)
+}
+
+func LogMealWithFoodsAndForcing(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, links []MealFoodLink) (int64, error) {
 	conn := getDB()
 	if conn == nil {
 		return 0, fmt.Errorf("database unavailable")
 	}
 	if math.IsNaN(caffeineMg) || math.IsInf(caffeineMg, 0) || caffeineMg < 0 {
 		caffeineMg = 0
+	}
+	if math.IsNaN(alcoholGrams) || math.IsInf(alcoholGrams, 0) || alcoholGrams < 0 {
+		alcoholGrams = 0
 	}
 
 	// Snapshot Food Matrix fields from linked Food Library items before inserting
@@ -2496,10 +2515,10 @@ func LogMealWithFoodsAndCaffeine(ts time.Time, name string, carbs, fat, protein,
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`
 			INSERT INTO meals (
-				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, caffeine_mg,
+				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, caffeine_mg, alcohol_grams,
 				solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams,
 			nullFloat64Ptr(mealSnap.SolidLagMin),
 			nullFloat64Ptr(mealSnap.MatrixCoupling),
 			nullFloat64Ptr(mealSnap.Viscosity),
@@ -2922,6 +2941,7 @@ type MealEvent struct {
 	FiberG        float64 `json:"fiber_g"`
 	GlycemicIndex int     `json:"glycemic_index"`
 	CaffeineMg    float64 `json:"caffeine_mg"`
+	AlcoholGrams  float64 `json:"alcohol_grams"`
 }
 
 type InsulinEvent struct {
@@ -3006,7 +3026,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	}
 
 	// Fetch Meals
-	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0) FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0) FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
@@ -3014,9 +3034,9 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	for mealRows.Next() {
 		var id int
 		var tsStr, name string
-		var carbs, fat, protein, sugar, fiber, caffeineMg float64
+		var carbs, fat, protein, sugar, fiber, caffeineMg, alcoholGrams float64
 		var gi int
-		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg); err == nil {
+		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg, &alcoholGrams); err == nil {
 			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
 				data.Meals = append(data.Meals, MealEvent{
 					ID:            id,
@@ -3029,6 +3049,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 					FiberG:        fiber,
 					GlycemicIndex: gi,
 					CaffeineMg:    caffeineMg,
+					AlcoholGrams:  alcoholGrams,
 				})
 			}
 		}
@@ -3525,6 +3546,45 @@ func QueryCaffeineDosesInRange(conn *sql.DB, startUTC, endUTC time.Time) []caffe
 		}
 		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
 			out = append(out, caffeineDoseEvent{ts: ts.UTC(), mg: mg})
+		}
+	}
+	return out
+}
+
+type alcoholDoseEvent struct {
+	ts    time.Time
+	grams float64
+}
+
+// QueryAlcoholDosesInRange returns all logged alcoholic meals/drinks in [startUTC, endUTC).
+func QueryAlcoholDosesInRange(conn *sql.DB, startUTC, endUTC time.Time) []alcoholDoseEvent {
+	if conn == nil || !endUTC.After(startUTC) {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT timestamp, COALESCE(alcohol_grams, 0.0)
+		 FROM meals
+		 WHERE COALESCE(alcohol_grams, 0.0) > 0
+		   AND datetime(timestamp) >= datetime(?)
+		   AND datetime(timestamp) < datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		startUTC.UTC().Format("2006-01-02 15:04:05"),
+		endUTC.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var out []alcoholDoseEvent
+	for rows.Next() {
+		var tsStr string
+		var grams float64
+		if scanErr := rows.Scan(&tsStr, &grams); scanErr != nil || grams <= 0 {
+			continue
+		}
+		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+			out = append(out, alcoholDoseEvent{ts: ts.UTC(), grams: grams})
 		}
 	}
 	return out
