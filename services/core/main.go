@@ -21,6 +21,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/delivery"
 )
 
 var (
@@ -898,7 +899,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// 4. Run MPC Optimizer (blocked if BG is stale > 60 min and not SimulateOnly)
 	horizonMin := 600
-	maxBolus := 30.0
+	// Pump cap from the default profile (provider/pump plan step 1.18);
+	// DefaultProfile().MaxBolusU == 30.0, byte-identical to the old literal.
+	maxBolus := delivery.DefaultProfile().MaxBolusU
 	effectiveDeliveryMode := resolveDeliveryMode(req.DeliveryMode, startMode)
 
 	var bestPlan mpc.BolusPlan
@@ -1233,7 +1236,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		st := mapStateToTrajectoryState(timeMin, tempClone)
 		if isStubbingtonEnKF && len(futureBoluses) > 0 {
 			futureTS := snapNow.Add(time.Duration(timeMin) * time.Minute)
-			if clinIOB := ComputeClinicalIOB(futureBoluses, futureTS, 60.0, 300.0); clinIOB > st.IOB {
+			if clinIOB := ComputeClinicalIOB(futureBoluses, futureTS, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin); clinIOB > st.IOB {
 				st.IOB = clinIOB
 			}
 		}

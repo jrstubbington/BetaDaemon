@@ -15,22 +15,23 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/delivery"
 )
 
 // ModelScore represents the evaluation of a specific model configuration
 type ModelScore struct {
-	Name            string    `json:"name"`
-	MAE             float64   `json:"mae"`
-	RMSE            float64   `json:"rmse"`
-	Correlation     float64   `json:"correlation"`
-	BlendedScore    float64   `json:"blended_score"`
-	ClarkeZoneA     float64   `json:"clarke_zone_a"`
-	CGEGAAccurate   float64   `json:"cgega_accurate"`
-	CGEGABenign     float64   `json:"cgega_benign"`
-	CGEGAHypoAcc    float64   `json:"cgega_hypo_acc"`
-	CGEGAEuAcc      float64   `json:"cgega_eu_acc"`
-	CGEGAHyperAcc   float64   `json:"cgega_hyper_acc"`
-	Predictions     []float64 `json:"predictions"`
+	Name          string    `json:"name"`
+	MAE           float64   `json:"mae"`
+	RMSE          float64   `json:"rmse"`
+	Correlation   float64   `json:"correlation"`
+	BlendedScore  float64   `json:"blended_score"`
+	ClarkeZoneA   float64   `json:"clarke_zone_a"`
+	CGEGAAccurate float64   `json:"cgega_accurate"`
+	CGEGABenign   float64   `json:"cgega_benign"`
+	CGEGAHypoAcc  float64   `json:"cgega_hypo_acc"`
+	CGEGAEuAcc    float64   `json:"cgega_eu_acc"`
+	CGEGAHyperAcc float64   `json:"cgega_hyper_acc"`
+	Predictions   []float64 `json:"predictions"`
 }
 
 type LeaderboardResponse struct {
@@ -39,24 +40,24 @@ type LeaderboardResponse struct {
 }
 
 type CaseStudyWindow struct {
-	WindowIndex     int                    `json:"windowIndex"`
-	Label           string                 `json:"label"`
-	ContextBGs      []float64              `json:"contextBGs"`
-	ActualBGs       []float64              `json:"actualBGs"`
-	Predictions     []float64              `json:"predictions"`
-	RMSE            float64                `json:"rmse"`
-	ClarkeZoneA     float64                `json:"clarkeZoneA"`
-	CGEGAAccurate   float64                `json:"cgegaAccurate"`
-	CGEGABenign     float64                `json:"cgegaBenign"`
-	CGEGAHypoAcc    float64                `json:"cgegaHypoAcc"`
-	CGEGAEuAcc      float64                `json:"cgegaEuAcc"`
-	CGEGAHyperAcc   float64                `json:"cgegaHyperAcc"`
-	HasMeal         bool                   `json:"hasMeal"`
-	HasCorrection   bool                   `json:"hasCorrection"`
-	MealEvents         []CaseStudyMealEvent   `json:"mealEvents"`
-	BolusEvents        []CaseStudyBolusEvent  `json:"bolusEvents"`
-	ContextMealEvents  []CaseStudyMealEvent   `json:"contextMealEvents"`
-	ContextBolusEvents []CaseStudyBolusEvent  `json:"contextBolusEvents"`
+	WindowIndex        int                   `json:"windowIndex"`
+	Label              string                `json:"label"`
+	ContextBGs         []float64             `json:"contextBGs"`
+	ActualBGs          []float64             `json:"actualBGs"`
+	Predictions        []float64             `json:"predictions"`
+	RMSE               float64               `json:"rmse"`
+	ClarkeZoneA        float64               `json:"clarkeZoneA"`
+	CGEGAAccurate      float64               `json:"cgegaAccurate"`
+	CGEGABenign        float64               `json:"cgegaBenign"`
+	CGEGAHypoAcc       float64               `json:"cgegaHypoAcc"`
+	CGEGAEuAcc         float64               `json:"cgegaEuAcc"`
+	CGEGAHyperAcc      float64               `json:"cgegaHyperAcc"`
+	HasMeal            bool                  `json:"hasMeal"`
+	HasCorrection      bool                  `json:"hasCorrection"`
+	MealEvents         []CaseStudyMealEvent  `json:"mealEvents"`
+	BolusEvents        []CaseStudyBolusEvent `json:"bolusEvents"`
+	ContextMealEvents  []CaseStudyMealEvent  `json:"contextMealEvents"`
+	ContextBolusEvents []CaseStudyBolusEvent `json:"contextBolusEvents"`
 	// Observational heart-rate enrichment (strictly non-model data).
 	// ChartOrigin is the explicit UTC timestamp of stepIndex 0 for this
 	// window; heartRate samples align to it. Never fed into model inputs,
@@ -64,11 +65,11 @@ type CaseStudyWindow struct {
 	ChartOrigin string                     `json:"chartOrigin,omitempty"`
 	HeartRate   []CaseStudyHeartRateSample `json:"heartRate,omitempty"`
 	// Pinned case study fields
-	EventTimestamp  string                 `json:"eventTimestamp,omitempty"`
-	EventType       string                 `json:"eventType,omitempty"`
-	Starred         bool                   `json:"starred"`
-	Notes           string                 `json:"notes"`
-	CaseStudyID     int                    `json:"caseStudyId"`
+	EventTimestamp string `json:"eventTimestamp,omitempty"`
+	EventType      string `json:"eventType,omitempty"`
+	Starred        bool   `json:"starred"`
+	Notes          string `json:"notes"`
+	CaseStudyID    int    `json:"caseStudyId"`
 	// Dynamic warmup & tail metadata
 	WarmupHours          float64 `json:"warmupHours"`
 	TailHours            float64 `json:"tailHours"`
@@ -532,8 +533,10 @@ func evaluateSingleWindow(mConfig struct {
 		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		stubModel.ApplyTuning(FetchChampionParameters())
 		stubModel.EnableAutoBasal = mConfig.EnableAutoBasal
-		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, 168.0)
-		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, 360.0)
+		// Site cap from the default profile (plan step 1.18); sensor cap is a
+		// sensor property, not a pump property, and stays local (plan step 3.6).
+		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, delivery.DefaultProfile().SiteLifeHours)
+		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, maxTrackedSensorAgeHours)
 		stubModel.InjectBG(startingBG)
 		if !windowStart.IsZero() && len(optMedDoses) > 0 {
 			optimizer.PreseedStimulantPKState(stubModel, windowStart, optMedDoses)
@@ -586,8 +589,8 @@ func evaluateSingleWindow(mConfig struct {
 		if !ok {
 			return
 		}
-		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, 168.0)
-		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, 360.0)
+		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, delivery.DefaultProfile().SiteLifeHours)
+		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, maxTrackedSensorAgeHours)
 		stepEnd := stepTime.Add(5 * time.Minute)
 		for medDoseIdx < len(rawMedDoses) {
 			dt, err := parseFlexibleTimestamp(rawMedDoses[medDoseIdx].Timestamp)

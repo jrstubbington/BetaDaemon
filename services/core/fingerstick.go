@@ -17,14 +17,33 @@ import (
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
+	"betadaemon/pkg/delivery"
 )
 
-const (
-	// Beyond these tracking horizons, site/sensor logs are stale leftovers from an older wear cycle
-	// rather than an active 4,000-hour pod or 160-day sensor.
-	maxTrackedSiteAgeHours   = 168.0 // 7 days
-	maxTrackedSensorAgeHours = 360.0 // 15 days
+// Pump-capability constants backed by delivery.DefaultProfile()
+// (provider/pump plan step 1.18, Phase 1E). Every value reproduces the
+// previous literal exactly; the delivery profile is the single source of
+// truth for future pump presets. Phase 1E changes no dosing behavior.
+//
+// Beyond these tracking horizons, site/sensor logs are stale leftovers from an
+// older wear cycle rather than an active 4,000-hour pod or 160-day sensor.
+// TODO(provider/pump plan step 3.6): per-sensor LifeHours presets will
+// replace the fixed 360.0 sensor cap; defaults must not change biofouling
+// constants.
+var (
+	maxTrackedSiteAgeHours   = delivery.DefaultProfile().SiteLifeHours // 7 days (168.0)
+	maxTrackedSensorAgeHours = sensorLifeCapHours                      // 15 days (360.0)
+	// fiaspPeakMin/fiaspDIAMin parameterize ComputeClinicalIOB
+	// (delivery.Fiasp(): 60-min peak / 300-min DIA), matching today's
+	// call-site literals 60.0/300.0 exactly.
+	fiaspPeakMin = delivery.Fiasp().PeakMin
+	fiaspDIAMin  = delivery.Fiasp().DIAMin
 )
+
+// sensorLifeCapHours pins the sensor-age tracking horizon (15 days). It is
+// NOT part of delivery.DefaultProfile() (a pump profile); it stays local
+// until per-sensor metadata (plan step 3.6) supersedes it.
+const sensorLifeCapHours = 360.0
 
 // ForecastPoint represents one 5-minute step of the projected glucose trajectory
 // along with the ensemble uncertainty envelope [Low, High].
@@ -38,30 +57,30 @@ type ForecastPoint struct {
 // CurrentStateResponse summarizes live metabolic state in either CGM, fingerstick,
 // or no_data mode without ever fabricating a missing 100 mg/dL reading.
 type CurrentStateResponse struct {
-	Mode                   string          `json:"mode"` // "cgm", "fingerstick", "no_data"
-	LastBG                 *float64        `json:"last_bg"`
-	LastBGTimestamp        string          `json:"last_bg_timestamp,omitempty"`
-	LastBGSource           string          `json:"last_bg_source,omitempty"`
-	MinutesSinceLastBG     float64         `json:"minutes_since_last_bg"`
-	EstimatedBG            *float64        `json:"estimated_bg"`
-	EstimatedBGLow         *float64        `json:"estimated_bg_low"`
-	EstimatedBGHigh        *float64        `json:"estimated_bg_high"`
-	UncertaintyPM          float64         `json:"uncertainty_pm"`
-	IOB                    float64         `json:"iob"`
-	COB                    float64         `json:"cob"`
-	Trend                  string          `json:"trend"`
-	NeedsFingerstick       bool            `json:"needs_fingerstick"`
-	FingerstickReason      string          `json:"fingerstick_reason"`
-	SiteOcclusionSuspected bool            `json:"site_occlusion_suspected"`
-	OcclusionReason        string          `json:"occlusion_reason,omitempty"`
-	BioStats               *BioStatSuite   `json:"bio_stats,omitempty"`
-	HistoryTrajectory      []ForecastPoint `json:"history_trajectory"`
-	Forecast               []ForecastPoint `json:"forecast"`
-	NextCheck              NextCheck       `json:"next_check"`
-	UpcomingCarbsG         float64         `json:"upcoming_carbs_g,omitempty"`
-	NextMealInMin          int             `json:"next_meal_in_min,omitempty"`
-	UpcomingBolusU         float64         `json:"upcoming_bolus_u,omitempty"`
-	NextBolusInMin         int             `json:"next_bolus_in_min,omitempty"`
+	Mode                   string                   `json:"mode"` // "cgm", "fingerstick", "no_data"
+	LastBG                 *float64                 `json:"last_bg"`
+	LastBGTimestamp        string                   `json:"last_bg_timestamp,omitempty"`
+	LastBGSource           string                   `json:"last_bg_source,omitempty"`
+	MinutesSinceLastBG     float64                  `json:"minutes_since_last_bg"`
+	EstimatedBG            *float64                 `json:"estimated_bg"`
+	EstimatedBGLow         *float64                 `json:"estimated_bg_low"`
+	EstimatedBGHigh        *float64                 `json:"estimated_bg_high"`
+	UncertaintyPM          float64                  `json:"uncertainty_pm"`
+	IOB                    float64                  `json:"iob"`
+	COB                    float64                  `json:"cob"`
+	Trend                  string                   `json:"trend"`
+	NeedsFingerstick       bool                     `json:"needs_fingerstick"`
+	FingerstickReason      string                   `json:"fingerstick_reason"`
+	SiteOcclusionSuspected bool                     `json:"site_occlusion_suspected"`
+	OcclusionReason        string                   `json:"occlusion_reason,omitempty"`
+	BioStats               *BioStatSuite            `json:"bio_stats,omitempty"`
+	HistoryTrajectory      []ForecastPoint          `json:"history_trajectory"`
+	Forecast               []ForecastPoint          `json:"forecast"`
+	NextCheck              NextCheck                `json:"next_check"`
+	UpcomingCarbsG         float64                  `json:"upcoming_carbs_g,omitempty"`
+	NextMealInMin          int                      `json:"next_meal_in_min,omitempty"`
+	UpcomingBolusU         float64                  `json:"upcoming_bolus_u,omitempty"`
+	NextBolusInMin         int                      `json:"next_bolus_in_min,omitempty"`
 	PureODEForecast        []float64                `json:"pure_ode_forecast,omitempty"`
 	BedtimeReadiness       *BedtimeReadiness        `json:"bedtime_readiness,omitempty"`
 	FluxTimeline           []FluxPoint              `json:"flux_timeline,omitempty"`
@@ -72,13 +91,13 @@ type CurrentStateResponse struct {
 // MorningForcingTelemetry exposes the zero-state analytical Dawn Phenomenon,
 // Feet-on-the-Floor (FOTF), and Caffeine PK/PD contributions at "now".
 type MorningForcingTelemetry struct {
-	ADawn            float64  `json:"a_dawn"`
-	AFotf            float64  `json:"a_fotf"`
-	DawnMult         float64  `json:"dawn_mult"`
-	FOTFMult         float64  `json:"fotf_mult"`
-	FOTFActive       bool     `json:"fotf_active"`
-	WakeTimeUTC      *string  `json:"wake_time_utc,omitempty"`
-	MinutesSinceWake *float64 `json:"minutes_since_wake,omitempty"`
+	ADawn              float64  `json:"a_dawn"`
+	AFotf              float64  `json:"a_fotf"`
+	DawnMult           float64  `json:"dawn_mult"`
+	FOTFMult           float64  `json:"fotf_mult"`
+	FOTFActive         bool     `json:"fotf_active"`
+	WakeTimeUTC        *string  `json:"wake_time_utc,omitempty"`
+	MinutesSinceWake   *float64 `json:"minutes_since_wake,omitempty"`
 	ActiveCaffeineMg   float64  `json:"active_caffeine_mg"`
 	CaffeineNorm       float64  `json:"caffeine_norm"`
 	CaffeineISFactor   float64  `json:"caffeine_is_factor"`
@@ -738,7 +757,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			postPre := enkf.PosteriorMeanModel()
 			st := mapStateToTrajectoryState(timeMin, postPre)
 			if !stepTime.IsZero() && len(recentBoluses) > 0 {
-				if clinIOB := ComputeClinicalIOB(recentBoluses, stepTime, 60.0, 300.0); clinIOB > st.IOB {
+				if clinIOB := ComputeClinicalIOB(recentBoluses, stepTime, fiaspPeakMin, fiaspDIAMin); clinIOB > st.IOB {
 					st.IOB = clinIOB
 				}
 			}
@@ -868,7 +887,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	estMean, estLow, estHigh, rawIOB, cobGrams := enkf.Summary(mode)
 	clinicalIOB := 0.0
 	if len(recentBoluses) > 0 {
-		clinicalIOB = ComputeClinicalIOB(recentBoluses, now, 60.0, 300.0)
+		clinicalIOB = ComputeClinicalIOB(recentBoluses, now, fiaspPeakMin, fiaspDIAMin)
 	}
 	iob := rawIOB
 	if clinicalIOB > iob {
@@ -1273,11 +1292,11 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	})
 
 	morningForcing := &MorningForcingTelemetry{
-		ADawn:            math.Round(nowDiag.ADawn*1000.0) / 1000.0,
-		AFotf:            math.Round(nowDiag.AFotf*1000.0) / 1000.0,
-		DawnMult:         math.Round(nowDiag.DawnMult*1000.0) / 1000.0,
-		FOTFMult:         math.Round(nowDiag.FOTFMult*1000.0) / 1000.0,
-		FOTFActive:       nowDiag.HasWakeTime && nowDiag.MinutesSinceWake > 0 && nowDiag.MinutesSinceWake <= stubbington.FOTFMaxDurationMin,
+		ADawn:              math.Round(nowDiag.ADawn*1000.0) / 1000.0,
+		AFotf:              math.Round(nowDiag.AFotf*1000.0) / 1000.0,
+		DawnMult:           math.Round(nowDiag.DawnMult*1000.0) / 1000.0,
+		FOTFMult:           math.Round(nowDiag.FOTFMult*1000.0) / 1000.0,
+		FOTFActive:         nowDiag.HasWakeTime && nowDiag.MinutesSinceWake > 0 && nowDiag.MinutesSinceWake <= stubbington.FOTFMaxDurationMin,
 		ActiveCaffeineMg:   math.Round(nowDiag.ActiveCaffeineMg*10.0) / 10.0,
 		CaffeineNorm:       math.Round(nowDiag.CaffeineNorm*1000.0) / 1000.0,
 		CaffeineISFactor:   math.Round(nowDiag.CaffeineISFactor*1000.0) / 1000.0,

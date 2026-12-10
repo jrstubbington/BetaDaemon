@@ -16,6 +16,7 @@ import (
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
+	"betadaemon/pkg/delivery"
 )
 
 const (
@@ -792,11 +793,11 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			AlcoholGrams:         sumAlc,
 			AlcoholContextActive: isContextTagActiveAt(t, alcoholTags),
 			GlycemicIndex:        weightedGI,
-			BasalRateUHr:  basalRateAt(tEnd),
-			TimeSin:       math.Sin(2.0 * math.Pi * hr / 24.0),
-			TimeCos:       math.Cos(2.0 * math.Pi * hr / 24.0),
-			TimeSinceMeal: tsm,
-			StepRate:      stepSum / 5.0,
+			BasalRateUHr:         basalRateAt(tEnd),
+			TimeSin:              math.Sin(2.0 * math.Pi * hr / 24.0),
+			TimeCos:              math.Cos(2.0 * math.Pi * hr / 24.0),
+			TimeSinceMeal:        tsm,
+			StepRate:             stepSum / 5.0,
 		}
 		if !cfg.DisableFOTF {
 			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, t, loc); wakeTS != nil {
@@ -901,7 +902,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
 		tEnd := t.Add(5 * time.Minute)
 
-		enkf.SetAges(ageHoursAt(siteTimes, t, 168.0), ageHoursAt(sensorTimes, t, 360.0))
+		enkf.SetAges(ageHoursAt(siteTimes, t, delivery.DefaultProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 		for medIdx < len(optMeds) {
 			dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)

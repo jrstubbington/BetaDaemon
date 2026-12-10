@@ -14,6 +14,7 @@ import (
 	"betadaemon/core/filter"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
+	"betadaemon/pkg/delivery"
 )
 
 // EndoReportPeriod describes the time window, timezone, and available DB bounds for the clinical report.
@@ -44,13 +45,13 @@ type EndoKPIs struct {
 	CVReliable          bool    `json:"cv_reliable"`
 	GMI                 float64 `json:"gmi"`
 	GMIReliable         bool    `json:"gmi_reliable"`
-	TBRVeryLowPct       float64 `json:"tbr_very_low_pct"` // <54
-	TBRLowPct           float64 `json:"tbr_low_pct"`      // 54-69
-	TBRTotalPct         float64 `json:"tbr_total_pct"`    // <70
-	TIRPct              float64 `json:"tir_pct"`          // 70-180
-	TARHighPct          float64 `json:"tar_high_pct"`     // 181-250
-	TARVeryHighPct      float64 `json:"tar_very_high_pct"`// >250
-	TARTotalPct         float64 `json:"tar_total_pct"`    // >180
+	TBRVeryLowPct       float64 `json:"tbr_very_low_pct"`  // <54
+	TBRLowPct           float64 `json:"tbr_low_pct"`       // 54-69
+	TBRTotalPct         float64 `json:"tbr_total_pct"`     // <70
+	TIRPct              float64 `json:"tir_pct"`           // 70-180
+	TARHighPct          float64 `json:"tar_high_pct"`      // 181-250
+	TARVeryHighPct      float64 `json:"tar_very_high_pct"` // >250
+	TARTotalPct         float64 `json:"tar_total_pct"`     // >180
 	AvgDailyBolusU      float64 `json:"avg_daily_bolus_u"`
 	AvgDailyBasalU      float64 `json:"avg_daily_basal_u"`
 	AvgDailyTDDU        float64 `json:"avg_daily_tdd_u"`
@@ -1626,11 +1627,11 @@ func computeBestDay(
 	cgmActive := dataMode == "cgm" || (dataMode == "hybrid" && cgmActivePct >= 50.0)
 
 	type candidate struct {
-		stats  *dayStats
-		tir    float64
-		mean   float64
-		cv     float64
-		hasCV  bool
+		stats *dayStats
+		tir   float64
+		mean  float64
+		cv    float64
+		hasCV bool
 	}
 
 	var best *candidate
@@ -2113,9 +2114,9 @@ func computeEventSummary(bgs []rawBGEvent) EndoEventSummary {
 }
 
 type richReportMeal struct {
-	ts                            time.Time
-	carbs, fat, protein, su, fi   float64
-	gi                            float64
+	ts                          time.Time
+	carbs, fat, protein, su, fi float64
+	gi                          float64
 }
 
 func computeEstimatedContinuousTIR(
@@ -2362,7 +2363,7 @@ func computeEstimatedContinuousTIR(
 		for i := 0; i < numSteps; i++ {
 			t := cStart.Add(time.Duration(i*5) * time.Minute)
 			tEnd := t.Add(5 * time.Minute)
-			enkf.SetAges(ageHoursAt(siteTimes, t, 168.0), ageHoursAt(sensorTimes, t, 360.0))
+			enkf.SetAges(ageHoursAt(siteTimes, t, delivery.DefaultProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 			for medIdx < len(optMeds) {
 				dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)

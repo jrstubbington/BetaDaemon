@@ -13,6 +13,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/delivery"
 )
 
 // CalibrationBacktestConfig configures a strictly causal EnKF observation-calibration replay.
@@ -422,7 +423,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 		simStartTime = t0.UTC()
 		var siteAge, sensorAge float64
 		if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
-			if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
+			if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= delivery.DefaultProfile().SiteLifeHours {
 				siteAge = age
 			}
 		}
@@ -764,7 +765,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	}
 	iob := rawIOB
 	if len(recentBoluses) > 0 {
-		if clinIOB := ComputeClinicalIOB(recentBoluses, decisionTime, 60.0, 300.0); clinIOB > iob {
+		if clinIOB := ComputeClinicalIOB(recentBoluses, decisionTime, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin); clinIOB > iob {
 			iob = clinIOB
 		}
 	}
@@ -876,7 +877,9 @@ func RunMealReplayBacktest(conn *sql.DB, cfg MealReplayConfig) (*MealReplayResul
 	res := &MealReplayResult{}
 	dummyHist := make([]mpc.TimeStep, 24)
 	const horizonMin = 600
-	const maxBolus = 30.0
+	// Pump cap from the default profile (provider/pump plan step 1.20);
+	// DefaultProfile().MaxBolusU == 30.0, byte-identical to the old literal.
+	var maxBolus = delivery.DefaultProfile().MaxBolusU
 
 	for _, m := range meals {
 		if IsTimestampExcludedByReasons(m.ts, exclusions, "site_leak", "occlusion") {
