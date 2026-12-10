@@ -423,6 +423,13 @@ func configureDB(conn *sql.DB) {
 	if err := dbschema.ApplySleepContextTelemetrySchema(conn); err != nil {
 		log.Printf("[SleepContext] sleep/context schema migration failed (sleep/context endpoints unavailable): %v", err)
 	}
+
+	// Additive glucose-provider and insulin-delivery metadata columns shared
+	// with the collector. Failure is logged, NOT fatal, so existing clinical
+	// endpoints and ingestion remain unblocked.
+	if err := dbschema.ApplyProviderColumns(conn); err != nil {
+		log.Printf("Failed to apply provider schema columns: %v", err)
+	}
 }
 
 // UserSettings holds the user's clinical ratios

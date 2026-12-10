@@ -104,6 +104,9 @@ func InitDB(filepath string) *sql.DB {
 	if err := dbschema.EnsureAlcoholColumns(db); err != nil {
 		log.Printf("Failed to ensure alcohol_grams columns: %v", err)
 	}
+	if err := dbschema.ApplyProviderColumns(db); err != nil {
+		log.Printf("Failed to apply provider schema columns: %v", err)
+	}
 
 	// Track A: additive, versioned, reversible basal telemetry schema.
 	// Failure is fatal: the collector must not ingest into an uninitialized
