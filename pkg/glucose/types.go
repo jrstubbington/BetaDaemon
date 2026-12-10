@@ -48,6 +48,10 @@ type Reading struct {
 	Timestamp time.Time
 	// ValueMGDL is the measured glucose in mg/dL.
 	ValueMGDL float64
+	// Trend is the provider-reported trend annotation ("Flat", "DoubleUp",
+	// ...) persisted by the collector; empty when unknown. Additive
+	// (provider/pump plan step 1.9); core does not read it.
+	Trend string
 	// Source is the stored source string ("cgm", "fingerstick",
 	// "fingerstick_hi"). Empty is treated as CGM, matching the DB default.
 	Source string

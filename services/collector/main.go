@@ -11,12 +11,18 @@ import (
 	"time"
 
 	"betadaemon/pkg/dbschema"
+	"betadaemon/pkg/glucose"
 )
 
 type BGReading struct {
 	Timestamp time.Time `json:"timestamp"`
 	ValueMgdl float64   `json:"value_mgdl"`
 	Trend     string    `json:"trend"` // e.g. "Flat", "DoubleUp", "SingleDown"
+	// Source and Provider are optional (provider/pump plan step 1.11).
+	// When omitted (empty), the stored row must be byte-identical to the
+	// legacy ingest: source 'cgm' (the DB column default) and provider ''.
+	Source   string `json:"source"`   // "cgm", "fingerstick", "fingerstick_hi"
+	Provider string `json:"provider"` // e.g. "manual"; "" = legacy/unattributed
 }
 
 type InsulinDose struct {
@@ -51,8 +57,9 @@ func main() {
 	db = InitDB(dbPath)
 	defer db.Close()
 
-	// Start background workers
-	StartDexcomPolling()
+	// Start background workers (provider/pump plan step 1.10: generalized
+	// glucose polling; Dexcom remains the sole provider).
+	StartGlucosePolling(newDexcomProvider())
 	StartGlookoPolling()
 	StartGoogleHealthPolling()
 
@@ -84,8 +91,14 @@ func handleIngestBG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := db.Exec("INSERT INTO bg_readings (timestamp, value_mgdl, trend) VALUES (?, ?, ?)",
-		req.Timestamp, req.ValueMgdl, req.Trend)
+	// Optional source/provider (plan step 1.11): empty source normalizes to
+	// the stored default 'cgm', so omitted fields are byte-identical to the
+	// legacy payload. Unknown sources normalize to CGM per the
+	// glucose.NormalizeSource contract (legacy rows predate the column).
+	source := canonicalBGSource(req.Source)
+
+	_, err := db.Exec("INSERT INTO bg_readings (timestamp, value_mgdl, trend, source, provider) VALUES (?, ?, ?, ?, ?)",
+		req.Timestamp, req.ValueMgdl, req.Trend, source, req.Provider)
 	if err != nil {
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
@@ -93,6 +106,48 @@ func handleIngestBG(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"status": "success"})
+}
+
+// canonicalBGSource validates an optional bg_readings.source payload field
+// via glucose.NormalizeSource and returns the canonical stored source
+// string. Empty input returns "cgm", matching the DB column default, so an
+// omitted field produces the same stored row as before step 1.11.
+func canonicalBGSource(s string) string {
+	kind, censor := glucose.NormalizeSource(s)
+	switch {
+	case kind == glucose.KindBGM && censor == glucose.CensorHigh:
+		return glucose.SourceFingerstickHI
+	case kind == glucose.KindBGM:
+		return glucose.SourceFingerstick
+	default:
+		return glucose.SourceCGM
+	}
+}
+
+// StartGlucosePolling polls a glucose.Provider every 5 minutes and upserts
+// its readings into bg_readings (provider/pump plan step 1.10). Dexcom is
+// the sole caller today; the loop, windows, and log lines are unchanged
+// from the former StartDexcomPolling: fetch immediately, then wait on the
+// 5-minute ticker; first-fetch widens to 24 h (288 readings), subsequent
+// fetches pull 3 h (36 readings / 180 minutes) so retroactive Dexcom
+// algorithmic smoothing still lands.
+func StartGlucosePolling(p glucose.Provider) {
+	if p == nil {
+		return
+	}
+	tag := providerLogTag(p.Name())
+	ticker := time.NewTicker(5 * time.Minute)
+	go func() {
+		for {
+			readings, err := p.Fetch()
+			if err != nil {
+				log.Printf("[%s] Error fetching: %v", tag, err)
+			} else if len(readings) > 0 {
+				UpsertReadings(db, readings)
+			}
+			<-ticker.C
+		}
+	}()
 }
 
 func handleIngestInsulin(w http.ResponseWriter, r *http.Request) {

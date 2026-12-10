@@ -2,20 +2,23 @@ package main
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"regexp"
 	"time"
 
+	"betadaemon/pkg/glucose"
 	"github.com/joho/godotenv"
 )
 
-const dexcomBaseURL = "https://share2.dexcom.com/ShareWebServices/Services"
+// dexcomBaseURL is a var so unit tests can point the DexcomClient at a
+// local httptest server instead of the real Dexcom Share endpoint; the
+// production value is unchanged.
+var dexcomBaseURL = "https://share2.dexcom.com/ShareWebServices/Services"
+
 const applicationID = "d8665ade-9673-4e27-9ff6-92db4ce13d13"
 
 type DexcomClient struct {
@@ -146,62 +149,71 @@ func parseDexcomDate(dt string) time.Time {
 	re := regexp.MustCompile(`\d+`)
 	match := re.FindString(dt)
 	if match == "" {
+		// TODO(provider/pump plan, "Hidden gotchas"): this silent time.Now()
+		// fallback fabricates a timestamp for malformed provider input.
+		// Preserved verbatim in Phase 1 (zero behavior change); must be
+		// revisited before keying upserts on provider fields (step 3.1).
 		return time.Now()
 	}
-	
+
 	var epochMS int64
 	fmt.Sscanf(match, "%d", &epochMS)
 	return time.Unix(0, epochMS*int64(time.Millisecond)).UTC()
 }
 
-func StartDexcomPolling() {
-	client := NewDexcomClient()
-	
-	ticker := time.NewTicker(5 * time.Minute)
-	go func() {
-		firstFetch := true
-		for {
-			count := 36   // Fetch last 3 hours of readings (36 * 5 = 180 mins)
-			minutes := 180 // to capture any retroactive algorithmic smoothing by Dexcom
-			if firstFetch {
-				count = 288  // 24 hours of 5-min readings
-				minutes = 1440
-			}
+// dexcomProvider adapts DexcomClient to the shared glucose.Provider
+// interface (provider/pump plan step 1.8). The fetch-window state and the
+// reauth-on-error handling moved here from the former StartDexcomPolling
+// loop; runtime behavior is unchanged.
+type dexcomProvider struct {
+	client *DexcomClient
+	// firstFetch widens the window to 24 hours once; afterwards polls pull
+	// 3 hours so retroactive Dexcom algorithmic smoothing still lands.
+	firstFetch bool
+}
 
-			readings, err := client.FetchLatest(minutes, count)
-			if err != nil {
-				log.Printf("[Dexcom] Error fetching: %v", err)
-				// Force reauth next loop
-				client.SessionID = "" 
-			} else if len(readings) > 0 {
-				for _, r := range readings {
-					t := parseDexcomDate(r.WT)
-					
-					var existingValue float64
-					err := db.QueryRow("SELECT value_mgdl FROM bg_readings WHERE timestamp = ?", t).Scan(&existingValue)
-					if err == sql.ErrNoRows {
-						// Save to local SQLite
-						_, err = db.Exec("INSERT INTO bg_readings (timestamp, value_mgdl, trend) VALUES (?, ?, ?)",
-							t, float64(r.Value), fmt.Sprintf("%v", r.Trend))
-						if err != nil {
-							log.Printf("[Dexcom] Failed to save reading: %v", err)
-						} else {
-							log.Printf("[Dexcom] Saved BG: %d mg/dL at %v", r.Value, t)
-						}
-					} else if err == nil && existingValue != float64(r.Value) {
-						// Update existing to handle Dexcom retroactive algorithmic smoothing
-						_, err = db.Exec("UPDATE bg_readings SET value_mgdl = ?, trend = ? WHERE timestamp = ?",
-							float64(r.Value), fmt.Sprintf("%v", r.Trend), t)
-						if err != nil {
-							log.Printf("[Dexcom] Failed to update retroactive reading: %v", err)
-						} else {
-							log.Printf("[Dexcom] Retroactively updated BG: %.1f -> %d mg/dL at %v", existingValue, r.Value, t)
-						}
-					}
-				}
-				firstFetch = false
-			}
-			<-ticker.C
-		}
-	}()
+func newDexcomProvider() *dexcomProvider {
+	return &dexcomProvider{
+		client:     NewDexcomClient(),
+		firstFetch: true,
+	}
+}
+
+// Name returns the stable, lowercase provider identifier ("dexcom").
+func (p *dexcomProvider) Name() string { return "dexcom" }
+
+// Fetch returns the latest Dexcom readings as glucose.Reading values
+// tagged Source "cgm" (the bg_readings default) and Provider "dexcom".
+func (p *dexcomProvider) Fetch() ([]glucose.Reading, error) {
+	count := 36    // Fetch last 3 hours of readings (36 * 5 = 180 mins)
+	minutes := 180 // to capture any retroactive algorithmic smoothing by Dexcom
+	if p.firstFetch {
+		count = 288 // 24 hours of 5-min readings
+		minutes = 1440
+	}
+
+	readings, err := p.client.FetchLatest(minutes, count)
+	if err != nil {
+		// Force reauth next loop
+		p.client.SessionID = ""
+		return nil, err
+	}
+	if len(readings) == 0 {
+		// Keep the wide first-fetch window until real data arrives,
+		// matching the former loop (firstFetch only cleared on data).
+		return nil, nil
+	}
+	p.firstFetch = false
+
+	out := make([]glucose.Reading, 0, len(readings))
+	for _, r := range readings {
+		out = append(out, glucose.Reading{
+			Timestamp: parseDexcomDate(r.WT),
+			ValueMGDL: float64(r.Value),
+			Source:    glucose.SourceCGM,
+			Provider:  p.Name(),
+			Trend:     fmt.Sprintf("%v", r.Trend),
+		})
+	}
+	return out, nil
 }
