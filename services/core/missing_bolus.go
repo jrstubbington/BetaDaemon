@@ -82,8 +82,7 @@ type MissingBolusCandidate struct {
 }
 
 func isFingerstickSource(src string) bool {
-	s := strings.ToLower(strings.TrimSpace(src))
-	return s == "fingerstick" || s == "fingerstick_hi"
+	return isBGM(strings.ToLower(strings.TrimSpace(src)))
 }
 
 func queryLowBGTimestamps(conn *sql.DB, startUTC, endUTC time.Time) []time.Time {

@@ -73,6 +73,8 @@ func MeasuredPairSlopeMgDlMin(prevBG float64, prevTime time.Time, latestBG float
 		return 0, 0, false
 	}
 	dt := latestTime.Sub(prevTime).Minutes()
+	// TODO(provider/pump plan step 3.5): derive the 20-min pair-interval ceiling
+	// from glucose.SensorMetadata.CadenceMin when Meta is supplied.
 	if math.IsNaN(dt) || dt <= 0 || dt > 20.0 {
 		return 0, 0, false
 	}
@@ -136,6 +138,8 @@ func SelectBGSlope(ev BGSlopeEvidence) VelocityEstimate {
 
 	// Sparse re-anchor or fingerstick-only mode: only the post-update ODE
 	// derivative is trustworthy; the measurement pair spans the correction.
+	// TODO(provider/pump plan step 3.5): generalize the 20-min freshness window
+	// and mode gate using glucose.SensorMetadata.CadenceMin when Meta is set.
 	if ev.SparseUpdate || ev.Mode == "fingerstick" {
 		return odeFallback()
 	}

@@ -812,7 +812,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				sensorFlagged = true
 			}
 		}
-	} else if latestSource == "cgm" && minutesSinceLastBG <= 20.0 {
+	} else if latestSource != "" && isCGM(latestSource) && minutesSinceLastBG <= 20.0 {
 		// Legacy Sensor Fault Detection ("Lie Detector")
 		modelBG := physModel.GetBG()
 		innovation := latestBG - modelBG
@@ -959,7 +959,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		scheduleBreakdown = fmt.Sprintf("Manual %.1fU", req.ManualBolus)
 		physModelForSim := physModel.Clone()
 		trajectory = predictOptimizeTrajectory(physModelForSim, bestSchedule)
-	} else if latestSource == "fingerstick_hi" {
+	} else if isCensoredHigh(latestSource) {
 		isCoherent = false
 		coherenceReason = "Meter read HI (>600 mg/dL) — follow your clinical high-BG/ketone protocol and check infusion site; log a numeric BG before using MPC dosing."
 		bestPlan = mpc.BolusPlan{}
@@ -1002,8 +1002,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				if lastAcceptedBG != nil {
 					ev.LatestBG = lastAcceptedBG.ValueMgDl
 					ev.LatestTime = lastAcceptedBG.Time
-					ev.LatestIsCGM = lastAcceptedBG.Source == "cgm" &&
-						prevAcceptedBG != nil && prevAcceptedBG.Source == "cgm"
+					ev.LatestIsCGM = isCGM(lastAcceptedBG.Source) &&
+						prevAcceptedBG != nil && isCGM(prevAcceptedBG.Source)
 				}
 				vel := filter.SelectBGSlope(ev)
 				bgSlopeMgDlMin = vel.MgDlMin

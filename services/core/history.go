@@ -1032,7 +1032,7 @@ func enrichRecommendationLogEntriesWithConn(conn *sql.DB, now time.Time, entries
 			pred := interpolateTrajectoryAtMinute(entries[i].PredictedTrajectory, offsetMin)
 			residual := r.val - pred // actual - predicted
 			count++
-			if strings.EqualFold(r.source, "fingerstick") || strings.EqualFold(r.source, "fingerstick_hi") {
+			if isBGM(strings.ToLower(r.source)) {
 				fsCount++
 			} else {
 				cgmCount++

@@ -525,7 +525,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	bgs := queryReportBGs(conn, startStr, endStr, loc)
 	var rawCGMCount, rawFSCount int
 	for _, b := range bgs {
-		if b.source == "fingerstick" || b.source == "fingerstick_hi" {
+		if isBGM(b.source) {
 			rawFSCount++
 		} else {
 			rawCGMCount++
@@ -547,11 +547,11 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	warmObsIdx := -1
 	numericObsCount := 0
 	for i, b := range bgs {
-		if b.source == "fingerstick_hi" || b.value <= 0 {
+		if isCensoredHigh(b.source) || b.value <= 0 {
 			continue
 		}
 		src := normalizeBacktestBGSource(b.source, "cgm")
-		if src == "cgm" && IsTimestampExcludedByReasons(b.ts.UTC(), exclusions, "bad_sensor") {
+		if isCGM(src) && IsTimestampExcludedByReasons(b.ts.UTC(), exclusions, "bad_sensor") {
 			continue
 		}
 		numericObsCount++
@@ -929,17 +929,20 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			bgPtr++
 			obsTS := obs.ts.UTC()
 			src := normalizeBacktestBGSource(obs.source, "cgm")
-			isCensoredHigh := obs.source == "fingerstick_hi"
-			badCGM := src == "cgm" && IsTimestampExcludedByReasons(obsTS, exclusions, "bad_sensor")
+			censoredHigh := isCensoredHigh(obs.source)
+			badCGM := isCGM(src) && IsTimestampExcludedByReasons(obsTS, exclusions, "bad_sensor")
 			excluded := badCGM || IsTimestampExcludedByReasons(obsTS, exclusions, "site_leak", "occlusion")
 
 			var diag filter.ObservationDiagnostics
 			if !badCGM {
-				diag = enkf.AssimilateObservationWithContext(obs.value, src, filter.ObservationContext{ObsTime: obsTS})
+				diag = enkf.AssimilateObservationWithContext(obs.value, src, filter.ObservationContext{
+					ObsTime: obsTS,
+					Meta:    defaultSensorMeta(src),
+				})
 			}
 
 			// Score strictly out-of-sample readings after the warm-start observation.
-			if obsTS.After(warmObsTime) && !isCensoredHigh {
+			if obsTS.After(warmObsTime) && !censoredHigh {
 				if excluded {
 					excludedCount++
 				} else if !math.IsNaN(diag.PriorMean) && !math.IsInf(diag.PriorMean, 0) {

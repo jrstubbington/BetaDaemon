@@ -18,6 +18,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/pkg/delivery"
+	"betadaemon/pkg/glucose"
 )
 
 // Pump-capability constants backed by delivery.DefaultProfile()
@@ -155,6 +156,8 @@ func evaluateStepVOI(pt ForecastPoint, stepIdx int, ctx *VOICheckContext) stepVO
 		sigmaEff = math.Min(45.0, math.Hypot(sigmaEns, sigmaRW))
 	}
 
+	// TODO(provider/pump plan step 3.5): keep VOI obsSigma as-is for Phase 1D;
+	// revisit with SensorMetadata.NoiseSigma and SensorMetadata.CadenceMin.
 	obsSigma := math.Max(4.0, 0.025*math.Max(pt.Mean, 50.0))
 	infoGainBits := 0.5 * math.Log2(1.0+(sigmaEff*sigmaEff)/(obsSigma*obsSigma))
 
@@ -548,7 +551,9 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	}
 
 	mode := "fingerstick"
-	if last.Source == "cgm" && minutesSinceLastBG <= 20.0 {
+	// TODO(provider/pump plan step 3.5): derive the 20-min CGM freshness gate
+	// from glucose.SensorMetadata.CadenceMin when per-sensor metadata is set.
+	if isCGM(last.Source) && minutesSinceLastBG <= 20.0 {
 		mode = "cgm"
 	}
 
@@ -764,10 +769,12 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			evalStates = append(evalStates, st)
 
 			obsMode := mode
-			if step.BGSource == "fingerstick" || step.BGSource == "fingerstick_hi" {
-				obsMode = "fingerstick"
-			} else if step.BGSource == "cgm" {
-				obsMode = "cgm"
+			if step.BGSource != "" {
+				if isBGM(step.BGSource) {
+					obsMode = "fingerstick"
+				} else if isCGM(step.BGSource) {
+					obsMode = "cgm"
+				}
 			}
 			predMeanPre, _, _, _, _ := enkf.Summary(obsMode)
 			lstmStep := step
@@ -806,11 +813,13 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 
 		enkf.PredictStep(step, stepTime.In(localLoc), activityLevel)
 		if step.HasBG && step.BGError > 0 {
-			src := step.BGSource
-			if src == "fingerstick_hi" {
-				src = "fingerstick"
-			} else if src == "" {
-				src = mode
+			src := mode
+			if step.BGSource != "" {
+				if isBGM(step.BGSource) {
+					src = glucose.SourceFingerstick
+				} else {
+					src = glucose.SourceCGM
+				}
 			}
 			if i >= evalStartIdx {
 				predMean, _, _, _, _ := enkf.Summary(src)
@@ -818,8 +827,11 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				actualBGs = append(actualBGs, step.BGError)
 				residualTimestamps = append(residualTimestamps, stepTime)
 			}
-			if !(src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
-				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+			if !(isCGM(src) && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
+				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
+					ObsTime: stepTime,
+					Meta:    defaultSensorMeta(src),
+				})
 				prevAcceptedBG = lastAcceptedBG
 				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
 				lastUpdateGapMin = diag.GapMin
@@ -1170,7 +1182,7 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	siteOcclusionSuspected := false
 	occlusionReason := ""
 
-	if last.Source == "fingerstick_hi" {
+	if isCensoredHigh(last.Source) {
 		needsFingerstick = true
 		fingerstickReason = "Meter read HI (>600 mg/dL) — check ketones and infusion site; log a numeric BG once below 600 mg/dL."
 		siteOcclusionSuspected = true
@@ -1413,9 +1425,9 @@ func handleLogBG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := req.Source
-	if req.CensoredHigh || source == "fingerstick_hi" {
+	if req.CensoredHigh || isCensoredHigh(source) {
 		req.ValueMgDl = 600.0
-		source = "fingerstick_hi"
+		source = glucose.SourceFingerstickHI
 		req.Trend = "HI"
 	} else {
 		if req.ValueMgDl < 20.0 || req.ValueMgDl > 600.0 {

@@ -171,7 +171,7 @@ func ComputeBedtimeReadiness(in BedtimeReadinessInput) *BedtimeReadiness {
 	_ = nadir4hTime
 
 	isCGMGap := in.Mode != "cgm"
-	hasRecentFingerstick := (in.LastBGSource == "fingerstick" || in.LastBGSource == "fingerstick_hi") &&
+	hasRecentFingerstick := isBGM(in.LastBGSource) &&
 		in.MinutesSinceLastBG <= 30.0
 	isFalling := in.Trend == "falling" || in.Trend == "falling_fast"
 	wideUncertainty := in.UncertaintyPM >= 30.0 && !hasRecentFingerstick

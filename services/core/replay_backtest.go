@@ -14,6 +14,7 @@ import (
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
 	"betadaemon/pkg/delivery"
+	"betadaemon/pkg/glucose"
 )
 
 // CalibrationBacktestConfig configures a strictly causal EnKF observation-calibration replay.
@@ -331,14 +332,17 @@ func fetchCausalHistoryRange(conn *sql.DB, startUTC, endUTC time.Time) []mpc.Tim
 }
 
 func normalizeBacktestBGSource(raw, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "fingerstick", "fingerstick_hi":
-		return "fingerstick"
-	case "cgm":
-		return "cgm"
-	default:
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
 		return fallback
 	}
+	if isBGM(trimmed) {
+		return glucose.SourceFingerstick
+	}
+	if trimmed == glucose.SourceCGM {
+		return glucose.SourceCGM
+	}
+	return fallback
 }
 
 func gapBucketLabel(mins float64) string {
@@ -479,12 +483,15 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 
 		if step.HasBG && step.BGError > 0 {
 			src := normalizeBacktestBGSource(step.BGSource, defaultMode)
-			badCGM := src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")
+			badCGM := isCGM(src) && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")
 			excluded := badCGM || IsTimestampExcludedByReasons(stepTime, exclusions, "site_leak", "occlusion")
 
 			var diag filter.ObservationDiagnostics
 			if !badCGM {
-				diag = enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+				diag = enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
+					ObsTime: stepTime,
+					Meta:    defaultSensorMeta(src),
+				})
 				if diag.SparseGated {
 					log.Printf("[EnKF-SparseUpdate] calibration t=%s src=%s gap=%.0fmin reason=%s obs=%.0f innov=%.1f ISM=%.3f->%.3f EGP=%.3f->%.3f",
 						stepTime.Format(time.RFC3339), src, diag.GapMin, diag.SparseReason,
@@ -595,7 +602,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		minsSinceLastBG = 0
 	}
 	mode := "fingerstick"
-	if normalizeBacktestBGSource(source, "cgm") == "cgm" && minsSinceLastBG <= 20.0 {
+	if isCGM(normalizeBacktestBGSource(source, glucose.SourceCGM)) && minsSinceLastBG <= 20.0 {
 		mode = "cgm"
 	}
 
@@ -705,8 +712,11 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 
 		if step.HasBG && step.BGError > 0 {
 			src := normalizeBacktestBGSource(step.BGSource, mode)
-			if !(src == "cgm" && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
-				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{ObsTime: stepTime})
+			if !(isCGM(src) && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
+				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
+					ObsTime: stepTime,
+					Meta:    defaultSensorMeta(src),
+				})
 				prevAcceptedBG = lastAcceptedBG
 				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
 				lastUpdateSparse = diag.SparseGated
@@ -789,8 +799,8 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	if lastAcceptedBG != nil {
 		ev.LatestBG = lastAcceptedBG.ValueMgDl
 		ev.LatestTime = lastAcceptedBG.Time
-		ev.LatestIsCGM = lastAcceptedBG.Source == "cgm" &&
-			prevAcceptedBG != nil && prevAcceptedBG.Source == "cgm"
+		ev.LatestIsCGM = isCGM(lastAcceptedBG.Source) &&
+			prevAcceptedBG != nil && isCGM(prevAcceptedBG.Source)
 	}
 	vel := filter.SelectBGSlope(ev)
 	bgSlope := vel.MgDlMin

@@ -15,6 +15,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/pkg/delivery"
+	"betadaemon/pkg/glucose"
 )
 
 // EndoReportPeriod describes the time window, timezone, and available DB bounds for the clinical report.
@@ -713,7 +714,7 @@ func queryReportBasals(conn *sql.DB, endStr string) []rawBasalChange {
 func classifyReportDataMode(bgs []rawBGEvent) string {
 	var hasCGM, hasFS bool
 	for _, b := range bgs {
-		if b.source == "fingerstick" || b.source == "fingerstick_hi" {
+		if isBGM(b.source) {
 			hasFS = true
 		} else {
 			hasCGM = true
@@ -755,13 +756,13 @@ func computeEndoKPIs(
 		bgActiveDays[dayKey] = true
 		k.TotalReadings++
 
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			k.FingerstickReadings++
 			k.HICount++
 			veryHigh++
 			continue
 		}
-		if b.source == "fingerstick" {
+		if isBGM(b.source) {
 			k.FingerstickReadings++
 		} else {
 			k.CGMReadings++
@@ -916,7 +917,7 @@ func integrateDailyBasal(basals []rawBasalChange, startUTC, endUTC time.Time) fl
 func computeHourlyAGP(bgs []rawBGEvent) []EndoHourlyAGP {
 	buckets := make([][]float64, 24)
 	for _, b := range bgs {
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
 		h := b.local.Hour()
@@ -956,11 +957,11 @@ func computeHourlyAGP(bgs []rawBGEvent) []EndoHourlyAGP {
 func extractFingerstickPoints(bgs []rawBGEvent) []EndoAGPPoint {
 	pts := make([]EndoAGPPoint, 0)
 	for _, b := range bgs {
-		if b.source != "fingerstick" && b.source != "fingerstick_hi" {
+		if !isBGM(b.source) {
 			continue
 		}
 		val := round1(b.value)
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			val = 600.0
 		}
 		pts = append(pts, EndoAGPPoint{
@@ -1028,7 +1029,7 @@ func buildDailyLogs(
 
 	for _, b := range bgs {
 		acc := getOrCreate(b.local)
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			acc.log.FingerstickCount++
 			acc.log.HICount++
 			acc.log.Fingersticks = append(acc.log.Fingersticks, EndoBGEntry{
@@ -1038,7 +1039,7 @@ func buildDailyLogs(
 			})
 			continue
 		}
-		if b.source == "fingerstick" {
+		if isBGM(b.source) {
 			acc.log.FingerstickCount++
 			acc.log.Fingersticks = append(acc.log.Fingersticks, EndoBGEntry{
 				Time:   b.local.Format("03:04 PM"),
@@ -1277,7 +1278,7 @@ func analyzeSiteWear(bgs []rawBGEvent, sites []rawSiteChange) *EndoInsight {
 	siteIdx := 0
 
 	for _, b := range bgs {
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
 		for siteIdx+1 < len(sites) && !sites[siteIdx+1].ts.After(b.ts) {
@@ -1356,7 +1357,7 @@ func analyzeTimeOfDayPatterns(bgs []rawBGEvent) *EndoInsight {
 	}
 
 	for _, b := range bgs {
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
 		h := b.local.Hour()
@@ -1482,7 +1483,7 @@ func analyzePostMealExcursions(bgs []rawBGEvent, meals []rawMealEvent) *EndoInsi
 		foundPeak := false
 
 		for _, b := range bgs {
-			if b.source == "fingerstick_hi" {
+			if isCensoredHigh(b.source) {
 				continue
 			}
 			dt := b.ts.Sub(m.ts).Minutes()
@@ -1601,10 +1602,10 @@ func computeBestDay(
 		d := getOrCreate(b.local)
 		d.bgs = append(d.bgs, b)
 		d.totalCount++
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
-		if b.source != "fingerstick" {
+		if isCGM(b.source) {
 			d.cgmCount++
 		}
 		d.numericVals = append(d.numericVals, b.value)
@@ -1710,7 +1711,7 @@ func computeBestDay(
 	}
 	var buckets [24]hourBucket
 	for _, b := range d.bgs {
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
 		h := b.local.Hour()
@@ -1851,7 +1852,7 @@ func computeTimeOfDayBreakdown(bgs []rawBGEvent) []EndoTimeOfDayBlock {
 			continue
 		}
 		blocks[idx].ReadingCount++
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			accs[idx].tar++
 			continue
 		}
@@ -1934,7 +1935,7 @@ func computeWeekdayWeekend(
 		g.activeDays[dayKey] = true
 		g.bgActiveDays[dayKey] = true
 		g.stats.ReadingCount++
-		if b.source == "fingerstick_hi" {
+		if isCensoredHigh(b.source) {
 			continue
 		}
 		g.numericSum += b.value
@@ -2044,7 +2045,7 @@ func detectBGEpisodes(bgs []rawBGEvent, trigger func(rawBGEvent) bool) []bgEpiso
 			ep.end = b.ts
 			lastTriggerTS = b.ts
 			hasRecoveryStart = false
-			if b.source != "fingerstick_hi" && b.value < ep.nadir {
+			if !isCensoredHigh(b.source) && b.value < ep.nadir {
 				ep.nadir = b.value
 			}
 		} else {
@@ -2065,10 +2066,10 @@ func computeEventSummary(bgs []rawBGEvent) EndoEventSummary {
 	}
 
 	lows := detectBGEpisodes(bgs, func(b rawBGEvent) bool {
-		return b.source != "fingerstick_hi" && b.value < 70.0
+		return !isCensoredHigh(b.source) && b.value < 70.0
 	})
 	highs := detectBGEpisodes(bgs, func(b rawBGEvent) bool {
-		return b.source == "fingerstick_hi" || b.value > 250.0
+		return isCensoredHigh(b.source) || b.value > 250.0
 	})
 
 	low54Count := 0
@@ -2097,7 +2098,7 @@ func computeEventSummary(bgs []rawBGEvent) EndoEventSummary {
 				break
 			}
 			if b.ts.After(ep.end) && !b.ts.After(ep.end.Add(3*time.Hour)) {
-				if b.source == "fingerstick_hi" || b.value > 180.0 {
+				if isCensoredHigh(b.source) || b.value > 180.0 {
 					reboundCount++
 					break
 				}
@@ -2133,7 +2134,7 @@ func computeEstimatedContinuousTIR(
 
 	anchors := make([]rawBGEvent, 0, len(bgEvents))
 	for _, b := range bgEvents {
-		if b.source == "fingerstick_hi" || b.value <= 0 || b.value >= 600.0 {
+		if isCensoredHigh(b.source) || b.value <= 0 || b.value >= 600.0 {
 			continue
 		}
 		anchors = append(anchors, b)
@@ -2384,9 +2385,9 @@ func computeEstimatedContinuousTIR(
 			}
 			for anchorIdx < len(cluster) && cluster[anchorIdx].ts.Before(tEnd) {
 				if !cluster[anchorIdx].ts.Before(t) {
-					src := cluster[anchorIdx].source
-					if src != "cgm" {
-						src = "fingerstick"
+					src := glucose.SourceCGM
+					if isBGM(cluster[anchorIdx].source) {
+						src = glucose.SourceFingerstick
 					}
 					enkf.AssimilateObservation(cluster[anchorIdx].value, src)
 				}

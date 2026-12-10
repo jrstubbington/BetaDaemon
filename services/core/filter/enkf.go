@@ -8,6 +8,7 @@ import (
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/glucose"
 )
 
 // MemberSpec parameterizes one deterministic sigma/stratified member of the EnKF ensemble.
@@ -696,6 +697,42 @@ type ObservationContext struct {
 	// (e.g. a known standalone meter stream). For fingerstick observations it
 	// wins over the filter's causal stream classification.
 	FingerstickOnly bool
+	// Meta supplies optional sensor characteristics (Kind, NoiseFloor,
+	// NoiseRel, CadenceMin). When nil, Kind is derived via
+	// glucose.NormalizeSource(source) and observation noise defaults to
+	// glucose.DefaultCGM() / glucose.DefaultBGM().
+	Meta *glucose.SensorMetadata
+}
+
+// resolveObservationMeta normalizes a reading's stored source string and
+// optional SensorMetadata into its resolved Kind, CensorSide, and effective
+// SensorMetadata (falling back to glucose.DefaultBGM() / glucose.DefaultCGM()
+// when Meta is nil or omits noise parameters).
+func resolveObservationMeta(source string, meta *glucose.SensorMetadata) (glucose.Kind, glucose.CensorSide, glucose.SensorMetadata) {
+	kind, censor := glucose.NormalizeSource(source)
+	if meta == nil {
+		if kind == glucose.KindBGM {
+			return kind, censor, glucose.DefaultBGM()
+		}
+		return kind, censor, glucose.DefaultCGM()
+	}
+	resolvedKind := meta.Kind
+	if resolvedKind == "" {
+		resolvedKind = kind
+	}
+	resolvedMeta := *meta
+	resolvedMeta.Kind = resolvedKind
+	if resolvedMeta.NoiseFloor <= 0 && resolvedMeta.NoiseRel <= 0 {
+		var def glucose.SensorMetadata
+		if resolvedKind == glucose.KindBGM {
+			def = glucose.DefaultBGM()
+		} else {
+			def = glucose.DefaultCGM()
+		}
+		resolvedMeta.NoiseFloor = def.NoiseFloor
+		resolvedMeta.NoiseRel = def.NoiseRel
+	}
+	return resolvedKind, censor, resolvedMeta
 }
 
 // AssimilateObservation performs a deterministic Whitaker-Hamill scalar EnSRF update
@@ -727,7 +764,8 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		return diag
 	}
 	n := len(f.Models)
-	isFingerstick := source == "fingerstick"
+	obsKind, _, obsMeta := resolveObservationMeta(source, ctx.Meta)
+	isFingerstick := obsKind == glucose.KindBGM
 
 	// --- Sparse-update gating (EnKF velocity safety plan §2/§3) ---
 	// Compute the inter-observation gap BEFORE any gain application. Exact
@@ -763,6 +801,8 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			minsSinceCGM = f.simMinSinceCGM
 		}
 	}
+	// TODO(provider/pump plan step 3.5): honor SensorMetadata.CadenceMin for the
+	// 20-min and 30-min sparse-gating thresholds when Meta is set.
 	fingerstickOnly := isFingerstick && (ctx.FingerstickOnly || minsSinceCGM > 20.0)
 
 	sparse := fingerstickOnly || (gapKnown && gapMin > 30.0)
@@ -825,12 +865,7 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	hMean, pyy := computeObsStats()
 
 	// Measurement noise variance R
-	var sigmaObs float64
-	if isFingerstick {
-		sigmaObs = math.Max(4.0, 0.025*obsBG)
-	} else {
-		sigmaObs = math.Max(10.0, 0.09*obsBG)
-	}
+	sigmaObs := obsMeta.NoiseSigma(obsBG)
 	R := sigmaObs * sigmaObs
 	S := pyy + R
 
@@ -1219,9 +1254,11 @@ func RolloutModelWithSchedule(m *stubbington.StubbingtonModel, horizonSteps int,
 	}
 	clone := m.Clone().(*stubbington.StubbingtonModel)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	modeKind, _ := glucose.NormalizeSource(mode)
+	usePlasma := modeKind == glucose.KindBGM
 	readBG := func() float64 {
 		var bg float64
-		if mode == "fingerstick" {
+		if usePlasma {
 			bg = clone.GetPlasmaBG()
 		} else {
 			bg = clone.GetBG()
@@ -1304,10 +1341,12 @@ func (f *EnKF) Summary(mode string) (mean, low, high, iob, cob float64) {
 	if n == 0 {
 		return 0, 0, 0, 0, 0
 	}
+	modeKind, _ := glucose.NormalizeSource(mode)
+	usePlasma := modeKind == glucose.KindBGM
 	bgs := make([]float64, n)
 	for i, sm := range f.Models {
 		var bg float64
-		if mode == "fingerstick" {
+		if usePlasma {
 			bg = sm.GetPlasmaBG()
 		} else {
 			bg = sm.GetBG()
