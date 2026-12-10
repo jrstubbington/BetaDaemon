@@ -57,7 +57,7 @@ BETADAEMON_DB_PATH=data/dev.db make backend
 - **Go testing:** Add colocated standard-library tests, table cases, numerical tolerances, and HTTP test servers; use synthetic fixtures, temporary SQLite, and injected clocks where relevant.
 - **UI testing:** Add colocated Vitest regressions for changed behavior and nutrition math; preserve full calculation precision behind rounded displays and optional-field compatibility.
 - **Checks:** Run the affected verification targets and UI lint for UI changes; the UI build includes TypeScript checking. Respect existing React Hooks/Refresh ESLint rules; report failures honestly.
-- **PWA:** Installability uses the static manifest/icons; no service worker is generated intentionally, avoiding stale offline glucose/API data.
+- **PWA:** Installability uses the static manifest/icons; the only service worker is a static push-only [`sw.js`](ui/public/sw.js) with no `fetch` handler and zero caching, so [`/version.json`](ui/public/version.json) and `/api/*` responses are never cached and update checks always hit the network.
 - **Nginx caching:** Preserve [`nginx.conf`](deploy/docker/nginx.conf) policies exactly:
   - [`index.html`](ui/index.html) and SPA fallback must both use [`Cache-Control "no-cache" always`](deploy/docker/nginx.conf).
   - Content-hashed /assets/ bundles stay public, max-age=31536000, immutable.
