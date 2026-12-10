@@ -23,8 +23,10 @@ RUN apk add --no-cache gcc musl-dev
 
 ENV GOWORK=off CGO_ENABLED=1
 
-# Copy shared local module referenced via `replace betadaemon/pkg/dbschema => ../../pkg/dbschema`
+# Copy shared local modules referenced via `replace betadaemon/pkg/... => ../../pkg/...`
 COPY pkg/dbschema/ /src/pkg/dbschema/
+COPY pkg/delivery/ /src/pkg/delivery/
+COPY pkg/glucose/ /src/pkg/glucose/
 
 WORKDIR /src/services/collector
 
