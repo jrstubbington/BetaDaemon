@@ -2,6 +2,8 @@ go 1.25.0
 
 use (
 	./pkg/dbschema
+	./pkg/delivery
+	./pkg/glucose
 	./services/collector
 	./services/core
 )
