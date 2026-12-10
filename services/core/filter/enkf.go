@@ -234,6 +234,66 @@ func (f *EnKF) ResetSubcutaneousDepot() {
 	}
 }
 
+// HandleSiteChange resets online ISM back to BaseISM with symmetric ±25% (1σ)
+// ensemble stratification on routine infusion site changes so the EnSRF forgets
+// the old pod's potency and adapts rapidly to the new pod under continuous CGM.
+// Unlike ResetSubcutaneousDepot (site failure), it leaves subcutaneous depots
+// and sparse-update gating clocks untouched.
+func (f *EnKF) HandleSiteChange() {
+	if f == nil || len(f.Models) == 0 {
+		return
+	}
+	baseISM := f.BaseISM
+	if baseISM <= 0 {
+		baseISM = 1.0
+	}
+	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+	const siteChangeISMTargetStd = 0.25
+
+	n := len(f.Models)
+	var specStd float64
+	if n >= 2 {
+		var specVar float64
+		for i := 0; i < n && i < len(f.Specs); i++ {
+			d := f.Specs[i].ISMScale - 1.0
+			specVar += d * d
+		}
+		specStd = math.Sqrt(specVar / float64(n-1))
+	}
+
+	var fallbackTemplate []float64
+	if specStd <= 1e-9 && n >= 2 {
+		fallbackTemplate = unitSymmetricTemplate(f.Specs, n)
+	}
+
+	for i, sm := range f.Models {
+		if sm == nil {
+			continue
+		}
+		var v float64
+		if specStd > 1e-9 {
+			var dev float64
+			if i < len(f.Specs) {
+				dev = (f.Specs[i].ISMScale - 1.0) * (siteChangeISMTargetStd / specStd)
+			}
+			v = baseISM * (1.0 + dev)
+		} else if len(fallbackTemplate) == n {
+			v = baseISM * (1.0 + siteChangeISMTargetStd*fallbackTemplate[i])
+		} else {
+			v = baseISM
+		}
+		if v < minISM {
+			v = minISM
+		} else if v > maxISM {
+			v = maxISM
+		}
+		sm.SetOnlineISM(v)
+		sm.SiteAgeHours = 0.0
+	}
+
+	f.RecentInnovations = nil
+}
+
 // AddStimulantDose injects a sympathomimetic dose into all ensemble members.
 func (f *EnKF) AddStimulantDose(doseMg float64, isXR bool) {
 	for _, sm := range f.Models {

@@ -864,6 +864,10 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	}
 
 	siteResetApplied := make([]bool, len(exclusions))
+	siteChangeIdx := 0
+	for siteChangeIdx < len(siteTimes) && !siteTimes[siteChangeIdx].After(simStart) {
+		siteChangeIdx++
+	}
 	bgPtr := 0
 	for bgPtr < len(bgs) && bgs[bgPtr].ts.Before(simStart) {
 		bgPtr++
@@ -925,6 +929,14 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 					})
 				}
 			}
+		}
+
+		if siteChangeIdx < len(siteTimes) {
+			upTo := tEnd
+			if endUTC.Before(upTo) {
+				upTo = endUTC
+			}
+			advanceSiteChangesUpTo(enkf, siteTimes, &siteChangeIdx, upTo)
 		}
 
 		if len(exclusions) > 0 {

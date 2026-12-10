@@ -244,6 +244,46 @@ func fetchLatestSiteOrSensorBeforeFromConn(conn *sql.DB, table string, t time.Ti
 	return &u
 }
 
+func fetchSiteChangeTimesInRangeFromConn(conn *sql.DB, startUTC, endUTC time.Time) []time.Time {
+	if conn == nil || !endUTC.After(startUTC) {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT timestamp FROM site_changes WHERE datetime(timestamp) > datetime(?) AND datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+		startUTC.UTC().Format("2006-01-02 15:04:05"),
+		endUTC.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var tsStr string
+		if err := rows.Scan(&tsStr); err != nil {
+			continue
+		}
+		if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
+			out = append(out, ts.UTC())
+		}
+	}
+	return out
+}
+
+func advanceSiteChangesUpTo(enkf *filter.EnKF, siteChanges []time.Time, idx *int, upTo time.Time) {
+	if enkf == nil || idx == nil {
+		return
+	}
+	fired := false
+	for *idx < len(siteChanges) && !siteChanges[*idx].After(upTo) {
+		fired = true
+		*idx++
+	}
+	if fired {
+		enkf.HandleSiteChange()
+	}
+}
+
 func fetchCausalHistoryRange(conn *sql.DB, startUTC, endUTC time.Time) []mpc.TimeStep {
 	if conn == nil || !endUTC.After(startUTC) {
 		return nil
@@ -377,7 +417,9 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 	champParams := fetchChampionParamsFromConn(conn)
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, firstSrc == "cgm")
 
+	simStartTime := startUTC
 	if t0, err := parseFlexibleTimestamp(simHistory[0].Timestamp); err == nil {
+		simStartTime = t0.UTC()
 		var siteAge, sensorAge float64
 		if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
 			if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
@@ -392,6 +434,8 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 		enkf.SetAges(siteAge, sensorAge)
 	}
 
+	siteChanges := fetchSiteChangeTimesInRangeFromConn(conn, simStartTime, endUTC)
+	siteChangeIdx := 0
 	exclusions, _ := fetchExclusionsFromConn(conn, startUTC, endUTC.Add(5*time.Minute))
 	siteResetApplied := make([]bool, len(exclusions))
 	medDoses, _ := fetchMedicationDosesFromConn(conn, startUTC.Add(-48*time.Hour), endUTC.Add(5*time.Minute))
@@ -480,6 +524,10 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			}
 		}
 
+		if !stepTime.IsZero() && siteChangeIdx < len(siteChanges) {
+			advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, stepTime.Add(5*time.Minute))
+		}
+
 		if !stepTime.IsZero() && len(exclusions) > 0 {
 			bucketEnd := stepTime.Add(5 * time.Minute)
 			for j, w := range exclusions {
@@ -493,6 +541,8 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			}
 		}
 	}
+
+	advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, endUTC)
 
 	byGap := make(map[string]filter.CalibrationSummary, len(bucketDiags))
 	for lbl, ds := range bucketDiags {
@@ -596,8 +646,10 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	champParams := fetchChampionParamsFromConn(conn)
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, mode == "cgm")
 
+	simStartTime := startUTC
 	if len(simHistory) > 0 {
 		if t0, pErr := parseFlexibleTimestamp(simHistory[0].Timestamp); pErr == nil {
+			simStartTime = t0.UTC()
 			var siteAge, sensorAge float64
 			if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
 				if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
@@ -613,6 +665,8 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		}
 	}
 
+	siteChanges := fetchSiteChangeTimesInRangeFromConn(conn, simStartTime, decisionTime)
+	siteChangeIdx := 0
 	exclusions, _ := fetchExclusionsFromConn(conn, startUTC, decisionTime.Add(5*time.Minute))
 	siteResetApplied := make([]bool, len(exclusions))
 	medDoses, _ := fetchMedicationDosesFromConn(conn, startUTC.Add(-48*time.Hour), decisionTime.Add(time.Minute))
@@ -664,6 +718,10 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			}
 		}
 
+		if !stepTime.IsZero() && siteChangeIdx < len(siteChanges) {
+			advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, stepTime.Add(5*time.Minute))
+		}
+
 		if !stepTime.IsZero() && len(exclusions) > 0 {
 			bucketEnd := stepTime.Add(5 * time.Minute)
 			for j, w := range exclusions {
@@ -677,6 +735,8 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			}
 		}
 	}
+
+	advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, decisionTime)
 
 	for j, w := range exclusions {
 		if siteResetApplied[j] || (w.Reason != "site_leak" && w.Reason != "occlusion") {

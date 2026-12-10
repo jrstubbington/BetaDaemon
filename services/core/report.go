@@ -2354,6 +2354,10 @@ func computeEstimatedContinuousTIR(
 			break
 		}
 		anchorIdx := 0
+		siteChangeIdx := 0
+		for siteChangeIdx < len(siteTimes) && !siteTimes[siteChangeIdx].After(cStart) {
+			siteChangeIdx++
+		}
 
 		for i := 0; i < numSteps; i++ {
 			t := cStart.Add(time.Duration(i*5) * time.Minute)
@@ -2386,6 +2390,13 @@ func computeEstimatedContinuousTIR(
 					enkf.AssimilateObservation(cluster[anchorIdx].value, src)
 				}
 				anchorIdx++
+			}
+			if siteChangeIdx < len(siteTimes) {
+				upTo := tEnd
+				if cEnd.Before(upTo) {
+					upTo = cEnd
+				}
+				advanceSiteChangesUpTo(enkf, siteTimes, &siteChangeIdx, upTo)
 			}
 
 			meanBG, _, _, _, _ := enkf.Summary("fingerstick")

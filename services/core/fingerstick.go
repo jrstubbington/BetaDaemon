@@ -609,6 +609,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	}
 	exclusions, _ := GetExclusionWindowsInRange(simStart, now.Add(5*time.Minute))
 	siteResetApplied := make([]bool, len(exclusions))
+	siteChanges := fetchSiteChangeTimesInRangeFromConn(getDB(), simStart, now)
+	siteChangeIdx := 0
 
 	if len(recentBoluses) > 0 && len(exclusions) > 0 {
 		filtered := make([]rawBolusEvent, 0, len(recentBoluses))
@@ -798,6 +800,10 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			}
 		}
 
+		if !stepTime.IsZero() && siteChangeIdx < len(siteChanges) {
+			advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, stepTime.Add(5*time.Minute))
+		}
+
 		if !stepTime.IsZero() && len(exclusions) > 0 {
 			bucketEnd := stepTime.Add(5 * time.Minute)
 			for j, w := range exclusions {
@@ -830,6 +836,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			}
 		}
 	}
+
+	advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, now)
 
 	// Apply any trailing site failure reset whose EndTS fell between the last bucket start and now.
 	for j, w := range exclusions {
