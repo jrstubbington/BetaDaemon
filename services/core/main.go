@@ -899,9 +899,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 	// 4. Run MPC Optimizer (blocked if BG is stale > 60 min and not SimulateOnly)
 	horizonMin := 600
-	// Pump cap from the default profile (provider/pump plan step 1.18);
-	// DefaultProfile().MaxBolusU == 30.0, byte-identical to the old literal.
-	maxBolus := delivery.DefaultProfile().MaxBolusU
+	// Pump capabilities from the default profile (provider/pump plan steps 1.20, 2.1-2.4);
+	// DefaultConstraints().MaxBolusU() == 30.0, byte-identical to the old literal.
+	pumpConstraints := mpc.DefaultConstraints()
+	maxBolus := pumpConstraints.MaxBolusU()
 	effectiveDeliveryMode := resolveDeliveryMode(req.DeliveryMode, startMode)
 
 	var bestPlan mpc.BolusPlan
@@ -1019,6 +1020,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				MinutesSinceLastBG: minutesSinceLastBG,
 				UsePlasmaBG:        startMode == "fingerstick",
 				CVaRLambda:         0.65,
+				Constraints:        &pumpConstraints,
+				AutoBasalActive:    startMode == "cgm",
 			}
 		}
 

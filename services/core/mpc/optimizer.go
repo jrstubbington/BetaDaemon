@@ -6,7 +6,23 @@ import (
 	"sync"
 
 	"betadaemon/core/solver"
+	"betadaemon/pkg/delivery"
 )
+
+const (
+	defaultGridSearchStepU = 0.5
+	defaultGridFineStepU   = 0.1
+)
+
+// GridSearchConfig configures pump delivery constraints and grid-search
+// resolution for OptimizeBolusWithConfig. Zero values default to
+// DefaultConstraints() and the historical 0.5 U coarse / 0.1 U fine grid
+// resolutions; search resolution is kept distinct from the pump's BolusStepU.
+type GridSearchConfig struct {
+	Constraints *PumpConstraints // Optional pump delivery constraints; nil/zero => DefaultConstraints()
+	SearchStepU float64          // Coarse pass dose search resolution (<=0 defaults to 0.5 U)
+	FineStepU   float64          // Fine pass dose search resolution (<=0 defaults to max(0.1 U, BolusStepU))
+}
 
 // ConfidenceMetrics provides statistical boundaries for the recommended bolus calculation.
 type ConfidenceMetrics struct {
@@ -97,6 +113,65 @@ func OptimizeBolus(
 	mealGlycemicIndex float64,
 	enableLSTM bool,
 ) (BolusPlan, []float64, ConfidenceMetrics) {
+	return OptimizeBolusWithConfig(
+		physModel, history, horizonMin, maxBolus,
+		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex,
+		enableLSTM, GridSearchConfig{},
+	)
+}
+
+// OptimizeBolusWithConfig runs the parallelized 2-pass grid search under the
+// given pump constraints and search resolution.
+func OptimizeBolusWithConfig(
+	physModel solver.Model,
+	history []TimeStep,
+	horizonMin int,
+	maxBolus float64,
+	mealCarbsG float64,
+	mealSugarsG float64,
+	mealFatG float64,
+	mealProteinG float64,
+	mealFiberG float64,
+	mealGlycemicIndex float64,
+	enableLSTM bool,
+	cfg GridSearchConfig,
+) (BolusPlan, []float64, ConfidenceMetrics) {
+	c := resolveConstraints(cfg.Constraints)
+	maxBolus = effectiveMaxBolus(maxBolus, c)
+
+	searchStepU := cfg.SearchStepU
+	if searchStepU <= 0 {
+		searchStepU = defaultGridSearchStepU
+	}
+	if step := c.BolusStepU(); step > searchStepU {
+		searchStepU = step
+	}
+
+	fineStepU := cfg.FineStepU
+	if fineStepU <= 0 {
+		fineStepU = defaultGridFineStepU
+	}
+	if step := c.BolusStepU(); step > fineStepU {
+		fineStepU = step
+	}
+
+	startStep := c.StartDelayStepMin()
+	if startStep <= 0 {
+		startStep = 5
+	}
+	extStep := c.ExtendedStepMin()
+	if extStep <= 0 {
+		extStep = 15
+	}
+	maxDelayCap := c.ExtendedDurMax()
+	if maxDelayCap <= 0 {
+		maxDelayCap = 240
+	}
+	// Preserve historical unsnapped immediate/delayed split products for
+	// DefaultProfile so Phase 0 grid-search goldens remain bit-identical, while
+	// snapping every component dose through PumpConstraints.SnapUnits for
+	// non-default profiles.
+	snapComponents := c.Profile() != delivery.DefaultProfile()
 
 	// Pre-fetch the ML predictions (they only depend on historical state)
 	expectedMLPoints := horizonMin / 5
@@ -160,25 +235,40 @@ func OptimizeBolus(
 	// ─── PASS 1: Coarse Search (Parallel) ────────────────────────────────────
 	// Generate all candidate plans, then evaluate in parallel using a worker pool.
 	var coarseCandidates []BolusPlan
-	for b := coarseMinBolus; b <= coarseMaxBolus; b += 0.5 {
+	for b := coarseMinBolus; b <= coarseMaxBolus; b += searchStepU {
 		for r := 0.0; r <= 1.0; r += 0.1 {
-			immediate := b * r
-			delayed := b - immediate
+			var immediate, delayed float64
+			if snapComponents {
+				bDose := snapDose(b, c)
+				if bDose > maxBolus {
+					bDose = snapDose(maxBolus, c)
+				}
+				immediate = snapDose(bDose*r, c)
+				delayed = snapDose(bDose-immediate, c)
+				if immediate+delayed > maxBolus {
+					doses := []float64{immediate, delayed}
+					trimToMaxBolus(doses, maxBolus, c)
+					immediate, delayed = doses[0], doses[1]
+				}
+			} else {
+				immediate = b * r
+				delayed = b - immediate
+			}
 
-			for pb := -45; pb <= maxPreBolus; pb += 5 {
+			for pb := -45; pb <= maxPreBolus; pb += startStep {
 				firstDoseMin := 0
 				if pb < 0 {
 					firstDoseMin = -pb
 				}
 
-				if r == 1.0 {
+				if r == 1.0 || (snapComponents && delayed == 0) {
 					coarseCandidates = append(coarseCandidates, BolusPlan{
 						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
 					})
 					continue
 				}
 
-				for delay := firstDoseMin + 15; delay <= 360; delay += 15 {
+				for delay := firstDoseMin + extStep; delay <= 360; delay += extStep {
 					if delay > horizonMin-180 {
 						continue
 					}
@@ -216,38 +306,56 @@ func OptimizeBolus(
 	minR := math.Max(0.0, coarseRatio-0.2)
 	maxR := math.Min(1.0, coarseRatio+0.2)
 
-	minPb := coarseBestPlan.PreBolusMin - 5
+	minPb := coarseBestPlan.PreBolusMin - startStep
 	if minPb < -45 {
 		minPb = -45
 	}
-	maxPb := coarseBestPlan.PreBolusMin + 5
+	maxPb := coarseBestPlan.PreBolusMin + startStep
 	if maxPb > maxPreBolus {
 		maxPb = maxPreBolus
 	}
 
-	minDelay := coarseBestPlan.DelayMin - 15
-	if minDelay < 5 {
-		minDelay = 5
+	minDelay := coarseBestPlan.DelayMin - extStep
+	if minDelay < startStep {
+		minDelay = startStep
 	}
-	maxDelay := coarseBestPlan.DelayMin + 15
-	if maxDelay > 240 {
-		maxDelay = 240
+	maxDelay := coarseBestPlan.DelayMin + extStep
+	if maxDelay > maxDelayCap {
+		maxDelay = maxDelayCap
 	}
 
 	var fineCandidates []BolusPlan
 	if fasting && minB > 0.0 {
 		fineCandidates = append(fineCandidates, BolusPlan{})
 	}
-	for bIdx := int(math.Round(minB * 10)); bIdx <= int(math.Round(maxB * 10)); bIdx++ {
-		totalBolus := float64(bIdx) / 10.0
+	fineInv := 1.0 / fineStepU
+	for bIdx := int(math.Round(minB * fineInv)); bIdx <= int(math.Round(maxB * fineInv)); bIdx++ {
+		totalBolus := float64(bIdx) / fineInv
+		if snapComponents {
+			totalBolus = snapDose(totalBolus, c)
+			if totalBolus > maxBolus {
+				continue
+			}
+		}
 
 		rStart := int(math.Round(minR * 10))
 		rEnd := int(math.Round(maxR * 10))
 		for rIdx := rStart; rIdx <= rEnd; rIdx++ {
 			ratio := float64(rIdx) / 10.0
 
-			immediate := totalBolus * ratio
-			delayed := totalBolus - immediate
+			var immediate, delayed float64
+			if snapComponents {
+				immediate = snapDose(totalBolus*ratio, c)
+				delayed = snapDose(totalBolus-immediate, c)
+				if immediate+delayed > maxBolus {
+					doses := []float64{immediate, delayed}
+					trimToMaxBolus(doses, maxBolus, c)
+					immediate, delayed = doses[0], doses[1]
+				}
+			} else {
+				immediate = totalBolus * ratio
+				delayed = totalBolus - immediate
+			}
 
 			for pb := minPb; pb <= maxPb; pb++ {
 				firstDoseMin := 0
@@ -255,20 +363,20 @@ func OptimizeBolus(
 					firstDoseMin = -pb
 				}
 
-				if rIdx >= 10 { // ratio == 1.0
+				if rIdx >= 10 || (snapComponents && delayed == 0) { // ratio == 1.0 or snapped to immediate-only
 					fineCandidates = append(fineCandidates, BolusPlan{
 						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
 					})
 					continue
 				}
 
-				// The minimum delay must be at least 5 mins after the first dose
+				// The minimum delay must be at least startStep mins after the first dose
 				actualMinDelay := minDelay
 				if actualMinDelay <= firstDoseMin {
-					actualMinDelay = firstDoseMin + 5
+					actualMinDelay = firstDoseMin + startStep
 				}
 
-				for delay := actualMinDelay; delay <= maxDelay; delay += 5 {
+				for delay := actualMinDelay; delay <= maxDelay; delay += startStep {
 					if delay > horizonMin-180 {
 						continue
 					}

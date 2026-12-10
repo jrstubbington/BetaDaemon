@@ -887,9 +887,10 @@ func RunMealReplayBacktest(conn *sql.DB, cfg MealReplayConfig) (*MealReplayResul
 	res := &MealReplayResult{}
 	dummyHist := make([]mpc.TimeStep, 24)
 	const horizonMin = 600
-	// Pump cap from the default profile (provider/pump plan step 1.20);
-	// DefaultProfile().MaxBolusU == 30.0, byte-identical to the old literal.
-	var maxBolus = delivery.DefaultProfile().MaxBolusU
+	// Pump capabilities from the default profile (provider/pump plan steps 1.20, 2.1-2.4);
+	// DefaultConstraints().MaxBolusU() == 30.0, byte-identical to the old literal.
+	pumpConstraints := mpc.DefaultConstraints()
+	maxBolus := pumpConstraints.MaxBolusU()
 
 	for _, m := range meals {
 		if IsTimestampExcludedByReasons(m.ts, exclusions, "site_leak", "occlusion") {
@@ -934,6 +935,8 @@ func RunMealReplayBacktest(conn *sql.DB, cfg MealReplayConfig) (*MealReplayResul
 			MinutesSinceLastBG: cState.MinutesSinceLastBG,
 			UsePlasmaBG:        cState.Mode == "fingerstick",
 			CVaRLambda:         0.65,
+			Constraints:        &pumpConstraints,
+			AutoBasalActive:    cState.Mode == "cgm",
 		}
 
 		var detRes, stochRes mpc.CMAESBolusResult

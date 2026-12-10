@@ -1,17 +1,19 @@
 package mpc
 
 // Pump constraints backed by the shared delivery.PumpProfile
-// (provider/pump plan step 1.17, Phase 1E).
+// (provider/pump plan steps 1.17 and 2.1-2.4).
 //
-// Phase 1E is an interface EXTRACTION ONLY: DefaultConstraints() is
-// constructed from delivery.DefaultProfile(), every accessor reproduces
-// today's hardcoded constant bit-identically, and nothing here changes
-// dosing behavior. The optimizers still use their own literals
-// (round01U, snapStep, decodeMultiWave bounds) — threading constraints
-// through them is deliberately deferred to Phase 2 (steps 2.1-2.4) so the
-// Phase 0 golden tests must pass unmodified.
+// DefaultConstraints() is constructed from delivery.DefaultProfile(), where
+// every accessor reproduces the historical dosing constants bit-identically so
+// Phase 0 golden tests remain zero-drift. Non-default profiles (MDI, Omnipod 5,
+// Tandem t:slim, etc.) thread through the grid-search and CMA-ES optimizers via
+// GridSearchConfig.Constraints and OptimizationContext.Constraints.
 
-import "betadaemon/pkg/delivery"
+import (
+	"fmt"
+
+	"betadaemon/pkg/delivery"
+)
 
 // PumpConstraints exposes the dosing capability limits used by the MPC
 // layer. It is a thin, behavior-preserving view over delivery.PumpProfile;
@@ -35,6 +37,69 @@ func DefaultConstraints() PumpConstraints {
 
 // Profile returns the backing pump profile.
 func (c PumpConstraints) Profile() delivery.PumpProfile { return c.profile }
+
+// IsZero reports whether c is the uninitialized zero value.
+func (c PumpConstraints) IsZero() bool { return c.profile == (delivery.PumpProfile{}) }
+
+// ExtendedAllowed reports whether extended (square-wave) boluses may be
+// scheduled under these constraints given whether automated basal is active.
+func (c PumpConstraints) ExtendedAllowed(autoBasalActive bool) bool {
+	if !c.profile.SupportsExtended {
+		return false
+	}
+	if autoBasalActive && c.profile.AutoModeDisablesExtended {
+		return false
+	}
+	return true
+}
+
+// resolveConstraints returns DefaultConstraints when c is nil or zero-valued.
+func resolveConstraints(c *PumpConstraints) PumpConstraints {
+	if c == nil || c.IsZero() {
+		return DefaultConstraints()
+	}
+	return *c
+}
+
+// effectiveMaxBolus enforces the profile's MaxBolusU ceiling alongside a
+// caller-supplied maxBolus argument. A non-positive requested cap falls back
+// to the profile's MaxBolusU.
+func effectiveMaxBolus(requested float64, c PumpConstraints) float64 {
+	profileCap := c.MaxBolusU()
+	if requested <= 0 {
+		if profileCap > 0 {
+			return profileCap
+		}
+		return 0
+	}
+	if profileCap > 0 && requested > profileCap {
+		return profileCap
+	}
+	return requested
+}
+
+// snapDose snaps u to the profile's deliverable bolus increment and drops
+// doses below MinBolusU (or <= 0) to 0.
+func snapDose(u float64, c PumpConstraints) float64 {
+	d := c.SnapUnits(u)
+	if d <= 0 {
+		return 0
+	}
+	if minU := c.MinBolusU(); minU > 0 && d < minU {
+		return 0
+	}
+	return d
+}
+
+// formatDoseU formats a snapped dose for breakdown strings: 1 decimal place for
+// >= 0.1 U steps (reproducing historical formatting bit-identically) and 2
+// decimal places for finer steps (e.g. 0.05 U Omnipod 5, 0.01 U Tandem).
+func formatDoseU(u float64, c PumpConstraints) string {
+	if step := c.BolusStepU(); step > 0 && step < 0.0999 {
+		return fmt.Sprintf("%.2f", u)
+	}
+	return fmt.Sprintf("%.1f", u)
+}
 
 // BolusStepU returns the deliverable bolus increment in Units.
 // Default: 0.1 (mpc.round01U: round(v*10)/10, <0.05 -> 0).
