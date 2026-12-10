@@ -60,6 +60,19 @@ function del<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+// ── Web Push (bolus alerts) ─────────────────────────────
+export const fetchVapidPublicKey = async (): Promise<string> =>
+  (await request<{ public_key: string }>('/api/push/vapid-public-key')).public_key;
+
+export const subscribePush = (subscription: PushSubscriptionJSON): Promise<{ subscribed: boolean }> =>
+  post('/api/push/subscribe', subscription);
+
+export const unsubscribePush = (endpoint: string): Promise<{ removed: boolean }> =>
+  del('/api/push/subscribe', { endpoint });
+
+export const sendPushTest = (): Promise<{ delivered: number; pruned: number }> =>
+  post('/api/push/test', {});
+
 // ── Shared error narrowing helpers ──────────────────────
 // Fetch aborts surface as DOMException/Error-like objects whose `name` is
 // 'AbortError'. Structural narrowing (typeof + `in`) keeps call sites free of

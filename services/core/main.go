@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -1710,6 +1711,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var linkedDoseIDs []int64
+	var pendingAlerts []bolusAlert // future-dated doses that get a push reminder
 
 	// 1. Immediate Bolus
 	if req.ImmediateUnits > 0 {
@@ -1751,6 +1753,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		linkedDoseIDs = append(linkedDoseIDs, doseID)
+		pendingAlerts = append(pendingAlerts, bolusAlert{BolusEventID: doseID, AlertType: alertTypeExtendedStart, DueAt: extTime, DoseU: req.ExtendedUnits})
 	}
 
 	// 4. Optional Follow-Up Bolus (relative to meal start)
@@ -1766,6 +1769,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		linkedDoseIDs = append(linkedDoseIDs, doseID)
+		pendingAlerts = append(pendingAlerts, bolusAlert{BolusEventID: doseID, AlertType: alertTypeFollowup, DueAt: followTime, DoseU: req.FollowUpUnits})
 	}
 
 	// 5. Legacy / Auto-Safe Split Delayed Bolus (DelayMin is measured from simulation t=0 / now)
@@ -1781,6 +1785,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		linkedDoseIDs = append(linkedDoseIDs, doseID)
+		pendingAlerts = append(pendingAlerts, bolusAlert{BolusEventID: doseID, AlertType: alertTypeFollowup, DueAt: delayedTime, DoseU: req.DelayedUnits})
 	}
 
 	// 4. Save to Logbook
@@ -1791,6 +1796,10 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := LinkInsulinDosesToDecision(linkedDoseIDs, id); err != nil {
 		log.Printf("[ExecutePlan] Warning: failed to link insulin_doses %v to decision %d: %v", linkedDoseIDs, id, err)
+	}
+	for _, a := range pendingAlerts {
+		a.PlanID = id
+		scheduleAlertBestEffort(a)
 	}
 
 	invalidateOptCache()
@@ -2299,6 +2308,9 @@ func handleGetMedications(w http.ResponseWriter, r *http.Request) {
 func buildAPIMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
+	mux.HandleFunc("/api/push/vapid-public-key", handlePushVAPIDPublicKey)
+	mux.HandleFunc("/api/push/subscribe", handlePushSubscribe)
+	mux.HandleFunc("/api/push/test", handlePushTest)
 	mux.HandleFunc("/api/state/current", handleGetCurrentState)
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/physiology/calibrate", handleCalibratePhysiology)
@@ -2715,6 +2727,9 @@ func main() {
 	// Nutri-Score / NOVA values with explicit provenance. Never touches official
 	// Open Food Facts ('off') or user-edited ('manual') scores.
 	backfillFoodScoresOnStartup(foodlib.NewStoreWithProvider(getDB))
+
+	initPush()
+	StartPushDispatcher(context.Background())
 
 	go StartAutonomousPredictor()
 	go StartDailySystemIdPipeline()

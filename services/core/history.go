@@ -424,6 +424,11 @@ func configureDB(conn *sql.DB) {
 		log.Printf("[SleepContext] sleep/context schema migration failed (sleep/context endpoints unavailable): %v", err)
 	}
 
+	// Web Push subscriptions + scheduled bolus alerts (additive, idempotent).
+	if err := dbschema.ApplyPushSchema(conn); err != nil {
+		log.Printf("[Push] push schema migration failed (push alerts unavailable): %v", err)
+	}
+
 	// Additive glucose-provider and insulin-delivery metadata columns shared
 	// with the collector. Failure is logged, NOT fatal, so existing clinical
 	// endpoints and ingestion remain unblocked.
