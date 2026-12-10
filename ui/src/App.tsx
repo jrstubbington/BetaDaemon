@@ -81,7 +81,9 @@ import SimulationSettingsModal from './components/modals/SimulationSettingsModal
 import FastAddModal from './components/modals/FastAddModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
+import UpdateBanner from './components/shared/UpdateBanner';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
+import { useVersionCheck } from './hooks/useVersionCheck';
 import useMediaQuery from './hooks/useMediaQuery';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from './heartRate';
 import './index.css';
@@ -125,6 +127,12 @@ const historyTooltipFormatter = (value: unknown, name: unknown): [React.ReactNod
 
 function App() {
   const [theme, setTheme] = useState('dark');
+  // Rollout detection: polls /version.json (on mount, every 5 minutes, and on
+  // tab visibility) and shows a dismissible banner when a newer UI build is
+  // deployed. Never force-reloads — the user taps Refresh.
+  const { updateAvailable, dismissUpdate } = useVersionCheck(
+    import.meta.env.VITE_APP_VERSION as string | undefined
+  );
   const [formData, setFormData] = useState({
     name: '',
     weight: PROFILE_WEIGHT_KG,
@@ -1186,6 +1194,7 @@ function App() {
 
   return (
     <div className="app-container">
+      {updateAvailable && <UpdateBanner onDismiss={dismissUpdate} />}
       <header className="header">
         <div className="header-brand">
           <img src="/logo.svg" alt="BetaDaemon" className="header-logo" />

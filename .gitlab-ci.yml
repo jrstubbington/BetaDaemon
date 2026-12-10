@@ -196,6 +196,7 @@ build-ui:
       /kaniko/executor
       --context "$CI_PROJECT_DIR"
       --dockerfile "$CI_PROJECT_DIR/deploy/docker/ui.Dockerfile"
+      --build-arg BUILD_VERSION="$CI_COMMIT_SHORT_SHA"
       --cache=true
       --cache-repo="$CI_REGISTRY_IMAGE/cache"
       --cache-ttl=168h
