@@ -555,13 +555,14 @@ func handleExclusionByID(w http.ResponseWriter, r *http.Request) {
 }
 
 // occlusionWording returns the (noun phrase, inspect hint) used in empirical
-// occlusion messages. Pump profiles keep the historical infusion-site/pod
-// wording byte-for-byte; MDI (SiteLifeHours == 0) has no pod or cannula, so
-// the text refers to injection delivery instead. The stored exclusion reasons
-// (site_leak / occlusion) are unaffected.
+// occlusion messages. Pump profiles keep the "infusion site occlusion" noun;
+// the inspect hint follows the profile's site kind (pod for patch pumps,
+// infusion set/cannula for tube pumps — plan step 2.12). MDI (SiteLifeHours
+// == 0) has no pod or cannula, so the text refers to injection delivery
+// instead. The stored exclusion reasons (site_leak / occlusion) are unaffected.
 func occlusionWording(p delivery.PumpProfile) (noun, hint string) {
 	if siteTrackingEnabled(p) {
-		return "infusion site occlusion", "pod/cannula"
+		return "infusion site occlusion", occlusionCheckHint(p)
 	}
 	return "insulin delivery problem (e.g. a blocked pen needle or poor absorption)", occlusionCheckHint(p)
 }

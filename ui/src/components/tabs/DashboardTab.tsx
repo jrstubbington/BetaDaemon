@@ -209,7 +209,11 @@ const DashboardTab: React.FC<{
   lstmMaxAbsDelta?: number;
   // Wall-clock ms anchor for the start of the ODE baseline curve.
   odeBaselineStartMs?: number;
-}> = ({ theme, onNavigate, refreshKey, onEventsMutated, showNotification, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs }) => {
+  // Pump-profile site tracking (provider/pump plan step 2.11): false (MDI,
+  // site_life_hours == 0) hides the site-age chip and Site Change quick log
+  // and skips the site-age fetch.
+  siteTrackingEnabled?: boolean;
+}> = ({ theme, onNavigate, refreshKey, onEventsMutated, showNotification, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs, siteTrackingEnabled = true }) => {
   const [currentBG, setCurrentBG] = useState<number | null>(null);
   const [bgTimestamp, setBgTimestamp] = useState<string | null>(null);
   const [bgTrend, setBgTrend] = useState<string>('flat');
@@ -434,18 +438,22 @@ const DashboardTab: React.FC<{
         setBaseChartData(Array.from(dataMap.values()).sort((a, b) => a.timestampMs - b.timestampMs));
       }
 
-      try {
-        const siteData = await fetchLatestSiteChange(signal);
-        if (isStale()) return;
-        if (siteData && siteData.timestamp) {
-          const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
-          setSiteAgeHours(ageMs / (1000 * 60 * 60));
-        } else {
-          setSiteAgeHours(null);
-        }
-      } catch (e: unknown) {
-        if (!isAbortError(e)) {
-          console.error('[Dashboard] Failed to fetch site age:', e);
+      // MDI (site_life_hours == 0) has no infusion site: skip the fetch and
+      // leave siteAgeHours null so the Site Age chip stays hidden.
+      if (siteTrackingEnabled) {
+        try {
+          const siteData = await fetchLatestSiteChange(signal);
+          if (isStale()) return;
+          if (siteData && siteData.timestamp) {
+            const ageMs = Date.now() - new Date(siteData.timestamp).getTime();
+            setSiteAgeHours(ageMs / (1000 * 60 * 60));
+          } else {
+            setSiteAgeHours(null);
+          }
+        } catch (e: unknown) {
+          if (!isAbortError(e)) {
+            console.error('[Dashboard] Failed to fetch site age:', e);
+          }
         }
       }
 
@@ -470,7 +478,7 @@ const DashboardTab: React.FC<{
         console.error('[Dashboard] Failed to load:', e);
       }
     }
-  }, []);
+  }, [siteTrackingEnabled]);
 
 useEffect(() => {
   if (!isDocumentVisible) return;
@@ -904,7 +912,7 @@ const getBGColor = (bg: number | null) => {
               {loggingBG ? 'Saving...' : 'Log BG'}
             </button>
           </form>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', marginTop: '0.45rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: siteTrackingEnabled ? '1fr 1fr' : '1fr', gap: '0.45rem', marginTop: '0.45rem' }}>
             <button
               type="button"
               disabled={loggingBG}
@@ -914,15 +922,17 @@ const getBGColor = (bg: number | null) => {
             >
               Log HI (&gt;600)
             </button>
-            <button
-              type="button"
-              disabled={loggingBG}
-              onClick={() => setSiteChangeModalOpen(true)}
-              className="btn-secondary"
-              style={{ minWidth: 0, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
-            >
-              Site Change
-            </button>
+            {siteTrackingEnabled && (
+              <button
+                type="button"
+                disabled={loggingBG}
+                onClick={() => setSiteChangeModalOpen(true)}
+                className="btn-secondary"
+                style={{ minWidth: 0, padding: '0.32rem 0.5rem', fontSize: '0.73rem', borderRadius: '8px' }}
+              >
+                Site Change
+              </button>
+            )}
           </div>
           {logBGError && (
             <div style={{ color: 'var(--status-crit-text)', fontSize: '0.74rem', marginTop: '0.35rem' }}>{logBGError}</div>
@@ -1052,6 +1062,7 @@ const getBGColor = (bg: number | null) => {
               <span className="status-chip-label">TIR (6h)</span>
               <span className="status-chip-val">{historyData?.bg_readings?.length ? `${tir.toFixed(0)}%` : '—'}</span>
             </div>
+            {siteTrackingEnabled && (
             <div
               className={`status-chip ${
                 siteAgeHours === null
@@ -1066,6 +1077,7 @@ const getBGColor = (bg: number | null) => {
                 {siteAgeHours === null ? '—' : siteAgeHours > 168 ? 'Stale (>7d)' : `${siteAgeHours.toFixed(1)}h`}
               </span>
             </div>
+            )}
             <div
               className={`status-chip ${
                 sensorAgeHours === null

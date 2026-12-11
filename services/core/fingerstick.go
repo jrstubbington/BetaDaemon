@@ -1191,12 +1191,19 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	siteOcclusionSuspected := false
 	occlusionReason := ""
 
+	hiProfile := getActivePumpProfile()
 	if isCensoredHigh(last.Source) {
 		needsFingerstick = true
-		fingerstickReason = "Meter read HI (>600 mg/dL) — check ketones and infusion site; log a numeric BG once below 600 mg/dL."
+		fingerstickReason = fmt.Sprintf(
+			"Meter read HI (>600 mg/dL) — check ketones and %s; log a numeric BG once below 600 mg/dL.",
+			fingerstickSiteNoun(hiProfile),
+		)
 		siteOcclusionSuspected = true
-		if siteTrackingEnabled(getActivePumpProfile()) {
-			occlusionReason = "Meter HI (>600 mg/dL) logged — inspect infusion site/pod for occlusion."
+		if siteTrackingEnabled(hiProfile) {
+			occlusionReason = fmt.Sprintf(
+				"Meter HI (>600 mg/dL) logged — inspect %s for occlusion.",
+				occlusionSitePhrase(hiProfile),
+			)
 		} else {
 			occlusionReason = "Meter HI (>600 mg/dL) logged — check ketones, your insulin pen and injection technique."
 		}
@@ -1210,7 +1217,10 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 			fingerstickReason = fmt.Sprintf("High active insulin (%.1fU IOB) while falling — re-check fingerstick in 15–20 min and keep fast carbs nearby.", iob)
 		case estHigh > 300.0:
 			needsFingerstick = true
-			fingerstickReason = "Estimated BG is above 300 mg/dL — check fingerstick, ketones, and infusion site."
+			fingerstickReason = fmt.Sprintf(
+				"Estimated BG is above 300 mg/dL — check fingerstick, ketones, and %s.",
+				fingerstickSiteNoun(getActivePumpProfile()),
+			)
 		case minutesSinceLastBG > 120.0:
 			needsFingerstick = true
 			fingerstickReason = fmt.Sprintf("Last BG check was %.0f min ago (>2h) — check fingerstick to re-anchor.", minutesSinceLastBG)

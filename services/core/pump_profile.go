@@ -157,11 +157,44 @@ func autoBasalActive(p delivery.PumpProfile, sensorMode string) bool {
 }
 
 // occlusionCheckHint returns the profile-appropriate "what to inspect" phrase
-// for occlusion text. Pump profiles keep the historical pod/cannula wording;
-// MDI (no site tracking) refers to injection technique and the pen instead.
+// for occlusion text (provider/pump plan step 2.12). Patch pumps (including
+// the default profile and Omnipod 5) inspect the pod; tube pumps (e.g.
+// Tandem t:slim) inspect the infusion set/cannula instead. MDI (no site
+// tracking) refers to injection technique and the pen.
 func occlusionCheckHint(p delivery.PumpProfile) string {
-	if siteTrackingEnabled(p) {
-		return "pod/cannula"
+	if !siteTrackingEnabled(p) {
+		return "pen, needle and injection sites"
 	}
-	return "pen, needle and injection sites"
+	if p.Modality == delivery.ModalityTubePump {
+		return "infusion set/cannula"
+	}
+	return "pod"
+}
+
+// fingerstickSiteNoun returns the "where to check" noun for fingerstick
+// guidance copy (plan step 2.12): pump profiles keep the historical
+// "infusion site" wording byte-for-byte (the default profile reproduces the
+// pre-2.12 strings exactly), while MDI has no infusion site and refers to
+// injection sites instead.
+func fingerstickSiteNoun(p delivery.PumpProfile) string {
+	if siteTrackingEnabled(p) {
+		return "infusion site"
+	}
+	return "injection sites"
+}
+
+// occlusionSitePhrase returns the profile-appropriate "what to inspect"
+// phrase for the meter-HI occlusion reason (plan step 2.12). Patch pumps
+// (including the default profile) keep the historical "infusion site/pod"
+// wording byte-for-byte; tube pumps inspect the infusion set/cannula. MDI
+// (SiteLifeHours == 0) has no delivery site: the empty phrase tells the
+// caller to use pen/injection wording instead.
+func occlusionSitePhrase(p delivery.PumpProfile) string {
+	if !siteTrackingEnabled(p) {
+		return ""
+	}
+	if p.Modality == delivery.ModalityTubePump {
+		return "infusion set/cannula"
+	}
+	return "infusion site/pod"
 }

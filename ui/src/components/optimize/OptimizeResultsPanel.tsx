@@ -205,6 +205,12 @@ interface OptimizeResultsPanelProps {
    * resolved list is never mistaken for manual-only mode. Defaults to true.
    */
   mealInputsValid?: boolean;
+  /**
+   * Pump-profile bolus increment (provider/pump plan step 2.11) driving the
+   * unit inputs' step attribute. Defaults to the historical 0.1 U when the
+   * prop is absent so standalone usage is unchanged.
+   */
+  bolusStepU?: number;
 }
 
 /** One Recharts tooltip payload entry the prediction tooltip reads. */
@@ -273,7 +279,11 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   showNotification,
   onPlanExecuted,
   mealInputsValid = true,
+  bolusStepU = 0.1,
 }) => {
+  // Profile-driven step attribute for all bolus-unit inputs (e.g. 0.05 U
+  // Omnipod 5, 0.01 U Tandem, 0.5 U MDI pen).
+  const bolusStep = String(bolusStepU);
   const [alertExpanded, setAlertExpanded] = useState(false);
   const [refExpanded, setRefExpanded] = useState(false);
   const [executeNote, setExecuteNote] = useState('');
@@ -777,7 +787,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                 <label className="opt-inline-input-wrap" title="Immediate discrete bolus (Units)">
                   <input
                     type="number"
-                    step="0.1"
+                    step={bolusStep}
                     min="0"
                     aria-label="Immediate Units"
                     value={executeOverride.immediate}
@@ -813,7 +823,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                 <label className="opt-inline-input-wrap" title="Extended square wave insulin (Units)">
                   <input
                     type="number"
-                    step="0.1"
+                    step={bolusStep}
                     min="0"
                     aria-label="Extended Wave Units"
                     value={executeOverride.extendedUnits}
@@ -871,7 +881,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                 <label className="opt-inline-input-wrap" title="Follow-up discrete bolus (Units)">
                   <input
                     type="number"
-                    step="0.1"
+                    step={bolusStep}
                     min="0"
                     aria-label="Follow-Up Units"
                     value={executeOverride.followUpUnits}
@@ -910,7 +920,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                 <label className="opt-inline-input-wrap">
                   <input
                     type="number"
-                    step="0.1"
+                    step={bolusStep}
                     min="0"
                     aria-label="Immediate Units"
                     value={executeOverride.immediate}
@@ -955,7 +965,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                 <label className="opt-inline-input-wrap">
                   <input
                     type="number"
-                    step="0.1"
+                    step={bolusStep}
                     min="0"
                     aria-label="Delayed Units"
                     value={executeOverride.delayed}

@@ -9,6 +9,11 @@ interface SimulationSettingsModalProps {
   enableLstm: boolean;
   onChange: React.ChangeEventHandler<HTMLInputElement | HTMLSelectElement>;
   onClose: () => void;
+  /**
+   * Pump-profile bolus increment (provider/pump plan step 2.11) driving the
+   * manual-bolus input's step attribute. Defaults to the historical 0.1 U.
+   */
+  bolusStep?: string;
 }
 
 const SimulationSettingsModal: React.FC<SimulationSettingsModalProps> = ({
@@ -19,6 +24,7 @@ const SimulationSettingsModal: React.FC<SimulationSettingsModalProps> = ({
   enableLstm,
   onChange,
   onClose,
+  bolusStep = '0.1',
 }) => (
   <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
     <div className="modal-content" style={{ maxWidth: '480px' }}>
@@ -57,7 +63,7 @@ const SimulationSettingsModal: React.FC<SimulationSettingsModalProps> = ({
         {simulateOnly && (
           <div className="input-group">
             <label style={{ color: 'var(--status-warn)' }}>Manual Insulin (Units)</label>
-            <input type="number" name="manual_bolus" value={manualBolus} onChange={onChange} step="0.1" style={{ borderColor: 'var(--status-warn-border)' }} />
+            <input type="number" name="manual_bolus" value={manualBolus} onChange={onChange} step={bolusStep} style={{ borderColor: 'var(--status-warn-border)' }} />
           </div>
         )}
         <div className="input-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

@@ -45,6 +45,8 @@ import {
   runOptimizer,
   fetchPhysiology,
   updateLogbookEntry,
+  fetchPumpProfile,
+  DEFAULT_PUMP_PROFILE,
   isAbortError,
   errorMessage,
   type LogbookEntry,
@@ -65,6 +67,12 @@ import {
 } from './utils/mealQuantity';
 import { PROFILE_WEIGHT_KG, resolveLogWeight } from './utils/logWeight';
 import { inferCaffeineMg } from './utils/caffeine';
+import {
+  bolusStepAttribute,
+  deliveryModeCaption,
+  extendedBolusEnabled,
+  siteTrackingEnabled,
+} from './utils/pumpProfilePresentation';
 import type {
   SyncStatusResponse,
   HistoricalData,
@@ -75,6 +83,7 @@ import type {
   OptimizeChartPoint,
   ClinicalSettings,
   ResultsData,
+  PumpProfile,
 } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import SimulationSettingsModal from './components/modals/SimulationSettingsModal';
@@ -134,6 +143,30 @@ function App() {
   const { updateAvailable, dismissUpdate } = useVersionCheck(
     import.meta.env.VITE_APP_VERSION as string | undefined
   );
+  // Active pump/delivery profile (provider/pump abstraction plan step 2.11).
+  // Fetched once on mount from GET /api/pump/profile with a safe fallback to
+  // DEFAULT_PUMP_PROFILE (identical to the backend's delivery.DefaultProfile())
+  // — a failing endpoint never blanks the dosing UI. Drives bolus input steps,
+  // extended-bolus section visibility, delivery-mode copy, and site-age UI.
+  const [pumpProfile, setPumpProfile] = useState<PumpProfile>(DEFAULT_PUMP_PROFILE);
+  useEffect(() => {
+    let cancelled = false;
+    fetchPumpProfile()
+      .then((p) => {
+        if (!cancelled) setPumpProfile(p);
+      })
+      .catch(() => {
+        // fetchPumpProfile already falls back; aborts/transport errors keep
+        // the default profile. Never surface a dosing-blocking error.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Profile-derived dosing-UI rules (pure helpers, ui/src/utils/pumpProfilePresentation).
+  const bolusStep = bolusStepAttribute(pumpProfile);
+  const extendedSupported = extendedBolusEnabled(pumpProfile);
+  const siteTracking = siteTrackingEnabled(pumpProfile);
   const [formData, setFormData] = useState({
     name: '',
     weight: PROFILE_WEIGHT_KG,
@@ -169,6 +202,37 @@ function App() {
   const [logbookEditId, setLogbookEditId] = useState<number | null>(null);
   const [logbookEditData, setLogbookEditData] = useState({ actual_dose: '', user_notes: '', outcome_notes: '', user_action: '' });
   const [logType, setLogType] = useState<'meal' | 'insulin' | 'medication' | 'site_change' | 'sensor_change'>('meal');
+  // A pump profile that arrives (or changes) after user interaction must not
+  // leave stale selections behind: MDI has no site tracking, and profiles
+  // without extended support must never request extended_wave. The server
+  // already vetoes both (resolveDeliveryModeForProfile / MDI site_change
+  // skip), so this render-phase adjustment (guarded by the previous values,
+  // the same pattern as prevMealBuilderRowCount/prevResults below) is
+  // UI-state hygiene only: React discards the in-progress render and
+  // re-renders immediately — no effect, no cascading effect render.
+  const [prevPumpProfileGate, setPrevPumpProfileGate] = useState({
+    siteTracking,
+    extendedSupported,
+    logType,
+    deliveryMode: formData.delivery_mode,
+  });
+  if (
+    prevPumpProfileGate.siteTracking !== siteTracking ||
+    prevPumpProfileGate.extendedSupported !== extendedSupported ||
+    prevPumpProfileGate.logType !== logType ||
+    prevPumpProfileGate.deliveryMode !== formData.delivery_mode
+  ) {
+    setPrevPumpProfileGate({
+      siteTracking,
+      extendedSupported,
+      logType,
+      deliveryMode: formData.delivery_mode,
+    });
+    if (!siteTracking && logType === 'site_change') setLogType('meal');
+    if (!extendedSupported && formData.delivery_mode === 'extended_wave') {
+      setFormData((prev) => ({ ...prev, delivery_mode: 'split_bolus' }));
+    }
+  }
   // Mobile Log-tab ergonomics (responsive subtask 3): below 640px the weight
   // input collapses behind a compact chip (defaulting to the profile weight)
   // and the submit actions move above the meal history. Matches the 639px
@@ -1536,9 +1600,11 @@ function App() {
                 <button type="button" className={`tab-btn med-tab ${logType === 'medication' ? 'active' : ''}`} onClick={() => setLogType('medication')}>
                   <Pill size={14} style={{ color: logType === 'medication' ? 'var(--status-med)' : undefined }} /> Med
                 </button>
-                <button type="button" className={`tab-btn ${logType === 'site_change' ? 'active' : ''}`} onClick={() => setLogType('site_change')}>
-                  <Activity size={14} /> Site
-                </button>
+                {siteTracking && (
+                  <button type="button" className={`tab-btn ${logType === 'site_change' ? 'active' : ''}`} onClick={() => setLogType('site_change')}>
+                    <Activity size={14} /> Site
+                  </button>
+                )}
                 <button type="button" className={`tab-btn ${logType === 'sensor_change' ? 'active' : ''}`} onClick={() => setLogType('sensor_change')}>
                   <Activity size={14} /> Sensor
                 </button>
@@ -1570,28 +1636,39 @@ function App() {
                       <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: '0.45rem' }}>
                         Pump Delivery Mode
                       </div>
-                      <div className="segmented-control" style={{ width: '100%' }}>
-                        <button
-                          type="button"
-                          className={`segmented-btn ${formData.delivery_mode === 'extended_wave' ? 'active' : ''}`}
-                          style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
-                          onClick={() => setFormData({ ...formData, delivery_mode: 'extended_wave' })}
-                        >
-                          Extended Wave
-                        </button>
-                        <button
-                          type="button"
-                          className={`segmented-btn ${formData.delivery_mode === 'split_bolus' ? 'active' : ''}`}
-                          style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
-                          onClick={() => setFormData({ ...formData, delivery_mode: 'split_bolus' })}
-                        >
-                          Auto-Safe Split
-                        </button>
-                      </div>
+                      {extendedSupported ? (
+                        <div className="segmented-control" style={{ width: '100%' }}>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${formData.delivery_mode === 'extended_wave' ? 'active' : ''}`}
+                            style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
+                            onClick={() => setFormData({ ...formData, delivery_mode: 'extended_wave' })}
+                          >
+                            Extended Wave
+                          </button>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${formData.delivery_mode === 'split_bolus' ? 'active' : ''}`}
+                            style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
+                            onClick={() => setFormData({ ...formData, delivery_mode: 'split_bolus' })}
+                          >
+                            Auto-Safe Split
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="segmented-control" style={{ width: '100%' }} aria-label="Delivery mode (split bolus only)">
+                          <button
+                            type="button"
+                            className="segmented-btn active"
+                            style={{ flex: 1, fontSize: '0.76rem', padding: '0.42rem 0.5rem' }}
+                            onClick={() => setFormData({ ...formData, delivery_mode: 'split_bolus' })}
+                          >
+                            Auto-Safe Split
+                          </button>
+                        </div>
+                      )}
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.45rem', lineHeight: 1.35 }}>
-                        {formData.delivery_mode === 'split_bolus'
-                          ? 'Omnipod Automated Mode compatible — 2-part discrete split bolus (no extended waves).'
-                          : 'Pump Manual Mode — Immediate + Extended Square Wave + optional Follow-Up bolus.'}
+                        {deliveryModeCaption(pumpProfile, extendedSupported ? formData.delivery_mode : 'split_bolus')}
                       </div>
                     </div>
 
@@ -1812,18 +1889,20 @@ function App() {
                     </div>
                   ) : logType === 'insulin' ? (
                     <>
-                      <div className="input-group"><label>Units</label><input type="number" name="units" value={logFormData.units} onChange={handleLogInputChange} step="0.1" /></div>
+                      <div className="input-group"><label>Units</label><input type="number" name="units" value={logFormData.units} onChange={handleLogInputChange} step={bolusStep} /></div>
                       <div className="input-group"><label>Type</label>
                         <select name="type" value={logFormData.type} onChange={handleLogInputChange}>
                           <option value="rapid">Rapid-Acting</option>
-                          <option value="extended">Extended Square Wave</option>
+                          {extendedSupported && <option value="extended">Extended Square Wave</option>}
                           <option value="long">Long-Acting</option>
                         </select>
                       </div>
+                      {extendedSupported && (
                       <div className="input-group">
                         <label>Duration (min, 0 = Instant)</label>
-                        <input type="number" name="duration_min" min="0" max="480" step="15" value={logFormData.duration_min} onChange={handleLogInputChange} />
+                        <input type="number" name="duration_min" min="0" max="480" step={pumpProfile.extended_step_min > 0 ? pumpProfile.extended_step_min : 15} value={logFormData.duration_min} onChange={handleLogInputChange} />
                       </div>
+                      )}
                     </>
                   ) : logType === 'site_change' ? (
                     <>
@@ -1977,6 +2056,7 @@ function App() {
               odeBaseline={results?.ode_baseline_mgdl}
               lstmMaxAbsDelta={results?.lstm_max_abs_delta}
               odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
+              siteTrackingEnabled={siteTracking}
             />
           ) : activeTab === 'foods' ? (
             <FoodLibraryWorkspace
@@ -2546,6 +2626,7 @@ function App() {
               executeOverride={executeOverride}
               setExecuteOverride={setExecuteOverride}
               formData={formData}
+              bolusStepU={pumpProfile.bolus_step_u > 0 ? pumpProfile.bolus_step_u : 0.1}
               optimizeMealComponents={resolvedMealComponents}
               mealInputsValid={mealBuilderValid}
               foods={foods}
@@ -2598,6 +2679,7 @@ function App() {
           enableLstm={formData.enable_lstm}
           onChange={handleInputChange}
           onClose={() => setIsSimulationSettingsOpen(false)}
+          bolusStep={bolusStep}
         />
       )}
 

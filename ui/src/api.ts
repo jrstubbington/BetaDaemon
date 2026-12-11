@@ -60,6 +60,47 @@ function del<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+// ── Pump profile (provider/pump abstraction plan, step 2.11) ───────────
+// Mirrors delivery.DefaultProfile() (pkg/delivery/types.go): the constants the
+// dosing stack implicitly assumed before the pump abstraction. Used as the
+// safe fallback when GET /api/pump/profile fails or is unreachable (e.g.
+// offline PWA, older core without the route) — never blank the dosing UI.
+export const DEFAULT_PUMP_PROFILE: import('./types').PumpProfile = {
+  name: 'default',
+  modality: 'patch_pump',
+  bolus_step_u: 0.1,
+  min_bolus_u: 0,
+  max_bolus_u: 30,
+  supports_extended: true,
+  extended_dur_min: 60,
+  extended_dur_max: 240,
+  extended_step_min: 15,
+  start_delay_min: 0,
+  start_delay_max: 60,
+  start_delay_step_min: 5,
+  immediate_window_min: 20,
+  allow_rapid_during_extended: true,
+  supports_auto_basal: true,
+  auto_mode_disables_extended: false,
+  site_life_hours: 168,
+  formulation: { name: 'fiasp', peak_min: 60, dia_min: 300 },
+};
+
+/**
+ * Fetch the active pump/delivery profile (GET /api/pump/profile).
+ * Falls back to DEFAULT_PUMP_PROFILE (identical to the core service's
+ * delivery.DefaultProfile()) on any transport/server error so a failing
+ * endpoint never blanks dosing inputs. Abort errors still propagate.
+ */
+export async function fetchPumpProfile(signal?: AbortSignal): Promise<import('./types').PumpProfile> {
+  try {
+    return await request<import('./types').PumpProfile>('/api/pump/profile', { signal });
+  } catch (err: unknown) {
+    if (isAbortError(err)) throw err;
+    return DEFAULT_PUMP_PROFILE;
+  }
+}
+
 // ── Web Push (bolus alerts) ─────────────────────────────
 export const fetchVapidPublicKey = async (): Promise<string> =>
   (await request<{ public_key: string }>('/api/push/vapid-public-key')).public_key;

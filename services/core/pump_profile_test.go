@@ -220,9 +220,18 @@ func TestQueryReportBolusesReadsDeliveryMode(t *testing.T) {
 }
 
 func TestOccludedSiteWordingAndTrackingFlags(t *testing.T) {
+	// Plan step 2.12: the inspect hint follows the profile's site kind —
+	// patch pumps (default profile, Omnipod 5) name the pod; tube pumps
+	// (Tandem t:slim) name the infusion set/cannula.
 	noun, hint := occlusionWording(delivery.DefaultProfile())
-	if noun != "infusion site occlusion" || hint != "pod/cannula" {
-		t.Fatalf("pump wording changed: %q / %q", noun, hint)
+	if noun != "infusion site occlusion" || hint != "pod" {
+		t.Fatalf("patch pump wording changed: %q / %q", noun, hint)
+	}
+	if _, hint := occlusionWording(delivery.Omnipod5()); hint != "pod" {
+		t.Fatalf("omnipod hint = %q, want pod", hint)
+	}
+	if _, hint := occlusionWording(delivery.TandemTSlim()); hint != "infusion set/cannula" {
+		t.Fatalf("tube pump hint = %q, want infusion set/cannula", hint)
 	}
 	noun, hint = occlusionWording(delivery.MDI())
 	if strings.Contains(strings.ToLower(noun+hint), "pod") || strings.Contains(strings.ToLower(noun+hint), "cannula") {
@@ -236,6 +245,34 @@ func TestOccludedSiteWordingAndTrackingFlags(t *testing.T) {
 		if got, err := NormalizeExclusionReason(r); err != nil || got != r {
 			t.Fatalf("reason %q rejected: %v", r, err)
 		}
+	}
+}
+
+// TestFingerstickSiteCopyPerProfile locks the profile-driven fingerstick
+// guidance wording (plan step 2.12): pump profiles keep the historical
+// "infusion site" / "infusion site/pod" copy byte-for-byte, tube pumps name
+// the infusion set/cannula, and MDI refers to injection sites.
+func TestFingerstickSiteCopyPerProfile(t *testing.T) {
+	if got := fingerstickSiteNoun(delivery.DefaultProfile()); got != "infusion site" {
+		t.Fatalf("default site noun = %q, want infusion site", got)
+	}
+	if got := fingerstickSiteNoun(delivery.TandemTSlim()); got != "infusion site" {
+		t.Fatalf("tube pump site noun = %q, want infusion site", got)
+	}
+	if got := fingerstickSiteNoun(delivery.MDI()); got != "injection sites" {
+		t.Fatalf("MDI site noun = %q, want injection sites", got)
+	}
+	if got := occlusionSitePhrase(delivery.DefaultProfile()); got != "infusion site/pod" {
+		t.Fatalf("default occlusion phrase = %q, want infusion site/pod", got)
+	}
+	if got := occlusionSitePhrase(delivery.Omnipod5()); got != "infusion site/pod" {
+		t.Fatalf("omnipod occlusion phrase = %q, want infusion site/pod", got)
+	}
+	if got := occlusionSitePhrase(delivery.TandemTSlim()); got != "infusion set/cannula" {
+		t.Fatalf("tube pump occlusion phrase = %q, want infusion set/cannula", got)
+	}
+	if got := occlusionSitePhrase(delivery.MDI()); got != "" {
+		t.Fatalf("MDI occlusion phrase = %q, want empty (omitted)", got)
 	}
 }
 

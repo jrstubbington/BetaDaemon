@@ -1215,3 +1215,53 @@ export interface AblationProgress {
     deltaPct: number;
   }[];
 }
+
+// ── Pump delivery profile (provider/pump abstraction plan, step 2.11) ────
+// Mirrors GET /api/pump/profile (services/core handleGetPumpProfile
+// encoding pkg/delivery.PumpProfile). Field names match the Go JSON tags
+// exactly; a failing/absent endpoint must never blank the dosing UI, so
+// callers pair this with DEFAULT_PUMP_PROFILE (ui/src/api.ts) as the
+// safe fallback.
+
+/** Insulin delivery hardware category (pkg/delivery.Modality). */
+export type PumpModality = 'patch_pump' | 'tube_pump' | 'mdi';
+
+/** Rapid-acting insulin formulation used for IOB computation. */
+export interface Formulation {
+  /** Canonical formulation name (e.g. "fiasp"). */
+  name: string;
+  /** Time-to-peak of the IOB curve in minutes. */
+  peak_min: number;
+  /** Duration of insulin action in minutes. */
+  dia_min: number;
+}
+
+/** Active pump/delivery capabilities driving dosing UI behavior. */
+export interface PumpProfile {
+  /** Profile identifier (e.g. "default", "omnipod-5", "tandem-t-slim", "mdi"). */
+  name: string;
+  modality: PumpModality;
+  /** Deliverable bolus resolution and bounds (Units). */
+  bolus_step_u: number;
+  min_bolus_u: number;
+  max_bolus_u: number;
+  /** Square-wave (extended) bolus availability and duration snapping (minutes). */
+  supports_extended: boolean;
+  extended_dur_min: number;
+  extended_dur_max: number;
+  extended_step_min: number;
+  /** Extended-wave start delay relative to the immediate bolus (minutes). */
+  start_delay_min: number;
+  start_delay_max: number;
+  start_delay_step_min: number;
+  /** Simulation-clock window [0, N) treated as immediate bolus delivery. */
+  immediate_window_min: number;
+  /** Whether a rapid bolus may overlap an active extended wave. */
+  allow_rapid_during_extended: boolean;
+  supports_auto_basal: boolean;
+  /** Whether automated mode turns off extended boluses (e.g. Omnipod 5). */
+  auto_mode_disables_extended: boolean;
+  /** Infusion-site wear cap in hours; 0 disables site tracking (MDI). */
+  site_life_hours: number;
+  formulation: Formulation;
+}
