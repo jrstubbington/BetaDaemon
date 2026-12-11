@@ -1258,8 +1258,11 @@ function App() {
     (activeTab === 'history' && historySubTab === 'logbook');
 
   return (
-    <div className="app-container">
+    <>
+      {/* Full-bleed update banner: lives OUTSIDE the max-width app-container
+          so it spans the whole viewport instead of the centered page column. */}
       {updateAvailable && <UpdateBanner onDismiss={dismissUpdate} />}
+      <div className="app-container">
       <header className="header">
         <div className="header-brand">
           <img src="/logo.svg" alt="BetaDaemon" className="header-logo" />
@@ -2721,7 +2724,8 @@ function App() {
           onClose={() => setIsFastAddModalOpen(false)}
         />
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
