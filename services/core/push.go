@@ -18,8 +18,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"betadaemon/pkg/dbschema"
@@ -35,7 +37,36 @@ const (
 
 	alertTypeFollowup      = "followup"
 	alertTypeExtendedStart = "extended_start"
+
+	// EnKF/VOI-driven trigger alert types (push_alert_cooldowns.alert_type).
+	alertTypeBGCheckDue      = "bg_check_due"
+	alertTypeHypoRisk        = "hypo_risk"
+	alertTypeSiteChangeDue  = "site_change_due"
+	alertTypeUncertaintyHigh = "uncertainty_high"
+
+	// The trigger evaluation pass runs inside the push ticker but at most
+	// once per interval; it only reads the cached live EnKF state (never
+	// rebuilds it) and is skipped entirely with zero subscribers.
+	pushTriggerEvalInterval = 2 * time.Minute
+	// Cached live state older than this is treated as unavailable: never
+	// alert off a stale EnKF snapshot (staleness guard).
+	pushTriggerStateMaxAge = 30 * time.Minute
+
+	// Trigger thresholds. Alerts are observational reminders only.
+	hypoRiskEstLowThreshold    = 75.0  // mg/dL EnKF low bound
+	uncertaintyHighThresholdPM = 35.0 // mg/dL EnKF half-width
+	siteChangeLeadHours        = 6.0  // remind within N hours of the wear cap
 )
+
+// Per-trigger cooldowns so a persistent condition (low EnKF bound, wide cone,
+// overdue site) cannot re-alert every evaluation pass. Survives pod restarts
+// via the push_alert_cooldowns table.
+var pushTriggerCooldowns = map[string]time.Duration{
+	alertTypeBGCheckDue:      30 * time.Minute,
+	alertTypeHypoRisk:        45 * time.Minute,
+	alertTypeSiteChangeDue:   12 * time.Hour,
+	alertTypeUncertaintyHigh: 3 * time.Hour,
+}
 
 type pushConfig struct {
 	PublicKey  string
@@ -64,6 +95,9 @@ type pushService struct {
 	cfg    pushConfig
 	client pushHTTPDoer
 	now    func() time.Time
+	// Unix nanos of the last trigger evaluation (dispatcher goroutine only);
+	// throttles evaluateTriggers to once per pushTriggerEvalInterval.
+	lastTriggerEvalUnix int64
 }
 
 var (
@@ -110,6 +144,11 @@ func StartPushDispatcher(ctx context.Context) {
 				if conn := getDB(); conn != nil {
 					if _, err := s.dispatchDue(ctx, conn); err != nil {
 						log.Printf("[Push] dispatch error: %v", err)
+					}
+					if s.triggerEvalDue() {
+						if err := s.evaluateTriggers(ctx, conn); err != nil {
+							log.Printf("[Push] trigger eval error: %v", err)
+						}
 					}
 				}
 			}
@@ -300,8 +339,22 @@ func (s *pushService) sendToAll(ctx context.Context, conn *sql.DB, p pushPayload
 // dispatchDue sends every due alert. An alert is marked sent only once at
 // least one device accepted it; alerts older than pushAlertMaxLateness are
 // dismissed instead. Returns the number of alerts marked sent.
+//
+// Bolus reminders are user-gated (push_preferences.bolus_due) and never
+// delivered during quiet hours — they are not hypo-critical, and a late
+// "due now" reminder is misleading anyway (stale ones expire via
+// pushAlertMaxLateness once the window ends).
 func (s *pushService) dispatchDue(ctx context.Context, conn *sql.DB) (int, error) {
 	now := s.now()
+	prefs, err := loadPushPreferences(conn)
+	if err != nil {
+		// Preferences are additive: never block reminders on a schema hiccup.
+		log.Printf("[Push] failed to load preferences, using defaults: %v", err)
+		prefs = defaultPushPreferences()
+	}
+	if !prefs.BolusDue || inQuietHours(prefs, now, defaultResidualLocation()) {
+		return 0, nil
+	}
 	alerts, err := dueAlerts(conn, now)
 	if err != nil {
 		return 0, err
@@ -330,6 +383,311 @@ func (s *pushService) dispatchDue(ctx context.Context, conn *sql.DB) (int, error
 		}
 	}
 	return sent, nil
+}
+
+// ── preferences ────────────────────────────────────────────────────────────
+
+const pushPreferencesRowID = 1
+
+// pushPreferences mirrors the single-row push_preferences config. Alert
+// triggers are observational reminders only — they never alter dosing logic.
+type pushPreferences struct {
+	BolusDue             bool
+	BGCheckDue           bool
+	HypoRisk             bool
+	SiteChangeDue        bool
+	UncertaintyHigh      bool
+	QuietHoursEnabled    bool
+	QuietStart           string // "HH:MM" local time
+	QuietEnd             string // "HH:MM" local time
+	HypoBypassQuietHours bool
+}
+
+func defaultPushPreferences() pushPreferences {
+	return pushPreferences{
+		BolusDue:             true,
+		BGCheckDue:           true,
+		HypoRisk:             true,
+		SiteChangeDue:        true,
+		UncertaintyHigh:      false,
+		QuietHoursEnabled:    true,
+		QuietStart:           "23:00",
+		QuietEnd:             "07:00",
+		HypoBypassQuietHours: true,
+	}
+}
+
+// loadPushPreferences returns the stored preferences, seeding the single
+// config row (and falling back to defaults) so a fresh database behaves like
+// a first-time user.
+func loadPushPreferences(conn *sql.DB) (pushPreferences, error) {
+	p := defaultPushPreferences()
+	if conn == nil {
+		return p, nil
+	}
+	if _, err := conn.Exec(`INSERT OR IGNORE INTO push_preferences (id) VALUES (?)`, pushPreferencesRowID); err != nil {
+		return p, err
+	}
+	var bolusDue, bgCheck, hypo, site, unc, quiet, bypass int
+	err := conn.QueryRow(`SELECT bolus_due, bg_check_due, hypo_risk, site_change_due, uncertainty_high,
+		quiet_hours_enabled, quiet_start, quiet_end, hypo_bypass_quiet_hours
+		FROM push_preferences WHERE id = ?`, pushPreferencesRowID).
+		Scan(&bolusDue, &bgCheck, &hypo, &site, &unc, &quiet, &p.QuietStart, &p.QuietEnd, &bypass)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return defaultPushPreferences(), nil
+		}
+		return p, err
+	}
+	p.BolusDue = bolusDue != 0
+	p.BGCheckDue = bgCheck != 0
+	p.HypoRisk = hypo != 0
+	p.SiteChangeDue = site != 0
+	p.UncertaintyHigh = unc != 0
+	p.QuietHoursEnabled = quiet != 0
+	p.HypoBypassQuietHours = bypass != 0
+	return p, nil
+}
+
+func savePushPreferences(conn *sql.DB, p pushPreferences, now time.Time) error {
+	if conn == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	_, err := conn.Exec(`INSERT INTO push_preferences
+		(id, bolus_due, bg_check_due, hypo_risk, site_change_due, uncertainty_high,
+		 quiet_hours_enabled, quiet_start, quiet_end, hypo_bypass_quiet_hours, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			bolus_due = excluded.bolus_due,
+			bg_check_due = excluded.bg_check_due,
+			hypo_risk = excluded.hypo_risk,
+			site_change_due = excluded.site_change_due,
+			uncertainty_high = excluded.uncertainty_high,
+			quiet_hours_enabled = excluded.quiet_hours_enabled,
+			quiet_start = excluded.quiet_start,
+			quiet_end = excluded.quiet_end,
+			hypo_bypass_quiet_hours = excluded.hypo_bypass_quiet_hours,
+			updated_at = excluded.updated_at`,
+		pushPreferencesRowID,
+		boolToInt(p.BolusDue), boolToInt(p.BGCheckDue), boolToInt(p.HypoRisk), boolToInt(p.SiteChangeDue),
+		boolToInt(p.UncertaintyHigh), boolToInt(p.QuietHoursEnabled), p.QuietStart, p.QuietEnd,
+		boolToInt(p.HypoBypassQuietHours), dbschema.CanonicalUTC(now))
+	return err
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ── quiet hours ───────────────────────────────────────────────────────────
+
+// parseHHMM parses "HH:MM" (00:00–23:59) into minutes since local midnight.
+func parseHHMM(s string) (int, bool) {
+	if len(s) != 5 || s[2] != ':' {
+		return 0, false
+	}
+	hh, errH := strconv.Atoi(s[:2])
+	mm, errM := strconv.Atoi(s[3:])
+	if errH != nil || errM != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return 0, false
+	}
+	return hh*60 + mm, true
+}
+
+// inQuietHours reports whether now (rendered in loc) falls inside the
+// configured daily quiet window. Overnight windows (start > end, e.g.
+// 23:00→07:00) wrap past midnight; a zero-length window (start == end) is
+// disabled. Malformed bounds never suppress alerts.
+func inQuietHours(p pushPreferences, now time.Time, loc *time.Location) bool {
+	if !p.QuietHoursEnabled {
+		return false
+	}
+	start, okStart := parseHHMM(p.QuietStart)
+	end, okEnd := parseHHMM(p.QuietEnd)
+	if !okStart || !okEnd || start == end {
+		return false
+	}
+	local := now.In(loc)
+	cur := local.Hour()*60 + local.Minute()
+	if start < end {
+		return cur >= start && cur < end
+	}
+	return cur >= start || cur < end
+}
+
+// ── trigger cooldowns ─────────────────────────────────────────────────────
+
+// cooldownBlocked reports whether alertType fired recently for the same
+// context. An empty stored or new context key acts as a wildcard: type-level
+// cooldowns (hypo, uncertainty) pass "" so any recent send blocks; keyed
+// triggers (bg-check window, site change) compare their context so a
+// genuinely new event may fire immediately.
+func cooldownBlocked(conn *sql.DB, alertType, contextKey string, now time.Time) bool {
+	if conn == nil {
+		return false
+	}
+	var lastSent, storedCtx string
+	err := conn.QueryRow(`SELECT last_sent_at, context_key FROM push_alert_cooldowns WHERE alert_type = ?`,
+		alertType).Scan(&lastSent, &storedCtx)
+	if err != nil {
+		return false // no row yet (or table missing on staggered schemas)
+	}
+	sentAt, err := time.Parse(time.RFC3339Nano, lastSent)
+	if err != nil {
+		return false
+	}
+	cooldown, ok := pushTriggerCooldowns[alertType]
+	if !ok {
+		cooldown = 30 * time.Minute
+	}
+	if now.Sub(sentAt) < cooldown && (storedCtx == contextKey || storedCtx == "" || contextKey == "") {
+		return true
+	}
+	return false
+}
+
+// markCooldownSent upserts the cooldown ledger row after a delivered alert.
+func markCooldownSent(conn *sql.DB, alertType, contextKey string, now time.Time) error {
+	_, err := conn.Exec(`INSERT INTO push_alert_cooldowns (alert_type, last_sent_at, context_key)
+		VALUES (?, ?, ?)
+		ON CONFLICT(alert_type) DO UPDATE SET last_sent_at = excluded.last_sent_at, context_key = excluded.context_key`,
+		alertType, dbschema.CanonicalUTC(now), contextKey)
+	return err
+}
+
+// ── EnKF / VOI trigger evaluation ──────────────────────────────────────────
+
+// triggerEvalDue throttles the trigger pass to once per pushTriggerEvalInterval.
+func (s *pushService) triggerEvalDue() bool {
+	now := s.now()
+	last := time.Unix(0, atomic.LoadInt64(&s.lastTriggerEvalUnix))
+	if now.Sub(last) < pushTriggerEvalInterval {
+		return false
+	}
+	atomic.StoreInt64(&s.lastTriggerEvalUnix, now.UnixNano())
+	return true
+}
+
+// latestSiteChangeTimeFromConn returns the most recent site_changes timestamp
+// on the given connection, or nil when unknown (no rows, or the table is
+// missing on staggered schemas). MDI never logs sites, so nil is normal there.
+func latestSiteChangeTimeFromConn(conn *sql.DB) *time.Time {
+	if conn == nil {
+		return nil
+	}
+	var tsStr string
+	err := conn.QueryRow(`SELECT timestamp FROM site_changes ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&tsStr)
+	if err != nil {
+		return nil
+	}
+	ts, perr := parseFlexibleTimestamp(tsStr)
+	if perr != nil {
+		return nil
+	}
+	return &ts
+}
+
+// evaluateTriggers runs one EnKF/VOI-driven alert pass. It stays cheap: the
+// cached live state is only read (never rebuilt), and the whole pass is
+// skipped when push is disabled, no device is subscribed, or the cached state
+// is missing/stale. Alerts are observational reminders only; they never
+// alter dosing logic.
+func (s *pushService) evaluateTriggers(ctx context.Context, conn *sql.DB) error {
+	if !s.cfg.enabled() || conn == nil {
+		return nil
+	}
+	subs, err := listSubscriptions(conn)
+	if err != nil {
+		return err
+	}
+	if len(subs) == 0 {
+		return nil
+	}
+	now := s.now()
+	prefs, err := loadPushPreferences(conn)
+	if err != nil {
+		return err
+	}
+	state, cachedAt := GetCachedCurrentState()
+	if state == nil || now.Sub(cachedAt) > pushTriggerStateMaxAge {
+		return nil
+	}
+	quiet := inQuietHours(prefs, now, defaultResidualLocation())
+
+	send := func(alertType, contextKey, title, body string) error {
+		delivered, _, err := s.sendToAll(ctx, conn, pushPayload{
+			Title: title, Body: body, Tag: "push-" + alertType, URL: "/",
+		})
+		if err != nil {
+			return err
+		}
+		if delivered > 0 {
+			return markCooldownSent(conn, alertType, contextKey, now)
+		}
+		return nil
+	}
+
+	// BG check due: the VOI "Next Check" recommendation is past due and this
+	// check window has not been alerted yet (context = suggested time).
+	if prefs.BGCheckDue && !quiet && state.NextCheck.SuggestedTime != "" {
+		if due, perr := time.Parse(time.RFC3339, state.NextCheck.SuggestedTime); perr == nil && !due.After(now) {
+			if !cooldownBlocked(conn, alertTypeBGCheckDue, state.NextCheck.SuggestedTime, now) {
+				body := state.NextCheck.Reason
+				if body == "" {
+					body = "Your scheduled fingerstick check is due now."
+				}
+				if err := send(alertTypeBGCheckDue, state.NextCheck.SuggestedTime, "BG check due", body); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// Hypo risk: the EnKF low uncertainty bound is under threshold. This is
+	// safety-critical, so it bypasses quiet hours when the user allows it.
+	if prefs.HypoRisk && state.EstimatedBGLow != nil && *state.EstimatedBGLow > 0 &&
+		*state.EstimatedBGLow < hypoRiskEstLowThreshold && (!quiet || prefs.HypoBypassQuietHours) {
+		if !cooldownBlocked(conn, alertTypeHypoRisk, "", now) {
+			body := fmt.Sprintf("Low estimate %.0f mg/dL — check your BG.", *state.EstimatedBGLow)
+			if err := send(alertTypeHypoRisk, "", "Hypo risk", body); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Site age reminder: pump profiles only — MDI (SiteLifeHours == 0) is
+	// skipped automatically. Fires within siteChangeLeadHours of the cap.
+	if prefs.SiteChangeDue && !quiet {
+		if profile := getActivePumpProfile(); siteTrackingEnabled(profile) {
+			if lastSite := latestSiteChangeTimeFromConn(conn); lastSite != nil {
+				ageH := now.Sub(*lastSite).Hours()
+				if ageH >= profile.SiteLifeHours-siteChangeLeadHours {
+					contextKey := dbschema.CanonicalUTC(*lastSite)
+					if !cooldownBlocked(conn, alertTypeSiteChangeDue, contextKey, now) {
+						body := fmt.Sprintf("Infusion site is %.0fh old (wear cap %.0fh) — change it soon.", ageH, profile.SiteLifeHours)
+						if err := send(alertTypeSiteChangeDue, contextKey, "Site change due", body); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// High uncertainty: the EnKF cone half-width is very wide. Always
+	// respects quiet hours (a nudge, not a safety alert).
+	if prefs.UncertaintyHigh && !quiet && state.UncertaintyPM > uncertaintyHighThresholdPM {
+		if !cooldownBlocked(conn, alertTypeUncertaintyHigh, "", now) {
+			body := fmt.Sprintf("Forecast uncertainty is ±%.0f mg/dL — a fingerstick would help.", state.UncertaintyPM)
+			if err := send(alertTypeUncertaintyHigh, "", "High uncertainty", body); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ── HTTP ──────────────────────────────────────────────────────────────────
@@ -417,6 +775,91 @@ func handlePushTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"delivered": delivered, "pruned": pruned})
+}
+
+// pushPreferencesJSON is the exact wire contract for GET/PUT
+// /api/push/preferences (consumed by the Profile → Notifications UI).
+type pushPreferencesJSON struct {
+	BolusDue             bool   `json:"bolus_due"`
+	BGCheckDue           bool   `json:"bg_check_due"`
+	HypoRisk            bool   `json:"hypo_risk"`
+	SiteChangeDue        bool   `json:"site_change_due"`
+	UncertaintyHigh      bool   `json:"uncertainty_high"`
+	QuietHoursEnabled    bool   `json:"quiet_hours_enabled"`
+	QuietStart           string `json:"quiet_start"`
+	QuietEnd             string `json:"quiet_end"`
+	HypoBypassQuietHours bool   `json:"hypo_bypass_quiet_hours"`
+}
+
+func prefsToJSON(p pushPreferences) pushPreferencesJSON {
+	return pushPreferencesJSON{
+		BolusDue:             p.BolusDue,
+		BGCheckDue:           p.BGCheckDue,
+		HypoRisk:            p.HypoRisk,
+		SiteChangeDue:        p.SiteChangeDue,
+		UncertaintyHigh:      p.UncertaintyHigh,
+		QuietHoursEnabled:    p.QuietHoursEnabled,
+		QuietStart:           p.QuietStart,
+		QuietEnd:             p.QuietEnd,
+		HypoBypassQuietHours: p.HypoBypassQuietHours,
+	}
+}
+
+func prefsFromJSON(req pushPreferencesJSON) pushPreferences {
+	return pushPreferences{
+		BolusDue:             req.BolusDue,
+		BGCheckDue:           req.BGCheckDue,
+		HypoRisk:            req.HypoRisk,
+		SiteChangeDue:        req.SiteChangeDue,
+		UncertaintyHigh:      req.UncertaintyHigh,
+		QuietHoursEnabled:    req.QuietHoursEnabled,
+		QuietStart:           req.QuietStart,
+		QuietEnd:             req.QuietEnd,
+		HypoBypassQuietHours: req.HypoBypassQuietHours,
+	}
+}
+
+// handlePushPreferences serves GET/PUT /api/push/preferences. GET returns the
+// stored preferences (seeding defaults on a fresh database); PUT validates the
+// quiet-window bounds and persists the full row, echoing the saved state.
+func handlePushPreferences(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPut {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	conn := getDB()
+	if conn == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	if r.Method == http.MethodGet {
+		prefs, err := loadPushPreferences(conn)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, prefsToJSON(prefs))
+		return
+	}
+	var req pushPreferencesJSON
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if _, ok := parseHHMM(req.QuietStart); !ok {
+		writeJSONError(w, http.StatusBadRequest, "quiet_start must be HH:MM (00:00-23:59)")
+		return
+	}
+	if _, ok := parseHHMM(req.QuietEnd); !ok {
+		writeJSONError(w, http.StatusBadRequest, "quiet_end must be HH:MM (00:00-23:59)")
+		return
+	}
+	prefs := prefsFromJSON(req)
+	if err := savePushPreferences(conn, prefs, time.Now()); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, prefsToJSON(prefs))
 }
 
 // scheduleAlertBestEffort wraps scheduleBolusAlert for handlers: failures are

@@ -2329,6 +2329,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/push/vapid-public-key", handlePushVAPIDPublicKey)
 	mux.HandleFunc("/api/push/subscribe", handlePushSubscribe)
 	mux.HandleFunc("/api/push/test", handlePushTest)
+	mux.HandleFunc("/api/push/preferences", handlePushPreferences)
 	mux.HandleFunc("/api/state/current", handleGetCurrentState)
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/physiology/calibrate", handleCalibratePhysiology)
