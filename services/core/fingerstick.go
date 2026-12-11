@@ -1438,6 +1438,28 @@ type LogBGRequest struct {
 	CensoredHigh bool    `json:"censored_high,omitempty"`
 }
 
+// canonicalManualBGSource maps an optional /api/log/bg source payload to the
+// canonical stored source string via glucose.NormalizeSource (provider/pump
+// plan step 3.4). Unlike the collector ingest path (canonicalBGSource), an
+// empty source stays "fingerstick": this endpoint logs manual meter
+// readings, so the previous default must not change. Unknown values
+// normalize to "cgm" — matching NormalizeSource's legacy-row contract — so
+// no non-contract string is ever persisted.
+func canonicalManualBGSource(s string) string {
+	if s == "" {
+		return glucose.SourceFingerstick
+	}
+	kind, censor := glucose.NormalizeSource(s)
+	switch {
+	case kind == glucose.KindBGM && censor == glucose.CensorHigh:
+		return glucose.SourceFingerstickHI
+	case kind == glucose.KindBGM:
+		return glucose.SourceFingerstick
+	default:
+		return glucose.SourceCGM
+	}
+}
+
 func handleLogBG(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1458,9 +1480,11 @@ func handleLogBG(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "value_mgdl must be between 20 and 600", http.StatusBadRequest)
 			return
 		}
-		if source == "" {
-			source = "fingerstick"
-		}
+		// Manual fingerstick provider (provider/pump plan step 3.4): the
+		// stored source is routed through the same NormalizeSource contract
+		// as the collector ingest path, keeping the 20-600 validation range
+		// and the fingerstick_hi (HI) handling above untouched.
+		source = canonicalManualBGSource(source)
 	}
 	ts := time.Now().UTC()
 	if req.Timestamp != "" {

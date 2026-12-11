@@ -151,8 +151,10 @@ func parseDexcomDate(dt string) time.Time {
 	if match == "" {
 		// TODO(provider/pump plan, "Hidden gotchas"): this silent time.Now()
 		// fallback fabricates a timestamp for malformed provider input.
-		// Preserved verbatim in Phase 1 (zero behavior change); must be
-		// revisited before keying upserts on provider fields (step 3.1).
+		// Preserved verbatim through Phase 1 (zero behavior change) and the
+		// step 3.1 multi-provider upsert key: a malformed WT now fabricates a
+		// fresh timestamp on every poll that never matches a stored row, so
+		// it inserts a duplicate each cycle. Still flagged, not fixed.
 		return time.Now()
 	}
 

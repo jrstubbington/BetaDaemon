@@ -396,6 +396,158 @@ func TestCanonicalBGSourceMatchesNormalizeSource(t *testing.T) {
 	}
 }
 
+// ─── Provider/pump plan step 3.1: multi-provider upsert keying ───
+
+// bgReadingValueByProvider fetches the stored value of a provider's row at a
+// timestamp, failing when the row is missing.
+func bgReadingValueByProvider(t *testing.T, conn *sql.DB, ts time.Time, provider string) float64 {
+	t.Helper()
+	var value float64
+	if err := conn.QueryRow(
+		`SELECT value_mgdl FROM bg_readings WHERE timestamp = ? AND provider = ?`, ts, provider).
+		Scan(&value); err != nil {
+		t.Fatalf("query %q row at %v: %v", provider, ts, err)
+	}
+	return value
+}
+
+func TestUpsertReadingsProvidersDoNotCollide(t *testing.T) {
+	conn := newCollectorTestDB(t)
+	ts := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+
+	// Two providers reporting at the identical UTC instant must coexist.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 150, Source: glucose.SourceCGM, Provider: "dexcom", Trend: "Flat"},
+		{Timestamp: ts, ValueMGDL: 122, Source: glucose.SourceCGM, Provider: "nightscout", Trend: "Flat", ExternalID: "ns-1"},
+	})
+	assertBGRowCount(t, conn, 2)
+
+	// Dexcom retroactive smoothing must not touch the nightscout row.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 165, Source: glucose.SourceCGM, Provider: "dexcom", Trend: "SingleUp"},
+	})
+	if got := bgReadingValueByProvider(t, conn, ts, "dexcom"); got != 165 {
+		t.Errorf("dexcom row = %v, want 165 after retroactive update", got)
+	}
+	if got := bgReadingValueByProvider(t, conn, ts, "nightscout"); got != 122 {
+		t.Errorf("nightscout row = %v, want untouched 122 after dexcom update", got)
+	}
+	assertBGRowCount(t, conn, 2)
+
+	// And vice versa: a nightscout re-poll updates only its own row.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 130, Source: glucose.SourceCGM, Provider: "nightscout", Trend: "SingleDown", ExternalID: "ns-1"},
+	})
+	if got := bgReadingValueByProvider(t, conn, ts, "dexcom"); got != 165 {
+		t.Errorf("dexcom row = %v, want untouched 165 after nightscout update", got)
+	}
+	if got := bgReadingValueByProvider(t, conn, ts, "nightscout"); got != 130 {
+		t.Errorf("nightscout row = %v, want 130 after retroactive update", got)
+	}
+	assertBGRowCount(t, conn, 2)
+}
+
+func TestUpsertReadingsExternalIDDedup(t *testing.T) {
+	conn := newCollectorTestDB(t)
+	ts := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	reading := func(id string, value float64, trend string) glucose.Reading {
+		return glucose.Reading{
+			Timestamp: ts, ValueMGDL: value, Source: glucose.SourceCGM,
+			Provider: "nightscout", ExternalID: id, Trend: trend,
+		}
+	}
+
+	UpsertReadings(conn, []glucose.Reading{reading("ns-abc", 140, "Flat")})
+	assertBGRowCount(t, conn, 1)
+
+	// Re-poll with the same external id and a changed value: retroactive
+	// update via the (provider, external_id) key, never a second row.
+	UpsertReadings(conn, []glucose.Reading{reading("ns-abc", 155, "SingleUp")})
+	assertBGRowCount(t, conn, 1)
+	if got := bgReadingValueByProvider(t, conn, ts, "nightscout"); got != 155 {
+		t.Errorf("row = %v, want 155 after external_id re-poll", got)
+	}
+
+	// No-change no-op: value equal, the stored trend must not be rewritten.
+	UpsertReadings(conn, []glucose.Reading{reading("ns-abc", 155, "DoubleUp")})
+	assertBGRowCount(t, conn, 1)
+	var trend string
+	if err := conn.QueryRow(`SELECT trend FROM bg_readings WHERE provider = 'nightscout'`).Scan(&trend); err != nil {
+		t.Fatalf("query trend: %v", err)
+	}
+	if trend != "SingleUp" {
+		t.Errorf("trend = %q, want unchanged SingleUp on no-change no-op", trend)
+	}
+
+	// A replacement entry document (same timestamp, new _id) must update the
+	// existing row via the (provider, timestamp) fallback instead of
+	// duplicating the observation.
+	UpsertReadings(conn, []glucose.Reading{reading("ns-xyz", 158, "SingleUp")})
+	assertBGRowCount(t, conn, 1)
+	if got := bgReadingValueByProvider(t, conn, ts, "nightscout"); got != 158 {
+		t.Errorf("row = %v, want 158 after _id replacement", got)
+	}
+
+	// Distinct external ids at distinct timestamps stay distinct rows.
+	UpsertReadings(conn, []glucose.Reading{{
+		Timestamp: ts.Add(5 * time.Minute), ValueMGDL: 160,
+		Source: glucose.SourceCGM, Provider: "nightscout", ExternalID: "ns-def",
+	}})
+	assertBGRowCount(t, conn, 2)
+}
+
+func TestUpsertReadingsStoresNULLExternalIDWhenEmpty(t *testing.T) {
+	conn := newCollectorTestDB(t)
+	ts := time.Date(2026, 12, 1, 9, 5, 0, 0, time.UTC)
+
+	// Dexcom readings carry no external id: every row must store SQL NULL so
+	// the partial unique index on (provider, external_id) — which only
+	// covers rows WHERE external_id IS NOT NULL — never fires.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 150, Source: glucose.SourceCGM, Provider: "dexcom"},
+		{Timestamp: ts.Add(5 * time.Minute), ValueMGDL: 151, Source: glucose.SourceCGM, Provider: "dexcom"},
+	})
+	assertBGRowCount(t, conn, 2)
+
+	var nullCount int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE external_id IS NULL`).Scan(&nullCount); err != nil {
+		t.Fatalf("count NULL external_id: %v", err)
+	}
+	if nullCount != 2 {
+		t.Errorf("NULL external_id rows = %d, want 2", nullCount)
+	}
+}
+
+func TestUpsertReadingsMatchLegacyUnattributedRows(t *testing.T) {
+	conn := newCollectorTestDB(t)
+	ts := time.Date(2026, 12, 1, 9, 10, 0, 0, time.UTC)
+
+	// A legacy row written before the provider column existed (column
+	// default ''). A Dexcom re-poll at the same instant must keep matching
+	// it — pre-3.1 single-provider behavior across the schema upgrade —
+	// instead of inserting a duplicate row.
+	if _, err := conn.Exec(
+		`INSERT INTO bg_readings (timestamp, value_mgdl, trend, source, provider) VALUES (?, ?, ?, 'cgm', '')`,
+		ts, 150.0, "Flat"); err != nil {
+		t.Fatalf("seed legacy row: %v", err)
+	}
+
+	// Same value: no-op, still one row.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 150, Source: glucose.SourceCGM, Provider: "dexcom", Trend: "Flat"},
+	})
+	assertBGRowCount(t, conn, 1)
+
+	// Retroactive smoothing lands on the legacy row.
+	UpsertReadings(conn, []glucose.Reading{
+		{Timestamp: ts, ValueMGDL: 168, Source: glucose.SourceCGM, Provider: "dexcom", Trend: "SingleUp"},
+	})
+	assertBGRowCount(t, conn, 1)
+	if got := bgReadingValueByProvider(t, conn, ts, ""); got != 168 {
+		t.Errorf("legacy row = %v, want retroactively updated 168", got)
+	}
+}
+
 func intOrZero(s string) int {
 	var n int
 	_, _ = fmt.Sscanf(s, "%d", &n)

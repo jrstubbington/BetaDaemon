@@ -62,9 +62,19 @@ func main() {
 	db = InitDB(dbPath)
 	defer db.Close()
 
-	// Start background workers (provider/pump plan step 1.10: generalized
-	// glucose polling; Dexcom remains the sole provider).
+	// Start background workers. Glucose polling is provider-generic
+	// (provider/pump plan step 1.10): Dexcom always runs, and the
+	// additional providers from steps 3.2-3.3 (Nightscout, LibreLinkUp)
+	// start only when their environment configuration is present — each
+	// constructor returns nil (disabled) otherwise, never blocking
+	// collection.
 	StartGlucosePolling(newDexcomProvider())
+	if p := newNightscoutProviderFromEnv(); p != nil {
+		StartGlucosePolling(p)
+	}
+	if p := newLibreLinkUpProviderFromEnv(); p != nil {
+		StartGlucosePolling(p)
+	}
 	StartGlookoPolling()
 	StartGoogleHealthPolling()
 

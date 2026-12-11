@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
+	"net/http"
 	"testing"
 	"time"
 
@@ -114,4 +116,83 @@ func TestBuildLiveEnKFSnapshotCensorHighAndEmptySource(t *testing.T) {
 			t.Fatalf("LastAcceptedBG = %+v, want Source=%q", snap.LastAcceptedBG, glucose.SourceCGM)
 		}
 	})
+}
+
+// TestHandleLogBGNormalizesSource pins the manual fingerstick provider
+// routing (provider/pump plan step 3.4): /api/log/bg must canonicalize its
+// source via glucose.NormalizeSource while preserving the 20-600 mg/dL
+// validation range and the fingerstick_hi (HI) handling.
+func TestHandleLogBGNormalizesSource(t *testing.T) {
+	setupTestDB(t)
+	handler := enableCORS(buildAPIMux())
+
+	post := func(t *testing.T, req LogBGRequest) map[string]interface{} {
+		t.Helper()
+		rec := doJSONRequest(t, handler, http.MethodPost, "/api/log/bg", req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/log/bg (%+v) status = %d, body = %s", req, rec.Code, rec.Body.String())
+		}
+		var resp map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode /api/log/bg response: %v", err)
+		}
+		return resp
+	}
+	storedSource := func(t *testing.T, value float64) string {
+		t.Helper()
+		var source string
+		if err := db.QueryRow(`SELECT source FROM bg_readings WHERE value_mgdl = ?`, value).Scan(&source); err != nil {
+			t.Fatalf("query stored row for value %.0f: %v", value, err)
+		}
+		return source
+	}
+
+	// Empty source still defaults to fingerstick: this is the manual meter
+	// endpoint, and the previous default must not change.
+	resp := post(t, LogBGRequest{ValueMgDl: 120.0, Trend: "Manual"})
+	if resp["source"] != glucose.SourceFingerstick {
+		t.Errorf("empty source response = %v, want %q", resp["source"], glucose.SourceFingerstick)
+	}
+	if got := storedSource(t, 120.0); got != glucose.SourceFingerstick {
+		t.Errorf("empty source stored = %q, want %q", got, glucose.SourceFingerstick)
+	}
+
+	// Explicit contract sources round-trip unchanged.
+	post(t, LogBGRequest{ValueMgDl: 130.0, Source: glucose.SourceFingerstick})
+	if got := storedSource(t, 130.0); got != glucose.SourceFingerstick {
+		t.Errorf("fingerstick stored = %q, want %q", got, glucose.SourceFingerstick)
+	}
+	post(t, LogBGRequest{ValueMgDl: 122.0, Source: glucose.SourceCGM})
+	if got := storedSource(t, 122.0); got != glucose.SourceCGM {
+		t.Errorf("cgm stored = %q, want %q", got, glucose.SourceCGM)
+	}
+
+	// Unknown sources normalize to the stored "cgm" contract string, exactly
+	// like the collector ingest path (plan step 1.11).
+	post(t, LogBGRequest{ValueMgDl: 111.0, Source: "nightscout"})
+	if got := storedSource(t, 111.0); got != glucose.SourceCGM {
+		t.Errorf("unknown source stored = %q, want normalized %q", got, glucose.SourceCGM)
+	}
+
+	// HI handling preserved: source fingerstick_hi and the explicit
+	// censored_high flag both store a 600 mg/dL fingerstick_hi reading.
+	post(t, LogBGRequest{ValueMgDl: 640.0, Source: glucose.SourceFingerstickHI})
+	post(t, LogBGRequest{ValueMgDl: 610.0, CensoredHigh: true})
+	var hiCount int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl = 600.0 AND source = 'fingerstick_hi'`).
+		Scan(&hiCount); err != nil {
+		t.Fatalf("count fingerstick_hi rows: %v", err)
+	}
+	if hiCount != 2 {
+		t.Errorf("fingerstick_hi rows = %d, want 2 (source string + censored_high flag)", hiCount)
+	}
+
+	// The 20-600 mg/dL validation range is unchanged for uncensored posts.
+	for _, bad := range []float64{19.9, 600.1} {
+		rec := doJSONRequest(t, handler, http.MethodPost, "/api/log/bg", LogBGRequest{ValueMgDl: bad})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("value %.1f status = %d, want %d", bad, rec.Code, http.StatusBadRequest)
+		}
+	}
 }
