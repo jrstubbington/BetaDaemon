@@ -73,6 +73,16 @@ type EnKF struct {
 	lastSparseReason string
 }
 
+// AutoBasalEnabled reports whether the EnKF ensemble should model closed-loop
+// automated basal (Stubbington EnableAutoBasal): the pump profile must support
+// it (delivery.PumpProfile.SupportsAutoBasal) AND the existing mode rule must
+// hold (CGM mode only; sparse fingerstick mode has no automation signal).
+// With delivery.DefaultProfile() (SupportsAutoBasal true) this is exactly the
+// historical `mode == "cgm"`.
+func AutoBasalEnabled(supportsAutoBasal bool, mode string) bool {
+	return supportsAutoBasal && mode == "cgm"
+}
+
 // NewEnKF initializes the 15-member ensemble around champParams and startBG.
 func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float64, autoBasal bool) *EnKF {
 	specs := DefaultEnsembleSpecs()

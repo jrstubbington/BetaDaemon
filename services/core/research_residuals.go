@@ -16,7 +16,6 @@ import (
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
-	"betadaemon/pkg/delivery"
 )
 
 const (
@@ -827,7 +826,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	}
 	champParams := fetchChampionParamsFromConn(conn)
 	firstSrc := normalizeBacktestBGSource(firstObs.source, "cgm")
-	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, firstSrc == "cgm")
+	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, firstSrc))
 	if cfg.UseCustomForcing {
 		for _, sm := range enkf.Models {
 			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)
@@ -902,7 +901,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
 		tEnd := t.Add(5 * time.Minute)
 
-		enkf.SetAges(ageHoursAt(siteTimes, t, delivery.DefaultProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
+		enkf.SetAges(ageHoursAt(siteTimes, t, getActivePumpProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 		for medIdx < len(optMeds) {
 			dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)

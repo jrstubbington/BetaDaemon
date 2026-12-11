@@ -78,6 +78,63 @@ func (ins *InsulinSubsystem) monomerFraction() float64 {
 	return DefaultMonomerFraction
 }
 
+// FormulationPreset is an additive, opt-in rapid-acting insulin preset
+// (provider/pump plan step 2.8). It selects the niacinamide switch, the
+// BASE (pre-KtrMultiplier) transit rates and the monomer fraction; the
+// NumStates / parameter-vector layout is unchanged, and tuning parameter 16
+// (KtrMultiplier) still scales both transit rates multiplicatively.
+//
+// The zero default (no preset applied) and PresetFiasp reproduce the frozen
+// Fiasp wiring bit-for-bit. PresetNovolog / PresetHumalog are DESIGN
+// DEFAULTS (no niacinamide, no stabilised monomer fraction) that must be
+// verified against clinical PK data before being relied upon.
+type FormulationPreset struct {
+	Name string
+	// EnableNiacinamide turns on the niacinamide-accelerated biphasic model
+	// (Fiasp-like). Conventional analogues leave it off.
+	EnableNiacinamide bool
+	// BaseKtr / FiaspKtr are the base Erlang transit rates (1/min) before
+	// the param-16 KtrMultiplier. FiaspKtr is only used with niacinamide.
+	BaseKtr, FiaspKtr float64
+	// MonomerFraction is the fast-absorbing monomer fraction (0 = none).
+	// Only effective when EnableNiacinamide is true (see monomerFraction).
+	MonomerFraction float64
+}
+
+// PresetFiasp returns the preset matching the frozen constructor defaults.
+func PresetFiasp() FormulationPreset {
+	return FormulationPreset{
+		Name: "fiasp", EnableNiacinamide: true,
+		BaseKtr: 0.038, FiaspKtr: 0.045, MonomerFraction: DefaultMonomerFraction,
+	}
+}
+
+// PresetNovolog returns a conventional insulin aspart preset (no
+// niacinamide). Design default: the Fiasp BaseKtr, which the model comments
+// identify as conventional aspart.
+func PresetNovolog() FormulationPreset {
+	return FormulationPreset{Name: "novolog", BaseKtr: 0.038, FiaspKtr: 0.038}
+}
+
+// PresetHumalog returns a conventional insulin lispro preset (no
+// niacinamide). Design default: marginally faster transit than aspart.
+func PresetHumalog() FormulationPreset {
+	return FormulationPreset{Name: "humalog", BaseKtr: 0.040, FiaspKtr: 0.040}
+}
+
+// FormulationPresetByName resolves "fiasp", "novolog" or "humalog".
+func FormulationPresetByName(name string) (FormulationPreset, bool) {
+	switch name {
+	case "fiasp":
+		return PresetFiasp(), true
+	case "novolog":
+		return PresetNovolog(), true
+	case "humalog":
+		return PresetHumalog(), true
+	}
+	return FormulationPreset{}, false
+}
+
 // ComputeDerivatives calculates all insulin subsystem derivatives.
 //
 // Returns InsulinOutput with key values for other subsystems.

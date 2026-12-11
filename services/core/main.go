@@ -902,9 +902,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	horizonMin := 600
 	// Pump capabilities from the default profile (provider/pump plan steps 1.20, 2.1-2.4);
 	// DefaultConstraints().MaxBolusU() == 30.0, byte-identical to the old literal.
-	pumpConstraints := mpc.DefaultConstraints()
+	// Step 2.5/2.6: constraints and optimizer family now come from the persisted
+	// active profile (DefaultProfile() when none is stored => identical output).
+	activeProfile := getActivePumpProfile()
+	pumpConstraints := mpc.NewPumpConstraints(activeProfile)
 	maxBolus := pumpConstraints.MaxBolusU()
-	effectiveDeliveryMode := resolveDeliveryMode(req.DeliveryMode, startMode)
+	// delivery_mode in the request is still honoured for back-compat, but the
+	// profile can veto extended waves (MDI / Omnipod automated mode).
+	effectiveDeliveryMode := resolveDeliveryModeForProfile(req.DeliveryMode, startMode, activeProfile)
 
 	var bestPlan mpc.BolusPlan
 	var bestSchedule mpc.DoseSchedule
@@ -1022,7 +1027,17 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				UsePlasmaBG:        startMode == "fingerstick",
 				CVaRLambda:         0.65,
 				Constraints:        &pumpConstraints,
-				AutoBasalActive:    startMode == "cgm",
+				AutoBasalActive:    autoBasalActive(activeProfile, startMode),
+			}
+		}
+
+		// Non-stochastic path: no EnKF context, but a non-default profile must
+		// still reach the optimizers (e.g. MDI's coarse unit step). The default
+		// profile keeps the nil context so behavior stays bit-identical.
+		if optCtx == nil && activeProfile != delivery.DefaultProfile() {
+			optCtx = &mpc.OptimizationContext{
+				Constraints:     &pumpConstraints,
+				AutoBasalActive: autoBasalActive(activeProfile, startMode),
 			}
 		}
 
@@ -1618,10 +1633,12 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 }
 
 type LogInsulinRequest struct {
-	Units       float64 `json:"units"`
-	Type        string  `json:"type"`
-	DurationMin int     `json:"duration_min"`
-	Timestamp   string  `json:"timestamp,omitempty"`
+	Units        float64 `json:"units"`
+	Type         string  `json:"type"`
+	DurationMin  int     `json:"duration_min"`
+	Timestamp    string  `json:"timestamp,omitempty"`
+	Formulation  string  `json:"formulation,omitempty"`
+	DeliveryMode string  `json:"delivery_mode,omitempty"`
 }
 
 func handleLogInsulin(w http.ResponseWriter, r *http.Request) {
@@ -1656,7 +1673,7 @@ func handleLogInsulin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := LogInsulinWithDuration(ts, req.Units, insType, req.DurationMin); err != nil {
+	if _, err := LogInsulinWithMetadataID(ts, req.Units, insType, req.DurationMin, req.Formulation, req.DeliveryMode); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -2308,6 +2325,7 @@ func handleGetMedications(w http.ResponseWriter, r *http.Request) {
 func buildAPIMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
+	mux.HandleFunc("/api/pump/profile", handleGetPumpProfile)
 	mux.HandleFunc("/api/push/vapid-public-key", handlePushVAPIDPublicKey)
 	mux.HandleFunc("/api/push/subscribe", handlePushSubscribe)
 	mux.HandleFunc("/api/push/test", handlePushTest)

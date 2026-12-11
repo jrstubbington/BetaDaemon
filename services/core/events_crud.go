@@ -25,11 +25,13 @@ var (
 
 // InsulinDoseRecord represents a persisted insulin dose row from insulin_doses.
 type InsulinDoseRecord struct {
-	ID          int       `json:"id"`
-	Timestamp   time.Time `json:"timestamp"`
-	Units       float64   `json:"units"`
-	Type        string    `json:"type"`
-	DurationMin int       `json:"duration_min"`
+	ID           int       `json:"id"`
+	Timestamp    time.Time `json:"timestamp"`
+	Units        float64   `json:"units"`
+	Type         string    `json:"type"`
+	DurationMin  int       `json:"duration_min"`
+	Formulation  string    `json:"formulation,omitempty"`
+	DeliveryMode string    `json:"delivery_mode,omitempty"`
 }
 
 // BGReadingRecord represents a persisted blood glucose reading row from bg_readings.
@@ -161,12 +163,23 @@ func GetBoluses(hours int) ([]InsulinDoseRecord, error) {
 		hours = 168
 	}
 	cutoffStr := time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format("2006-01-02 15:04:05")
+	hasMeta := true
 	rows, err := conn.Query(
-		`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0)
+		`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0),
+		        COALESCE(formulation, ''), COALESCE(delivery_mode, '')
 		 FROM insulin_doses
 		 WHERE datetime(timestamp) >= datetime(?)
 		 ORDER BY datetime(timestamp) DESC LIMIT 200`, cutoffStr,
 	)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		hasMeta = false
+		rows, err = conn.Query(
+			`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0)
+			 FROM insulin_doses
+			 WHERE datetime(timestamp) >= datetime(?)
+			 ORDER BY datetime(timestamp) DESC LIMIT 200`, cutoffStr,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +189,13 @@ func GetBoluses(hours int) ([]InsulinDoseRecord, error) {
 	for rows.Next() {
 		var rec InsulinDoseRecord
 		var tsStr string
-		if err := rows.Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin); err != nil {
+		var scanErr error
+		if hasMeta {
+			scanErr = rows.Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin, &rec.Formulation, &rec.DeliveryMode)
+		} else {
+			scanErr = rows.Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin)
+		}
+		if scanErr != nil {
 			continue
 		}
 		if ts, parseErr := parseFlexibleTimestamp(tsStr); parseErr == nil {
@@ -196,8 +215,15 @@ func GetBolusByID(id int) (*InsulinDoseRecord, error) {
 	var rec InsulinDoseRecord
 	var tsStr string
 	err := conn.QueryRow(
-		`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0) FROM insulin_doses WHERE id = ?`, id,
-	).Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin)
+		`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0),
+		        COALESCE(formulation, ''), COALESCE(delivery_mode, '')
+		 FROM insulin_doses WHERE id = ?`, id,
+	).Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin, &rec.Formulation, &rec.DeliveryMode)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && strings.Contains(err.Error(), "no such column") {
+		err = conn.QueryRow(
+			`SELECT id, timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0) FROM insulin_doses WHERE id = ?`, id,
+		).Scan(&rec.ID, &tsStr, &rec.Units, &rec.Type, &rec.DurationMin)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEventNotFound
 	}
@@ -212,6 +238,12 @@ func GetBolusByID(id int) (*InsulinDoseRecord, error) {
 
 // UpdateBolusByID updates an insulin dose record and returns (updated, min(oldTS, newTS), err).
 func UpdateBolusByID(id int, ts time.Time, units float64, insulinType string, durationMin int) (*InsulinDoseRecord, time.Time, error) {
+	return UpdateBolusWithMetadataByID(id, ts, units, insulinType, durationMin, nil, nil)
+}
+
+// UpdateBolusWithMetadataByID updates an insulin dose record, optionally updating
+// formulation and delivery_mode when non-nil (nil preserves existing values).
+func UpdateBolusWithMetadataByID(id int, ts time.Time, units float64, insulinType string, durationMin int, formulation, deliveryMode *string) (*InsulinDoseRecord, time.Time, error) {
 	conn := getDB()
 	if conn == nil {
 		return nil, time.Time{}, fmt.Errorf("database unavailable")
@@ -229,12 +261,26 @@ func UpdateBolusByID(id int, ts time.Time, units float64, insulinType string, du
 	if durationMin < 0 {
 		durationMin = 0
 	}
+	formVal := existing.Formulation
+	if formulation != nil {
+		formVal = strings.TrimSpace(*formulation)
+	}
+	modeVal := existing.DeliveryMode
+	if deliveryMode != nil {
+		modeVal = strings.TrimSpace(*deliveryMode)
+	}
 	tsUTC := ts.UTC()
 	tsStr := tsUTC.Format("2006-01-02 15:04:05")
 	res, err := conn.Exec(
-		`UPDATE insulin_doses SET timestamp = ?, units = ?, type = ?, duration_min = ? WHERE id = ?`,
-		tsStr, units, insulinType, durationMin, id,
+		`UPDATE insulin_doses SET timestamp = ?, units = ?, type = ?, duration_min = ?, formulation = ?, delivery_mode = ? WHERE id = ?`,
+		tsStr, units, insulinType, durationMin, formVal, modeVal, id,
 	)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		res, err = conn.Exec(
+			`UPDATE insulin_doses SET timestamp = ?, units = ?, type = ?, duration_min = ? WHERE id = ?`,
+			tsStr, units, insulinType, durationMin, id,
+		)
+	}
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -671,11 +717,13 @@ type UpdateMealRequest struct {
 }
 
 type UpdateBolusRequest struct {
-	ID          int      `json:"id"`
-	Timestamp   *string  `json:"timestamp"`
-	Units       *float64 `json:"units"`
-	Type        *string  `json:"type"`
-	DurationMin *int     `json:"duration_min"`
+	ID           int      `json:"id"`
+	Timestamp    *string  `json:"timestamp"`
+	Units        *float64 `json:"units"`
+	Type         *string  `json:"type"`
+	DurationMin  *int     `json:"duration_min"`
+	Formulation  *string  `json:"formulation"`
+	DeliveryMode *string  `json:"delivery_mode"`
 }
 
 type UpdateFingerstickRequest struct {
@@ -860,10 +908,12 @@ func handleBolusesCollection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, list)
 	case http.MethodPost:
 		var req struct {
-			Timestamp   *string `json:"timestamp"`
-			Units       float64 `json:"units"`
-			Type        string  `json:"type"`
-			DurationMin int     `json:"duration_min"`
+			Timestamp    *string `json:"timestamp"`
+			Units        float64 `json:"units"`
+			Type         string  `json:"type"`
+			DurationMin  int     `json:"duration_min"`
+			Formulation  string  `json:"formulation"`
+			DeliveryMode string  `json:"delivery_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
@@ -894,7 +944,7 @@ func handleBolusesCollection(w http.ResponseWriter, r *http.Request) {
 				insType = "rapid"
 			}
 		}
-		id, err := LogInsulinWithDurationID(ts, req.Units, insType, req.DurationMin)
+		id, err := LogInsulinWithMetadataID(ts, req.Units, insType, req.DurationMin, req.Formulation, req.DeliveryMode)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -976,7 +1026,7 @@ func handleBolusByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		updated, earliestTS, err := UpdateBolusByID(id, ts, units, insType, durationMin)
+		updated, earliestTS, err := UpdateBolusWithMetadataByID(id, ts, units, insType, durationMin, req.Formulation, req.DeliveryMode)
 		if err != nil {
 			writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
 			return

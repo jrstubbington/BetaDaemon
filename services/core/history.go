@@ -17,6 +17,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/pkg/dbschema"
+	"betadaemon/pkg/delivery"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -435,6 +436,10 @@ func configureDB(conn *sql.DB) {
 	if err := dbschema.ApplyProviderColumns(conn); err != nil {
 		log.Printf("Failed to apply provider schema columns: %v", err)
 	}
+
+	// Active pump profile (additive pump_profile table); falls back to
+	// delivery.DefaultProfile() when nothing is stored or it cannot be read.
+	LoadActivePumpProfile(conn)
 }
 
 // UserSettings holds the user's clinical ratios
@@ -1791,10 +1796,20 @@ func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64
 	if conn == nil {
 		return 0
 	}
+	startStr := startUTC.UTC().Format("2006-01-02 15:04:05")
+	endStr := endUTC.UTC().Format("2006-01-02 15:04:05")
+	hasMode := true
 	insRows, insErr := conn.Query(
-		`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
-		startUTC.UTC().Format("2006-01-02 15:04:05"), endUTC.UTC().Format("2006-01-02 15:04:05"),
+		`SELECT timestamp, units, COALESCE(delivery_mode, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+		startStr, endStr,
 	)
+	if insErr != nil && strings.Contains(insErr.Error(), "no such column") {
+		hasMode = false
+		insRows, insErr = conn.Query(
+			`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+			startStr, endStr,
+		)
+	}
 	if insErr != nil {
 		return 0
 	}
@@ -1803,22 +1818,32 @@ func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64
 	var total float64
 	var prevTS time.Time
 	var prevUnits float64
+	var prevMode string
 	hasPrev := false
 	for insRows.Next() {
-		var tsStr string
+		var tsStr, deliveryMode string
 		var u float64
-		if scanErr := insRows.Scan(&tsStr, &u); scanErr != nil {
+		var scanErr error
+		if hasMode {
+			scanErr = insRows.Scan(&tsStr, &u, &deliveryMode)
+		} else {
+			scanErr = insRows.Scan(&tsStr, &u)
+		}
+		if scanErr != nil {
 			continue
 		}
 		ts, parseErr := parseFlexibleTimestamp(tsStr)
-		if hasPrev && parseErr == nil && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(u-prevUnits) <= 0.15 {
-			// Skip near-identical rapid bolus sync duplicate (e.g. 21:04 1.80U + 21:08 1.82U)
+		isMDI := deliveryMode == string(delivery.ModalityMDI) || prevMode == string(delivery.ModalityMDI)
+		if !isMDI && hasPrev && parseErr == nil && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(u-prevUnits) <= 0.15 {
+			// Skip near-identical rapid bolus sync duplicate (e.g. 21:04 1.80U + 21:08 1.82U).
+			// MDI pen injections are never cross-source duplicates and are always preserved.
 			continue
 		}
 		total += u
 		if parseErr == nil {
 			prevTS = ts
 			prevUnits = u
+			prevMode = deliveryMode
 			hasPrev = true
 		}
 	}
@@ -2264,24 +2289,44 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 		}
 	}
 
-	// 2. Scheduled discrete rapid boluses (with same adjacent-5m/0.15U sync-duplicate guard)
+	// 2. Scheduled discrete rapid boluses (with same adjacent-5m/0.15U sync-duplicate guard;
+	// MDI rows are never collapsed since they have no cross-source Glooko echo).
+	hasMode := true
 	insRows, err := conn.Query(
-		`SELECT timestamp, units
+		`SELECT timestamp, units, COALESCE(delivery_mode, '')
 		 FROM insulin_doses
 		 WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal'
 		 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		 ORDER BY datetime(timestamp) ASC`,
 		startStr, endStr,
 	)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		hasMode = false
+		insRows, err = conn.Query(
+			`SELECT timestamp, units
+			 FROM insulin_doses
+			 WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal'
+			 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+			 ORDER BY datetime(timestamp) ASC`,
+			startStr, endStr,
+		)
+	}
 	if err == nil {
 		defer insRows.Close()
 		var prevTS time.Time
 		var prevUnits float64
+		var prevMode string
 		hasPrev := false
 		for insRows.Next() {
-			var tsStr string
+			var tsStr, deliveryMode string
 			var units float64
-			if scanErr := insRows.Scan(&tsStr, &units); scanErr != nil {
+			var scanErr error
+			if hasMode {
+				scanErr = insRows.Scan(&tsStr, &units, &deliveryMode)
+			} else {
+				scanErr = insRows.Scan(&tsStr, &units)
+			}
+			if scanErr != nil {
 				continue
 			}
 			ts, parseErr := parseFlexibleTimestamp(tsStr)
@@ -2289,11 +2334,13 @@ func QueryFutureSchedule(conn *sql.DB, historyCoveredUntil, now time.Time, horiz
 				continue
 			}
 			ts = ts.UTC()
-			if hasPrev && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(units-prevUnits) <= 0.15 {
+			isMDI := deliveryMode == string(delivery.ModalityMDI) || prevMode == string(delivery.ModalityMDI)
+			if !isMDI && hasPrev && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(units-prevUnits) <= 0.15 {
 				continue
 			}
 			prevTS = ts
 			prevUnits = units
+			prevMode = deliveryMode
 			hasPrev = true
 
 			offsetMin := int(math.Round(ts.Sub(now).Minutes()))
@@ -2742,7 +2789,61 @@ func GetLatestSensorChange() (*SensorChangeRecord, error) {
 	return &rec, nil
 }
 
+// insulinRowMetadata returns the formulation and delivery_mode stamped on newly
+// logged insulin rows (step 2.7): the active profile's formulation name and
+// modality (patch_pump, tube_pump, mdi). Legacy rows keep the empty string.
+func insulinRowMetadata() (formulation, deliveryMode string) {
+	p := getActivePumpProfile()
+	return p.Formulation.Name, string(p.Modality)
+}
+
+// insertInsulinDoseRow inserts a new insulin_doses row stamped with the active
+// profile's formulation and delivery_mode (step 2.7).
+func insertInsulinDoseRow(conn *sql.DB, ts time.Time, units float64, insulinType string, durationMin int) (sql.Result, error) {
+	return insertInsulinDoseRowWithMetadata(conn, ts, units, insulinType, durationMin, "", "")
+}
+
+// insertInsulinDoseRowWithMetadata inserts a new insulin_doses row including
+// formulation and delivery_mode. Empty values default to the active pump
+// profile's metadata. If the additive columns do not exist yet (database
+// created by an older schema, before ApplyProviderColumns ran), it falls back
+// to the legacy column set so logging is never blocked.
+// isMissingColumnError matches SQLite's missing-column errors across both
+// SELECT/UPDATE ("no such column: ...") and INSERT ("has no column named ...").
+func isMissingColumnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such column") || strings.Contains(msg, "has no column named")
+}
+
+func insertInsulinDoseRowWithMetadata(conn *sql.DB, ts time.Time, units float64, insulinType string, durationMin int, formulation, deliveryMode string) (sql.Result, error) {
+	defForm, defMode := insulinRowMetadata()
+	formulation = strings.TrimSpace(formulation)
+	if formulation == "" {
+		formulation = defForm
+	}
+	deliveryMode = strings.TrimSpace(deliveryMode)
+	if deliveryMode == "" {
+		deliveryMode = defMode
+	}
+	res, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min, formulation, delivery_mode) VALUES (?, ?, ?, ?, ?, ?)`,
+		ts, units, insulinType, durationMin, formulation, deliveryMode)
+	if isMissingColumnError(err) {
+		return conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min) VALUES (?, ?, ?, ?)`,
+			ts, units, insulinType, durationMin)
+	}
+	return res, err
+}
+
 func LogInsulinWithDurationID(ts time.Time, units float64, insulinType string, durationMin int) (int64, error) {
+	return LogInsulinWithMetadataID(ts, units, insulinType, durationMin, "", "")
+}
+
+// LogInsulinWithMetadataID logs an insulin dose with explicit formulation and
+// delivery_mode metadata (empty strings default to the active pump profile).
+func LogInsulinWithMetadataID(ts time.Time, units float64, insulinType string, durationMin int, formulation, deliveryMode string) (int64, error) {
 	conn := getDB()
 	if conn == nil {
 		return 0, fmt.Errorf("database unavailable")
@@ -2752,8 +2853,7 @@ func LogInsulinWithDurationID(ts time.Time, units float64, insulinType string, d
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min) VALUES (?, ?, ?, ?)`,
-			ts, units, insulinType, durationMin)
+		result, err := insertInsulinDoseRowWithMetadata(conn, ts, units, insulinType, durationMin, formulation, deliveryMode)
 		if err != nil {
 			log.Printf("[LogInsulin] FAILED to insert %.2fU %s (dur=%dm): %v", units, insulinType, durationMin, err)
 			if attempt == 0 {

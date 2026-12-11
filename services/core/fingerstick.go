@@ -459,7 +459,8 @@ func GetCachedCurrentState() (*CurrentStateResponse, time.Time) {
 // SQLite insert/update/delete or DB connection swap immediately invalidates the snapshot cache.
 func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "db=%p|w=%.4f|", conn, weight)
+	p := getActivePumpProfile()
+	fmt.Fprintf(&b, "db=%p|w=%.4f|pump=%s:%t:%.1f:%s|", conn, weight, p.Name, p.SupportsAutoBasal, p.SiteLifeHours, p.Formulation.Name)
 	if conn == nil {
 		return b.String()
 	}
@@ -636,7 +637,15 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	}
 	exclusions, _ := GetExclusionWindowsInRange(simStart, now.Add(5*time.Minute))
 	siteResetApplied := make([]bool, len(exclusions))
-	siteChanges := fetchSiteChangeTimesInRangeFromConn(getDB(), simStart, now)
+	// Site semantics are optional (step 2.10): profiles with SiteLifeHours == 0
+	// (MDI) have no infusion site, so no site-change resets are replayed and no
+	// site age is fed to the filter. site_leak/occlusion exclusions still apply.
+	pumpProfile := getActivePumpProfile()
+	trackSite := siteTrackingEnabled(pumpProfile)
+	var siteChanges []time.Time
+	if trackSite {
+		siteChanges = fetchSiteChangeTimesInRangeFromConn(getDB(), simStart, now)
+	}
 	siteChangeIdx := 0
 
 	if len(recentBoluses) > 0 && len(exclusions) > 0 {
@@ -652,13 +661,13 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 
 	champParams := FetchChampionParameters()
 	hasCalibrated := HasCalibratedChampion()
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, mode == "cgm")
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(pumpProfile.SupportsAutoBasal, mode))
 
 	if len(simHistory) > 0 {
 		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {
 			var siteAge, sensorAge float64
-			if lastSite != nil {
-				if age := t0.Sub(lastSite.Timestamp).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
+			if trackSite && lastSite != nil {
+				if age := t0.Sub(lastSite.Timestamp).Hours(); age > 0 && age <= pumpProfile.SiteLifeHours {
 					siteAge = age
 				}
 			}
@@ -1100,8 +1109,8 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	nowMeanInnov := snap.EnKF.MeanRecentInnovation()
 
 	siteAgeHoursNow := -1.0
-	if snap.LastSite != nil {
-		if age := now.Sub(snap.LastSite.Timestamp).Hours(); age >= 0 && age <= maxTrackedSiteAgeHours {
+	if p := getActivePumpProfile(); snap.LastSite != nil && siteTrackingEnabled(p) {
+		if age := now.Sub(snap.LastSite.Timestamp).Hours(); age >= 0 && age <= p.SiteLifeHours {
 			siteAgeHoursNow = age
 		}
 	}
@@ -1186,7 +1195,11 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		needsFingerstick = true
 		fingerstickReason = "Meter read HI (>600 mg/dL) — check ketones and infusion site; log a numeric BG once below 600 mg/dL."
 		siteOcclusionSuspected = true
-		occlusionReason = "Meter HI (>600 mg/dL) logged — inspect infusion site/pod for occlusion."
+		if siteTrackingEnabled(getActivePumpProfile()) {
+			occlusionReason = "Meter HI (>600 mg/dL) logged — inspect infusion site/pod for occlusion."
+		} else {
+			occlusionReason = "Meter HI (>600 mg/dL) logged — check ketones, your insulin pen and injection technique."
+		}
 	} else {
 		switch {
 		case estLow < 75.0:
@@ -1209,6 +1222,7 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		egpDrift := nowEGPOffset
 		ismRatio := nowISMRatio
 
+		occNoun, occHint := occlusionWording(getActivePumpProfile())
 		// Empirical occlusion / severe resistance check using actual measured boluses & BG deltas
 		occlusionExcl, _ := GetExclusionWindowsInRange(now.Add(-4*time.Hour), now.Add(5*time.Minute))
 		var priorBolusU, earlierBG float64
@@ -1235,22 +1249,22 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 			hasEarlierBG && (earlierBG-last.ValueMgDl) < 30.0 {
 			siteOcclusionSuspected = true
 			occlusionReason = fmt.Sprintf(
-				"Possible infusion site occlusion or insulin resistance: BG stayed at %.0f mg/dL (%+.0f mg/dL vs %.0f) despite %.1fU bolused earlier (est. insulin efficacy %.0f%%) — check pod/cannula and ketones.",
-				last.ValueMgDl, last.ValueMgDl-earlierBG, earlierBG, priorBolusU, ismRatio*100.0,
+				"Possible %s or insulin resistance: BG stayed at %.0f mg/dL (%+.0f mg/dL vs %.0f) despite %.1fU bolused earlier (est. insulin efficacy %.0f%%) — check %s and ketones.",
+				occNoun, last.ValueMgDl, last.ValueMgDl-earlierBG, earlierBG, priorBolusU, ismRatio*100.0, occHint,
 			)
 		} else if last.ValueMgDl > 250.0 && cobGrams < 25.0 && priorBolusU >= 4.0 && ismRatio < 0.60 {
 			siteOcclusionSuspected = true
 			occlusionReason = fmt.Sprintf(
-				"Possible infusion site occlusion or severe insulin resistance: %.1fU prior insulin achieved only %.0f%% expected efficacy with BG at %.0f mg/dL — check pod/cannula and ketones.",
-				priorBolusU, ismRatio*100.0, last.ValueMgDl,
+				"Possible %s or severe insulin resistance: %.1fU prior insulin achieved only %.0f%% expected efficacy with BG at %.0f mg/dL — check %s and ketones.",
+				occNoun, priorBolusU, ismRatio*100.0, last.ValueMgDl, occHint,
 			)
 		} else if ((estMean > 250.0 || last.ValueMgDl > 250.0) && iob >= 2.5 && cobGrams < 25.0 &&
 			(trend == "rising" || trend == "rising_fast" || egpDrift >= 0.45)) ||
 			(estHigh > 350.0 && iob >= 2.0 && trend != "falling" && trend != "falling_fast") {
 			siteOcclusionSuspected = true
 			occlusionReason = fmt.Sprintf(
-				"Possible infusion site occlusion: BG elevated with %.1fU IOB and non-falling trend (drift=%+.2f mg/kg/min) — check pod/cannula and ketones.",
-				iob, egpDrift,
+				"Possible %s: BG elevated with %.1fU IOB and non-falling trend (drift=%+.2f mg/kg/min) — check %s and ketones.",
+				occNoun, iob, egpDrift, occHint,
 			)
 		}
 	}

@@ -281,7 +281,9 @@ func advanceSiteChangesUpTo(enkf *filter.EnKF, siteChanges []time.Time, idx *int
 		fired = true
 		*idx++
 	}
-	if fired {
+	// MDI (SiteLifeHours == 0) has no infusion site: consume the events but do
+	// not reset ISM (step 2.10).
+	if fired && siteTrackingEnabled(getActivePumpProfile()) {
 		enkf.HandleSiteChange()
 	}
 }
@@ -420,15 +422,17 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 	startBG := history[firstObsIdx].BGError
 	firstSrc := normalizeBacktestBGSource(history[firstObsIdx].BGSource, defaultMode)
 	champParams := fetchChampionParamsFromConn(conn)
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, firstSrc == "cgm")
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, firstSrc))
 
 	simStartTime := startUTC
 	if t0, err := parseFlexibleTimestamp(simHistory[0].Timestamp); err == nil {
 		simStartTime = t0.UTC()
 		var siteAge, sensorAge float64
-		if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
-			if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= delivery.DefaultProfile().SiteLifeHours {
-				siteAge = age
+		if p := getActivePumpProfile(); siteTrackingEnabled(p) {
+			if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
+				if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= p.SiteLifeHours {
+					siteAge = age
+				}
 			}
 		}
 		if lastSensor := fetchLatestSiteOrSensorBeforeFromConn(conn, "sensor_changes", t0); lastSensor != nil {
@@ -652,16 +656,18 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	}
 
 	champParams := fetchChampionParamsFromConn(conn)
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, mode == "cgm")
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, mode))
 
 	simStartTime := startUTC
 	if len(simHistory) > 0 {
 		if t0, pErr := parseFlexibleTimestamp(simHistory[0].Timestamp); pErr == nil {
 			simStartTime = t0.UTC()
 			var siteAge, sensorAge float64
-			if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
-				if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= maxTrackedSiteAgeHours {
-					siteAge = age
+			if p := getActivePumpProfile(); siteTrackingEnabled(p) {
+				if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
+					if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= p.SiteLifeHours {
+						siteAge = age
+					}
 				}
 			}
 			if lastSensor := fetchLatestSiteOrSensorBeforeFromConn(conn, "sensor_changes", t0); lastSensor != nil {

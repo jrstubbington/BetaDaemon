@@ -47,6 +47,13 @@ type StubbingtonModel struct {
 	// strictly idempotent (never compounding on already-tuned fields).
 	baseParams StubbingtonParameters
 
+	// formulation is an optional insulin FormulationPreset (provider/pump plan
+	// step 2.8). nil (the default) leaves the frozen Fiasp wiring untouched;
+	// when set it is re-applied by every wireSubsystems call so ApplyTuning
+	// cannot silently revert it. The pointee is never mutated after creation,
+	// so the shallow copy made by Clone is safe.
+	formulation *FormulationPreset
+
 	// Optimizer integration
 	EGPOffset       float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain   float64 // Reactive basal scaling (Omnipod 5 virtual pump)
@@ -327,6 +334,37 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	return m
 }
 
+// NewStubbingtonModelWithFormulation is NewStubbingtonModel followed by
+// ApplyFormulationPreset.
+func NewStubbingtonModelWithFormulation(weight, fastingBG, basalRateUHr, timeSinceMeal float64, preset FormulationPreset) *StubbingtonModel {
+	m := NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal)
+	m.ApplyFormulationPreset(preset)
+	return m
+}
+
+// ApplyFormulationPreset installs an insulin formulation preset. The preset's
+// transit rates become the base values that ApplyTuning's param 16
+// (KtrMultiplier) scales, and the preset persists across later ApplyTuning
+// calls. Call it before simulating: like ApplyTuning it re-wires the
+// subsystems and re-initializes the fasting state.
+func (m *StubbingtonModel) ApplyFormulationPreset(preset FormulationPreset) {
+	if m.baseParams.RenalThreshold == 0 {
+		m.baseParams = m.Params
+	}
+	p := preset
+	m.formulation = &p
+	m.baseParams.BaseKtr = preset.BaseKtr
+	m.baseParams.FiaspKtr = preset.FiaspKtr
+	mult := m.Params.KtrMultiplier
+	if mult <= 0 {
+		mult = 1.0
+	}
+	m.Params.BaseKtr = preset.BaseKtr * mult
+	m.Params.FiaspKtr = preset.FiaspKtr * mult
+	m.wireSubsystems()
+	m.InitializeFastingState()
+}
+
 // wireSubsystems copies parameters from the flat struct into each subsystem.
 func (m *StubbingtonModel) wireSubsystems() {
 	p := &m.Params
@@ -356,6 +394,10 @@ func (m *StubbingtonModel) wireSubsystems() {
 		Kdeg: p.Kdeg, EnableDepotPenalty: false,
 		EnableSiteAgePenalty:      false,
 		EnableExerciseSCBloodFlow: true,
+	}
+	if m.formulation != nil {
+		m.Insulin.EnableNiacinamide = m.formulation.EnableNiacinamide
+		m.Insulin.MonomerFractionOverride = m.formulation.MonomerFraction
 	}
 
 	m.Liver = LiverSubsystem{

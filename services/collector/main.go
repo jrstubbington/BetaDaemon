@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"betadaemon/pkg/dbschema"
@@ -29,6 +30,10 @@ type InsulinDose struct {
 	Timestamp time.Time `json:"timestamp"`
 	Units     float64   `json:"units"`
 	Type      string    `json:"type"` // e.g. "Rapid", "Basal"
+	// Optional delivery metadata (provider/pump plan step 2.7). Empty means
+	// legacy/unknown and is stored as ''.
+	Formulation  string `json:"formulation,omitempty"`
+	DeliveryMode string `json:"delivery_mode,omitempty"`
 }
 
 type Meal struct {
@@ -162,8 +167,15 @@ func handleIngestInsulin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := db.Exec("INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)",
-		req.Timestamp, req.Units, req.Type)
+	_, err := db.Exec("INSERT INTO insulin_doses (timestamp, units, type, formulation, delivery_mode) VALUES (?, ?, ?, ?, ?)",
+		req.Timestamp, req.Units, req.Type, req.Formulation, req.DeliveryMode)
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "no such column") || strings.Contains(msg, "has no column named") {
+			_, err = db.Exec("INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?)",
+				req.Timestamp, req.Units, req.Type)
+		}
+	}
 	if err != nil {
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return

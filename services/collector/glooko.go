@@ -469,13 +469,28 @@ func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, default
 	}
 
 	// Deduplication check: Is there a dose within 5 minutes (300s) and 0.2U?
+	// MDI pen injections (delivery_mode = 'mdi', written by core) are not pump
+	// deliveries and must never suppress a Glooko pump bolus. Legacy rows have
+	// delivery_mode = '' and keep deduping exactly as before. The UNIQUE
+	// (timestamp, type) constraint is intentionally untouched.
 	var exists int
-	err := db.QueryRow(`
+	dedupeSQL := `
 		SELECT 1 FROM insulin_doses
 		WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
 		AND abs(units - ?) <= 0.2
+		AND COALESCE(delivery_mode, '') != 'mdi'
 		LIMIT 1
-	`, parsedTime.Unix(), units).Scan(&exists)
+	`
+	err := db.QueryRow(dedupeSQL, parsedTime.Unix(), units).Scan(&exists)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && strings.Contains(err.Error(), "no such column") {
+		// Database predates the additive delivery_mode column.
+		err = db.QueryRow(`
+			SELECT 1 FROM insulin_doses
+			WHERE abs(CAST(strftime('%s', timestamp) AS INTEGER) - ?) <= 300
+			AND abs(units - ?) <= 0.2
+			LIMIT 1
+		`, parsedTime.Unix(), units).Scan(&exists)
+	}
 
 	if err == nil {
 		// Found a matching dose — skip, but record that Glooko observed a

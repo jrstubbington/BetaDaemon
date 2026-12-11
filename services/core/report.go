@@ -296,6 +296,8 @@ type rawBolusEvent struct {
 	units       float64
 	kind        string
 	durationMin int
+	// deliveryMode is insulin_doses.delivery_mode ("" for legacy rows).
+	deliveryMode string
 }
 
 type rawSiteChange struct {
@@ -591,11 +593,21 @@ func queryReportMeals(conn *sql.DB, startStr, endStr string, loc *time.Location)
 }
 
 func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Location) []rawBolusEvent {
-	rows, err := conn.Query(`SELECT timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0)
+	rows, err := conn.Query(`SELECT timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0), COALESCE(delivery_mode, '')
 		FROM insulin_doses
 		WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal'
 		AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
 		ORDER BY datetime(timestamp) ASC`, startStr, endStr)
+	hasMode := true
+	if err != nil {
+		// Older schema without the additive delivery_mode column.
+		hasMode = false
+		rows, err = conn.Query(`SELECT timestamp, units, COALESCE(NULLIF(type,''), 'rapid'), COALESCE(duration_min, 0)
+		FROM insulin_doses
+		WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal'
+		AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		ORDER BY datetime(timestamp) ASC`, startStr, endStr)
+	}
 	if err != nil {
 		return nil
 	}
@@ -603,10 +615,16 @@ func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Locatio
 
 	var events []rawBolusEvent
 	for rows.Next() {
-		var tsStr, kind string
+		var tsStr, kind, deliveryMode string
 		var units float64
 		var durationMin int
-		if err := rows.Scan(&tsStr, &units, &kind, &durationMin); err != nil {
+		var scanErr error
+		if hasMode {
+			scanErr = rows.Scan(&tsStr, &units, &kind, &durationMin, &deliveryMode)
+		} else {
+			scanErr = rows.Scan(&tsStr, &units, &kind, &durationMin)
+		}
+		if scanErr != nil {
 			continue
 		}
 		ts, err := parseFlexibleTimestamp(tsStr)
@@ -614,11 +632,12 @@ func queryReportBoluses(conn *sql.DB, startStr, endStr string, loc *time.Locatio
 			continue
 		}
 		events = append(events, rawBolusEvent{
-			ts:          ts,
-			local:       ts.In(loc),
-			units:       units,
-			kind:        kind,
-			durationMin: durationMin,
+			ts:           ts,
+			local:        ts.In(loc),
+			units:        units,
+			kind:         kind,
+			durationMin:  durationMin,
+			deliveryMode: deliveryMode,
 		})
 	}
 	return events
@@ -635,6 +654,12 @@ func deduplicateBoluses(sorted []rawBolusEvent) []rawBolusEvent {
 			prev := deduped[i]
 			if cur.ts.Sub(prev.ts) > 5*time.Minute {
 				break
+			}
+			// MDI pen injections are never cross-source duplicates (the
+			// dedupe exists to collapse a logged pump bolus and its Glooko
+			// echo), so two same-size MDI doses close together are distinct.
+			if cur.deliveryMode == string(delivery.ModalityMDI) || prev.deliveryMode == string(delivery.ModalityMDI) {
+				continue
 			}
 			if math.Abs(cur.units-prev.units) < 0.05 && cur.durationMin == prev.durationMin {
 				isDup = true
@@ -2364,7 +2389,7 @@ func computeEstimatedContinuousTIR(
 		for i := 0; i < numSteps; i++ {
 			t := cStart.Add(time.Duration(i*5) * time.Minute)
 			tEnd := t.Add(5 * time.Minute)
-			enkf.SetAges(ageHoursAt(siteTimes, t, delivery.DefaultProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
+			enkf.SetAges(ageHoursAt(siteTimes, t, getActivePumpProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 			for medIdx < len(optMeds) {
 				dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)
