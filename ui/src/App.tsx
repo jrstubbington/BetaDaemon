@@ -91,7 +91,6 @@ import FastAddModal from './components/modals/FastAddModal';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
 import UpdateBanner from './components/shared/UpdateBanner';
-import BolusAlertsControl from './components/shared/BolusAlertsControl';
 import { useDocumentVisible } from './hooks/useDocumentVisible';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import useMediaQuery from './hooks/useMediaQuery';
@@ -1272,7 +1271,6 @@ function App() {
           </div>
         </div>
         <div className="header-actions">
-          <BolusAlertsControl />
           {syncStatus && (
             <button
               type="button"
@@ -2591,6 +2589,7 @@ function App() {
             />
           ) : activeTab === 'physiology' ? (
             <PhysiologyTab
+              pumpProfile={pumpProfile}
               physiologyData={physiologyData}
               isLoading={isPhysiologyLoading}
               isCalibrating={isCalibrating}

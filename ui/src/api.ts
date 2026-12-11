@@ -114,6 +114,32 @@ export const unsubscribePush = (endpoint: string): Promise<{ removed: boolean }>
 export const sendPushTest = (): Promise<{ delivered: number; pruned: number }> =>
   post('/api/push/test', {});
 
+// ── Web Push preferences (GET/PUT /api/push/preferences) ─
+// Alert-trigger and quiet-hour preferences, persisted server-side. The
+// defaults mirror the backend's contract defaults so a first-time user (or a
+// core that has never stored preferences) sees sensible editable values.
+export const DEFAULT_PUSH_PREFERENCES: import('./types').PushPreferences = {
+  bolus_due: true,
+  bg_check_due: true,
+  hypo_risk: true,
+  site_change_due: true,
+  uncertainty_high: false,
+  quiet_hours_enabled: false,
+  quiet_start: '23:00',
+  quiet_end: '07:00',
+  hypo_bypass_quiet_hours: true,
+};
+
+/** Fetch saved Web Push alert preferences (GET /api/push/preferences). */
+export const fetchPushPreferences = (): Promise<import('./types').PushPreferences> =>
+  request<import('./types').PushPreferences>('/api/push/preferences');
+
+/** Persist Web Push alert preferences (PUT /api/push/preferences). */
+export const savePushPreferences = (
+  prefs: import('./types').PushPreferences,
+): Promise<import('./types').PushPreferences> =>
+  put<import('./types').PushPreferences>('/api/push/preferences', prefs);
+
 // ── Shared error narrowing helpers ──────────────────────
 // Fetch aborts surface as DOMException/Error-like objects whose `name` is
 // 'AbortError'. Structural narrowing (typeof + `in`) keeps call sites free of

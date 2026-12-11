@@ -1265,3 +1265,28 @@ export interface PumpProfile {
   site_life_hours: number;
   formulation: Formulation;
 }
+
+/**
+ * Web Push alert preferences (GET/PUT /api/push/preferences). Alert triggers
+ * are observational reminders only — they never alter dosing logic.
+ */
+export interface PushPreferences {
+  /** Follow-up and extended-wave bolus reminders. */
+  bolus_due: boolean;
+  /** VOI peak / fingerstick check prompts. */
+  bg_check_due: boolean;
+  /** Low uncertainty-bound hypo warnings. */
+  hypo_risk: boolean;
+  /** Infusion-site wear reminders (pump profiles only; hidden for MDI). */
+  site_change_due: boolean;
+  /** Wide EnKF uncertainty-cone nudges. */
+  uncertainty_high: boolean;
+  /** Suppress non-critical alerts during the quiet window. */
+  quiet_hours_enabled: boolean;
+  /** Quiet window start, "HH:MM" local time. */
+  quiet_start: string;
+  /** Quiet window end, "HH:MM" local time. */
+  quiet_end: string;
+  /** Let hypo-risk alerts through even during quiet hours. */
+  hypo_bypass_quiet_hours: boolean;
+}

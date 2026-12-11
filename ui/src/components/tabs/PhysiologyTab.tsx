@@ -1,7 +1,8 @@
-import React from 'react';
-import { Activity, BookOpen, Zap } from 'lucide-react';
+import React, { useState } from 'react';
+import { Activity, Bell, BookOpen, Zap } from 'lucide-react';
 import type { PhysiologyResponse } from '../../api';
-import type { ClinicalSettings } from '../../types';
+import type { ClinicalSettings, PumpProfile } from '../../types';
+import NotificationsPanel from '../shared/NotificationsPanel';
 import {
   hasClinicalSettingsChanges,
   parsePositiveClinicalDraftField,
@@ -24,7 +25,11 @@ interface PhysiologyTabProps {
   onClinicalFieldChange: (field: keyof ClinicalSettingsDraft, value: string) => void;
   onSaveClinicalSettings: React.FormEventHandler<HTMLFormElement>;
   onResetClinicalSettings: () => void;
+  /** Active pump profile; drives Notifications trigger visibility (MDI site-age). */
+  pumpProfile: PumpProfile;
 }
+
+type ProfileSection = 'physiology' | 'notifications';
 
 const describeMult = (val: number, lowText: string, highText: string) =>
   val >= 0.98 && val <= 1.02
@@ -48,8 +53,43 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   onClinicalFieldChange,
   onSaveClinicalSettings,
   onResetClinicalSettings,
-}) => (
+  pumpProfile,
+}) => {
+  // Profile sub-tab navigation: the physiology/calibration content shares the
+  // Profile view with the Notifications (Web Push) controls that previously
+  // lived in the header bell popover.
+  const [section, setSection] = useState<ProfileSection>('physiology');
+
+  return (
   <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto', gap: '1.25rem', paddingRight: '4px' }}>
+    <div className="tab-nav" role="tablist" aria-label="Profile sections">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === 'physiology'}
+        className={`tab-btn ${section === 'physiology' ? 'active' : ''}`}
+        onClick={() => setSection('physiology')}
+        style={{ flexDirection: 'row', gap: '0.35rem', minHeight: 44 }}
+      >
+        <Activity size={15} />
+        <span>Physiology</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === 'notifications'}
+        className={`tab-btn ${section === 'notifications' ? 'active' : ''}`}
+        onClick={() => setSection('notifications')}
+        style={{ flexDirection: 'row', gap: '0.35rem', minHeight: 44 }}
+      >
+        <Bell size={15} />
+        <span>Notifications</span>
+      </button>
+    </div>
+    {section === 'notifications' ? (
+      <NotificationsPanel pumpProfile={pumpProfile} />
+    ) : (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap' }}>
       <div>
         <h2 style={{ fontFamily: 'var(--font-title)', color: 'var(--text-main)', fontSize: '1.45rem', margin: 0, display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -407,7 +447,10 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
         </div>
       </div>
     )}
+    </div>
+    )}
   </div>
-);
+  );
+};
 
 export default PhysiologyTab;
