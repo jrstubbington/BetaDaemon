@@ -811,11 +811,13 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			minsSinceCGM = f.simMinSinceCGM
 		}
 	}
-	// TODO(provider/pump plan step 3.5): honor SensorMetadata.CadenceMin for the
-	// 20-min and 30-min sparse-gating thresholds when Meta is set.
-	fingerstickOnly := isFingerstick && (ctx.FingerstickOnly || minsSinceCGM > 20.0)
+	// Cadence-aware thresholds (plan step 3.5): the 20-min CGM freshness and
+	// 30-min long-gap windows scale with SensorMetadata.CadenceMin (only
+	// slower-than-5-min feeds widen them). ctx.Meta == nil => scale exactly 1.0.
+	cadenceScale := glucose.CadenceScaleOf(ctx.Meta)
+	fingerstickOnly := isFingerstick && (ctx.FingerstickOnly || minsSinceCGM > 20.0*cadenceScale)
 
-	sparse := fingerstickOnly || (gapKnown && gapMin > 30.0)
+	sparse := fingerstickOnly || (gapKnown && gapMin > 30.0*cadenceScale)
 	sparseReason := ""
 	if fingerstickOnly {
 		sparseReason = "fingerstick_only"

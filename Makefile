@@ -73,7 +73,7 @@ endif
 
 ML_PYTHON := $(if $(wildcard services/ml/venv/bin/python),services/ml/venv/bin/python,python3)
 
-.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-dbschema test-core test-collector test-ui test-ml test-all pull-prod-db
+.PHONY: backend ui demo collector build test benchmark stimulant-benchmark test-dbschema test-glucose test-delivery test-core test-collector test-ui test-ml test-all pull-prod-db
 
 backend:
 	cd services/core && $(GO_BIN) run .
@@ -98,6 +98,14 @@ test-dbschema:
 	cd pkg/dbschema && $(GO_TEST_ENV) $(GO) vet ./...
 	cd pkg/dbschema && $(GO_TEST_ENV) $(GO) test -count=1 ./...
 
+test-glucose:
+	cd pkg/glucose && $(GO_TEST_ENV) $(GO) vet ./...
+	cd pkg/glucose && $(GO_TEST_ENV) $(GO) test -count=1 ./...
+
+test-delivery:
+	cd pkg/delivery && $(GO_TEST_ENV) $(GO) vet ./...
+	cd pkg/delivery && $(GO_TEST_ENV) $(GO) test -count=1 ./...
+
 test-core: test-dbschema
 	cd services/core && $(GO_TEST_ENV) $(GO) vet ./...
 	cd services/core && $(GO_TEST_ENV) $(TEST_CORE_RUNNER) $(CORE_PKGS)
@@ -116,7 +124,7 @@ test-ml:
 	$(ML_PYTHON) services/ml/offline_eval.py --self-test
 	$(ML_PYTHON) -m unittest discover -s services/ml -p "test_*.py" -v
 
-test-all: test-core test-collector test-ui test-ml
+test-all: test-glucose test-delivery test-core test-collector test-ui test-ml
 
 benchmark:
 	cd services/core && $(GO_BIN) run ./cmd/benchmark

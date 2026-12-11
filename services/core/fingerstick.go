@@ -28,9 +28,9 @@ import (
 //
 // Beyond these tracking horizons, site/sensor logs are stale leftovers from an
 // older wear cycle rather than an active 4,000-hour pod or 160-day sensor.
-// TODO(provider/pump plan step 3.6): per-sensor LifeHours presets will
-// replace the fixed 360.0 sensor cap; defaults must not change biofouling
-// constants.
+// Per-sensor LifeHours presets (plan step 3.6) live in the Stubbington sensor
+// model (ApplySensorPreset); this tracking cap stays 360.0 and defaults do not
+// change biofouling constants.
 var (
 	maxTrackedSiteAgeHours   = delivery.DefaultProfile().SiteLifeHours // 7 days (168.0)
 	maxTrackedSensorAgeHours = sensorLifeCapHours                      // 15 days (360.0)
@@ -552,9 +552,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	}
 
 	mode := "fingerstick"
-	// TODO(provider/pump plan step 3.5): derive the 20-min CGM freshness gate
-	// from glucose.SensorMetadata.CadenceMin when per-sensor metadata is set.
-	if isCGM(last.Source) && minutesSinceLastBG <= 20.0 {
+	// Cadence-aware CGM freshness gate (plan step 3.5): 20 min at 5-min cadence.
+	if isCGM(last.Source) && minutesSinceLastBG <= cgmFreshnessMin() {
 		mode = "cgm"
 	}
 

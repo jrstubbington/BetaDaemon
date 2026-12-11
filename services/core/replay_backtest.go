@@ -797,6 +797,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		SparseUpdate: lastUpdateSparse,
 		LatestAgeMin: minsSinceLastBG,
 		Posterior:    postModel,
+		Meta:         defaultSensorMeta("cgm"),
 	}
 	if prevAcceptedBG != nil {
 		ev.PrevBG = prevAcceptedBG.ValueMgDl

@@ -813,7 +813,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				sensorFlagged = true
 			}
 		}
-	} else if latestSource != "" && isCGM(latestSource) && minutesSinceLastBG <= 20.0 {
+	} else if latestSource != "" && isCGM(latestSource) && minutesSinceLastBG <= cgmFreshnessMin() {
 		// Legacy Sensor Fault Detection ("Lie Detector")
 		modelBG := physModel.GetBG()
 		innovation := latestBG - modelBG
@@ -1001,6 +1001,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 					SparseUpdate: lastUpdateSparse,
 					LatestAgeMin: minutesSinceLastBG,
 					Posterior:    sm,
+					Meta:         defaultSensorMeta("cgm"),
 				}
 				if prevAcceptedBG != nil {
 					ev.PrevBG = prevAcceptedBG.ValueMgDl

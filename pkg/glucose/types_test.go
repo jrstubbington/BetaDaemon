@@ -51,3 +51,27 @@ func TestDefaultSensorMetadataFields(t *testing.T) {
 		t.Errorf("DefaultBGM noise = (floor %v, rel %v), want (4, 0.025)", bgm.NoiseFloor, bgm.NoiseRel)
 	}
 }
+
+func TestCadenceScale(t *testing.T) {
+	var nilMeta *SensorMetadata
+	if CadenceScaleOf(nilMeta) != 1.0 {
+		t.Errorf("nil scale != 1")
+	}
+	cases := map[float64]float64{0: 1, 1: 1, 5: 1, 15: 3}
+	for cad, want := range cases {
+		m := SensorMetadata{CadenceMin: cad}
+		if got := m.CadenceScale(); got != want {
+			t.Errorf("cadence %v scale %v want %v", cad, got, want)
+		}
+	}
+}
+
+func TestSensorPresets(t *testing.T) {
+	g6 := PresetDexcomG6()
+	if g6.LifeHours != 240 || g6.TauMin != 8 || g6.CadenceMin != 5 {
+		t.Errorf("G6 preset %+v", g6)
+	}
+	if PresetLibre3().LifeHours != 336 || PresetMedtronicGuardian().LifeHours != 168 {
+		t.Errorf("preset lifetimes wrong")
+	}
+}

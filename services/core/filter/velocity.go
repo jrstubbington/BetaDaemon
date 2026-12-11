@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"betadaemon/core/model/stubbington"
+	"betadaemon/pkg/glucose"
 )
 
 // Velocity source labels identifying the provenance of a dG/dt estimate
@@ -66,6 +67,14 @@ func PosteriorPlasmaSlopeMgDlMin(m *stubbington.StubbingtonModel) (float64, bool
 // nothing about the present derivative. Returns ok=false when the pair is
 // unusable as evidence.
 func MeasuredPairSlopeMgDlMin(prevBG float64, prevTime time.Time, latestBG float64, latestTime time.Time) (slope, intervalMin float64, ok bool) {
+	return MeasuredPairSlopeMgDlMinMeta(prevBG, prevTime, latestBG, latestTime, nil)
+}
+
+// MeasuredPairSlopeMgDlMinMeta is MeasuredPairSlopeMgDlMin with the 20-min
+// pair-interval ceiling scaled by meta's cadence (plan step 3.5). A nil meta,
+// or cadence <= 5 min, keeps the legacy 20-min ceiling bit-identically; a
+// 15-min feed widens it to 60 min so consecutive graph points still qualify.
+func MeasuredPairSlopeMgDlMinMeta(prevBG float64, prevTime time.Time, latestBG float64, latestTime time.Time, meta *glucose.SensorMetadata) (slope, intervalMin float64, ok bool) {
 	if prevBG <= 0 || latestBG <= 0 || math.IsNaN(prevBG) || math.IsNaN(latestBG) {
 		return 0, 0, false
 	}
@@ -73,9 +82,7 @@ func MeasuredPairSlopeMgDlMin(prevBG float64, prevTime time.Time, latestBG float
 		return 0, 0, false
 	}
 	dt := latestTime.Sub(prevTime).Minutes()
-	// TODO(provider/pump plan step 3.5): derive the 20-min pair-interval ceiling
-	// from glucose.SensorMetadata.CadenceMin when Meta is supplied.
-	if math.IsNaN(dt) || dt <= 0 || dt > 20.0 {
+	if math.IsNaN(dt) || dt <= 0 || dt > 20.0*glucose.CadenceScaleOf(meta) {
 		return 0, 0, false
 	}
 	return (latestBG - prevBG) / dt, dt, true
@@ -111,6 +118,9 @@ type BGSlopeEvidence struct {
 	// Posterior is the current post-assimilation posterior model used to
 	// evaluate the ODE derivative branch. It is only read, never mutated.
 	Posterior *stubbington.StubbingtonModel
+	// Meta optionally supplies the sensor cadence (plan step 3.5). nil keeps
+	// the legacy 5-minute (20-min window) behavior.
+	Meta *glucose.SensorMetadata
 }
 
 // SelectBGSlope picks the safest trustworthy dG/dt source per the EnKF
@@ -138,15 +148,13 @@ func SelectBGSlope(ev BGSlopeEvidence) VelocityEstimate {
 
 	// Sparse re-anchor or fingerstick-only mode: only the post-update ODE
 	// derivative is trustworthy; the measurement pair spans the correction.
-	// TODO(provider/pump plan step 3.5): generalize the 20-min freshness window
-	// and mode gate using glucose.SensorMetadata.CadenceMin when Meta is set.
 	if ev.SparseUpdate || ev.Mode == "fingerstick" {
 		return odeFallback()
 	}
 
 	// Dense CGM: prefer a short-interval same-stream measured pair.
-	if ev.LatestIsCGM && ev.LatestAgeMin >= 0 && ev.LatestAgeMin <= 20.0 {
-		if slope, dt, ok := MeasuredPairSlopeMgDlMin(ev.PrevBG, ev.PrevTime, ev.LatestBG, ev.LatestTime); ok {
+	if ev.LatestIsCGM && ev.LatestAgeMin >= 0 && ev.LatestAgeMin <= 20.0*glucose.CadenceScaleOf(ev.Meta) {
+		if slope, dt, ok := MeasuredPairSlopeMgDlMinMeta(ev.PrevBG, ev.PrevTime, ev.LatestBG, ev.LatestTime, ev.Meta); ok {
 			return VelocityEstimate{MgDlMin: slope, Source: VelocitySourceMeasuredPair, EvidenceMin: dt}
 		}
 	}

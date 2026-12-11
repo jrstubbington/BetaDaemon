@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"betadaemon/core/solver"
+	"betadaemon/pkg/glucose"
 )
 
 // StubbingtonModel is the central coordinator for the anatomically-organized
@@ -53,6 +54,11 @@ type StubbingtonModel struct {
 	// cannot silently revert it. The pointee is never mutated after creation,
 	// so the shallow copy made by Clone is safe.
 	formulation *FormulationPreset
+
+	// sensorPreset is an optional per-sensor SensorPreset (plan step 3.6).
+	// nil (default) leaves the frozen Dexcom sensor physics untouched; when
+	// set it is re-applied by every wireSubsystems call.
+	sensorPreset *SensorPreset
 
 	// Optimizer integration
 	EGPOffset       float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
@@ -472,6 +478,37 @@ func (m *StubbingtonModel) wireSubsystems() {
 	m.SympGain = DefaultSympGain
 
 	m.Sensor = SensorSubsystem{TauCGM: p.TauCGM}
+	if sp := m.sensorPreset; sp != nil {
+		m.Sensor.LifeHours = sp.LifeHours
+		m.Sensor.WarmupMin = sp.WarmupMin
+	}
+}
+
+// ApplySensorPreset installs a per-sensor preset. A positive TauMin becomes
+// the base TauCGM that ApplyTuning's param 13 scales; LifeHours/WarmupMin
+// feed the sensor subsystem. Unset (0) fields change nothing. Persists across
+// ApplyTuning. Biofouling constants (10 min tau gain, 72 h span) are
+// unchanged; only the onset follows LifeHours.
+func (m *StubbingtonModel) ApplySensorPreset(preset SensorPreset) {
+	if m.baseParams.RenalThreshold == 0 {
+		m.baseParams = m.Params
+	}
+	p := preset
+	m.sensorPreset = &p
+	if preset.TauMin > 0 {
+		mult := 1.0
+		if b := m.baseParams.TauCGM; b > 0 && m.Params.TauCGM > 0 {
+			mult = m.Params.TauCGM / b
+		}
+		m.baseParams.TauCGM = preset.TauMin
+		m.Params.TauCGM = preset.TauMin * mult
+	}
+	m.wireSubsystems()
+}
+
+// ApplySensorMetadata applies glucose.SensorMetadata as a sensor preset.
+func (m *StubbingtonModel) ApplySensorMetadata(meta glucose.SensorMetadata) {
+	m.ApplySensorPreset(SensorPresetFromMetadata(meta))
 }
 
 // steadyStateTissueGlucose solves dGt/dt = K1*Gp - K2*Gt - Uid(Gt) = 0

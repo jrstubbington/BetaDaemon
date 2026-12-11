@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync"
 	"betadaemon/pkg/glucose"
 )
 
@@ -35,6 +36,34 @@ func defaultSensorMeta(source string) *glucose.SensorMetadata {
 		m := glucose.DefaultBGM()
 		return &m
 	}
-	m := glucose.DefaultCGM()
+	m := getActiveCGMMetadata()
 	return &m
+}
+
+var (
+	activeCGMMetaMu sync.RWMutex
+	activeCGMMeta   = glucose.DefaultCGM()
+)
+
+// getActiveCGMMetadata returns the active CGM sensor metadata (default:
+// glucose.DefaultCGM(), i.e. 5-min Dexcom cadence — bit-identical legacy
+// gating). Provider wiring (plan step 3.3/3.5) may swap it with
+// setActiveCGMMetadata, e.g. a 15-min LibreLinkUp feed.
+func getActiveCGMMetadata() glucose.SensorMetadata {
+	activeCGMMetaMu.RLock()
+	defer activeCGMMetaMu.RUnlock()
+	return activeCGMMeta
+}
+
+func setActiveCGMMetadata(m glucose.SensorMetadata) {
+	activeCGMMetaMu.Lock()
+	activeCGMMeta = m
+	activeCGMMetaMu.Unlock()
+}
+
+// cgmFreshnessMin is the CGM freshness window: 20 min at the default 5-min
+// cadence, scaled up for slower feeds (plan step 3.5).
+func cgmFreshnessMin() float64 {
+	m := getActiveCGMMetadata()
+	return 20.0 * glucose.CadenceScaleOf(&m)
 }

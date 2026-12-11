@@ -84,6 +84,78 @@ type SensorMetadata struct {
 	LifeHours float64
 	// WarmupMin is the warmup period after insertion in minutes; 0 = unknown.
 	WarmupMin float64
+	// TauMin is the plasma→interstitial equilibration time constant in
+	// minutes; 0 = unknown (the model default applies).
+	TauMin float64
+}
+
+// DefaultCadenceMin is the nominal Dexcom sampling interval (minutes) that
+// the legacy 20/30-minute gating thresholds implicitly assume.
+const DefaultCadenceMin = 5.0
+
+// EffectiveCadenceMin returns the cadence used to scale gating thresholds:
+// never below DefaultCadenceMin, so unknown (0) and faster (e.g. 1-min)
+// feeds keep today's bit-identical 5-minute behavior and only slower feeds
+// (e.g. LibreLinkUp's 15-minute graph) widen the windows.
+func (m SensorMetadata) EffectiveCadenceMin() float64 {
+	if m.CadenceMin > DefaultCadenceMin {
+		return m.CadenceMin
+	}
+	return DefaultCadenceMin
+}
+
+// CadenceScale is EffectiveCadenceMin()/DefaultCadenceMin; exactly 1.0 for
+// the default cadence.
+func (m SensorMetadata) CadenceScale() float64 {
+	return m.EffectiveCadenceMin() / DefaultCadenceMin
+}
+
+// CadenceScaleOf is CadenceScale for an optional pointer; nil yields 1.0.
+func CadenceScaleOf(m *SensorMetadata) float64 {
+	if m == nil {
+		return 1.0
+	}
+	return m.CadenceScale()
+}
+
+// Per-sensor presets (provider/pump plan step 3.6). Values are approximate
+// manufacturer wear/warm-up figures and literature-typical lag; they are
+// opt-in and never applied by default.
+
+// PresetDexcomG6: 10-day wear, 2 h warm-up, tau 8 min (the model default).
+func PresetDexcomG6() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "dexcom", 240, 120, 8
+	return m
+}
+
+// PresetDexcomG7: 10.5-day wear (+12 h grace excluded), 30 min warm-up.
+func PresetDexcomG7() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "dexcom", 252, 30, 6
+	return m
+}
+
+// PresetLibre2: 14-day wear, 1 h warm-up.
+func PresetLibre2() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "libre", 336, 60, 9
+	return m
+}
+
+// PresetLibre3: 14-day wear, 1 h warm-up, 1-min native sampling.
+func PresetLibre3() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "libre", 336, 60, 7
+	m.CadenceMin = 1
+	return m
+}
+
+// PresetMedtronicGuardian: 7-day wear, 2 h warm-up.
+func PresetMedtronicGuardian() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "medtronic", 168, 120, 12
+	return m
 }
 
 // NoiseSigma returns the observation noise standard deviation (mg/dL) for a
