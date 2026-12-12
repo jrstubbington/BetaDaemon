@@ -29,6 +29,8 @@ import {
 import type { ClinicalCounterfactual, DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
 import { saveLogbookEntry, executePlan } from '../../api';
+import { CoherenceLockNotice, PostHypoBanner } from './postHypoGuard';
+import { isCoherenceBlocked, type PostHypoGuardInfo } from './postHypoGuardHelpers';
 import { formatCounterfactualDelta, summarizeLiveCounterfactual } from './counterfactualHelpers';
 
 export interface OptimizeFoodItem {
@@ -155,6 +157,8 @@ export interface OptimizeResultsData {
   ref_bolus_u?: number | null;
   delta_from_ref_u?: number | null;
   clinical_counterfactual?: ClinicalCounterfactual | null;
+  // Present only while a <70 mg/dL reading occurred in the last 180 min.
+  post_hypo_guard?: PostHypoGuardInfo | null;
 }
 
 interface OptimizeResultsPanelProps {
@@ -289,6 +293,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   const [executeNote, setExecuteNote] = useState('');
 
   const isSplit = Boolean(parsedSchedule?.isSplit);
+  const coherenceLocked = isCoherenceBlocked(results);
 
   // Unified, mode-aware alert aggregation
   const alertSummary = useMemo(() => {
@@ -525,6 +530,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   };
 
   const handleExecuteAndLog = async () => {
+    if (coherenceLocked) return;
     setLogbookSaving(true);
     const { logCarbs, logFat, logProtein, logSugar, logFiber, logCaffeine, logAlcohol, logGlycemicIndex, logName } = resolveMealMacros();
     const note = executeNote.trim() || null;
@@ -706,8 +712,15 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
         </div>
       )}
 
+      {coherenceLocked && <CoherenceLockNotice reason={results.coherence_reason} />}
+      <PostHypoBanner guard={results.post_hypo_guard} />
+
       {/* 2. Unified Recommended Plan & Execute Card (Inline Editable) */}
-      <section className="opt-plan-card">
+      <section
+        className="opt-plan-card"
+        data-locked={coherenceLocked ? 'true' : undefined}
+        style={coherenceLocked ? { opacity: 0.55, filter: 'grayscale(0.6)' } : undefined}
+      >
         <div className="opt-plan-header">
           <div className="opt-plan-title">
             <h2>Recommended Plan</h2>
@@ -1014,7 +1027,8 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           <button
             type="button"
             className="btn-primary"
-            disabled={logbookSaving || !mealInputsValid}
+            disabled={logbookSaving || !mealInputsValid || coherenceLocked}
+            title={coherenceLocked ? 'Locked: Model Coherence Blocked until a fresh BG reading' : undefined}
             onClick={handleExecuteAndLog}
           >
             <Zap size={14} /> {logbookSaving ? 'Logging...' : 'Execute & Log'}

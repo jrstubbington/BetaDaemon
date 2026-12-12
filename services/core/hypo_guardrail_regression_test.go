@@ -90,6 +90,15 @@ func TestHypoGuardrailDecouplesImmediateVsDelayedSplit(t *testing.T) {
 					t.Fatalf("[%s] expected IsCoherent=true, got false (%s)", streamMode, resp.CoherenceReason)
 				}
 
+				// Post-hypo hard floor (supersedes the older delayed-split expectation):
+				// a <70 mg/dL reading within 180 min with BG <100 holds the bolus at 0 U.
+				if g := resp.PostHypoGuard; g != nil && g.Active && g.Held {
+					if resp.DoseSchedule.TotalUnits() != 0 {
+						t.Errorf("[%s] post-hypo hold must recommend 0 U, got %.2f", streamMode, resp.DoseSchedule.TotalUnits())
+					}
+					return
+				}
+
 				// (a) Immediate bolus remains strictly guarded; no pre-recovery drop or early crash vs 0U baseline.
 				if resp.BolusPlan.ImmediateUnits != 0 || resp.DoseSchedule.ImmediateUnits() != 0 {
 					t.Errorf("[%s] expected immediate bolus clamped to 0.0U at BG=67, got plan=%+v sched=%+v (%s)",

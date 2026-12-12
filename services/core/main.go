@@ -147,6 +147,9 @@ type OptimizeResponse struct {
 	// Simulated 100%-upfront clinical baseline trajectory from the same starting state.
 	ClinicalCounterfactual *ClinicalCounterfactual `json:"clinical_counterfactual,omitempty"`
 	SensorAnomaly          bool                    `json:"-"` // Internal flag, surfaced via Stability
+	// PostHypoGuard is set only when a reading <70 mg/dL occurred in the last
+	// 180 min (rescue-carb attenuation / BG floor). Omitted otherwise.
+	PostHypoGuard *mpc.PostHypoGuard `json:"post_hypo_guard,omitempty"`
 }
 
 func resolveDeliveryMode(requested string, sensorMode string) string {
@@ -916,6 +919,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var scheduleBreakdown string
 	var trajectory []float64
 	var metrics mpc.ConfidenceMetrics
+	var postHypoGuard *mpc.PostHypoGuard
 
 	// Fingerstick-mode forecasts sample plasma BG (GetPlasmaBG), matching the
 	// dashboard forecast path (EnKF Summary("fingerstick") reports plasma) and
@@ -1197,6 +1201,41 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 		}
 
+		// Post-hypo rescue-carb attenuation (inactive => no change at all).
+		if g := evaluatePostHypoForOptimize(snapNow, latestBG, totalCarbs, latestSource, GetUserSettings().ICR); g.Active {
+			gc := g
+			postHypoGuard = &gc
+			if bestSchedule.TotalUnits() > 0 {
+				scale := g.DoseScale
+				if g.DoseCapU > 0 && bestSchedule.TotalUnits()*scale > g.DoseCapU {
+					scale = g.DoseCapU / bestSchedule.TotalUnits()
+				}
+				bestSchedule.Scale(scale)
+				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
+				guardedTotal := bestSchedule.TotalUnits()
+				scheduleBreakdown = fmt.Sprintf("Post-hypo guarded %.1fU (Imm %.1fU + Del/Ext %.1fU)", guardedTotal, bestPlan.ImmediateUnits, bestPlan.DelayedUnits)
+				metrics.MaxTotalDose = math.Min(metrics.MaxTotalDose, guardedTotal)
+				metrics.MinTotalDose = math.Min(metrics.MinTotalDose, guardedTotal)
+				metrics.MaxImmediateDose = math.Min(metrics.MaxImmediateDose, bestPlan.ImmediateUnits)
+				metrics.MinImmediateDose = math.Min(metrics.MinImmediateDose, bestPlan.ImmediateUnits)
+				metrics.MaxDelayedDose = math.Min(metrics.MaxDelayedDose, bestPlan.DelayedUnits)
+				metrics.MinDelayedDose = math.Min(metrics.MinDelayedDose, bestPlan.DelayedUnits)
+				physTraj := predictOptimizeTrajectory(physModel.Clone(), bestSchedule)
+				if req.EnableLSTM {
+					odeBaselineMgdl = physTraj
+					lstmCtx := lstmHistory
+					if len(lstmCtx) > 24 {
+						lstmCtx = lstmCtx[len(lstmCtx)-24:]
+					}
+					trajectory = mpc.MergePredictions(physTraj, mpc.FetchResiduals(lstmCtx, horizonMin/5))
+					lstmMaxAbsDelta = mpc.MaxAbsDelta(trajectory, odeBaselineMgdl)
+				} else {
+					trajectory = physTraj
+				}
+			}
+			log.Printf("[PostHypo] %s", g.Reason)
+		}
+
 		if totalCarbs <= 0 && startCOB+bgSched.TotalScheduledCarbsG() <= mpc.FastingCOBThresholdG {
 			metrics.MinTotalDose = 0
 			metrics.MinImmediateDose = 0
@@ -1342,6 +1381,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		RefBolusU:              refBolusU,
 		DeltaFromRefU:          deltaFromRefU,
 		ClinicalCounterfactual: clinicalCF,
+		PostHypoGuard:          postHypoGuard,
 	}
 
 	return &resp, nil
@@ -2992,4 +3032,41 @@ func handleGetLatestSensorChange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(rec)
+}
+
+// evaluatePostHypoForOptimize loads the last 180 min of bg_readings and runs the
+// pure mpc.EvaluatePostHypo guard. Returns an inactive guard on any DB problem.
+func evaluatePostHypoForOptimize(now time.Time, currentBG, carbsG float64, _ string, icr float64) mpc.PostHypoGuard {
+	inactive := mpc.PostHypoGuard{DoseScale: 1}
+	conn := getDB()
+	if conn == nil {
+		return inactive
+	}
+	since := now.Add(-time.Duration(mpc.PostHypoWindowMin) * time.Minute).UTC().Format("2006-01-02 15:04:05")
+	rows, err := conn.Query(`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm')
+		FROM bg_readings WHERE value_mgdl > 0 AND datetime(timestamp) >= datetime(?)`, since)
+	if err != nil {
+		return inactive
+	}
+	defer rows.Close()
+	var readings []mpc.HypoReading
+	hasCGM := false
+	for rows.Next() {
+		var ts, src string
+		var v float64
+		if rows.Scan(&ts, &v, &src) != nil {
+			continue
+		}
+		t, perr := parseFlexibleTimestamp(ts)
+		if perr != nil {
+			continue
+		}
+		readings = append(readings, mpc.HypoReading{Time: t, Value: v})
+		if isCGM(src) && now.Sub(t) <= 20*time.Minute {
+			hasCGM = true
+		}
+	}
+	h := now.Local().Hour()
+	overnight := h >= 22 || h < 6
+	return mpc.EvaluatePostHypo(readings, now, currentBG, carbsG, icr, hasCGM, overnight)
 }

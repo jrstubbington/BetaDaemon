@@ -1,0 +1,70 @@
+import React from 'react';
+import { AlertTriangle, Lock } from 'lucide-react';
+
+import { COHERENCE_LOCK_MESSAGE, type PostHypoGuardInfo } from './postHypoGuardHelpers';
+
+/** Explains why Execute & Log is disabled under MODEL COHERENCE BLOCKED. */
+export const CoherenceLockNotice: React.FC<{ reason?: string }> = ({ reason }) => (
+  <div
+    role="alert"
+    data-testid="coherence-lock-notice"
+    style={{
+      display: 'flex',
+      gap: '0.5rem',
+      alignItems: 'flex-start',
+      padding: '0.6rem 0.75rem',
+      borderRadius: '10px',
+      marginBottom: '0.6rem',
+      background: 'var(--status-crit-soft, rgba(239,68,68,0.12))',
+      border: '1px solid var(--status-crit-border, rgba(239,68,68,0.4))',
+      color: 'var(--text-main)',
+      fontSize: '0.82rem',
+    }}
+  >
+    <Lock size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+    <div>
+      <strong>Dosing locked — Model Coherence Blocked.</strong>
+      <div>{COHERENCE_LOCK_MESSAGE}</div>
+      {reason && <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem' }}>{reason}</div>}
+    </div>
+  </div>
+);
+
+/** Amber callout shown above the plan when the post-hypo guard is active. */
+export const PostHypoBanner: React.FC<{ guard?: PostHypoGuardInfo | null }> = ({ guard }) => {
+  if (!guard || !guard.active) return null;
+  const held = guard.held === true || guard.attenuation_factor === 0;
+  return (
+    <div
+      role="status"
+      data-testid="post-hypo-banner"
+      style={{
+        display: 'flex',
+        gap: '0.5rem',
+        alignItems: 'flex-start',
+        padding: '0.6rem 0.75rem',
+        borderRadius: '10px',
+        marginBottom: '0.6rem',
+        background: 'var(--status-warn-soft, rgba(245,158,11,0.12))',
+        border: '1px solid var(--status-warn-border, rgba(245,158,11,0.45))',
+        color: 'var(--text-main)',
+        fontSize: '0.82rem',
+      }}
+    >
+      <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2, color: 'var(--status-warn, #f59e0b)' }} />
+      <div>
+        <strong>{held ? 'Post-hypo hold: bolus held at 0 U' : 'Post-hypo recovery: bolus attenuated'}</strong>
+        <div className="tabular-nums">
+          Recent low: {Math.round(guard.nadir_mg_dl)} mg/dL
+          {!held && (
+            <>
+              {' · '}Rescue carbs excluded: {Math.round(guard.rescue_carbs_deducted_g)} g
+              {' · '}Coverage: {Math.round(guard.attenuation_factor * 100)}%
+            </>
+          )}
+        </div>
+        {guard.reason && <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem' }}>{guard.reason}</div>}
+      </div>
+    </div>
+  );
+};

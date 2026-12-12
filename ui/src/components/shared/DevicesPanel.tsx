@@ -120,7 +120,7 @@ const inputStyle = {
   border: '1px solid var(--border-strong)',
   borderRadius: '8px',
   padding: '0 0.6rem',
-  colorScheme: 'light dark',
+  colorScheme: 'inherit',
 } as const;
 
 const gridStyle = {

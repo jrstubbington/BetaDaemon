@@ -81,6 +81,8 @@
 }
 
 [data-theme='dark'] {
+  color-scheme: dark; /* native date/time pickers and inputs follow the dark theme */
+
   /* 3-Tier Surface Hierarchy (Dark Clinical) */
   --bg-canvas: #090d14;
   --bg-surface: #111826;
