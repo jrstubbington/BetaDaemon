@@ -5,6 +5,9 @@
 .env.local
 credentials.json
 client_secret_*.json
+# Local scratch files holding plaintext tokens before sealing (delete after use)
+plaintextsecret.txt
+GITLAB_TOKEN
 
 # Local databases & personal telemetry
 *.db
