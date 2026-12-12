@@ -24,6 +24,7 @@ data/dev.db-shm
 # Logs & scratch outputs
 *.log
 services/core/response.json
+ui/junit-ui.xml
 
 # Compiled binaries & build artifacts
 betadaemon

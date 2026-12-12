@@ -8,11 +8,18 @@
 // full-width time inputs, so narrow viewports are safe.
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PUMP_PROFILE } from '../../api';
 import type { PumpProfile } from '../../types';
 import { mergePushPreferences } from '../../utils/pushPreferences';
 import NotificationsPanel from './NotificationsPanel';
+
+// isPushSupported returns false under Node.js; mock it so the "Send Test Alert"
+// button and device-toggle row are rendered for markup assertions.
+vi.mock('../../utils/pushSubscription', () => ({
+  isPushSupported: () => true,
+  urlBase64ToUint8Array: () => new Uint8Array(0),
+}));
 
 /** Mirror of pkg/delivery MDI() — site tracking off, so no Site Age Reminder. */
 const MDI_PROFILE: PumpProfile = {
