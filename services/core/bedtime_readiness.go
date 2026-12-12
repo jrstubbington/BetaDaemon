@@ -5,7 +5,6 @@ import (
 	"math"
 	"time"
 
-	"betadaemon/pkg/delivery"
 )
 
 // BedtimeReadiness summarizes whether it is safe to go to sleep right now based
@@ -402,7 +401,7 @@ func computeEstimatedClearAt(
 			}
 			stepIOB := forecastIOB[i]
 			if len(recentBoluses) > 0 {
-				if clinIOB := ComputeClinicalIOB(recentBoluses, stepT, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin); clinIOB > stepIOB {
+				if clinIOB := ComputeClinicalIOB(recentBoluses, stepT, getActivePumpProfile().Formulation.PeakMin, getActivePumpProfile().Formulation.DIAMin); clinIOB > stepIOB {
 					stepIOB = clinIOB
 				}
 			}
@@ -423,7 +422,7 @@ func computeEstimatedClearAt(
 				if !latestExtEnd.IsZero() && t.Before(latestExtEnd) {
 					continue
 				}
-				if ComputeClinicalIOB(recentBoluses, t, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin) < 2.0 {
+				if ComputeClinicalIOB(recentBoluses, t, getActivePumpProfile().Formulation.PeakMin, getActivePumpProfile().Formulation.DIAMin) < 2.0 {
 					bump(t)
 					foundIOBClear = true
 					break

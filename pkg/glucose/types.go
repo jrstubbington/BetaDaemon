@@ -196,3 +196,49 @@ type Provider interface {
 	// Fetch retrieves the most recent readings from the provider.
 	Fetch() ([]Reading, error)
 }
+
+// Sensor preset identifiers used by the Profile → Devices selector and the
+// device_history table. "" means "unset" (service default CGM).
+const (
+	SensorPresetDexcomG6  = "dexcom_g6"
+	SensorPresetDexcomG7  = "dexcom_g7"
+	SensorPresetLibre2    = "libre_2"
+	SensorPresetLibre3    = "libre_3"
+	SensorPresetGuardian  = "medtronic_guardian"
+	SensorPresetNoCGM     = "none"
+	libreLinkUpCadenceMin = 15.0
+)
+
+// SensorPresetIDs lists the selectable sensor preset identifiers in UI order.
+func SensorPresetIDs() []string {
+	return []string{
+		SensorPresetDexcomG6, SensorPresetDexcomG7, SensorPresetLibre2,
+		SensorPresetLibre3, SensorPresetGuardian, SensorPresetNoCGM,
+	}
+}
+
+// SensorPresetByID resolves a preset id to SensorMetadata. ok is false for
+// unknown ids. "" yields DefaultCGM() (ok = true). Libre 2 is given the
+// 15-minute LibreLinkUp graph cadence so sparse-update gating widens
+// automatically; "none" (fingerstick only) yields DefaultBGM().
+func SensorPresetByID(id string) (SensorMetadata, bool) {
+	switch id {
+	case "":
+		return DefaultCGM(), true
+	case SensorPresetDexcomG6:
+		return PresetDexcomG6(), true
+	case SensorPresetDexcomG7:
+		return PresetDexcomG7(), true
+	case SensorPresetLibre2:
+		m := PresetLibre2()
+		m.CadenceMin = libreLinkUpCadenceMin
+		return m, true
+	case SensorPresetLibre3:
+		return PresetLibre3(), true
+	case SensorPresetGuardian:
+		return PresetMedtronicGuardian(), true
+	case SensorPresetNoCGM:
+		return DefaultBGM(), true
+	}
+	return SensorMetadata{}, false
+}

@@ -2590,6 +2590,7 @@ function App() {
           ) : activeTab === 'physiology' ? (
             <PhysiologyTab
               pumpProfile={pumpProfile}
+              onPumpProfileChange={setPumpProfile}
               physiologyData={physiologyData}
               isLoading={isPhysiologyLoading}
               isCalibrating={isCalibrating}

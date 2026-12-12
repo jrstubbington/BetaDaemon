@@ -13,7 +13,6 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
-	"betadaemon/pkg/delivery"
 	"betadaemon/pkg/glucose"
 )
 
@@ -283,7 +282,7 @@ func advanceSiteChangesUpTo(enkf *filter.EnKF, siteChanges []time.Time, idx *int
 	}
 	// MDI (SiteLifeHours == 0) has no infusion site: consume the events but do
 	// not reset ISM (step 2.10).
-	if fired && siteTrackingEnabled(getActivePumpProfile()) {
+	if fired && siteTrackingEnabled(ActiveDevicesAt(upTo).Pump) {
 		enkf.HandleSiteChange()
 	}
 }
@@ -422,13 +421,16 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 	startBG := history[firstObsIdx].BGError
 	firstSrc := normalizeBacktestBGSource(history[firstObsIdx].BGSource, defaultMode)
 	champParams := fetchChampionParamsFromConn(conn)
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, firstSrc))
+	// Devices actually in use over this window (not today's): see device_history.go.
+	devTL := loadDeviceTimeline(conn)
+	devAtStart := devTL.At(startUTC)
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(devAtStart.Pump.SupportsAutoBasal, firstSrc))
 
 	simStartTime := startUTC
 	if t0, err := parseFlexibleTimestamp(simHistory[0].Timestamp); err == nil {
 		simStartTime = t0.UTC()
 		var siteAge, sensorAge float64
-		if p := getActivePumpProfile(); siteTrackingEnabled(p) {
+		if p := devTL.At(t0).Pump; siteTrackingEnabled(p) {
 			if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
 				if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= p.SiteLifeHours {
 					siteAge = age
@@ -494,7 +496,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			if !badCGM {
 				diag = enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
 					ObsTime: stepTime,
-					Meta:    defaultSensorMeta(src),
+					Meta:    sensorMetaFor(src, devTL.At(stepTime)),
 				})
 				if diag.SparseGated {
 					log.Printf("[EnKF-SparseUpdate] calibration t=%s src=%s gap=%.0fmin reason=%s obs=%.0f innov=%.1f ISM=%.3f->%.3f EGP=%.3f->%.3f",
@@ -656,14 +658,16 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	}
 
 	champParams := fetchChampionParamsFromConn(conn)
-	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, mode))
+	devTL := loadDeviceTimeline(conn)
+	devAtStart := devTL.At(startUTC)
+	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(devAtStart.Pump.SupportsAutoBasal, mode))
 
 	simStartTime := startUTC
 	if len(simHistory) > 0 {
 		if t0, pErr := parseFlexibleTimestamp(simHistory[0].Timestamp); pErr == nil {
 			simStartTime = t0.UTC()
 			var siteAge, sensorAge float64
-			if p := getActivePumpProfile(); siteTrackingEnabled(p) {
+			if p := devTL.At(t0).Pump; siteTrackingEnabled(p) {
 				if lastSite := fetchLatestSiteOrSensorBeforeFromConn(conn, "site_changes", t0); lastSite != nil {
 					if age := t0.Sub(*lastSite).Hours(); age > 0 && age <= p.SiteLifeHours {
 						siteAge = age
@@ -721,7 +725,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			if !(isCGM(src) && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
 				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
 					ObsTime: stepTime,
-					Meta:    defaultSensorMeta(src),
+					Meta:    sensorMetaFor(src, devTL.At(stepTime)),
 				})
 				prevAcceptedBG = lastAcceptedBG
 				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
@@ -781,7 +785,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	}
 	iob := rawIOB
 	if len(recentBoluses) > 0 {
-		if clinIOB := ComputeClinicalIOB(recentBoluses, decisionTime, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin); clinIOB > iob {
+		if clinIOB := ComputeClinicalIOB(recentBoluses, decisionTime, devTL.At(decisionTime).Formulation.PeakMin, devTL.At(decisionTime).Formulation.DIAMin); clinIOB > iob {
 			iob = clinIOB
 		}
 	}
@@ -797,7 +801,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 		SparseUpdate: lastUpdateSparse,
 		LatestAgeMin: minsSinceLastBG,
 		Posterior:    postModel,
-		Meta:         defaultSensorMeta("cgm"),
+		Meta:         sensorMetaFor("cgm", devTL.At(decisionTime)),
 	}
 	if prevAcceptedBG != nil {
 		ev.PrevBG = prevAcceptedBG.ValueMgDl

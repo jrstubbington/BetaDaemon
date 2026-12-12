@@ -440,6 +440,10 @@ func configureDB(conn *sql.DB) {
 	// Active pump profile (additive pump_profile table); falls back to
 	// delivery.DefaultProfile() when nothing is stored or it cannot be read.
 	LoadActivePumpProfile(conn)
+
+	// Dated device/insulin/CGM-sensor history (additive device_history table);
+	// activates the devices in force now, incl. the CGM sensor preset.
+	initDeviceHistory(conn)
 }
 
 // UserSettings holds the user's clinical ratios

@@ -75,3 +75,29 @@ func TestSensorPresets(t *testing.T) {
 		t.Errorf("preset lifetimes wrong")
 	}
 }
+
+func TestSensorPresetByID(t *testing.T) {
+	for _, id := range SensorPresetIDs() {
+		if _, ok := SensorPresetByID(id); !ok {
+			t.Fatalf("preset id %q must resolve", id)
+		}
+	}
+	if m, ok := SensorPresetByID(""); !ok || m != DefaultCGM() {
+		t.Fatalf("empty id must resolve to DefaultCGM, got %+v", m)
+	}
+	if _, ok := SensorPresetByID("bogus"); ok {
+		t.Fatal("unknown id must not resolve")
+	}
+	l2, _ := SensorPresetByID(SensorPresetLibre2)
+	if l2.CadenceMin != 15 || l2.CadenceScale() != 3 {
+		t.Fatalf("Libre 2 should use 15-min cadence, got %+v", l2)
+	}
+	g7, _ := SensorPresetByID(SensorPresetDexcomG7)
+	if g7.LifeHours != 252 || g7.WarmupMin != 30 {
+		t.Fatalf("G7 preset mismatch: %+v", g7)
+	}
+	none, _ := SensorPresetByID(SensorPresetNoCGM)
+	if none.Kind != KindBGM {
+		t.Fatalf("none must be BGM kind, got %+v", none)
+	}
+}

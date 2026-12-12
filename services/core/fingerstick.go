@@ -770,7 +770,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			postPre := enkf.PosteriorMeanModel()
 			st := mapStateToTrajectoryState(timeMin, postPre)
 			if !stepTime.IsZero() && len(recentBoluses) > 0 {
-				if clinIOB := ComputeClinicalIOB(recentBoluses, stepTime, fiaspPeakMin, fiaspDIAMin); clinIOB > st.IOB {
+				if clinIOB := ComputeClinicalIOB(recentBoluses, stepTime, ActiveDevicesAt(stepTime).Formulation.PeakMin, ActiveDevicesAt(stepTime).Formulation.DIAMin); clinIOB > st.IOB {
 					st.IOB = clinIOB
 				}
 			}
@@ -838,7 +838,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			if !(isCGM(src) && IsTimestampExcludedByReasons(stepTime, exclusions, "bad_sensor")) {
 				diag := enkf.AssimilateObservationWithContext(step.BGError, src, filter.ObservationContext{
 					ObsTime: stepTime,
-					Meta:    defaultSensorMeta(src),
+					Meta:    sensorMetaFor(src, ActiveDevicesAt(stepTime)),
 				})
 				prevAcceptedBG = lastAcceptedBG
 				lastAcceptedBG = &AcceptedBGReading{Time: stepTime, ValueMgDl: step.BGError, Source: src}
@@ -907,7 +907,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	estMean, estLow, estHigh, rawIOB, cobGrams := enkf.Summary(mode)
 	clinicalIOB := 0.0
 	if len(recentBoluses) > 0 {
-		clinicalIOB = ComputeClinicalIOB(recentBoluses, now, fiaspPeakMin, fiaspDIAMin)
+		clinicalIOB = ComputeClinicalIOB(recentBoluses, now, getActivePumpProfile().Formulation.PeakMin, getActivePumpProfile().Formulation.DIAMin)
 	}
 	iob := rawIOB
 	if clinicalIOB > iob {

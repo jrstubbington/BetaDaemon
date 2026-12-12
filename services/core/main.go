@@ -1256,7 +1256,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		st := mapStateToTrajectoryState(timeMin, tempClone)
 		if isStubbingtonEnKF && len(futureBoluses) > 0 {
 			futureTS := snapNow.Add(time.Duration(timeMin) * time.Minute)
-			if clinIOB := ComputeClinicalIOB(futureBoluses, futureTS, delivery.Fiasp().PeakMin, delivery.Fiasp().DIAMin); clinIOB > st.IOB {
+			if clinIOB := ComputeClinicalIOB(futureBoluses, futureTS, getActivePumpProfile().Formulation.PeakMin, getActivePumpProfile().Formulation.DIAMin); clinIOB > st.IOB {
 				st.IOB = clinIOB
 			}
 		}
@@ -1941,6 +1941,10 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 	if err != nil {
 		return nil, err
 	}
+	// Never fit across a pump / insulin / CGM-sensor switch: keep only data
+	// recorded since the most recent switch (no-op when none has occurred).
+	deviceTL := getDeviceTimeline()
+	history = filterHistoryToDeviceEpoch(history, deviceTL, time.Now())
 
 	exclusions, _ := GetExclusionWindows(nil, nil)
 	optExclusions := toOptimizerExclusions(exclusions)
@@ -1951,10 +1955,13 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		winCfg := optimizer.DefaultDynamicWindowConfig()
 		winCfg.WeightKg = weight
 		winCfg.ModelParams = currentChampion
-		if wins, csLabel, csErr := FetchCaseStudyCalibrationWindowsWithConfig(winCfg, optExclusions...); csErr == nil && len(wins) >= 6 {
-			csWindows = wins
-			windowLabel = csLabel
-			useCaseStudies = true
+		if wins, csLabel, csErr := FetchCaseStudyCalibrationWindowsWithConfig(winCfg, optExclusions...); csErr == nil {
+			wins = filterWindowsToDeviceEpoch(wins, deviceTL, time.Now())
+			if len(wins) >= 6 {
+				csWindows = wins
+				windowLabel = csLabel
+				useCaseStudies = true
+			}
 		}
 	}
 
@@ -2327,6 +2334,8 @@ func buildAPIMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/optimize", handleOptimize)
 	mux.HandleFunc("/api/pump/profile", handleGetPumpProfile)
+	mux.HandleFunc("/api/devices/profile", handleDevicesProfile)
+	mux.HandleFunc("/api/devices/history", handleDevicesHistory)
 	mux.HandleFunc("/api/push/vapid-public-key", handlePushVAPIDPublicKey)
 	mux.HandleFunc("/api/push/subscribe", handlePushSubscribe)
 	mux.HandleFunc("/api/push/test", handlePushTest)

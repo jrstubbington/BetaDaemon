@@ -826,7 +826,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	}
 	champParams := fetchChampionParamsFromConn(conn)
 	firstSrc := normalizeBacktestBGSource(firstObs.source, "cgm")
-	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, filter.AutoBasalEnabled(getActivePumpProfile().SupportsAutoBasal, firstSrc))
+	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, filter.AutoBasalEnabled(ActiveDevicesAt(simStart).Pump.SupportsAutoBasal, firstSrc))
 	if cfg.UseCustomForcing {
 		for _, sm := range enkf.Models {
 			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)
@@ -901,7 +901,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
 		tEnd := t.Add(5 * time.Minute)
 
-		enkf.SetAges(ageHoursAt(siteTimes, t, getActivePumpProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
+		enkf.SetAges(ageHoursAt(siteTimes, t, ActiveDevicesAt(t).Pump.SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 		for medIdx < len(optMeds) {
 			dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)
@@ -936,7 +936,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			if !badCGM {
 				diag = enkf.AssimilateObservationWithContext(obs.value, src, filter.ObservationContext{
 					ObsTime: obsTS,
-					Meta:    defaultSensorMeta(src),
+					Meta:    sensorMetaFor(src, ActiveDevicesAt(obsTS)),
 				})
 			}
 

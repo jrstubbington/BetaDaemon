@@ -1,5 +1,7 @@
 package delivery
 
+import "strings"
+
 // Named device presets (step 1.4 of the provider/pump abstraction plan).
 //
 // These are DESIGN DEFAULTS captured while extracting the Phase 1
@@ -82,4 +84,48 @@ func MDI() PumpProfile {
 		SiteLifeHours:            0,
 		Formulation:              Fiasp(),
 	}
+}
+
+// Rapid-acting formulation presets for the Profile → Devices selector. Like
+// the device presets above these are DESIGN DEFAULTS for the exponential IOB
+// model (time-to-peak / duration of action), not label-verified values.
+
+// NovoLog returns insulin aspart (NovoLog): ~75 min peak, 300 min DIA.
+func NovoLog() Formulation {
+	return Formulation{Name: "novolog", PeakMin: 75, DIAMin: 300}
+}
+
+// Humalog returns insulin lispro (Humalog): ~75 min peak, 300 min DIA.
+func Humalog() Formulation {
+	return Formulation{Name: "humalog", PeakMin: 75, DIAMin: 300}
+}
+
+// FormulationByName resolves a canonical formulation name (case-insensitive).
+// ok is false for unknown names.
+func FormulationByName(name string) (Formulation, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "fiasp":
+		return Fiasp(), true
+	case "novolog":
+		return NovoLog(), true
+	case "humalog":
+		return Humalog(), true
+	}
+	return Formulation{}, false
+}
+
+// ProfileByName resolves a canonical pump profile name ("default",
+// "omnipod-5", "tandem-t-slim", "mdi"). ok is false for unknown names.
+func ProfileByName(name string) (PumpProfile, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "default", "generic", "":
+		return DefaultProfile(), true
+	case "omnipod-5":
+		return Omnipod5(), true
+	case "tandem-t-slim":
+		return TandemTSlim(), true
+	case "mdi":
+		return MDI(), true
+	}
+	return PumpProfile{}, false
 }

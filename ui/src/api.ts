@@ -101,6 +101,21 @@ export async function fetchPumpProfile(signal?: AbortSignal): Promise<import('./
   }
 }
 
+// ── Profile → Devices (dated device history) ───────────
+export const fetchDevicesProfile = (signal?: AbortSignal): Promise<import('./types').DevicesProfile> =>
+  request<import('./types').DevicesProfile>('/api/devices/profile', { signal });
+
+/** Append a dated device/insulin/sensor transition; resolves to the new active devices. */
+export const saveDevicesProfile = (
+  body: import('./types').DevicesProfileUpdate
+): Promise<import('./types').DevicesProfile> =>
+  put<import('./types').DevicesProfile>('/api/devices/profile', body);
+
+export const fetchDevicesHistory = async (
+  signal?: AbortSignal
+): Promise<import('./types').DeviceHistoryItem[]> =>
+  (await request<{ history: import('./types').DeviceHistoryItem[] }>('/api/devices/history', { signal })).history ?? [];
+
 // ── Web Push (bolus alerts) ─────────────────────────────
 export const fetchVapidPublicKey = async (): Promise<string> =>
   (await request<{ public_key: string }>('/api/push/vapid-public-key')).public_key;

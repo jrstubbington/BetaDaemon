@@ -47,6 +47,13 @@ describe('PhysiologyTab profile sub-tab navigation', () => {
     expect(html).toContain('aria-selected="true"');
   });
 
+  it('adds a Devices sub-tab alongside Physiology and Notifications (≥44px targets)', () => {
+    const html = renderProfileTab();
+    expect(html).toContain('Devices');
+    expect(html.match(/role="tab"/g)).toHaveLength(3);
+    expect(html.match(/min-height:44px/g)!.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('keeps the header bell popover out of the Profile view markup', () => {
     const html = renderProfileTab();
     expect(html).not.toContain('Bolus alerts');

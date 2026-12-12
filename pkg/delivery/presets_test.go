@@ -72,3 +72,34 @@ func TestPresetsDoNotAffectDefault(t *testing.T) {
 		t.Error("MDI() returned a shared value; presets must return independent copies")
 	}
 }
+
+func TestFormulationByName(t *testing.T) {
+	for _, n := range []string{"fiasp", "NovoLog", " humalog "} {
+		f, ok := FormulationByName(n)
+		if !ok || f.PeakMin <= 0 || f.DIAMin <= f.PeakMin {
+			t.Fatalf("FormulationByName(%q) = %+v, %v", n, f, ok)
+		}
+	}
+	if f, _ := FormulationByName("fiasp"); f != Fiasp() {
+		t.Fatalf("fiasp must equal Fiasp() (golden constants)")
+	}
+	if _, ok := FormulationByName("nope"); ok {
+		t.Fatal("unknown formulation must not resolve")
+	}
+}
+
+func TestProfileByName(t *testing.T) {
+	cases := map[string]PumpProfile{
+		"default": DefaultProfile(), "omnipod-5": Omnipod5(),
+		"tandem-t-slim": TandemTSlim(), "mdi": MDI(),
+	}
+	for n, want := range cases {
+		got, ok := ProfileByName(n)
+		if !ok || got != want {
+			t.Fatalf("ProfileByName(%q) = %+v, %v", n, got, ok)
+		}
+	}
+	if _, ok := ProfileByName("nope"); ok {
+		t.Fatal("unknown profile must not resolve")
+	}
+}

@@ -67,3 +67,16 @@ func cgmFreshnessMin() float64 {
 	m := getActiveCGMMetadata()
 	return 20.0 * glucose.CadenceScaleOf(&m)
 }
+
+// sensorMetaFor returns the observation metadata for a reading of the given
+// source using the sensor that was active in d (see ActiveDevicesAt), so
+// historical replays use the CGM actually worn then. BGM/fingerstick readings
+// always use glucose.DefaultBGM().
+func sensorMetaFor(source string, d ActiveDevices) *glucose.SensorMetadata {
+	if isBGM(source) {
+		m := glucose.DefaultBGM()
+		return &m
+	}
+	m := d.CGMMeta()
+	return &m
+}

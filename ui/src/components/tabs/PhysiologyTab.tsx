@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Activity, Bell, BookOpen, Zap } from 'lucide-react';
+import { Activity, Bell, BookOpen, Cpu, Zap } from 'lucide-react';
 import type { PhysiologyResponse } from '../../api';
 import type { ClinicalSettings, PumpProfile } from '../../types';
 import NotificationsPanel from '../shared/NotificationsPanel';
+import DevicesPanel from '../shared/DevicesPanel';
+import DiscoverConfirmDialog from '../shared/DiscoverConfirmDialog';
 import {
   hasClinicalSettingsChanges,
   parsePositiveClinicalDraftField,
@@ -27,9 +29,11 @@ interface PhysiologyTabProps {
   onResetClinicalSettings: () => void;
   /** Active pump profile; drives Notifications trigger visibility (MDI site-age). */
   pumpProfile: PumpProfile;
+  /** Called with the new active pump profile after a Devices change is saved. */
+  onPumpProfileChange?: (profile: PumpProfile) => void;
 }
 
-type ProfileSection = 'physiology' | 'notifications';
+type ProfileSection = 'physiology' | 'devices' | 'notifications';
 
 const describeMult = (val: number, lowText: string, highText: string) =>
   val >= 0.98 && val <= 1.02
@@ -54,11 +58,14 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   onSaveClinicalSettings,
   onResetClinicalSettings,
   pumpProfile,
+  onPumpProfileChange,
 }) => {
   // Profile sub-tab navigation: the physiology/calibration content shares the
   // Profile view with the Notifications (Web Push) controls that previously
   // lived in the header bell popover.
   const [section, setSection] = useState<ProfileSection>('physiology');
+  // Safety guard: Discover Physiology Now needs an explicit confirmation.
+  const [confirmDiscover, setConfirmDiscover] = useState(false);
 
   return (
   <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto', gap: '1.25rem', paddingRight: '4px' }}>
@@ -77,6 +84,17 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
       <button
         type="button"
         role="tab"
+        aria-selected={section === 'devices'}
+        className={`tab-btn ${section === 'devices' ? 'active' : ''}`}
+        onClick={() => setSection('devices')}
+        style={{ flexDirection: 'row', gap: '0.35rem', minHeight: 44 }}
+      >
+        <Cpu size={15} />
+        <span>Devices</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
         aria-selected={section === 'notifications'}
         className={`tab-btn ${section === 'notifications' ? 'active' : ''}`}
         onClick={() => setSection('notifications')}
@@ -88,6 +106,8 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
     </div>
     {section === 'notifications' ? (
       <NotificationsPanel pumpProfile={pumpProfile} />
+    ) : section === 'devices' ? (
+      <DevicesPanel pumpProfile={pumpProfile} onPumpProfileChange={onPumpProfileChange} />
     ) : (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap' }}>
@@ -119,7 +139,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
         <button
           type="button"
           className="btn-secondary"
-          onClick={onCalibrate}
+          onClick={() => setConfirmDiscover(true)}
           disabled={isCalibrating}
         >
           {isCalibrating ? 'Discovering...' : 'Discover Physiology Now'}
@@ -449,6 +469,14 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
     )}
     </div>
     )}
+    <DiscoverConfirmDialog
+      open={confirmDiscover}
+      onCancel={() => setConfirmDiscover(false)}
+      onConfirm={() => {
+        setConfirmDiscover(false);
+        onCalibrate();
+      }}
+    />
   </div>
   );
 };

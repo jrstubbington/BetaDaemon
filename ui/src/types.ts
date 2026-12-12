@@ -1290,3 +1290,67 @@ export interface PushPreferences {
   /** Let hypo-risk alerts through even during quiet hours. */
   hypo_bypass_quiet_hours: boolean;
 }
+
+// ── Profile → Devices (dated device/insulin/CGM-sensor history) ────────
+// Mirrors GET/PUT /api/devices/profile and GET /api/devices/history
+// (services/core/device_history.go).
+
+/** Selectable pump/delivery presets (pkg/delivery.ProfileByName). */
+export type PumpPresetId = 'default' | 'omnipod-5' | 'tandem-t-slim' | 'mdi';
+/** Rapid-acting insulin formulations (pkg/delivery.FormulationByName). */
+export type FormulationId = 'fiasp' | 'novolog' | 'humalog';
+/** CGM sensor presets (pkg/glucose.SensorPresetByID); '' = service default. */
+export type SensorPresetId =
+  | ''
+  | 'dexcom_g6'
+  | 'dexcom_g7'
+  | 'libre_2'
+  | 'libre_3'
+  | 'medtronic_guardian'
+  | 'none';
+
+export interface DeviceSensorMeta {
+  kind: string;
+  provider: string;
+  cadence_min: number;
+  life_hours: number;
+  warmup_min: number;
+  tau_min: number;
+}
+
+/** GET/PUT /api/devices/profile response: the devices active now. */
+export interface DevicesProfile {
+  pump_preset: string;
+  pump: PumpProfile;
+  formulation: string;
+  formulation_params: Formulation;
+  sensor_preset_id: string;
+  sensor: DeviceSensorMeta;
+  /** RFC 3339 UTC; absent until a dated transition has been recorded. */
+  effective_from?: string;
+  notes?: string;
+}
+
+/** PUT /api/devices/profile request body. */
+export interface DevicesProfileUpdate {
+  pump_preset: PumpPresetId;
+  formulation: FormulationId;
+  sensor_preset_id: SensorPresetId;
+  /** RFC 3339; omitted = now. */
+  effective_from?: string;
+  notes?: string;
+}
+
+/** One row of GET /api/devices/history (chronological, oldest first). */
+export interface DeviceHistoryItem {
+  id: number;
+  /** RFC 3339 UTC; empty for the synthesized initial configuration. */
+  effective_from: string;
+  pump_preset: string;
+  modality: string;
+  formulation: string;
+  sensor_preset_id: string;
+  notes?: string;
+  is_seed: boolean;
+  active: boolean;
+}

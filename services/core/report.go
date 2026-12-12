@@ -2389,7 +2389,7 @@ func computeEstimatedContinuousTIR(
 		for i := 0; i < numSteps; i++ {
 			t := cStart.Add(time.Duration(i*5) * time.Minute)
 			tEnd := t.Add(5 * time.Minute)
-			enkf.SetAges(ageHoursAt(siteTimes, t, getActivePumpProfile().SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
+			enkf.SetAges(ageHoursAt(siteTimes, t, ActiveDevicesAt(t).Pump.SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
 
 			for medIdx < len(optMeds) {
 				dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)

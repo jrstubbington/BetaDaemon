@@ -534,7 +534,7 @@ func evaluateSingleWindow(mConfig struct {
 		stubModel.EnableAutoBasal = mConfig.EnableAutoBasal
 		// Site cap from the active profile (0 disables site tracking for MDI,
 		// step 2.10); sensor cap is a sensor property (plan step 3.6).
-		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, getActivePumpProfile().SiteLifeHours)
+		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, ActiveDevicesAt(windowStart).Pump.SiteLifeHours)
 		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, maxTrackedSensorAgeHours)
 		stubModel.InjectBG(startingBG)
 		if !windowStart.IsZero() && len(optMedDoses) > 0 {
@@ -588,7 +588,7 @@ func evaluateSingleWindow(mConfig struct {
 		if !ok {
 			return
 		}
-		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, getActivePumpProfile().SiteLifeHours)
+		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, ActiveDevicesAt(stepTime).Pump.SiteLifeHours)
 		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, maxTrackedSensorAgeHours)
 		stepEnd := stepTime.Add(5 * time.Minute)
 		for medDoseIdx < len(rawMedDoses) {
