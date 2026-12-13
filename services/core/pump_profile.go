@@ -130,9 +130,11 @@ func siteTrackingEnabled(p delivery.PumpProfile) bool {
 // Rules, applied after the legacy request/sensor-mode choice (kept for
 // backwards compatibility with the delivery_mode request field):
 //   - profiles without extended boluses (MDI) always use "split_bolus";
-//   - when automated mode is active and the profile disables extended boluses
-//     there (e.g. Omnipod 5 Automated Mode), "extended_wave" is downgraded to
-//     "split_bolus".
+//   - an explicit "extended_wave" request is honored for every profile that
+//     supports extended boluses. The app cannot know the pump's current
+//     mode, and the user may switch out of automated mode for a heavy meal
+//     (e.g. Omnipod 5 Manual Mode), so AutoModeDisablesExtended is device
+//     metadata for UI copy — never a veto of an explicit request.
 //
 // DefaultProfile() (extended supported, auto mode does not disable it)
 // reproduces resolveDeliveryMode exactly.
@@ -142,9 +144,6 @@ func resolveDeliveryModeForProfile(requested, sensorMode string, p delivery.Pump
 		return mode
 	}
 	if !p.SupportsExtended {
-		return "split_bolus"
-	}
-	if p.AutoModeDisablesExtended && autoBasalActive(p, sensorMode) {
 		return "split_bolus"
 	}
 	return mode

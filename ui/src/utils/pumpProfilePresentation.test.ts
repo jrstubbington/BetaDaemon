@@ -70,8 +70,10 @@ describe('extendedBolusEnabled (extended-bolus section visibility)', () => {
     expect(extendedBolusEnabled(DEFAULT_PUMP_PROFILE)).toBe(true);
   });
 
-  it('hides extended waves when auto-basal disables them (Omnipod 5)', () => {
-    expect(extendedBolusEnabled(OMNIPOD_5)).toBe(false);
+  it('keeps extended waves for Omnipod 5 (user may switch the pod to Manual Mode)', () => {
+    // Regression: the UI must not assume Automated Mode is always active —
+    // auto_mode_disables_extended is device metadata, never a UI veto.
+    expect(extendedBolusEnabled(OMNIPOD_5)).toBe(true);
   });
 
   it('keeps extended waves for Tandem (Control-IQ does not disable them)', () => {
@@ -82,11 +84,14 @@ describe('extendedBolusEnabled (extended-bolus section visibility)', () => {
     expect(extendedBolusEnabled(MDI_PROFILE)).toBe(false);
   });
 
-  it('hides extended waves when the profile lacks support even without auto-basal', () => {
+  it('hides extended waves when the profile lacks support, regardless of auto-basal flags', () => {
     expect(extendedBolusEnabled({ ...DEFAULT_PUMP_PROFILE, supports_extended: false })).toBe(false);
-    // auto_mode_disables_extended only matters when auto-basal exists.
+    // auto_mode_disables_extended never gates the UI on its own.
     expect(
       extendedBolusEnabled({ ...DEFAULT_PUMP_PROFILE, auto_mode_disables_extended: true, supports_auto_basal: false })
+    ).toBe(true);
+    expect(
+      extendedBolusEnabled({ ...DEFAULT_PUMP_PROFILE, auto_mode_disables_extended: true, supports_auto_basal: true })
     ).toBe(true);
   });
 });
@@ -117,6 +122,15 @@ describe('pumpDisplayName + deliveryModeCaption (pump-specific copy)', () => {
     );
     expect(deliveryModeCaption(TANDEM_T_SLIM, 'extended_wave')).toContain('Tandem t:slim X2 Manual Mode');
     expect(deliveryModeCaption(TANDEM_T_SLIM, 'extended_wave')).toContain('Extended Square Wave');
+  });
+
+  it('reminds Omnipod 5 users to switch out of Automated Mode for extended waves', () => {
+    const copy = deliveryModeCaption(OMNIPOD_5, 'extended_wave');
+    expect(copy).toContain('Omnipod 5 Manual Mode');
+    expect(copy).toContain('Extended Square Wave');
+    expect(copy).toContain('Switch the pump out of Automated Mode');
+    // Profiles whose automated mode keeps extended support get no reminder.
+    expect(deliveryModeCaption(TANDEM_T_SLIM, 'extended_wave')).not.toContain('Automated Mode');
   });
 
   it('uses device-specific names for the named presets', () => {

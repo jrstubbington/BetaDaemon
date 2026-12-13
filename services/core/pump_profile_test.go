@@ -110,8 +110,11 @@ func TestResolveDeliveryModeForProfile(t *testing.T) {
 		// MDI never gets extended waves, even when requested.
 		{"mdi fingerstick", "", "fingerstick", delivery.MDI(), "split_bolus"},
 		{"mdi explicit extended", "extended_wave", "cgm", delivery.MDI(), "split_bolus"},
-		// Omnipod 5 automated mode (CGM) disables extended; manual (fingerstick) allows it.
-		{"omnipod cgm explicit extended", "extended_wave", "cgm", delivery.Omnipod5(), "split_bolus"},
+		// Omnipod 5: an explicit extended_wave request is honored even in CGM
+		// (automated) mode — the user switches the pod to Manual Mode for the
+		// meal — while the CGM default still picks the split bolus.
+		{"omnipod cgm explicit extended", "extended_wave", "cgm", delivery.Omnipod5(), "extended_wave"},
+		{"omnipod cgm default", "", "cgm", delivery.Omnipod5(), "split_bolus"},
 		{"omnipod fingerstick", "", "fingerstick", delivery.Omnipod5(), "extended_wave"},
 		// Tandem keeps extended in auto mode.
 		{"tandem cgm explicit extended", "extended_wave", "cgm", delivery.TandemTSlim(), "extended_wave"},
@@ -531,5 +534,57 @@ func TestLiveSnapshotAndRunOptimizationWithMDIProfile(t *testing.T) {
 	lower := strings.ToLower(state.OcclusionReason)
 	if strings.Contains(lower, "pod") || strings.Contains(lower, "cannula") {
 		t.Fatalf("MDI HI occlusion reason must not reference pod/cannula: %q", state.OcclusionReason)
+	}
+}
+
+// TestRunOptimizationHonorsExtendedWaveUnderOmnipod5 pins the Manual Mode
+// override: an explicit extended_wave request under the Omnipod 5 profile
+// (whose Automated Mode cannot deliver extended boluses) must reach the
+// multi-wave optimizer instead of being silently downgraded to a split
+// bolus. The user switches the pod to Manual Mode for heavy meals, so the
+// app must never assume automated mode is always active.
+func TestRunOptimizationHonorsExtendedWaveUnderOmnipod5(t *testing.T) {
+	setupTestDB(t)
+	resetActiveProfile(t)
+	conn := getDB()
+
+	fixedNow := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	origNow := nowUTC
+	nowUTC = func() time.Time { return fixedNow }
+	t.Cleanup(func() { nowUTC = origNow })
+
+	// Dense CGM readings (automated-mode conditions) plus a programmed basal.
+	for m := 120; m >= 5; m -= 5 {
+		ts := fixedNow.Add(-time.Duration(m) * time.Minute).Format("2006-01-02 15:04:05")
+		if _, err := conn.Exec(`INSERT INTO bg_readings (timestamp, value_mgdl, trend, source) VALUES (?, 150.0, 'Flat', 'cgm')`, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Exec(`INSERT INTO basal_rates (timestamp, rate_u_hr) VALUES (?, 1.0)`,
+		fixedNow.Add(-4*time.Hour).Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveActivePumpProfile(conn, delivery.Omnipod5()); err != nil {
+		t.Fatalf("SaveActivePumpProfile(Omnipod5): %v", err)
+	}
+
+	// Heavy high-fat meal: the classic extended-wave use case.
+	optResp, err := RunOptimization(OptimizeRequest{
+		Weight:        81.87,
+		CarbsG:        100,
+		FatG:          50,
+		ProteinG:      30,
+		GlycemicIndex: 60,
+		DeliveryMode:  "extended_wave",
+	})
+	if err != nil {
+		t.Fatalf("RunOptimization under Omnipod 5: %v", err)
+	}
+	if optResp.DeliveryMode != "extended_wave" {
+		t.Fatalf("delivery_mode = %q, want extended_wave (explicit request must not be downgraded to split_bolus)", optResp.DeliveryMode)
+	}
+	if len(optResp.DoseSchedule.ExtendedWaves) == 0 {
+		t.Fatalf("expected the multi-wave optimizer to emit an extended wave for a heavy meal under Manual Mode, breakdown %q, schedule %+v", optResp.ScheduleBreakdown, optResp.DoseSchedule)
 	}
 }

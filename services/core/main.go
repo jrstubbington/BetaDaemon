@@ -945,8 +945,34 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	pumpConstraints := mpc.NewPumpConstraints(activeProfile)
 	maxBolus := pumpConstraints.MaxBolusU()
 	// delivery_mode in the request is still honoured for back-compat, but the
-	// profile can veto extended waves (MDI / Omnipod automated mode).
+	// profile can veto extended waves when it truly lacks extended support
+	// (MDI). An explicit extended_wave request on an auto-mode pump (e.g.
+	// Omnipod 5) is honored: the user switches the pod to Manual Mode.
 	effectiveDeliveryMode := resolveDeliveryModeForProfile(req.DeliveryMode, startMode, activeProfile)
+
+	// An explicit extended-wave selection on a profile whose automated mode
+	// disables extended boluses (Omnipod 5) signals the user switched the
+	// pump to Manual Mode for this meal (e.g. a heavy dinner): run the
+	// manual-mode simulation — the reactive auto-basal approximation does
+	// not run in Manual Mode, and the pod can actually deliver the wave
+	// there. Without this the optimizer's ExtendedAllowed gate would still
+	// assume automated mode and silently collapse the wave dimensions.
+	manualModeOverride := effectiveDeliveryMode == "extended_wave" && activeProfile.AutoModeDisablesExtended
+	if manualModeOverride {
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			sm.EnableAutoBasal = false
+		}
+		if enkf != nil {
+			for _, m := range enkf.Models {
+				if m != nil {
+					m.EnableAutoBasal = false
+				}
+			}
+		}
+	}
+	// Auto-basal gates extended waves inside the optimizers
+	// (PumpConstraints.ExtendedAllowed); a Manual Mode override must not.
+	autoBasalGating := autoBasalActive(activeProfile, startMode) && !manualModeOverride
 
 	var bestPlan mpc.BolusPlan
 	var bestSchedule mpc.DoseSchedule
@@ -1066,7 +1092,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				UsePlasmaBG:        startMode == "fingerstick",
 				CVaRLambda:         0.65,
 				Constraints:        &pumpConstraints,
-				AutoBasalActive:    autoBasalActive(activeProfile, startMode),
+				AutoBasalActive:    autoBasalGating,
 			}
 		}
 
@@ -1076,7 +1102,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		if optCtx == nil && activeProfile != delivery.DefaultProfile() {
 			optCtx = &mpc.OptimizationContext{
 				Constraints:     &pumpConstraints,
-				AutoBasalActive: autoBasalActive(activeProfile, startMode),
+				AutoBasalActive: autoBasalGating,
 			}
 		}
 

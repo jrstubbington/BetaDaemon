@@ -17,16 +17,14 @@ export function siteTrackingEnabled(profile: PumpProfile): boolean {
 }
 
 /**
- * Whether extended (square-wave) bolus sections should render. Hidden when
- * the profile has no extended support (MDI) or when auto-basal is supported
- * and disables extended there (e.g. Omnipod 5 Automated Mode): in that case
- * the server downgrades extended_wave → split_bolus (resolveDeliveryModeForProfile)
- * and the UI must not offer a wave the pump cannot deliver in that mode.
+ * Whether extended (square-wave) bolus sections should render. Hidden only
+ * when the profile has no extended support (MDI). auto_mode_disables_extended
+ * (e.g. Omnipod 5 Automated Mode) is device metadata, not a UI veto: the app
+ * cannot know the pump's current mode, and the user may switch to Manual
+ * Mode for a heavy meal — the extended-wave caption tells them to switch.
  */
 export function extendedBolusEnabled(profile: PumpProfile): boolean {
-  if (!profile.supports_extended) return false;
-  if (profile.auto_mode_disables_extended && profile.supports_auto_basal) return false;
-  return true;
+  return profile.supports_extended;
 }
 
 /**
@@ -96,5 +94,9 @@ export function deliveryModeCaption(
     }
     return `${pumpDisplayName(profile)} — 2-part discrete split bolus (no extended waves).`;
   }
-  return `${pumpDisplayName(profile)} Manual Mode — Immediate + Extended Square Wave + optional Follow-Up bolus.`;
+  const base = `${pumpDisplayName(profile)} Manual Mode — Immediate + Extended Square Wave + optional Follow-Up bolus.`;
+  if (profile.auto_mode_disables_extended) {
+    return `${base} Switch the pump out of Automated Mode before delivering this wave.`;
+  }
+  return base;
 }
