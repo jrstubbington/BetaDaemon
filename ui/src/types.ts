@@ -608,6 +608,9 @@ export interface ResultsData extends OptimizeReferenceComparison {
   // Max |hybrid − ODE| deviation (mg/dL) across the horizon (0 when no LSTM merge).
   lstm_max_abs_delta: number;
   coherence_reason?: string;
+  // Non-blocking advisory set when a fresh fingerstick downgraded a 6h RMSE
+  // coherence breach (dosing stays available; the UI shows an amber warning).
+  coherence_soft_warning?: string;
   confidence_metrics?: {
     min_total_dose: number;
     max_total_dose: number;

@@ -1,10 +1,23 @@
 import React from 'react';
 import { AlertTriangle, Lock } from 'lucide-react';
 
-import { COHERENCE_LOCK_MESSAGE, type PostHypoGuardInfo } from './postHypoGuardHelpers';
+import {
+  COHERENCE_ACK_LABEL,
+  COHERENCE_LOCK_MESSAGE,
+  type PostHypoGuardInfo,
+} from './postHypoGuardHelpers';
 
-/** Explains why Execute & Log is disabled under MODEL COHERENCE BLOCKED. */
-export const CoherenceLockNotice: React.FC<{ reason?: string }> = ({ reason }) => (
+/**
+ * Explains the MODEL COHERENCE BLOCKED state. Logging is never removed: the
+ * notice carries an explicit acknowledgment toggle so the user can always
+ * record insulin they actually took (hard-disabling the Log button corrupts
+ * IOB and makes model coherence worse).
+ */
+export const CoherenceLockNotice: React.FC<{
+  reason?: string;
+  acknowledged?: boolean;
+  onAcknowledge?: (v: boolean) => void;
+}> = ({ reason, acknowledged = false, onAcknowledge }) => (
   <div
     role="alert"
     data-testid="coherence-lock-notice"
@@ -22,13 +35,66 @@ export const CoherenceLockNotice: React.FC<{ reason?: string }> = ({ reason }) =
     }}
   >
     <Lock size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-    <div>
+    <div style={{ minWidth: 0, flex: 1 }}>
       <strong>Dosing locked — Model Coherence Blocked.</strong>
       <div>{COHERENCE_LOCK_MESSAGE}</div>
       {reason && <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem' }}>{reason}</div>}
+      {onAcknowledge && (
+        <label
+          data-testid="coherence-ack-toggle"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.4rem',
+            marginTop: '0.45rem',
+            fontWeight: 600,
+            fontSize: '0.8rem',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => onAcknowledge(e.target.checked)}
+          />
+          {COHERENCE_ACK_LABEL}
+        </label>
+      )}
     </div>
   </div>
 );
+
+/**
+ * Amber advisory shown when a fresh fingerstick downgraded a 6h RMSE coherence
+ * breach. Non-blocking: dosing stays available and the plan is fully usable.
+ */
+export const CoherenceSoftWarningBanner: React.FC<{ warning?: string | null }> = ({ warning }) => {
+  if (!warning) return null;
+  return (
+    <div
+      role="status"
+      data-testid="coherence-soft-warning"
+      style={{
+        display: 'flex',
+        gap: '0.5rem',
+        alignItems: 'flex-start',
+        padding: '0.6rem 0.75rem',
+        borderRadius: '10px',
+        marginBottom: '0.6rem',
+        background: 'var(--status-warn-soft, rgba(245,158,11,0.12))',
+        border: '1px solid var(--status-warn-border, rgba(245,158,11,0.45))',
+        color: 'var(--text-main)',
+        fontSize: '0.82rem',
+      }}
+    >
+      <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2, color: 'var(--status-warn, #f59e0b)' }} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <strong>Model Coherence Advisory — dosing available.</strong>
+        <div>{warning}</div>
+      </div>
+    </div>
+  );
+};
 
 /** Amber callout shown above the plan when the post-hypo guard is active. */
 export const PostHypoBanner: React.FC<{ guard?: PostHypoGuardInfo | null }> = ({ guard }) => {

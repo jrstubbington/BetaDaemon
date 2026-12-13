@@ -1796,6 +1796,39 @@ func GetLatestBGReading() (*LatestBGReading, error) {
 	}, nil
 }
 
+// hasFreshFingerstick reports whether a non-censored capillary meter reading
+// (BGM kind via glucose.NormalizeSource) was logged within the given window
+// ending at now. This backs the coherence-gate re-anchor: the RMSE hard-lock
+// message tells the user to "log a new fingerstick", so a fresh meter reading
+// must actually restore usability even when newer CGM ticks exist.
+func hasFreshFingerstick(now time.Time, withinMin float64) bool {
+	conn := getDB()
+	if conn == nil {
+		return false
+	}
+	startStr := now.Add(-time.Duration(withinMin * float64(time.Minute))).UTC().Format("2006-01-02 15:04:05")
+	endStr := now.UTC().Format("2006-01-02 15:04:05")
+	rows, err := conn.Query(
+		`SELECT COALESCE(NULLIF(source,''), 'cgm') FROM bg_readings
+		WHERE value_mgdl > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
+		startStr, endStr,
+	)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return false
+		}
+		if isBGM(source) && !isCensoredHigh(source) {
+			return true
+		}
+	}
+	return false
+}
+
 func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64 {
 	if conn == nil {
 		return 0
@@ -2789,7 +2822,7 @@ func GetLatestSensorChange() (*SensorChangeRecord, error) {
 	} else if pt, err := time.Parse("2006-01-02 15:04:05", tsStr); err == nil {
 		rec.Timestamp = pt
 	}
-	
+
 	return &rec, nil
 }
 
@@ -3764,7 +3797,7 @@ func FetchChampionParameters() []float64 {
 		       COALESCE(p_symp_withdraw, 0.0), COALESCE(p_symp_nhgu_inhib, 0.0),
 		       COALESCE(p_a_dawn, 0.20), COALESCE(p_a_fotf, 0.40), COALESCE(p_a_fotf_ir, 0.0)
 		FROM patient_parameters
-		WHERE ` + validChampionWhere + `
+		WHERE `+validChampionWhere+`
 		ORDER BY created_at DESC LIMIT 1
 	`).Scan(&pIS, &pGER, &pEGP, &pIA, &pMeal, &pDecay, &pFat, &pProtein, &pAutoBasal, &pVG,
 		&pGlucagonSens, &pGlucagonRate, &pKg4, &pTauCGM, &pSympGain, &pKm0, &pKtrMult, &pRenalMult,

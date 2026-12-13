@@ -4,8 +4,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import OptimizeResultsPanel, { type OptimizeResultsData } from './OptimizeResultsPanel';
-import { CoherenceLockNotice, PostHypoBanner } from './postHypoGuard';
-import { isCoherenceBlocked, type PostHypoGuardInfo } from './postHypoGuardHelpers';
+import { CoherenceLockNotice, CoherenceSoftWarningBanner, PostHypoBanner } from './postHypoGuard';
+import {
+  executeDisabledByCoherence,
+  isCoherenceBlocked,
+  type PostHypoGuardInfo,
+} from './postHypoGuardHelpers';
 
 const noop = () => {};
 
@@ -66,6 +70,11 @@ function executeButton(html: string): string {
   return m![0];
 }
 
+// The override label's ampersand is HTML-escaped in static markup, so the
+// assertions below check ampersand-free fragments of it.
+const ACK_LABEL_HEAD = 'Acknowledge low model coherence';
+const ACK_LABEL_TAIL = 'log anyway';
+
 const guard: PostHypoGuardInfo = {
   active: true,
   nadir_mg_dl: 35,
@@ -81,12 +90,38 @@ describe('MODEL COHERENCE BLOCKED hard-lock', () => {
     expect(isCoherenceBlocked({})).toBe(false);
   });
 
-  it('disables Execute & Log and explains the lock when blocked', () => {
+  it('gates Execute & Log behind an explicit acknowledgment instead of removing it when blocked', () => {
     const html = renderPanel(baseResults({ is_coherent: false, coherence_reason: 'Last BG check was 90 min ago' }));
+    // Unacknowledged block: the button waits for the override toggle...
     expect(executeButton(html)).toMatch(/disabled=""/);
     expect(html).toContain('data-locked="true"');
-    expect(html).toContain('fresh BG reading');
     expect(html).toContain('data-testid="coherence-lock-notice"');
+    // ...but the override toggle is rendered right in the notice, so logging
+    // is always reachable (never hard-removed).
+    expect(html).toContain('data-testid="coherence-ack-toggle"');
+    expect(html).toContain(ACK_LABEL_HEAD);
+    expect(html).toContain(ACK_LABEL_TAIL);
+    expect(html).toContain('fresh fingerstick');
+  });
+
+  it('re-enables Execute & Log once the coherence block is acknowledged', () => {
+    // Regression: a user with 6h RMSE > 35 mg/dL must still be able to log a
+    // bolus via the explicit override — the block may gate, never disable.
+    expect(executeDisabledByCoherence(true, false)).toBe(true);
+    expect(executeDisabledByCoherence(true, true)).toBe(false);
+    expect(executeDisabledByCoherence(false, false)).toBe(false);
+    expect(executeDisabledByCoherence(false, true)).toBe(false);
+
+    const acked = renderToStaticMarkup(
+      React.createElement(CoherenceLockNotice, {
+        reason: 'Model RMSE over the past 6 hours (48.2 mg/dL) exceeds the safety threshold of 35.0 mg/dL.',
+        acknowledged: true,
+        onAcknowledge: () => {},
+      })
+    );
+    expect(acked).toContain('checked=""');
+    expect(acked).toContain(ACK_LABEL_HEAD);
+    expect(acked).toContain(ACK_LABEL_TAIL);
   });
 
   it('keeps Execute & Log enabled when coherent', () => {
@@ -99,6 +134,31 @@ describe('MODEL COHERENCE BLOCKED hard-lock', () => {
   it('lock notice includes the server reason', () => {
     const html = renderToStaticMarkup(React.createElement(CoherenceLockNotice, { reason: 'BG stale' }));
     expect(html).toContain('BG stale');
+  });
+
+  it('downgrades to a non-blocking soft warning when a fresh BG re-anchors the model', () => {
+    // Regression: logging a fresh BG reading must resolve the deadlock — the
+    // server reports is_coherent=true plus coherence_soft_warning, and the
+    // panel keeps Execute & Log fully usable with only an amber advisory.
+    const html = renderPanel(
+      baseResults({
+        is_coherent: true,
+        coherence_soft_warning:
+          'Model RMSE over the past 6 hours (48.2 mg/dL) exceeds the safety threshold of 35.0 mg/dL, but a fresh fingerstick within the last 30 minutes re-anchors the model.',
+      })
+    );
+    expect(executeButton(html)).not.toMatch(/disabled=""/);
+    expect(html).not.toContain('data-locked="true"');
+    expect(html).not.toContain('coherence-lock-notice');
+    expect(html).toContain('data-testid="coherence-soft-warning"');
+    expect(html).toContain('re-anchors the model');
+  });
+
+  it('soft warning banner renders nothing without a warning', () => {
+    expect(
+      renderToStaticMarkup(React.createElement(CoherenceSoftWarningBanner, { warning: undefined }))
+    ).toBe('');
+    expect(renderToStaticMarkup(React.createElement(CoherenceSoftWarningBanner, { warning: '' }))).toBe('');
   });
 });
 

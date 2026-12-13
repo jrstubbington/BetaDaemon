@@ -13,6 +13,21 @@ export function isCoherenceBlocked(results: { is_coherent?: boolean }): boolean 
   return results.is_coherent === false;
 }
 
+/**
+ * Explains the MODEL COHERENCE BLOCKED state. Logging is never removed: the
+ * user must always be able to record insulin they actually took, so the block
+ * requires an explicit acknowledgment instead of disabling the Log button.
+ */
 export const COHERENCE_LOCK_MESSAGE =
-  'Dosing is locked until a fresh BG reading restores model coherence. Log a new fingerstick or wait for CGM data.';
+  'Model coherence is blocked. Log a fresh fingerstick to restore full MPC dosing — manual logging always stays available below so insulin you actually take is still recorded.';
 
+/** Label for the explicit override toggle shown while coherence is blocked. */
+export const COHERENCE_ACK_LABEL = 'Acknowledge low model coherence & log anyway';
+
+/**
+ * Execute & Log is gated by the coherence block only until the user explicitly
+ * acknowledges it. Manual logging must never be hard-disabled by the block.
+ */
+export function executeDisabledByCoherence(coherenceLocked: boolean, acknowledged: boolean): boolean {
+  return coherenceLocked && !acknowledged;
+}

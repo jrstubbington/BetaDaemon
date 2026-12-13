@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ComposedChart,
   Line,
@@ -29,8 +29,12 @@ import {
 import type { ClinicalCounterfactual, DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
 import { saveLogbookEntry, executePlan } from '../../api';
-import { CoherenceLockNotice, PostHypoBanner } from './postHypoGuard';
-import { isCoherenceBlocked, type PostHypoGuardInfo } from './postHypoGuardHelpers';
+import { CoherenceLockNotice, CoherenceSoftWarningBanner, PostHypoBanner } from './postHypoGuard';
+import {
+  executeDisabledByCoherence,
+  isCoherenceBlocked,
+  type PostHypoGuardInfo,
+} from './postHypoGuardHelpers';
 import { formatCounterfactualDelta, summarizeLiveCounterfactual } from './counterfactualHelpers';
 
 export interface OptimizeFoodItem {
@@ -125,6 +129,9 @@ export interface OptimizeResultsData {
   }[];
   is_coherent?: boolean;
   coherence_reason?: string;
+  // Non-blocking advisory set when a fresh fingerstick downgraded a 6h RMSE
+  // coherence breach (dosing stays available; shown as an amber warning).
+  coherence_soft_warning?: string;
   confidence_metrics?: {
     min_total_dose: number;
     max_total_dose: number;
@@ -294,6 +301,19 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
 
   const isSplit = Boolean(parsedSchedule?.isSplit);
   const coherenceLocked = isCoherenceBlocked(results);
+
+  // Manual logging must never be hard-disabled by the coherence block: the
+  // user explicitly acknowledges the low-coherence state and logs anyway, so
+  // insulin they actually took is still recorded (otherwise IOB is corrupted
+  // and model coherence gets worse). The acknowledgment resets automatically
+  // once coherence is restored (adjust-state-during-render pattern).
+  const [coherenceAck, setCoherenceAck] = useState(false);
+  const [prevCoherenceLocked, setPrevCoherenceLocked] = useState(coherenceLocked);
+  if (prevCoherenceLocked !== coherenceLocked) {
+    setPrevCoherenceLocked(coherenceLocked);
+    setCoherenceAck(false);
+  }
+  const executeLocked = executeDisabledByCoherence(coherenceLocked, coherenceAck);
 
   // Unified, mode-aware alert aggregation
   const alertSummary = useMemo(() => {
@@ -530,7 +550,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
   };
 
   const handleExecuteAndLog = async () => {
-    if (coherenceLocked) return;
+    if (executeLocked) return;
     setLogbookSaving(true);
     const { logCarbs, logFat, logProtein, logSugar, logFiber, logCaffeine, logAlcohol, logGlycemicIndex, logName } = resolveMealMacros();
     const note = executeNote.trim() || null;
@@ -712,14 +732,21 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
         </div>
       )}
 
-      {coherenceLocked && <CoherenceLockNotice reason={results.coherence_reason} />}
+      {coherenceLocked && (
+        <CoherenceLockNotice
+          reason={results.coherence_reason}
+          acknowledged={coherenceAck}
+          onAcknowledge={setCoherenceAck}
+        />
+      )}
+      {!coherenceLocked && <CoherenceSoftWarningBanner warning={results.coherence_soft_warning} />}
       <PostHypoBanner guard={results.post_hypo_guard} />
 
       {/* 2. Unified Recommended Plan & Execute Card (Inline Editable) */}
       <section
         className="opt-plan-card"
-        data-locked={coherenceLocked ? 'true' : undefined}
-        style={coherenceLocked ? { opacity: 0.55, filter: 'grayscale(0.6)' } : undefined}
+        data-locked={executeLocked ? 'true' : undefined}
+        style={executeLocked ? { opacity: 0.55, filter: 'grayscale(0.6)' } : undefined}
       >
         <div className="opt-plan-header">
           <div className="opt-plan-title">
@@ -1027,8 +1054,8 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
           <button
             type="button"
             className="btn-primary"
-            disabled={logbookSaving || !mealInputsValid || coherenceLocked}
-            title={coherenceLocked ? 'Locked: Model Coherence Blocked until a fresh BG reading' : undefined}
+            disabled={logbookSaving || !mealInputsValid || executeLocked}
+            title={executeLocked ? 'Locked: acknowledge low model coherence above to log anyway' : undefined}
             onClick={handleExecuteAndLog}
           >
             <Zap size={14} /> {logbookSaving ? 'Logging...' : 'Execute & Log'}

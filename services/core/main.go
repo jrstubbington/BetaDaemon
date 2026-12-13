@@ -116,18 +116,22 @@ type StartingStateSnapshot struct {
 }
 
 type OptimizeResponse struct {
-	ModelType              string                 `json:"model_type"`
-	DeliveryMode           string                 `json:"delivery_mode"`
-	StartingState          StartingStateSnapshot  `json:"starting_state"`
-	BolusPlan              mpc.BolusPlan          `json:"bolus_plan"`
-	DoseSchedule           mpc.DoseSchedule       `json:"dose_schedule"`
-	ScheduleBreakdown      string                 `json:"schedule_breakdown,omitempty"`
-	BgCurve                []float64              `json:"bg_curve"`
-	History                []mpc.TimeStep         `json:"history"`
-	States                 []TrajectoryState      `json:"states"`
-	ConfidenceMetrics      mpc.ConfidenceMetrics  `json:"confidence_metrics"`
-	IsCoherent             bool                   `json:"is_coherent"`
-	CoherenceReason        string                 `json:"coherence_reason"`
+	ModelType         string                `json:"model_type"`
+	DeliveryMode      string                `json:"delivery_mode"`
+	StartingState     StartingStateSnapshot `json:"starting_state"`
+	BolusPlan         mpc.BolusPlan         `json:"bolus_plan"`
+	DoseSchedule      mpc.DoseSchedule      `json:"dose_schedule"`
+	ScheduleBreakdown string                `json:"schedule_breakdown,omitempty"`
+	BgCurve           []float64             `json:"bg_curve"`
+	History           []mpc.TimeStep        `json:"history"`
+	States            []TrajectoryState     `json:"states"`
+	ConfidenceMetrics mpc.ConfidenceMetrics `json:"confidence_metrics"`
+	IsCoherent        bool                  `json:"is_coherent"`
+	CoherenceReason   string                `json:"coherence_reason"`
+	// CoherenceSoftWarning is set when a 6h RMSE breach was downgraded because a
+	// fresh fingerstick re-anchors the model. Dosing stays available; the UI
+	// surfaces this as a non-blocking advisory. Empty when hard-locked.
+	CoherenceSoftWarning   string                 `json:"coherence_soft_warning,omitempty"`
 	Stability              StabilityAssessment    `json:"stability"`
 	ClinicalRecommendation ClinicalRecommendation `json:"clinical_recommendation"`
 	// Pure ODE (47-state, pre-LSTM-residual) glucose baseline across the horizon.
@@ -150,6 +154,37 @@ type OptimizeResponse struct {
 	// PostHypoGuard is set only when a reading <70 mg/dL occurred in the last
 	// 180 min (rescue-carb attenuation / BG floor). Omitted otherwise.
 	PostHypoGuard *mpc.PostHypoGuard `json:"post_hypo_guard,omitempty"`
+}
+
+// coherenceRMSEThreshold is the 6-hour rolling RMSE (mg/dL) above which the
+// model is considered incoherent for MPC dosing.
+const coherenceRMSEThreshold = 35.0
+
+// freshFingerstickReanchorMin is the recency window (minutes) within which a
+// logged fingerstick re-anchors the coherence gate. The hard-lock message
+// promises "Log a new fingerstick or wait for CGM data", so a fresh
+// calibration-grade meter reading must actually restore usability: the stale
+// 6h RMSE breach is downgraded to a soft warning instead of dead-locking the
+// user for the rest of the residual window.
+const freshFingerstickReanchorMin = 30.0
+
+// assessRMSECoherence classifies a 6h rolling RMSE value for the coherence
+// gate. A breach stays a hard lock unless a fresh (<= freshFingerstickReanchorMin
+// minutes old) non-censored fingerstick is on file, in which case the model is
+// re-anchored to that reading and the breach is downgraded to a soft warning
+// that keeps dosing available.
+func assessRMSECoherence(rmse float64, freshFingerstick bool) (blocked bool, reason, softWarning string) {
+	if rmse <= coherenceRMSEThreshold {
+		return false, "", ""
+	}
+	if freshFingerstick {
+		return false, "", fmt.Sprintf(
+			"Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of %.1f mg/dL, but a fresh fingerstick within the last %.0f minutes re-anchors the model. Dosing stays available — verify the reading before delivering.",
+			rmse, coherenceRMSEThreshold, freshFingerstickReanchorMin)
+	}
+	return true, fmt.Sprintf(
+		"Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of %.1f mg/dL.",
+		rmse, coherenceRMSEThreshold), ""
 }
 
 func resolveDeliveryMode(requested string, sensorMode string) string {
@@ -789,12 +824,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	coherenceExcl, _ := GetExclusionWindowsInRange(snapNow.Add(-6*time.Hour), snapNow.Add(5*time.Minute))
 	rmse, _ := ComputeCoherenceRMSE(simulatedBGs, actualBGs, residualTimestamps, coherenceExcl)
 
-	isCoherent := true
-	coherenceReason := ""
-	if rmse > 35.0 {
-		isCoherent = false
-		coherenceReason = fmt.Sprintf("Model RMSE over the past 6 hours (%.1f mg/dL) exceeds the safety threshold of 35.0 mg/dL.", rmse)
-	}
+	// A fresh fingerstick re-anchors the model, so a stale 6h RMSE breach is
+	// downgraded to a soft warning instead of hard-locking dosing.
+	rmseBlocked, rmseReason, coherenceSoftWarning := assessRMSECoherence(rmse, hasFreshFingerstick(snapNow, freshFingerstickReanchorMin))
+	isCoherent := !rmseBlocked
+	coherenceReason := rmseReason
 
 	sensorFlagged := false
 	if isStubbingtonEnKF {
@@ -1357,18 +1391,19 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			ModelType:        effectiveModelType,
 			ParametersSource: paramSrc,
 		},
-		BolusPlan:         bestPlan,
-		DoseSchedule:      bestSchedule,
-		ScheduleBreakdown: scheduleBreakdown,
-		BgCurve:           trajectory,
-		History:           history,
-		States:            trajectoryStates,
-		ConfidenceMetrics: metrics,
-		IsCoherent:        isCoherent,
-		CoherenceReason:   coherenceReason,
-		OdeBaselineMgDl:   odeBaselineMgdl,
-		LstmMaxAbsDelta:   lstmMaxAbsDelta,
-		SensorAnomaly:     sensorFlagged,
+		BolusPlan:            bestPlan,
+		DoseSchedule:         bestSchedule,
+		ScheduleBreakdown:    scheduleBreakdown,
+		BgCurve:              trajectory,
+		History:              history,
+		States:               trajectoryStates,
+		ConfidenceMetrics:    metrics,
+		IsCoherent:           isCoherent,
+		CoherenceReason:      coherenceReason,
+		CoherenceSoftWarning: coherenceSoftWarning,
+		OdeBaselineMgDl:      odeBaselineMgdl,
+		LstmMaxAbsDelta:      lstmMaxAbsDelta,
+		SensorAnomaly:        sensorFlagged,
 		ClinicalRecommendation: ClinicalRecommendation{
 			CarbDose:       carbDose,
 			CorrectionDose: correctionDose,

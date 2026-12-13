@@ -1067,6 +1067,9 @@ button.primary:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+  /* Mobile fix: let the right-side status badge wrap below the title row
+     instead of overlapping the nowrap title on narrow (375–412px) widths. */
+  flex-wrap: wrap;
   cursor: pointer;
   user-select: none;
 }
@@ -1076,7 +1079,9 @@ button.primary:disabled {
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
-  flex: 1;
+  /* Claim a full line below ~14rem so the badge drops to its own row on
+     mobile rather than squeezing (and overlapping) the title. */
+  flex: 1 1 14rem;
 }
 
 .opt-alert-title {
@@ -1085,6 +1090,11 @@ button.primary:disabled {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   white-space: nowrap;
+  /* Flex-item shrink fix: without min-width:0 the nowrap title refuses to
+     shrink and paints over the right-side badge on narrow screens. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .opt-alert-banner.critical .opt-alert-title {
