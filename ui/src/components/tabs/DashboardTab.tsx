@@ -12,6 +12,7 @@ import { BedtimeReadinessCard } from '../shared/BedtimeReadinessCard';
 import { FluxTugOfWarChart } from '../shared/FluxTugOfWarChart';
 import { DashboardChartHeader } from '../shared/DashboardChartHeader';
 import { DEFAULT_DASHBOARD_CHART_VIEW, type DashboardChartView } from '../shared/dashboardChartPresentation';
+import { presentNextCheckBanner } from './nextCheckPresentation';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -834,21 +835,38 @@ const getBGColor = (bg: number | null) => {
               <span>{currentState.fingerstick_reason}</span>
             </div>
           )}
-          {currentState?.next_check && (() => {
-            const nc = currentState.next_check;
+          {(() => {
+            const banner = presentNextCheckBanner(currentState);
+            if (!banner) return null;
+            if (banner.kind === 'cgm_active') {
+              return (
+                <div style={{
+                  marginTop: '0.6rem',
+                  padding: '0.45rem 0.65rem',
+                  borderRadius: '8px',
+                  background: 'rgba(52, 211, 153, 0.12)',
+                  border: '1px solid rgba(52, 211, 153, 0.35)',
+                  fontSize: '0.75rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.4rem',
+                  textAlign: 'left',
+                }}>
+                  <Radio size={15} color="#34d399" style={{ flexShrink: 0 }} />
+                  <span style={{ minWidth: 0, wordBreak: 'break-word' }}>
+                    <strong style={{ color: '#34d399' }}>{banner.title}</strong>
+                    <span style={{ color: 'var(--text-muted)' }}> · {banner.detail}</span>
+                  </span>
+                </div>
+              );
+            }
             const urgencyColor =
-              nc.urgency === 'high' ? '#ef4444' : nc.urgency === 'medium' ? '#f59e0b' : '#34d399';
+              banner.urgency === 'high' ? '#ef4444' : banner.urgency === 'medium' ? '#f59e0b' : '#34d399';
             const urgencyBg =
-              nc.urgency === 'high' ? 'rgba(239, 68, 68, 0.14)' : nc.urgency === 'medium' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(52, 211, 153, 0.14)';
+              banner.urgency === 'high' ? 'rgba(239, 68, 68, 0.14)' : banner.urgency === 'medium' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(52, 211, 153, 0.14)';
             const urgencyBorder =
-              nc.urgency === 'high' ? 'rgba(239, 68, 68, 0.45)' : nc.urgency === 'medium' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(52, 211, 153, 0.4)';
-            const countdown =
-              nc.minutes_from_now === 0
-                ? 'Check now'
-                : nc.minutes_from_now < 60
-                  ? `in ${nc.minutes_from_now} min`
-                  : `in ${Math.floor(nc.minutes_from_now / 60)}h ${nc.minutes_from_now % 60}m`;
-            const clockTime = new Date(nc.suggested_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              banner.urgency === 'high' ? 'rgba(239, 68, 68, 0.45)' : banner.urgency === 'medium' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(52, 211, 153, 0.4)';
             return (
               <div style={{
                 marginTop: '0.6rem',
@@ -865,11 +883,13 @@ const getBGColor = (bg: number | null) => {
               }}>
                 <Clock size={15} color={urgencyColor} style={{ flexShrink: 0 }} />
                 <span style={{ minWidth: 0, wordBreak: 'break-word' }}>
-                  <strong style={{ color: urgencyColor }}>Next Check {countdown}</strong>
-                  <span style={{ color: 'var(--text-muted)' }}> · {clockTime}</span>
-                  <span style={{ color: 'var(--text-muted)' }}> — {nc.reason}</span>
-                  {nc.urgency === 'high' && currentState?.needs_fingerstick && currentState.iob > 0 && (
-                    <span style={{ color: 'var(--text-muted)' }}> · IOB {currentState.iob.toFixed(1)}U on board</span>
+                  <strong style={{ color: urgencyColor }}>Next Check {banner.countdown}</strong>
+                  {banner.clockTime && (
+                    <span style={{ color: 'var(--text-muted)' }}> · {banner.clockTime}</span>
+                  )}
+                  <span style={{ color: 'var(--text-muted)' }}> — {banner.reason}</span>
+                  {banner.showIOB && (
+                    <span style={{ color: 'var(--text-muted)' }}> · IOB {banner.iob.toFixed(1)}U on board</span>
                   )}
                 </span>
               </div>

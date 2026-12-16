@@ -381,6 +381,8 @@ export interface CurrentStateResponse {
   last_bg_timestamp?: string;
   last_bg_source?: string;
   minutes_since_last_bg: number;
+  cgm_active?: boolean;
+  minutes_since_last_cgm?: number;
   estimated_bg?: number | null;
   estimated_bg_low?: number | null;
   estimated_bg_high?: number | null;

@@ -63,6 +63,8 @@ type CurrentStateResponse struct {
 	LastBGTimestamp        string                   `json:"last_bg_timestamp,omitempty"`
 	LastBGSource           string                   `json:"last_bg_source,omitempty"`
 	MinutesSinceLastBG     float64                  `json:"minutes_since_last_bg"`
+	CGMActive              bool                     `json:"cgm_active"`
+	MinutesSinceLastCGM    *float64                 `json:"minutes_since_last_cgm,omitempty"`
 	EstimatedBG            *float64                 `json:"estimated_bg"`
 	EstimatedBGLow         *float64                 `json:"estimated_bg_low"`
 	EstimatedBGHigh        *float64                 `json:"estimated_bg_high"`
@@ -117,7 +119,7 @@ type NextCheck struct {
 	VOIScore       float64 `json:"voi_score,omitempty"`      // Normalized VOI [0..100] at suggested check time
 	HypoProbPct    float64 `json:"hypo_prob_pct,omitempty"`  // P(BG < 75 mg/dL) at suggested check time [0..100]
 	InfoGainBits   float64 `json:"info_gain_bits,omitempty"` // Expected Shannon entropy reduction (bits)
-	TriggerKind    string  `json:"trigger_kind,omitempty"`   // "hypo_floor" | "rapid_drop" | "voi_hypo" | "voi_occlusion" | "cone_widening" | "voi_high_leverage" | "hyperglycemia" | "voi_uncertainty" | "coasting"
+	TriggerKind    string  `json:"trigger_kind,omitempty"`   // "cgm_active" | "hypo_floor" | "rapid_drop" | "voi_hypo" | "voi_occlusion" | "cone_widening" | "voi_high_leverage" | "hyperglycemia" | "voi_uncertainty" | "coasting"
 }
 
 // VOICheckContext supplies live metabolic flux and posterior diagnostics for
@@ -130,6 +132,8 @@ type VOICheckContext struct {
 	OnlineISMRatio     float64 // Current EnKF MeanISM / BaseISM
 	RecentMeanInnov    float64 // Recent EnKF mean innovation (mg/dL)
 	SiteOcclusionAlert bool    // True when empirical occlusion suspicion is active
+	CGMActive          bool    // True when a valid CGM reading is fresh (< 20 min at 5m cadence)
+	MinutesSinceLastCGM float64 // Age of latest non-excluded CGM reading in minutes
 }
 
 type stepVOI struct {
@@ -219,6 +223,15 @@ func ComputeNextCheck(now time.Time, forecast []ForecastPoint, lastCheck *time.T
 // BGRI risk via 5-point Gauss-Hermite quadrature, Shannon information gain, and
 // metabolic flux uncertainty) to schedule active fingerstick checks.
 func ComputeNextCheckVOI(now time.Time, forecast []ForecastPoint, lastCheck *time.Time, ctx *VOICheckContext) NextCheck {
+	if ctx != nil && ctx.CGMActive {
+		return NextCheck{
+			MinutesFromNow: 0,
+			SuggestedTime:  "",
+			Reason:         "Continuous CGM active",
+			Urgency:        "low",
+			TriggerKind:    "cgm_active",
+		}
+	}
 	var v0 stepVOI
 	if len(forecast) > 0 {
 		v0 = evaluateStepVOI(forecast[0], 0, ctx)
@@ -385,6 +398,8 @@ type LiveEnKFSnapshot struct {
 	Mode                  string // "cgm", "fingerstick", "no_data"
 	LastReading           *LatestBGReading
 	MinutesSinceLastBG    float64
+	CGMActive             bool
+	MinutesSinceLastCGM   *float64
 	ChampionParams        []float64
 	HasCalibratedChampion bool
 	EnKF                  *filter.EnKF
@@ -635,6 +650,20 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		}
 	}
 	exclusions, _ := GetExclusionWindowsInRange(simStart, now.Add(5*time.Minute))
+	var cgmActive bool
+	var minutesSinceLastCGM *float64
+	lastCGM := last
+	if !isCGM(last.Source) {
+		lastCGM, _ = GetLatestCGMReading()
+	}
+	if lastCGM != nil && !IsTimestampExcludedByReasons(lastCGM.Timestamp, exclusions, "bad_sensor") {
+		cgmAgeMin := now.Sub(lastCGM.Timestamp).Minutes()
+		if cgmAgeMin < 0 {
+			cgmAgeMin = 0
+		}
+		minutesSinceLastCGM = &cgmAgeMin
+		cgmActive = cgmAgeMin < cgmFreshnessMin()
+	}
 	siteResetApplied := make([]bool, len(exclusions))
 	// Site semantics are optional (step 2.10): profiles with SiteLifeHours == 0
 	// (MDI) have no infusion site, so no site-change resets are replayed and no
@@ -959,6 +988,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		Mode:                  mode,
 		LastReading:           last,
 		MinutesSinceLastBG:    minutesSinceLastBG,
+		CGMActive:             cgmActive,
+		MinutesSinceLastCGM:   minutesSinceLastCGM,
 		ChampionParams:        champParams,
 		HasCalibratedChampion: hasCalibrated,
 		EnKF:                  enkf,
@@ -1281,14 +1312,20 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	// Active Value-of-Information (VOI) fingerstick check scheduling combining
 	// threshold scan rules, Gauss-Hermite BGRI EVPI, Shannon info gain, and
 	// metabolic flux / occlusion signals.
+	cgmAgeForVOI := 0.0
+	if snap.MinutesSinceLastCGM != nil {
+		cgmAgeForVOI = *snap.MinutesSinceLastCGM
+	}
 	nextCheck := ComputeNextCheckVOI(now, forecast, &last.Timestamp, &VOICheckContext{
-		IOB:                iob,
-		COB:                cobGrams,
-		UpcomingCarbsG:     upcoming.UpcomingCarbsG,
-		NextMealInMin:      upcoming.NextMealInMin,
-		OnlineISMRatio:     nowISMRatio,
-		RecentMeanInnov:    nowMeanInnov,
-		SiteOcclusionAlert: siteOcclusionSuspected,
+		IOB:                 iob,
+		COB:                 cobGrams,
+		UpcomingCarbsG:      upcoming.UpcomingCarbsG,
+		NextMealInMin:       upcoming.NextMealInMin,
+		OnlineISMRatio:      nowISMRatio,
+		RecentMeanInnov:     nowMeanInnov,
+		SiteOcclusionAlert:  siteOcclusionSuspected,
+		CGMActive:           snap.CGMActive,
+		MinutesSinceLastCGM: cgmAgeForVOI,
 	})
 
 	bioStats := ComputeBioStats(BioStatsInput{
@@ -1353,6 +1390,8 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		LastBGTimestamp:        last.Timestamp.Format(time.RFC3339),
 		LastBGSource:           last.Source,
 		MinutesSinceLastBG:     minutesSinceLastBG,
+		CGMActive:              snap.CGMActive,
+		MinutesSinceLastCGM:    snap.MinutesSinceLastCGM,
 		EstimatedBG:            &estMean,
 		EstimatedBGLow:         &estLow,
 		EstimatedBGHigh:        &estHigh,

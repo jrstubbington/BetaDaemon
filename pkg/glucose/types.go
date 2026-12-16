@@ -164,15 +164,15 @@ func (m SensorMetadata) NoiseSigma(y float64) float64 {
 	return math.Max(m.NoiseFloor, m.NoiseRel*y)
 }
 
-// DefaultCGM returns sensor metadata reproducing the current CGM observation
-// noise model: sigma = max(10, 0.09*y) mg/dL (services/core/filter/enkf.go).
+// DefaultCGM returns sensor metadata for the default CGM observation noise
+// model: sigma = max(8, 0.08*y) mg/dL (8% MARD, matching Dexcom G7 ~8.2% MARD).
 // The 5-minute cadence matches the Dexcom sampling interval implicitly
 // assumed by today's sparse-gating thresholds.
 func DefaultCGM() SensorMetadata {
 	return SensorMetadata{
 		Kind:       KindCGM,
-		NoiseFloor: 10.0,
-		NoiseRel:   0.09,
+		NoiseFloor: 8.0,
+		NoiseRel:   0.08,
 		CadenceMin: 5.0,
 	}
 }

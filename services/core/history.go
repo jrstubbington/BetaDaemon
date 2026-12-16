@@ -1796,6 +1796,37 @@ func GetLatestBGReading() (*LatestBGReading, error) {
 	}, nil
 }
 
+// GetLatestCGMReading returns the newest non-fingerstick CGM reading ordered by
+// normalized timestamp, or nil when no CGM reading exists.
+func GetLatestCGMReading() (*LatestBGReading, error) {
+	conn := getDB()
+	if conn == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	var tsStr, source, trend string
+	var val float64
+	err := conn.QueryRow(`SELECT timestamp, value_mgdl, COALESCE(NULLIF(source,''), 'cgm'), COALESCE(trend, '')
+		FROM bg_readings
+		WHERE value_mgdl > 0 AND LOWER(COALESCE(NULLIF(source,''), 'cgm')) NOT IN ('fingerstick', 'fingerstick_hi')
+		ORDER BY datetime(timestamp) DESC LIMIT 1`).Scan(&tsStr, &val, &source, &trend)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ts, err := parseFlexibleTimestamp(tsStr)
+	if err != nil {
+		return nil, err
+	}
+	return &LatestBGReading{
+		Timestamp: ts,
+		ValueMgDl: val,
+		Source:    source,
+		Trend:     trend,
+	}, nil
+}
+
 // hasFreshFingerstick reports whether a non-censored capillary meter reading
 // (BGM kind via glucose.NormalizeSource) was logged within the given window
 // ending at now. This backs the coherence-gate re-anchor: the RMSE hard-lock

@@ -6,18 +6,17 @@ import (
 )
 
 // TestDefaultCGMNoiseCurve verifies DefaultCGM().NoiseSigma reproduces the
-// current CGM observation noise literals max(10, 0.09*y) from
-// services/core/filter/enkf.go, including the crossover at y = 111.11...
-// where 0.09*y overtakes the 10 mg/dL floor.
+// CGM observation noise curve max(8, 0.08*y) (8% MARD), including the
+// crossover at y = 100 where 0.08*y overtakes the 8 mg/dL floor.
 func TestDefaultCGMNoiseCurve(t *testing.T) {
 	meta := DefaultCGM()
 	if meta.Kind != KindCGM {
 		t.Fatalf("DefaultCGM().Kind = %q, want %q", meta.Kind, KindCGM)
 	}
-	for _, y := range []float64{0, 40, 80, 100, 111, 111.12, 120, 150, 200, 400} {
-		want := math.Max(10.0, 0.09*y)
+	for _, y := range []float64{0, 40, 80, 99, 100, 101, 120, 150, 200, 400} {
+		want := math.Max(8.0, 0.08*y)
 		if got := meta.NoiseSigma(y); got != want {
-			t.Errorf("DefaultCGM().NoiseSigma(%v) = %v, want max(10, 0.09*%v) = %v", y, got, y, want)
+			t.Errorf("DefaultCGM().NoiseSigma(%v) = %v, want max(8, 0.08*%v) = %v", y, got, y, want)
 		}
 	}
 }
@@ -43,8 +42,8 @@ func TestDefaultBGMNoiseCurve(t *testing.T) {
 // literals used by the EnKF observation model.
 func TestDefaultSensorMetadataFields(t *testing.T) {
 	cgm := DefaultCGM()
-	if cgm.NoiseFloor != 10.0 || cgm.NoiseRel != 0.09 {
-		t.Errorf("DefaultCGM noise = (floor %v, rel %v), want (10, 0.09)", cgm.NoiseFloor, cgm.NoiseRel)
+	if cgm.NoiseFloor != 8.0 || cgm.NoiseRel != 0.08 {
+		t.Errorf("DefaultCGM noise = (floor %v, rel %v), want (8, 0.08)", cgm.NoiseFloor, cgm.NoiseRel)
 	}
 	bgm := DefaultBGM()
 	if bgm.NoiseFloor != 4.0 || bgm.NoiseRel != 0.025 {

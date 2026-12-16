@@ -25,10 +25,10 @@ func TestEnKFSensorMetadataLegacyNoiseCurves(t *testing.T) {
 	defaultBGM := glucose.DefaultBGM()
 
 	for _, y := range obsValues {
-		wantCGM := math.Max(10.0, 0.09*y)
+		wantCGM := math.Max(8.0, 0.08*y)
 		wantBGM := math.Max(4.0, 0.025*y)
 
-		// CGM: nil Meta with "cgm", "", and unknown source must match DefaultCGM() and legacy max(10, 0.09*y).
+		// CGM: nil Meta with "cgm", "", and unknown source must match DefaultCGM() and max(8, 0.08*y).
 		for _, src := range []string{glucose.SourceCGM, "", "unknown_legacy"} {
 			fNil := NewEnKF(81.87, 1.0, 360.0, 130.0, baseParams, true)
 			fDef := NewEnKF(81.87, 1.0, 360.0, 130.0, baseParams, true)
@@ -139,8 +139,8 @@ func TestEnKFSensorMetadataKindRoutingAndCensorHigh(t *testing.T) {
 	if dCustom.ObsSigma != 10.0 { // max(6.0, 0.05*200) = 10.0
 		t.Fatalf("custom ObsSigma = %.6f, want 10.0", dCustom.ObsSigma)
 	}
-	if dDefault.ObsSigma != 18.0 { // max(10.0, 0.09*200) = 18.0
-		t.Fatalf("default CGM ObsSigma = %.6f, want 18.0", dDefault.ObsSigma)
+	if dDefault.ObsSigma != 16.0 { // max(8.0, 0.08*200) = 16.0
+		t.Fatalf("default CGM ObsSigma = %.6f, want 16.0", dDefault.ObsSigma)
 	}
 	if dCustom.PostStd >= dDefault.PostStd {
 		t.Fatalf("tighter custom sensor noise should yield tighter PostStd: custom=%.4f default=%.4f", dCustom.PostStd, dDefault.PostStd)

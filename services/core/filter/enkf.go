@@ -559,6 +559,56 @@ func (f *EnKF) scaleGlucoseAnomalies(scale float64) {
 	}
 }
 
+// seedGlucoseAnomalies injects symmetric zero-mean perturbations onto plasma,
+// tissue, and interstitial glucose states when ensemble spread has collapsed.
+func (f *EnKF) seedGlucoseAnomalies(targetStd float64) {
+	n := len(f.Models)
+	if n < 2 || targetStd <= 0 {
+		return
+	}
+	template := unitSymmetricTemplate(f.Specs, n)
+	for i, sm := range f.Models {
+		vg := sm.Params.VG
+		if vg <= 0 {
+			vg = 1.88
+		}
+		deltaBG := targetStd * template[i]
+		oldGp := sm.State[stubbington.StateGp]
+		nextGp := oldGp + deltaBG*vg
+		if nextGp < 30.0*vg {
+			nextGp = 30.0 * vg
+		}
+		deltaGp := nextGp - oldGp
+		sm.State[stubbington.StateGp] = nextGp
+		if sm.Params.K2 > 0 {
+			nextGt := sm.State[stubbington.StateGt] + deltaGp*sm.Params.K1/sm.Params.K2
+			if nextGt < 0 {
+				nextGt = 0
+			}
+			sm.State[stubbington.StateGt] = nextGt
+		}
+		nextGcgm := sm.State[stubbington.StateGcgm] + deltaBG
+		if nextGcgm < 30.0 {
+			nextGcgm = 30.0
+		}
+		sm.State[stubbington.StateGcgm] = nextGcgm
+	}
+}
+
+// inflateGlucoseSpreadTo widens glucose ensemble standard deviation from
+// currentStd up to targetStd while preserving ensemble means.
+func (f *EnKF) inflateGlucoseSpreadTo(currentStd, targetStd float64) bool {
+	if len(f.Models) < 2 || targetStd <= currentStd {
+		return false
+	}
+	if currentStd > 1e-6 {
+		f.scaleGlucoseAnomalies(targetStd / currentStd)
+	} else {
+		f.seedGlucoseAnomalies(targetStd)
+	}
+	return true
+}
+
 func (f *EnKF) applyProcessNoiseAndInflation() {
 	n := len(f.Models)
 	if n < 2 {
@@ -583,47 +633,65 @@ func (f *EnKF) applyProcessNoiseAndInflation() {
 	}
 	stdBG := math.Sqrt(varBG / float64(n-1))
 	const maxSpreadStd = 35.0
-	if stdBG >= maxSpreadStd {
-		return
-	}
+	const glucoseInflate = 1.05
+	const glucoseInflateCap = 6.0
 
 	// Structured additive process noise Q per 5-min step (scales with active IOB/COB)
 	sigmaQ := 2.5 + 0.35*math.Min(meanIOB, 8.0) + 0.03*math.Min(meanCOB, 80.0)
 	if sigmaQ > 5.0 {
 		sigmaQ = 5.0
 	}
-	targetStd := math.Min(maxSpreadStd, math.Sqrt(stdBG*stdBG+sigmaQ*sigmaQ))
-
-	if stdBG > 1e-6 {
-		f.scaleGlucoseAnomalies(targetStd / stdBG)
-	} else {
-		template := unitSymmetricTemplate(f.Specs, n)
-		for i, sm := range f.Models {
-			vg := sm.Params.VG
-			if vg <= 0 {
-				vg = 1.88
-			}
-			deltaBG := targetStd * template[i]
-			oldGp := sm.State[stubbington.StateGp]
-			nextGp := oldGp + deltaBG*vg
-			if nextGp < 30.0*vg {
-				nextGp = 30.0 * vg
-			}
-			deltaGp := nextGp - oldGp
-			sm.State[stubbington.StateGp] = nextGp
-			if sm.Params.K2 > 0 {
-				nextGt := sm.State[stubbington.StateGt] + deltaGp*sm.Params.K1/sm.Params.K2
-				if nextGt < 0 {
-					nextGt = 0
-				}
-				sm.State[stubbington.StateGt] = nextGt
-			}
-			nextGcgm := sm.State[stubbington.StateGcgm] + deltaBG
-			if nextGcgm < 30.0 {
-				nextGcgm = 30.0
-			}
-			sm.State[stubbington.StateGcgm] = nextGcgm
+	if stdBG < maxSpreadStd {
+		inflatedStd := stdBG
+		if inflatedStd < glucoseInflateCap {
+			inflatedStd = math.Min(glucoseInflateCap, inflatedStd*glucoseInflate)
 		}
+		targetStd := math.Min(maxSpreadStd, math.Sqrt(inflatedStd*inflatedStd+sigmaQ*sigmaQ))
+		if stdBG > 1e-6 {
+			f.scaleGlucoseAnomalies(targetStd / stdBG)
+		} else {
+			f.seedGlucoseAnomalies(targetStd)
+		}
+	}
+
+	// Ensure interstitial StateGcgm retains a minimum process-noise spread floor
+	// (>= sigmaQ) even when TauCGM damping + dense CGM updates compress it.
+	minGcgmStd := sigmaQ
+	var meanGcgm float64
+	for _, sm := range f.Models {
+		meanGcgm += sm.State[stubbington.StateGcgm]
+	}
+	meanGcgm /= float64(n)
+	var varGcgm float64
+	for _, sm := range f.Models {
+		d := sm.State[stubbington.StateGcgm] - meanGcgm
+		varGcgm += d * d
+	}
+	stdGcgm := math.Sqrt(varGcgm / float64(n-1))
+	if stdGcgm < minGcgmStd {
+		if stdGcgm > 1e-6 {
+			scale := minGcgmStd / stdGcgm
+			for _, sm := range f.Models {
+				v := meanGcgm + scale*(sm.State[stubbington.StateGcgm]-meanGcgm)
+				if v < 30.0 {
+					v = 30.0
+				}
+				sm.State[stubbington.StateGcgm] = v
+			}
+		} else {
+			template := unitSymmetricTemplate(f.Specs, n)
+			for i, sm := range f.Models {
+				v := meanGcgm + minGcgmStd*template[i]
+				if v < 30.0 {
+					v = 30.0
+				}
+				sm.State[stubbington.StateGcgm] = v
+			}
+		}
+	}
+
+	if stdBG >= maxSpreadStd {
+		return
 	}
 
 	const inflate = 1.02
@@ -815,6 +883,11 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	// 30-min long-gap windows scale with SensorMetadata.CadenceMin (only
 	// slower-than-5-min feeds widen them). ctx.Meta == nil => scale exactly 1.0.
 	cadenceScale := glucose.CadenceScaleOf(ctx.Meta)
+	dtSinceLastBG := f.simMinSinceCGM
+	if gapKnown {
+		dtSinceLastBG = gapMin
+	}
+	postCGMGap := !isFingerstick && dtSinceLastBG > 30.0*cadenceScale
 	fingerstickOnly := isFingerstick && (ctx.FingerstickOnly || minsSinceCGM > 20.0*cadenceScale)
 
 	sparse := fingerstickOnly || (gapKnown && gapMin > 30.0*cadenceScale)
@@ -929,10 +1002,26 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	innovRaw := innov
 	alphaRaw := 1.0 / (1.0 + math.Sqrt(R/sRaw))
 
-	// Innovation-adaptive covariance inflation (NIS > 4.0 = >2-sigma fingerstick surprise):
-	// Inflate ONLY prior glucose state anomalies so Kalman gain K_gp snaps cleanly to the
-	// fresh meter reading while parameter cross-gain uses un-inflated ensemble spread.
-	if isFingerstick && nis > 4.0 && pyy > 1e-9 {
+	// Glucose-only covariance inflation (parameter updates keep dhRaw/sRaw/alphaRaw):
+	//  1. Post-gap CGM recovery: after a >30 min CGM gap (scaled by cadence),
+	//     re-inflate glucose spread around prior mean so the first live sensor
+	//     reading snaps the filter instead of blending a stale open-loop drift.
+	//  2. Innovation-adaptive inflation (NIS > 4.0 = >2-sigma surprise) for both
+	//     fingerstick and CGM observations.
+	//  3. Persistent same-sign CGM lag inflation: when 3+ consecutive CGM
+	//     residuals share the same sign with |innov| > 6 mg/dL, widen glucose
+	//     spread so the ensemble tracks rapid unmodeled rises/falls cleanly.
+	if postCGMGap {
+		priorStd := math.Sqrt(math.Max(0.0, pyy))
+		targetStd := math.Min(100.0, math.Max(priorStd, 3.5*sigmaObs))
+		if f.inflateGlucoseSpreadTo(priorStd, targetStd) {
+			diag.Inflated = true
+			hMean, pyy = computeObsStats()
+			S = pyy + R
+			innov = obsBG - hMean
+		}
+		f.RecentInnovations = nil
+	} else if nis > 4.0 && pyy > 1e-9 {
 		gamma := (innov*innov - R) / pyy
 		maxGamma := (45.0 * 45.0) / pyy
 		if gamma > maxGamma {
@@ -944,6 +1033,20 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			hMean, pyy = computeObsStats()
 			S = pyy + R
 			innov = obsBG - hMean
+		}
+	}
+	if !isFingerstick && !postCGMGap && len(f.RecentInnovations) >= 2 && math.Abs(innov) > 9.0 {
+		prev1 := f.RecentInnovations[len(f.RecentInnovations)-1]
+		prev2 := f.RecentInnovations[len(f.RecentInnovations)-2]
+		if (innov > 0 && prev1 > 4.0 && prev2 > 4.0) || (innov < 0 && prev1 < -4.0 && prev2 < -4.0) {
+			curStd := math.Sqrt(math.Max(0.0, pyy))
+			targetStd := math.Min(35.0, math.Max(1.6*math.Abs(innov), 1.25*sigmaObs))
+			if f.inflateGlucoseSpreadTo(curStd, targetStd) {
+				diag.Inflated = true
+				hMean, pyy = computeObsStats()
+				S = pyy + R
+				innov = obsBG - hMean
+			}
 		}
 	}
 

@@ -847,3 +847,137 @@ func TestComputeCurrentStatePopulatesVOIFields(t *testing.T) {
 		t.Errorf("expected active 4.0U IOB to pull next check well inside 100m, got %+v", state.NextCheck)
 	}
 }
+
+func TestNextCheckGatedOnCGMFreshness(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+
+	// 1. Direct ComputeNextCheckVOI gating: CGMActive=true suppresses manual prompts;
+	// CGMActive=false preserves VOI scheduling.
+	lastCheck := now.Add(-150 * time.Minute)
+	activeNC := ComputeNextCheckVOI(now, flatForecast(36, 140.0), &lastCheck, &VOICheckContext{
+		IOB:                 3.0,
+		CGMActive:           true,
+		MinutesSinceLastCGM: 6.0,
+	})
+	if activeNC.TriggerKind != "cgm_active" || activeNC.SuggestedTime != "" || activeNC.MinutesFromNow != 0 {
+		t.Errorf("CGMActive=true NextCheck = %+v, want trigger_kind=cgm_active, empty suggested_time, minutes=0", activeNC)
+	}
+
+	staleNC := ComputeNextCheckVOI(now, flatForecast(36, 140.0), &lastCheck, &VOICheckContext{
+		IOB:                 0.0,
+		CGMActive:           false,
+		MinutesSinceLastCGM: 20.0,
+	})
+	if staleNC.TriggerKind == "cgm_active" || staleNC.SuggestedTime == "" {
+		t.Errorf("CGMActive=false NextCheck = %+v, want manual fallback with suggested_time", staleNC)
+	}
+
+	// 2. End-to-end ComputeCurrentStateAt cases.
+	t.Run("fresh_cgm_6m_day1_sensor_suppresses_next_check", func(t *testing.T) {
+		setupTestDB(t)
+		seedChampionParamsForSyncTest(t)
+		origNowUTC := nowUTC
+		nowUTC = func() time.Time { return now }
+		t.Cleanup(func() { nowUTC = origNowUTC })
+
+		if _, err := db.Exec(`INSERT INTO sensor_changes (timestamp, location, notes) VALUES (?, ?, ?)`,
+			now.Add(-144*time.Minute).Format("2006-01-02 15:04:05"), "Abdomen", "G7"); err != nil {
+			t.Fatalf("seed sensor change: %v", err)
+		}
+		if err := LogBGReading(now.Add(-6*time.Minute), 165.0, "cgm", "Flat"); err != nil {
+			t.Fatalf("LogBGReading cgm: %v", err)
+		}
+		invalidateOptCache()
+
+		state, err := ComputeCurrentStateAt(81.87, nil, now)
+		if err != nil {
+			t.Fatalf("ComputeCurrentStateAt: %v", err)
+		}
+		if !state.CGMActive {
+			t.Fatalf("expected CGMActive=true for 6m-old CGM, got false")
+		}
+		if state.MinutesSinceLastCGM == nil || math.Abs(*state.MinutesSinceLastCGM-6.0) > 1e-6 {
+			t.Errorf("MinutesSinceLastCGM = %v, want 6.0", state.MinutesSinceLastCGM)
+		}
+		if state.NextCheck.TriggerKind != "cgm_active" || state.NextCheck.SuggestedTime != "" {
+			t.Errorf("expected NextCheck suppressed to cgm_active, got %+v", state.NextCheck)
+		}
+	})
+
+	t.Run("fresh_cgm_with_newer_fingerstick_keeps_cgm_active", func(t *testing.T) {
+		setupTestDB(t)
+		seedChampionParamsForSyncTest(t)
+		origNowUTC := nowUTC
+		nowUTC = func() time.Time { return now }
+		t.Cleanup(func() { nowUTC = origNowUTC })
+
+		if err := LogBGReading(now.Add(-5*time.Minute), 162.0, "cgm", "Flat"); err != nil {
+			t.Fatalf("LogBGReading cgm: %v", err)
+		}
+		if err := LogBGReading(now.Add(-1*time.Minute), 168.0, "fingerstick", "Manual"); err != nil {
+			t.Fatalf("LogBGReading fingerstick: %v", err)
+		}
+		invalidateOptCache()
+
+		state, err := ComputeCurrentStateAt(81.87, nil, now)
+		if err != nil {
+			t.Fatalf("ComputeCurrentStateAt: %v", err)
+		}
+		if !state.CGMActive {
+			t.Fatalf("expected CGMActive=true when 5m-old CGM exists alongside 1m-old fingerstick")
+		}
+		if state.NextCheck.TriggerKind != "cgm_active" || state.NextCheck.SuggestedTime != "" {
+			t.Errorf("expected NextCheck suppressed to cgm_active, got %+v", state.NextCheck)
+		}
+	})
+
+	t.Run("stale_cgm_at_20m_and_30m_falls_back_to_manual_next_check", func(t *testing.T) {
+		for _, ageMin := range []int{20, 30} {
+			setupTestDB(t)
+			seedChampionParamsForSyncTest(t)
+			origNowUTC := nowUTC
+			nowUTC = func() time.Time { return now }
+			t.Cleanup(func() { nowUTC = origNowUTC })
+
+			if err := LogBGReading(now.Add(-time.Duration(ageMin)*time.Minute), 150.0, "cgm", "Flat"); err != nil {
+				t.Fatalf("LogBGReading cgm (%dm): %v", ageMin, err)
+			}
+			invalidateOptCache()
+
+			state, err := ComputeCurrentStateAt(81.87, nil, now)
+			if err != nil {
+				t.Fatalf("ComputeCurrentStateAt (%dm): %v", ageMin, err)
+			}
+			if state.CGMActive {
+				t.Errorf("age=%dm: expected CGMActive=false when CGM >= 20m old", ageMin)
+			}
+			if state.NextCheck.TriggerKind == "cgm_active" || state.NextCheck.SuggestedTime == "" {
+				t.Errorf("age=%dm: expected manual NextCheck fallback, got %+v", ageMin, state.NextCheck)
+			}
+		}
+	})
+
+	t.Run("fingerstick_only_without_cgm_preserves_manual_next_check", func(t *testing.T) {
+		setupTestDB(t)
+		seedChampionParamsForSyncTest(t)
+		origNowUTC := nowUTC
+		nowUTC = func() time.Time { return now }
+		t.Cleanup(func() { nowUTC = origNowUTC })
+
+		if err := LogBGReading(now.Add(-5*time.Minute), 150.0, "fingerstick", "Manual"); err != nil {
+			t.Fatalf("LogBGReading fingerstick: %v", err)
+		}
+		invalidateOptCache()
+
+		state, err := ComputeCurrentStateAt(81.87, nil, now)
+		if err != nil {
+			t.Fatalf("ComputeCurrentStateAt: %v", err)
+		}
+		if state.CGMActive {
+			t.Errorf("expected CGMActive=false in fingerstick-only state")
+		}
+		if state.NextCheck.TriggerKind == "cgm_active" || state.NextCheck.SuggestedTime == "" {
+			t.Errorf("expected manual NextCheck in fingerstick-only state, got %+v", state.NextCheck)
+		}
+	})
+}

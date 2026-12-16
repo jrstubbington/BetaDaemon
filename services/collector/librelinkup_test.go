@@ -287,7 +287,7 @@ func TestLibreLinkUpProviderMetadataCadenceCaveat(t *testing.T) {
 	// Noise stays on the default CGM curve until per-sensor presets land
 	// (plan step 3.6).
 	for _, y := range []float64{50, 110, 200, 400} {
-		if want := math.Max(10.0, 0.09*y); meta.NoiseSigma(y) != want {
+		if want := math.Max(8.0, 0.08*y); meta.NoiseSigma(y) != want {
 			t.Errorf("Metadata().NoiseSigma(%.0f) = %v, want default CGM %.6f", y, meta.NoiseSigma(y), want)
 		}
 	}

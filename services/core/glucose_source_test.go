@@ -39,7 +39,7 @@ func TestGlucoseSourceHelpers(t *testing.T) {
 			t.Fatalf("defaultSensorMeta(%q) = %+v, want Kind=%q", tc.src, meta, tc.wantKind)
 		}
 		for _, y := range []float64{50, 110, 200, 400} {
-			wantSigma := math.Max(10.0, 0.09*y)
+			wantSigma := math.Max(8.0, 0.08*y)
 			if tc.wantBGM {
 				wantSigma = math.Max(4.0, 0.025*y)
 			}
