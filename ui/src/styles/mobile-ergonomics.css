@@ -268,11 +268,19 @@
 }
 
 .quick-estimate-text {
-  flex: 1 1 160px;
+  flex: 1 1 180px;
   min-width: 0;
 }
 
-.quick-estimate-photo-btn {
+.quick-estimate-photo-triggers {
+  display: flex;
+  gap: 0.35rem;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+
+.quick-estimate-photo-btn,
+.quick-estimate-gallery-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -447,10 +455,85 @@
   display: flex;
   gap: 0.45rem;
   align-items: center;
+  flex-wrap: wrap;
+}
+
+.quick-estimate-save-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem 0.55rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.quick-estimate-save-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.quick-estimate-save-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: 0.35rem;
+}
+
+@media (max-width: 639px) {
+  .quick-estimate-save-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-estimate-save-name {
+    grid-column: 1 / -1;
+  }
+}
+
+.quick-estimate-save-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.quick-estimate-save-field span {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.quick-estimate-save-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem 0.42rem;
+  font-size: 0.78rem;
+}
+
+.quick-estimate-per-unit-preview {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.quick-estimate-saved-note {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.quick-estimate-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .quick-estimate-apply-btn {
-  flex: 1;
+  flex: 1 1 180px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -1,15 +1,18 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Camera, Sparkles, Plus, Trash2, X, Check } from 'lucide-react';
-import { estimateMeal, errorMessage } from '../../api';
+import { BookmarkPlus, Camera, Check, Image as ImageIcon, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { createFood, errorMessage, estimateMeal } from '../../api';
 import type {
+  FoodItem,
   MealEstimateComponent,
   MealEstimateResponse,
   MealSourceConfidence,
 } from '../../types';
 import {
   buildMealNameFromEstimate,
+  buildPerUnitFoodPayload,
   computeEstimateTotals,
   formatEstimateMacro,
+  normalizeEstimatePerUnit,
   sourceToolLabel,
 } from './quickEstimateHelpers';
 
@@ -24,10 +27,14 @@ export interface AppliedMealEstimate {
 }
 
 interface QuickEstimateBarProps {
-  onApplyEstimate: (estimate: AppliedMealEstimate) => void;
+  onApplyEstimate?: (estimate: AppliedMealEstimate) => void;
+  onFoodSaved?: (food: FoodItem) => Promise<void> | void;
 }
 
-const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) => {
+const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
+  onApplyEstimate,
+  onFoodSaved,
+}) => {
   const [text, setText] = useState('');
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string>('');
@@ -35,10 +42,31 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
   const [error, setError] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<MealEstimateResponse | null>(null);
   const [components, setComponents] = useState<MealEstimateComponent[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Per-unit Food Library save controls
+  const [saveFoodName, setSaveFoodName] = useState('');
+  const [saveDivisor, setSaveDivisor] = useState('1');
+  const [saveUnitLabel, setSaveUnitLabel] = useState('serving');
+  const [isSavingFood, setIsSavingFood] = useState(false);
+  const [saveFoodError, setSaveFoodError] = useState<string | null>(null);
+  const [savedFoodName, setSavedFoodName] = useState<string | null>(null);
+
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const totals = useMemo(() => computeEstimateTotals(components), [components]);
+  const parsedDivisor = useMemo(() => parseFloat(saveDivisor), [saveDivisor]);
+  const divisorValid = Number.isFinite(parsedDivisor) && parsedDivisor > 0;
+  const perUnitTotals = useMemo(
+    () => normalizeEstimatePerUnit(totals, parsedDivisor),
+    [totals, parsedDivisor],
+  );
   const canEstimate = !isEstimating && (text.trim().length > 0 || Boolean(imageDataUrl));
+  const canSaveToLibrary =
+    !isSavingFood &&
+    components.length > 0 &&
+    saveFoodName.trim().length > 0 &&
+    divisorValid;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -69,13 +97,19 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
     if (!canEstimate) return;
     setIsEstimating(true);
     setError(null);
+    setSaveFoodError(null);
+    setSavedFoodName(null);
     try {
       const resp = await estimateMeal({
         ...(text.trim() ? { text: text.trim() } : {}),
         ...(imageDataUrl ? { image_base64: imageDataUrl } : {}),
       });
+      const nextComponents = Array.isArray(resp.components) ? resp.components : [];
       setEstimate(resp);
-      setComponents(Array.isArray(resp.components) ? resp.components : []);
+      setComponents(nextComponents);
+      setSaveFoodName(buildMealNameFromEstimate(resp, nextComponents, text));
+      setSaveDivisor('1');
+      setSaveUnitLabel('serving');
     } catch (err: unknown) {
       setError(errorMessage(err, 'Quick Estimate failed'));
     } finally {
@@ -96,6 +130,7 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
     field: keyof MealEstimateComponent,
     rawVal: string,
   ) => {
+    setSavedFoodName(null);
     setComponents((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
@@ -110,10 +145,12 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
   };
 
   const removeComponent = (idx: number) => {
+    setSavedFoodName(null);
     setComponents((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const addCustomComponent = () => {
+    setSavedFoodName(null);
     setComponents((prev) => [
       ...prev,
       {
@@ -132,12 +169,17 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
     setEstimate(null);
     setComponents([]);
     setError(null);
+    setSaveFoodName('');
+    setSaveDivisor('1');
+    setSaveUnitLabel('serving');
+    setSaveFoodError(null);
+    setSavedFoodName(null);
   };
 
   const handleApply = () => {
-    if (!estimate || components.length === 0) return;
+    if (!estimate || components.length === 0 || !onApplyEstimate) return;
     onApplyEstimate({
-      name: buildMealNameFromEstimate(estimate, components, text),
+      name: saveFoodName.trim() || buildMealNameFromEstimate(estimate, components, text),
       carbs_g: totals.carbs_g,
       fat_g: totals.fat_g,
       protein_g: totals.protein_g,
@@ -149,6 +191,32 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
     setText('');
     clearPhoto();
   };
+
+  const handleSaveToFoodLibrary = async () => {
+    if (!canSaveToLibrary) return;
+    setIsSavingFood(true);
+    setSaveFoodError(null);
+    setSavedFoodName(null);
+    try {
+      const payload = buildPerUnitFoodPayload(
+        saveFoodName,
+        totals,
+        parsedDivisor,
+        saveUnitLabel,
+      );
+      const created = await createFood(payload);
+      setSavedFoodName(created?.name || payload.name);
+      if (onFoodSaved && created) {
+        await onFoodSaved(created);
+      }
+    } catch (err: unknown) {
+      setSaveFoodError(errorMessage(err, 'Failed to save item to Food Library'));
+    } finally {
+      setIsSavingFood(false);
+    }
+  };
+
+  const effectiveUnit = saveUnitLabel.trim() || 'serving';
 
   return (
     <div
@@ -168,39 +236,61 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
           type="text"
           className="quick-estimate-text"
           aria-label="Quick Estimate meal description"
-          placeholder="e.g. chicken burrito bowl, half rice"
+          placeholder="e.g. 2 chocolate chip cookies, or chicken bowl"
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleTextKeyDown}
           disabled={isEstimating}
         />
         <input
-          ref={fileInputRef}
+          ref={cameraInputRef}
           type="file"
           accept="image/*"
-          aria-label="Upload plate photo"
+          capture="environment"
+          aria-label="Take plate photo"
           style={{ display: 'none' }}
           onChange={handleFileChange}
         />
-        <button
-          type="button"
-          className="btn-ghost quick-estimate-photo-btn"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isEstimating}
-          title="Attach or take plate photo"
-          aria-label="Attach or take plate photo"
-        >
-          <Camera size={15} />
-          <span>Photo</span>
-        </button>
-        <button
-          type="button"
-          className="btn-secondary quick-estimate-submit-btn"
-          disabled={!canEstimate}
-          onClick={() => void runEstimate()}
-        >
-          {isEstimating ? 'Estimating...' : 'Estimate'}
-        </button>
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          aria-label="Choose photo from gallery"
+          style={{ display: 'none' }}
+          onChange={handleFileChange}
+        />
+        <div className="quick-estimate-photo-triggers">
+          <button
+            type="button"
+            className="btn-ghost quick-estimate-photo-btn"
+            onClick={() => cameraInputRef.current?.click()}
+            disabled={isEstimating}
+            title="Take photo with camera"
+            aria-label="Take photo with camera"
+          >
+            <Camera size={15} />
+            <span>Camera</span>
+          </button>
+          <button
+            type="button"
+            className="btn-ghost quick-estimate-gallery-btn"
+            onClick={() => galleryInputRef.current?.click()}
+            disabled={isEstimating}
+            title="Pick photo from gallery"
+            aria-label="Pick photo from gallery"
+          >
+            <ImageIcon size={15} />
+            <span>Gallery</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary quick-estimate-submit-btn"
+            disabled={!canEstimate}
+            onClick={() => void runEstimate()}
+          >
+            {isEstimating ? 'Estimating...' : 'Estimate'}
+          </button>
+        </div>
       </div>
 
       {imageDataUrl && (
@@ -350,15 +440,98 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({ onApplyEstimate }) 
             </button>
           </div>
 
+          <div className="quick-estimate-save-box">
+            <div className="quick-estimate-save-title">Save as Reusable Per-Unit Food</div>
+            <div className="quick-estimate-save-grid">
+              <label className="quick-estimate-save-field quick-estimate-save-name">
+                <span>Food Name</span>
+                <input
+                  type="text"
+                  aria-label="Food Library item name"
+                  value={saveFoodName}
+                  onChange={(e) => {
+                    setSavedFoodName(null);
+                    setSaveFoodName(e.target.value);
+                  }}
+                  placeholder="e.g. Homemade Cookie"
+                />
+              </label>
+              <label className="quick-estimate-save-field">
+                <span>Items / Servings</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  step="any"
+                  inputMode="decimal"
+                  aria-label="Items or servings in estimate"
+                  value={saveDivisor}
+                  onChange={(e) => {
+                    setSavedFoodName(null);
+                    setSaveDivisor(e.target.value);
+                  }}
+                />
+              </label>
+              <label className="quick-estimate-save-field">
+                <span>Unit Label</span>
+                <input
+                  type="text"
+                  aria-label="Per-unit serving label"
+                  value={saveUnitLabel}
+                  onChange={(e) => {
+                    setSavedFoodName(null);
+                    setSaveUnitLabel(e.target.value);
+                  }}
+                  placeholder="each, cookie, serving"
+                />
+              </label>
+            </div>
+            <div className="quick-estimate-per-unit-preview tabular-nums">
+              {divisorValid ? (
+                <>
+                  <strong>Per 1 {effectiveUnit}:</strong>{' '}
+                  {formatEstimateMacro(perUnitTotals.carbs_g)}g C ·{' '}
+                  {formatEstimateMacro(perUnitTotals.fat_g)}g F ·{' '}
+                  {formatEstimateMacro(perUnitTotals.protein_g)}g P ·{' '}
+                  {formatEstimateMacro(perUnitTotals.fiber_g)}g Fib
+                </>
+              ) : (
+                <span style={{ color: 'var(--status-warn-text, #f59e0b)' }}>
+                  Enter a positive item/serving count to normalize macros.
+                </span>
+              )}
+            </div>
+            {saveFoodError && (
+              <div className="quick-estimate-error" role="alert">
+                {saveFoodError}
+              </div>
+            )}
+            {savedFoodName && (
+              <div className="quick-estimate-saved-note">
+                Saved &ldquo;{savedFoodName}&rdquo; to Food Library.
+              </div>
+            )}
+          </div>
+
           <div className="quick-estimate-actions">
             <button
               type="button"
-              className="primary quick-estimate-apply-btn"
-              disabled={components.length === 0}
-              onClick={handleApply}
+              className="btn-secondary quick-estimate-save-btn"
+              disabled={!canSaveToLibrary}
+              onClick={() => void handleSaveToFoodLibrary()}
             >
-              <Check size={14} /> Use Estimate in Meal Form
+              <BookmarkPlus size={14} />{' '}
+              {isSavingFood ? 'Saving...' : 'Save to Food Library'}
             </button>
+            {onApplyEstimate && (
+              <button
+                type="button"
+                className="primary quick-estimate-apply-btn"
+                disabled={components.length === 0}
+                onClick={handleApply}
+              >
+                <Check size={14} /> Use Estimate in Meal Form
+              </button>
+            )}
             <button type="button" className="btn-ghost" onClick={clearEstimate}>
               Clear
             </button>

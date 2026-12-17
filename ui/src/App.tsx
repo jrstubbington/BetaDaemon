@@ -24,7 +24,7 @@ import {
 import { attachClinicalCurveToPoints } from './components/optimize/counterfactualHelpers';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
-import QuickEstimateBar, { type AppliedMealEstimate } from './components/MealBuilder/QuickEstimateBar';
+import type { AppliedMealEstimate } from './components/MealBuilder/QuickEstimateBar';
 import {
   triggerPhysiologyCalibration,
   fetchSyncStatus,
@@ -601,6 +601,9 @@ function App() {
       alcohol_grams: 0,
       source_confidence: est.source_confidence,
     }));
+    setFoodLibFromOptimize(false);
+    setLogType('meal');
+    setActiveTab('optimize');
     showNotification('Quick Estimate loaded into meal form', 'success');
   }, [showNotification]);
 
@@ -1639,7 +1642,6 @@ function App() {
               {logType === 'meal' ? (
                 <form onSubmit={handleSimulate} className="optimize-meal-form">
                   <div className="optimize-form-scroll custom-scroll">
-                    <QuickEstimateBar onApplyEstimate={handleApplyQuickEstimate} />
                     {upcomingSchedule && upcomingSchedule.carbs_g > 0 && (
                       <div
                         className="inset-panel tabular-nums"
@@ -2115,6 +2117,7 @@ function App() {
                 addMealBuilderRow(food.id);
                 showNotification(`Added ${food.name} to Meal Builder`, 'success');
               }}
+              onApplyQuickEstimate={handleApplyQuickEstimate}
               cameFromOptimize={foodLibFromOptimize}
               onBackToOptimize={() => {
                 setFoodLibFromOptimize(false);

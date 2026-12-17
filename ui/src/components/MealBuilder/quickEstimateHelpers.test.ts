@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMealNameFromEstimate,
+  buildPerUnitFoodPayload,
   computeEstimateTotals,
   formatEstimateMacro,
+  normalizeEstimatePerUnit,
   sourceToolLabel,
 } from './quickEstimateHelpers';
 import type { MealEstimateComponent, MealEstimateResponse } from '../../types';
@@ -88,5 +90,41 @@ describe('quickEstimateHelpers', () => {
       ),
     ).toBe('Rice + Salmon');
     expect(buildMealNameFromEstimate({ ...base, meal_name: '' }, [], 'tacos')).toBe('tacos');
+  });
+
+  it('normalizes macros per unit and falls back to divisor=1 for invalid counts', () => {
+    const totals = { carbs_g: 46, fat_g: 22, protein_g: 6, fiber_g: 2.4 };
+    expect(normalizeEstimatePerUnit(totals, 2)).toEqual({
+      carbs_g: 23,
+      fat_g: 11,
+      protein_g: 3,
+      fiber_g: 1.2,
+    });
+    expect(normalizeEstimatePerUnit(totals, 0)).toEqual(totals);
+    expect(normalizeEstimatePerUnit(totals, Number.NaN)).toEqual(totals);
+  });
+
+  it('builds a per-unit FoodUpsertPayload from normalized totals', () => {
+    const payload = buildPerUnitFoodPayload(
+      '  Chocolate Chip Cookie ',
+      { carbs_g: 46, fat_g: 22, protein_g: 6, fiber_g: 2 },
+      2,
+      ' cookie ',
+    );
+    expect(payload).toMatchObject({
+      name: 'Chocolate Chip Cookie',
+      category: 'Quick Estimate',
+      serving_desc: '1 cookie',
+      serving_count: 1,
+      serving_unit: 'cookie',
+      carbs_g: 23,
+      fat_g: 11,
+      protein_g: 3,
+      sugar_g: 0,
+      fiber_g: 1,
+      gi_tier: 'medium',
+      glycemic_index: 55,
+      source: 'vlm_scan',
+    });
   });
 });

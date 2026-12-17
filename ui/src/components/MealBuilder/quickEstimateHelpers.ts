@@ -1,4 +1,5 @@
 import type {
+  FoodUpsertPayload,
   MealEstimateComponent,
   MealEstimateResponse,
   MealEstimateTotals,
@@ -24,6 +25,44 @@ export function computeEstimateTotals(
   }
 
   return { carbs_g, fat_g, protein_g, fiber_g };
+}
+
+export function normalizeEstimatePerUnit(
+  totals: MealEstimateTotals,
+  divisor: number,
+): MealEstimateTotals {
+  const safeDivisor = Number.isFinite(divisor) && divisor > 0 ? divisor : 1;
+  return {
+    carbs_g: nonNegFinite(totals.carbs_g) / safeDivisor,
+    fat_g: nonNegFinite(totals.fat_g) / safeDivisor,
+    protein_g: nonNegFinite(totals.protein_g) / safeDivisor,
+    fiber_g: nonNegFinite(totals.fiber_g) / safeDivisor,
+  };
+}
+
+export function buildPerUnitFoodPayload(
+  name: string,
+  totals: MealEstimateTotals,
+  divisor: number,
+  unitLabel: string,
+): FoodUpsertPayload {
+  const perUnit = normalizeEstimatePerUnit(totals, divisor);
+  const unit = unitLabel.trim() || 'serving';
+  return {
+    name: name.trim(),
+    category: 'Quick Estimate',
+    serving_desc: `1 ${unit}`,
+    serving_count: 1,
+    serving_unit: unit,
+    carbs_g: perUnit.carbs_g,
+    fat_g: perUnit.fat_g,
+    protein_g: perUnit.protein_g,
+    sugar_g: 0,
+    fiber_g: perUnit.fiber_g,
+    gi_tier: 'medium',
+    glycemic_index: 55,
+    source: 'vlm_scan',
+  };
 }
 
 export function formatEstimateMacro(value: number): string {

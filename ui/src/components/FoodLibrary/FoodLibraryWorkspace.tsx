@@ -12,6 +12,7 @@ import {
 import { backfillFoodScores, deleteFood, errorMessage } from '../../api';
 import type { FoodItem } from '../../types';
 import useMediaQuery from '../../hooks/useMediaQuery';
+import QuickEstimateBar, { type AppliedMealEstimate } from '../MealBuilder/QuickEstimateBar';
 import FoodDetailPanel from './FoodDetailPanel';
 import GIAuditModal from './GIAuditModal';
 import ScanAddFoodModal, { type ScannerTab } from './ScanAddFoodModal';
@@ -37,6 +38,7 @@ interface FoodLibraryWorkspaceProps {
   foods: FoodItem[];
   onFoodsChanged: () => Promise<void> | void;
   onAddToMealBuilder: (food: FoodItem) => void;
+  onApplyQuickEstimate?: (estimate: AppliedMealEstimate) => void;
   cameFromOptimize?: boolean;
   onBackToOptimize?: () => void;
   showNotification: (msg: string, type: 'success' | 'error') => void;
@@ -46,6 +48,7 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
   foods,
   onFoodsChanged,
   onAddToMealBuilder,
+  onApplyQuickEstimate,
   cameFromOptimize = false,
   onBackToOptimize,
   showNotification,
@@ -221,6 +224,15 @@ const FoodLibraryWorkspace: React.FC<FoodLibraryWorkspaceProps> = ({
           </button>
         </div>
       </div>
+
+      <QuickEstimateBar
+        onApplyEstimate={onApplyQuickEstimate}
+        onFoodSaved={async (saved) => {
+          await onFoodsChanged();
+          setSelectedFoodId(saved.id);
+          showNotification(`Saved "${saved.name}" to Food Library`, 'success');
+        }}
+      />
 
       <div className="foodlib-split-grid">
         {/* Left Pane: Searchable & Filterable Catalog */}
