@@ -184,6 +184,7 @@ type offV3Response struct {
 }
 
 type offV3Product struct {
+	Code              string         `json:"code"`
 	ProductName       string         `json:"product_name"`
 	ProductNameEN     string         `json:"product_name_en"`
 	GenericName       string         `json:"generic_name"`
@@ -198,6 +199,83 @@ type offV3Product struct {
 	NutriscoreGrade   string         `json:"nutriscore_grade"`
 	NutritionGrades   string         `json:"nutrition_grades"`
 	AdditivesN        flexFloat      `json:"additives_n"`
+}
+
+type offSearchResponse struct {
+	Products []offV3Product `json:"products"`
+}
+
+// SearchProducts queries Open Food Facts text search and returns normalized products.
+func (c *OFFClient) SearchProducts(ctx context.Context, query string, limit int) ([]OFFProduct, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, fmt.Errorf("search query is required")
+	}
+	if limit <= 0 {
+		limit = 6
+	} else if limit > 20 {
+		limit = 20
+	}
+
+	if err := c.limiter.acquire(ctx, 2*time.Second); err != nil {
+		return nil, err
+	}
+
+	params := url.Values{}
+	params.Set("search_terms", q)
+	params.Set("search_simple", "1")
+	params.Set("action", "process")
+	params.Set("json", "1")
+	params.Set("page_size", strconv.Itoa(limit))
+	params.Set("fields", "code,product_name,product_name_en,generic_name,generic_name_en,brands,serving_size,serving_quantity,nutriments,ingredients_text,ingredients_text_en")
+
+	endpoint := fmt.Sprintf("%s/cgi/search.pl?%s", c.cfg.BaseURL, params.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build OFF search request: %w", err)
+	}
+	req.Header.Set("User-Agent", c.cfg.UserAgent)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("query open food facts search: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read OFF search response: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, ErrRateLimited
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("open food facts search returned HTTP %d", resp.StatusCode)
+	}
+
+	var parsed offSearchResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("parse OFF search JSON: %w", err)
+	}
+
+	results := make([]OFFProduct, 0, len(parsed.Products))
+	for i := range parsed.Products {
+		p := &parsed.Products[i]
+		name := firstNonEmpty(p.ProductNameEN, p.ProductName, p.GenericNameEN, p.GenericName)
+		if name == "" {
+			continue
+		}
+		if !hasNutrimentServing(p.Nutriments) && !hasNutriment100g(p.Nutriments) {
+			continue
+		}
+		prod := parseOFFProduct(NormalizeBarcode(p.Code), p)
+		if prod != nil {
+			results = append(results, *prod)
+		}
+	}
+	return results, nil
 }
 
 type flexFloat struct {
@@ -243,7 +321,10 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		return nil, ErrProductNotFound
 	}
 
-	p := env.Product
+	return parseOFFProduct(barcode, env.Product), nil
+}
+
+func parseOFFProduct(barcode string, p *offV3Product) *OFFProduct {
 	name := firstNonEmpty(p.ProductNameEN, p.ProductName, p.GenericNameEN, p.GenericName)
 	if name == "" {
 		name = fmt.Sprintf("Product %s", barcode)
@@ -381,7 +462,7 @@ func parseOFFv3Payload(barcode string, body []byte) (*OFFProduct, error) {
 		SaturatedFatG:      saturatedFatG,
 		SodiumMg:           sodiumMg,
 		AdditivesCount:     additivesCount,
-	}, nil
+	}
 }
 
 func isOFFFailureStatus(status any) bool {

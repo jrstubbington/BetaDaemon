@@ -89,7 +89,8 @@ func configureDB(conn *sql.DB) {
 		fiber_g REAL NOT NULL DEFAULT 0,
 		glycemic_index INTEGER NOT NULL DEFAULT 0,
 		caffeine_mg REAL NOT NULL DEFAULT 0.0,
-		alcohol_grams REAL NOT NULL DEFAULT 0.0
+		alcohol_grams REAL NOT NULL DEFAULT 0.0,
+		source_confidence TEXT NOT NULL DEFAULT 'verified_weighed'
 	)`)
 	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS insulin_doses (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +149,9 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`ALTER TABLE meals ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
 	if err := dbschema.EnsureAlcoholColumns(conn); err != nil {
 		log.Printf("Failed to ensure alcohol_grams columns: %v", err)
+	}
+	if err := dbschema.EnsureMealSourceConfidenceColumn(conn); err != nil {
+		log.Printf("Failed to ensure meals.source_confidence column: %v", err)
 	}
 
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_parameters (
@@ -1650,29 +1654,33 @@ type Meal struct {
 	SugarG          float64   `json:"sugar_g"`
 	FiberG          float64   `json:"fiber_g"`
 	GlycemicIndex   int       `json:"glycemic_index"`
-	CaffeineMg      float64   `json:"caffeine_mg"`
-	AlcoholGrams    float64   `json:"alcohol_grams"`
-	FoodIDs         []int     `json:"food_ids,omitempty"`
-	SolidLagMin     *float64  `json:"solid_lag_min,omitempty"`
-	MatrixCoupling  *float64  `json:"matrix_coupling,omitempty"`
-	Viscosity       *float64  `json:"viscosity,omitempty"`
-	IngredientsText string    `json:"ingredients_text,omitempty"`
-	MatrixSource    string    `json:"matrix_source,omitempty"`
+	CaffeineMg       float64   `json:"caffeine_mg"`
+	AlcoholGrams     float64   `json:"alcohol_grams"`
+	SourceConfidence string    `json:"source_confidence"`
+	FoodIDs          []int     `json:"food_ids,omitempty"`
+	SolidLagMin      *float64  `json:"solid_lag_min,omitempty"`
+	MatrixCoupling   *float64  `json:"matrix_coupling,omitempty"`
+	Viscosity        *float64  `json:"viscosity,omitempty"`
+	IngredientsText  string    `json:"ingredients_text,omitempty"`
+	MatrixSource     string    `json:"matrix_source,omitempty"`
 }
 
 const mealSelectCols = `id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index,
-	COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0), solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
+	COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0), COALESCE(NULLIF(source_confidence, ''), 'verified_weighed'),
+	solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source`
 
 func scanMealRow(scanner interface{ Scan(dest ...any) error }, m *Meal) error {
 	var tsStr string
+	var srcConf string
 	var lag, coup, visc sql.NullFloat64
 	var ing, src sql.NullString
 	if err := scanner.Scan(
 		&m.ID, &tsStr, &m.Name, &m.CarbsG, &m.FatG, &m.ProteinG, &m.SugarG, &m.FiberG, &m.GlycemicIndex,
-		&m.CaffeineMg, &m.AlcoholGrams, &lag, &coup, &visc, &ing, &src,
+		&m.CaffeineMg, &m.AlcoholGrams, &srcConf, &lag, &coup, &visc, &ing, &src,
 	); err != nil {
 		return err
 	}
+	m.SourceConfidence = dbschema.NormalizeMealSourceConfidence(srcConf)
 	if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
 		m.Timestamp = ts
 	}
@@ -1936,11 +1944,24 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		bucketTimeStr, bucketEndStr).Scan(&avgBg, &bgSrc)
 
 	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, sumCaffeine, sumAlcohol sql.NullFloat64
-	_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+	var maxConfRank sql.NullInt64
+	mealAggErr := conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
 		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
-		SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
+		SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0)),
+		MAX(CASE
+			WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'ai_estimate' THEN 2
+			WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'chain_menu_api' THEN 1
+			ELSE 0
+		END)
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
+		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol, &maxConfRank)
+	if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
+		_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+			CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
+			SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
+			FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+			bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
+	}
 
 	sumInsulinVal := queryDeduplicatedBolusSum(conn, bucketTime, bucketEnd)
 	var sumInsulin sql.NullFloat64
@@ -2013,6 +2034,16 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	if sumAlcohol.Valid && sumAlcohol.Float64 > 0 {
 		step.AlcoholGrams = sumAlcohol.Float64
 	}
+	if maxConfRank.Valid && (step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 || step.FiberG > 0) {
+		switch maxConfRank.Int64 {
+		case 2:
+			step.MealSourceConfidence = dbschema.MealSourceAIEstimate
+		case 1:
+			step.MealSourceConfidence = dbschema.MealSourceChainMenuAPI
+		default:
+			step.MealSourceConfidence = dbschema.MealSourceVerifiedWeighed
+		}
+	}
 	if sumInsulin.Valid {
 		step.ActiveInsulin = sumInsulin.Float64
 	}
@@ -2043,6 +2074,29 @@ func DeduplicateBolusesInHistory(history []mpc.TimeStep) []mpc.TimeStep {
 	return out
 }
 
+func mealSourceConfidenceRank(src string) int {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case dbschema.MealSourceAIEstimate:
+		return 3
+	case dbschema.MealSourceChainMenuAPI:
+		return 2
+	case dbschema.MealSourceVerifiedWeighed:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func mergeMealSourceConfidence(a, b string) string {
+	if mealSourceConfidenceRank(b) > mealSourceConfidenceRank(a) {
+		return dbschema.NormalizeMealSourceConfidence(b)
+	}
+	if strings.TrimSpace(a) == "" {
+		return ""
+	}
+	return dbschema.NormalizeMealSourceConfidence(a)
+}
+
 func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 	numSteps := len(history)
 	if numSteps == 0 {
@@ -2061,6 +2115,7 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 		historyWithSpread[i].SugarsG = 0.0
 		historyWithSpread[i].FiberG = 0.0
 		historyWithSpread[i].GlycemicIndex = 0.0
+		historyWithSpread[i].MealSourceConfidence = ""
 	}
 
 	for i := 0; i < numSteps; i++ {
@@ -2093,6 +2148,10 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 					giWeightedSum[i+j] += history[i].GlycemicIndex * carbPerStep
 					giCarbWeight[i+j] += carbPerStep
 				}
+				historyWithSpread[i+j].MealSourceConfidence = mergeMealSourceConfidence(
+					historyWithSpread[i+j].MealSourceConfidence,
+					history[i].MealSourceConfidence,
+				)
 			}
 		}
 	}
@@ -2559,6 +2618,11 @@ func LogMealWithFoodsAndCaffeine(ts time.Time, name string, carbs, fat, protein,
 }
 
 func LogMealWithFoodsAndForcing(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, links []MealFoodLink) (int64, error) {
+	return LogMealWithFoodsForcingAndConfidence(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, dbschema.MealSourceVerifiedWeighed, links)
+}
+
+func LogMealWithFoodsForcingAndConfidence(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, sourceConfidence string, links []MealFoodLink) (int64, error) {
+	sourceConfidence = dbschema.NormalizeMealSourceConfidence(sourceConfidence)
 	conn := getDB()
 	if conn == nil {
 		return 0, fmt.Errorf("database unavailable")
@@ -2642,10 +2706,10 @@ func LogMealWithFoodsAndForcing(ts time.Time, name string, carbs, fat, protein, 
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`
 			INSERT INTO meals (
-				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, caffeine_mg, alcohol_grams,
+				timestamp, name, carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, caffeine_mg, alcohol_grams, source_confidence,
 				solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, sourceConfidence,
 			nullFloat64Ptr(mealSnap.SolidLagMin),
 			nullFloat64Ptr(mealSnap.MatrixCoupling),
 			nullFloat64Ptr(mealSnap.Viscosity),
@@ -3111,17 +3175,18 @@ type BGReading struct {
 }
 
 type MealEvent struct {
-	ID            int     `json:"id"`
-	Timestamp     string  `json:"timestamp"`
-	Name          string  `json:"name"`
-	CarbsG        float64 `json:"carbs_g"`
-	FatG          float64 `json:"fat_g"`
-	ProteinG      float64 `json:"protein_g"`
-	SugarG        float64 `json:"sugar_g"`
-	FiberG        float64 `json:"fiber_g"`
-	GlycemicIndex int     `json:"glycemic_index"`
-	CaffeineMg    float64 `json:"caffeine_mg"`
-	AlcoholGrams  float64 `json:"alcohol_grams"`
+	ID               int     `json:"id"`
+	Timestamp        string  `json:"timestamp"`
+	Name             string  `json:"name"`
+	CarbsG           float64 `json:"carbs_g"`
+	FatG             float64 `json:"fat_g"`
+	ProteinG         float64 `json:"protein_g"`
+	SugarG           float64 `json:"sugar_g"`
+	FiberG           float64 `json:"fiber_g"`
+	GlycemicIndex    int     `json:"glycemic_index"`
+	CaffeineMg       float64 `json:"caffeine_mg"`
+	AlcoholGrams     float64 `json:"alcohol_grams"`
+	SourceConfidence string  `json:"source_confidence"`
 }
 
 type InsulinEvent struct {
@@ -3206,30 +3271,31 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	}
 
 	// Fetch Meals
-	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0) FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
+	mealRows, err := db.Query(`SELECT id, timestamp, COALESCE(name,''), carbs_g, fat_g, protein_g, sugar_g, fiber_g, glycemic_index, COALESCE(caffeine_mg, 0.0), COALESCE(alcohol_grams, 0.0), COALESCE(NULLIF(source_confidence,''), 'verified_weighed') FROM meals WHERE datetime(timestamp) >= datetime(?) ORDER BY datetime(timestamp) ASC`, startStr)
 	if err != nil {
 		return nil, err
 	}
 	defer mealRows.Close()
 	for mealRows.Next() {
 		var id int
-		var tsStr, name string
+		var tsStr, name, srcConf string
 		var carbs, fat, protein, sugar, fiber, caffeineMg, alcoholGrams float64
 		var gi int
-		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg, &alcoholGrams); err == nil {
+		if err := mealRows.Scan(&id, &tsStr, &name, &carbs, &fat, &protein, &sugar, &fiber, &gi, &caffeineMg, &alcoholGrams, &srcConf); err == nil {
 			if ts, err := parseFlexibleTimestamp(tsStr); err == nil {
 				data.Meals = append(data.Meals, MealEvent{
-					ID:            id,
-					Timestamp:     ts.Format(time.RFC3339),
-					Name:          name,
-					CarbsG:        carbs,
-					FatG:          fat,
-					ProteinG:      protein,
-					SugarG:        sugar,
-					FiberG:        fiber,
-					GlycemicIndex: gi,
-					CaffeineMg:    caffeineMg,
-					AlcoholGrams:  alcoholGrams,
+					ID:               id,
+					Timestamp:        ts.Format(time.RFC3339),
+					Name:             name,
+					CarbsG:           carbs,
+					FatG:             fat,
+					ProteinG:         protein,
+					SugarG:           sugar,
+					FiberG:           fiber,
+					GlycemicIndex:    gi,
+					CaffeineMg:       caffeineMg,
+					AlcoholGrams:     alcoholGrams,
+					SourceConfidence: dbschema.NormalizeMealSourceConfidence(srcConf),
 				})
 			}
 		}
@@ -3453,7 +3519,7 @@ func windowQuality(hist []mpc.TimeStep) (bgCount, mealCount, bolusCount int) {
 		if s.HasBG && s.BGError > 0 {
 			bgCount++
 		}
-		if s.CarbsG > 0 {
+		if s.CarbsG > 0 && !strings.EqualFold(s.MealSourceConfidence, dbschema.MealSourceAIEstimate) {
 			mealCount++
 		}
 		if s.ActiveInsulin > 0 {
@@ -3497,6 +3563,7 @@ func FetchCalibrationHistory(windowDays int) ([]mpc.TimeStep, string, bool, erro
 
 	rows, err := db.Query(`SELECT substr(timestamp, 1, 10) AS d
 		FROM meals
+		WHERE COALESCE(NULLIF(source_confidence,''), 'verified_weighed') != 'ai_estimate'
 		GROUP BY d
 		HAVING COUNT(*) >= 2
 		ORDER BY d DESC
@@ -3530,9 +3597,9 @@ func FetchCalibrationHistory(windowDays int) ([]mpc.TimeStep, string, bool, erro
 
 			var cgmCount, mealCount, bolusCount, goodMealDays int
 			_ = db.QueryRow(`SELECT COUNT(*) FROM bg_readings WHERE value_mgdl > 0 AND COALESCE(NULLIF(source,''), 'cgm') = 'cgm' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&cgmCount)
-			_ = db.QueryRow(`SELECT COUNT(*) FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&mealCount)
+			_ = db.QueryRow(`SELECT COUNT(*) FROM meals WHERE carbs_g > 0 AND COALESCE(NULLIF(source_confidence,''), 'verified_weighed') != 'ai_estimate' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&mealCount)
 			_ = db.QueryRow(`SELECT COUNT(*) FROM insulin_doses WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`, startStr, endStr).Scan(&bolusCount)
-			_ = db.QueryRow(`SELECT COUNT(*) FROM (SELECT substr(timestamp, 1, 10) AS md FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) GROUP BY md HAVING COUNT(*) >= 3)`, startStr, endStr).Scan(&goodMealDays)
+			_ = db.QueryRow(`SELECT COUNT(*) FROM (SELECT substr(timestamp, 1, 10) AS md FROM meals WHERE carbs_g > 0 AND COALESCE(NULLIF(source_confidence,''), 'verified_weighed') != 'ai_estimate' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) GROUP BY md HAVING COUNT(*) >= 3)`, startStr, endStr).Scan(&goodMealDays)
 
 			if cgmCount >= 200 && mealCount >= 6 && isWindowWellLogged(cgmCount, mealCount, bolusCount) {
 				if goodMealDays >= windowDays-1 {

@@ -24,6 +24,7 @@ type Handler struct {
 	off        *OFFClient
 	usda       *USDAClient
 	vlm        *VLMClient
+	estimator  *MealEstimator
 	syncEnrich bool
 }
 
@@ -42,11 +43,18 @@ func (h *Handler) WithUSDA(usda *USDAClient) *Handler {
 	return h
 }
 
+// WithMealEstimator attaches an OpenRouter meal estimator for /api/meals/estimate.
+func (h *Handler) WithMealEstimator(estimator *MealEstimator) *Handler {
+	h.estimator = estimator
+	return h
+}
+
 // RegisterRoutes mounts all food library and scanner endpoints onto mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/foods", h.handleFoods)
 	mux.HandleFunc("/api/foods/audit-gi", h.handleAuditGI)
 	mux.HandleFunc("/api/foodlib/backfill-scores", h.handleBackfillScores)
+	mux.HandleFunc("/api/meals/estimate", h.handleMealEstimate)
 	mux.HandleFunc("/api/scanner/health", h.handleScannerHealth)
 	mux.HandleFunc("/api/scanner/barcode/{code}", h.handleBarcodeLookup)
 	mux.HandleFunc("/api/scanner/usda/search", h.handleUSDASearch)
@@ -1035,4 +1043,45 @@ func writeJSONError(w http.ResponseWriter, status int, code, message string) {
 		"error":   code,
 		"message": message,
 	})
+}
+
+func (h *Handler) handleMealEstimate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	var req MealEstimateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON payload: "+err.Error())
+		return
+	}
+
+	if strings.TrimSpace(req.Text) == "" && strings.TrimSpace(req.ImageBase64) == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "Provide a meal description, a plate photo, or both.")
+		return
+	}
+
+	if h.estimator == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "estimator_unconfigured", "Quick Estimate service is not configured")
+		return
+	}
+
+	res, err := h.estimator.Estimate(r.Context(), req)
+	if err != nil {
+		var estErr *EstimatorError
+		if errors.As(err, &estErr) {
+			writeJSONError(w, estErr.HTTPStatus, estErr.Code, estErr.Message)
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "estimator_error", err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
 }

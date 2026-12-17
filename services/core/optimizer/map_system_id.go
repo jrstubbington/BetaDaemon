@@ -4,13 +4,23 @@ import (
 	"log"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/dbschema"
 )
+
+// AIEstimateExclusionSteps defines the postprandial horizon (4h = 48 x 5-min steps)
+// masked out of physiological calibration and ML training whenever an ai_estimate meal occurs.
+const AIEstimateExclusionSteps = 48
+
+func isAIEstimateStep(step mpc.TimeStep) bool {
+	return strings.EqualFold(strings.TrimSpace(step.MealSourceConfidence), dbschema.MealSourceAIEstimate)
+}
 
 // MAPParamSpec defines the physiological bounds and Gaussian prior for a single
 // identifiable patient-specific multiplier in the 4-parameter MAP subspace.
@@ -522,13 +532,26 @@ func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []flo
 		segActs = segActs[:0]
 	}
 
+	aiEstimateMaskSteps := 0
+	for i := 0; i < startIdx; i++ {
+		if isAIEstimateStep(history[i]) {
+			aiEstimateMaskSteps = AIEstimateExclusionSteps
+		}
+		if aiEstimateMaskSteps > 0 {
+			aiEstimateMaskSteps--
+		}
+	}
+
 	for i := startIdx; i < len(history); i++ {
 		step := history[i]
+		if isAIEstimateStep(step) {
+			aiEstimateMaskSteps = AIEstimateExclusionSteps
+		}
 		applyReplayStep(m, step, medicationDoses, &medDoseIdx)
 
 		if i > startIdx {
 			if hasObservation(step, useHasBG) {
-				if m.ActiveAlcoholLoadGrams() > stubbington.AlcoholActiveThresholdG {
+				if m.ActiveAlcoholLoadGrams() > stubbington.AlcoholActiveThresholdG || aiEstimateMaskSteps > 0 {
 					if trackDeriv {
 						segPreds = append(segPreds, 0)
 						segActs = append(segActs, 0)
@@ -570,6 +593,9 @@ func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []flo
 			m.AdvanceForcingClocks(1.0)
 		}
 		stepsSinceAnchor++
+		if aiEstimateMaskSteps > 0 {
+			aiEstimateMaskSteps--
+		}
 	}
 	flushDerivSegment()
 
@@ -1365,6 +1391,44 @@ func FilterAlcoholCalibrationWindows(windows []CalibrationWindow, weight float64
 	return filtered
 }
 
+// WindowHasAIEstimateMeal reports whether win contains an ai_estimate meal in Eval or
+// within its postprandial horizon carrying over from Context.
+func WindowHasAIEstimateMeal(win CalibrationWindow) bool {
+	maskSteps := 0
+	for _, step := range win.Context {
+		if isAIEstimateStep(step) {
+			maskSteps = AIEstimateExclusionSteps
+		}
+		if maskSteps > 0 {
+			maskSteps--
+		}
+	}
+	for _, step := range win.Eval {
+		if isAIEstimateStep(step) || maskSteps > 0 {
+			return true
+		}
+		if maskSteps > 0 {
+			maskSteps--
+		}
+	}
+	return false
+}
+
+// FilterAIEstimateCalibrationWindows excludes calibration windows overlapping ai_estimate
+// meals so unweighed restaurant/photo estimates cannot corrupt ISF/ICR/EGP parameters.
+func FilterAIEstimateCalibrationWindows(windows []CalibrationWindow) []CalibrationWindow {
+	if len(windows) == 0 {
+		return windows
+	}
+	filtered := make([]CalibrationWindow, 0, len(windows))
+	for _, win := range windows {
+		if !WindowHasAIEstimateMeal(win) {
+			filtered = append(filtered, win)
+		}
+	}
+	return filtered
+}
+
 // RunMultiWindowSystemIdPipeline fits the MAP subspace across curated multi-window
 // events (e.g. pinned Case Studies) using parallel 3-fold interleaved out-of-sample CV.
 func RunMultiWindowSystemIdPipeline(
@@ -1418,6 +1482,13 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 		windows = FilterAlcoholCalibrationWindows(windows, weight)
 		if skipped := before - len(windows); skipped > 0 {
 			log.Printf("[SystemID-MAP] Skipped %d calibration window(s) with active ethanol (>1.0g) (%d remaining)", skipped, len(windows))
+		}
+	}
+	if len(windows) > 0 {
+		before := len(windows)
+		windows = FilterAIEstimateCalibrationWindows(windows)
+		if skipped := before - len(windows); skipped > 0 {
+			log.Printf("[SystemID-MAP] Skipped %d calibration window(s) containing ai_estimate meals (%d remaining)", skipped, len(windows))
 		}
 	}
 	if len(windows) < 6 {

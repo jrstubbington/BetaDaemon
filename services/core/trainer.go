@@ -7,12 +7,14 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/dbschema"
 )
 
 // TrainSample represents a training sample to send to ML service
@@ -98,156 +100,10 @@ func StartAutonomousTrainer() {
 			if len(history) < 96 {
 				log.Println("[Trainer] Not enough history to train ML model.")
 			} else {
-				var samples []TrainSample
 				weight := loadTrainerWeight()
 				champParams := FetchChampionParameters()
 				optMeds, doseTimes := loadTrainerMedDoses(28*24 + 48)
-				scratch := solver.NewScratchBuffer(stubbington.NumStates)
-
-				for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m)
-					contextHistory := history[i : i+24]
-					targetHistory := history[i+24 : i+96]
-
-					startingBG := contextHistory[0].BGError
-					if startingBG <= 0 {
-						startingBG = 100.0
-					}
-
-					basalRate := contextHistory[0].BasalRateUHr
-					if basalRate <= 0 {
-						basalRate = 0.75
-					}
-					initialTSM := contextHistory[0].TimeSinceMeal
-					sm := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, initialTSM)
-					sm.ApplyTuning(champParams)
-					sm.EnableAutoBasal = false
-
-					medIdx := 0
-					if startTime, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
-						medIdx = optimizer.PreseedStimulantPKState(sm, startTime, optMeds)
-					}
-					sm.InjectBG(startingBG)
-
-					lstmContext := make([]mpc.TimeStep, len(contextHistory))
-					copy(lstmContext, contextHistory)
-
-					var recentContextBGs []float64
-					for k, step := range contextHistory {
-						// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
-						if step.BasalRateUHr >= 0 {
-							sm.SetBasalRate(step.BasalRateUHr)
-						}
-						sm.SetTimeSinceMeal(step.TimeSinceMeal)
-
-						var stepTime time.Time
-						if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-							stepTime = ts
-							localTS := ts.Local()
-							sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
-						}
-						applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
-
-						act := step.StepRate / 120.0
-						if act > 1.0 {
-							act = 1.0
-						}
-						sm.SetActivityLevel(act)
-
-						if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-							sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
-						}
-						if step.ActiveInsulin > 0 {
-							sm.AddInsulin(step.ActiveInsulin)
-						}
-
-						odePred := sm.GetBG()
-						odeResid := 0.0
-						if step.BGError > 0 {
-							odeResid = clampTrainerResidual(step.BGError - odePred)
-							recentContextBGs = append(recentContextBGs, step.BGError)
-							if len(recentContextBGs) > 3 {
-								recentContextBGs = recentContextBGs[1:]
-							}
-						}
-
-						endo := sm.Endocrine.GetCurrentOutputs(sm.State)
-						lstmContext[k].BGError = odeResid
-						lstmContext[k].SympSigma = endo.SympTone
-						lstmContext[k].SympTolerance = sm.State[stubbington.StateSympTolerance]
-						lstmContext[k].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
-
-						for t := 0.0; t < 5.0; t += 1.0 {
-							next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
-							sm.SetStateVector(next)
-						}
-					}
-
-					// Force match to actual BG + rate at start of evaluation window
-					if len(recentContextBGs) > 0 {
-						latestContextBG := recentContextBGs[len(recentContextBGs)-1]
-						rate := 0.0
-						if len(recentContextBGs) == 3 {
-							rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
-						} else if len(recentContextBGs) == 2 {
-							rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
-						}
-						sm.InjectBGWithRate(latestContextBG, rate)
-					} else if latestBG := contextHistory[len(contextHistory)-1].BGError; latestBG > 0 {
-						sm.InjectBG(latestBG)
-					}
-					sm.SetEGPOffset(0.0)
-
-					// Run evaluation window open-loop and calculate residuals (actual - 47-state ODE)
-					targetResiduals := make([]float64, 0, len(targetHistory))
-					for _, step := range targetHistory {
-						// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
-						if step.BasalRateUHr >= 0 {
-							sm.SetBasalRate(step.BasalRateUHr)
-						}
-						sm.SetTimeSinceMeal(step.TimeSinceMeal)
-
-						var stepTime time.Time
-						if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-							stepTime = ts
-							localTS := ts.Local()
-							sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
-						}
-						applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
-
-						act := step.StepRate / 120.0
-						if act > 1.0 {
-							act = 1.0
-						}
-						sm.SetActivityLevel(act)
-
-						if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-							sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
-						}
-						if step.ActiveInsulin > 0 {
-							sm.AddInsulin(step.ActiveInsulin)
-						}
-
-						for t := 0.0; t < 5.0; t += 1.0 {
-							next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
-							sm.SetStateVector(next)
-						}
-
-						predicted := sm.GetBG()
-						actual := step.BGError
-						if actual <= 0 || math.IsNaN(predicted) || math.IsInf(predicted, 0) {
-							targetResiduals = nil
-							break
-						}
-						targetResiduals = append(targetResiduals, actual-predicted)
-					}
-
-					if targetResiduals != nil && len(targetResiduals) == 72 {
-						samples = append(samples, TrainSample{
-							History:         lstmContext,
-							TargetResiduals: targetResiduals,
-						})
-					}
-				}
+				samples := BuildResidualTrainingSamples(history, weight, champParams, optMeds, doseTimes)
 
 				if len(samples) > 0 {
 					log.Printf("[Trainer] Sending %d 47-state residual samples to ML service...", len(samples))
@@ -269,4 +125,186 @@ func StartAutonomousTrainer() {
 			time.Sleep(24 * time.Hour)
 		}
 	}()
+}
+
+// BuildResidualTrainingSamples builds 96-step (24 context + 72 target) residual training
+// samples while excluding any window contaminated by an ai_estimate meal or its 4h postprandial horizon.
+func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champParams []float64, optMeds []optimizer.MedicationDose, doseTimes []time.Time) []TrainSample {
+	if len(history) < 96 {
+		return nil
+	}
+
+	aiContaminated := make([]bool, len(history))
+	for j, step := range history {
+		if strings.EqualFold(strings.TrimSpace(step.MealSourceConfidence), dbschema.MealSourceAIEstimate) {
+			end := j + optimizer.AIEstimateExclusionSteps
+			if end > len(history) {
+				end = len(history)
+			}
+			for k := j; k < end; k++ {
+				aiContaminated[k] = true
+			}
+		}
+	}
+
+	var samples []TrainSample
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+
+	for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m)
+		windowClean := true
+		for k := i; k < i+96; k++ {
+			if aiContaminated[k] {
+				windowClean = false
+				break
+			}
+		}
+		if !windowClean {
+			continue
+		}
+
+		contextHistory := history[i : i+24]
+		targetHistory := history[i+24 : i+96]
+
+		startingBG := contextHistory[0].BGError
+		if startingBG <= 0 {
+			startingBG = 100.0
+		}
+
+		basalRate := contextHistory[0].BasalRateUHr
+		if basalRate <= 0 {
+			basalRate = 0.75
+		}
+		initialTSM := contextHistory[0].TimeSinceMeal
+		sm := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, initialTSM)
+		sm.ApplyTuning(champParams)
+		sm.EnableAutoBasal = false
+
+		medIdx := 0
+		if startTime, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
+			medIdx = optimizer.PreseedStimulantPKState(sm, startTime, optMeds)
+		}
+		sm.InjectBG(startingBG)
+
+		lstmContext := make([]mpc.TimeStep, len(contextHistory))
+		copy(lstmContext, contextHistory)
+
+		var recentContextBGs []float64
+		for k, step := range contextHistory {
+			// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
+			if step.BasalRateUHr >= 0 {
+				sm.SetBasalRate(step.BasalRateUHr)
+			}
+			sm.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			var stepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
+				localTS := ts.Local()
+				sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
+			}
+			applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
+
+			act := step.StepRate / 120.0
+			if act > 1.0 {
+				act = 1.0
+			}
+			sm.SetActivityLevel(act)
+
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				sm.AddInsulin(step.ActiveInsulin)
+			}
+
+			odePred := sm.GetBG()
+			odeResid := 0.0
+			if step.BGError > 0 {
+				odeResid = clampTrainerResidual(step.BGError - odePred)
+				recentContextBGs = append(recentContextBGs, step.BGError)
+				if len(recentContextBGs) > 3 {
+					recentContextBGs = recentContextBGs[1:]
+				}
+			}
+
+			endo := sm.Endocrine.GetCurrentOutputs(sm.State)
+			lstmContext[k].BGError = odeResid
+			lstmContext[k].SympSigma = endo.SympTone
+			lstmContext[k].SympTolerance = sm.State[stubbington.StateSympTolerance]
+			lstmContext[k].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+
+			for t := 0.0; t < 5.0; t += 1.0 {
+				next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
+				sm.SetStateVector(next)
+			}
+		}
+
+		// Force match to actual BG + rate at start of evaluation window
+		if len(recentContextBGs) > 0 {
+			latestContextBG := recentContextBGs[len(recentContextBGs)-1]
+			rate := 0.0
+			if len(recentContextBGs) == 3 {
+				rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
+			} else if len(recentContextBGs) == 2 {
+				rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
+			}
+			sm.InjectBGWithRate(latestContextBG, rate)
+		} else if latestBG := contextHistory[len(contextHistory)-1].BGError; latestBG > 0 {
+			sm.InjectBG(latestBG)
+		}
+		sm.SetEGPOffset(0.0)
+
+		// Run evaluation window open-loop and calculate residuals (actual - 47-state ODE)
+		targetResiduals := make([]float64, 0, len(targetHistory))
+		for _, step := range targetHistory {
+			// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
+			if step.BasalRateUHr >= 0 {
+				sm.SetBasalRate(step.BasalRateUHr)
+			}
+			sm.SetTimeSinceMeal(step.TimeSinceMeal)
+
+			var stepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+				stepTime = ts
+				localTS := ts.Local()
+				sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
+			}
+			applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
+
+			act := step.StepRate / 120.0
+			if act > 1.0 {
+				act = 1.0
+			}
+			sm.SetActivityLevel(act)
+
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				sm.AddInsulin(step.ActiveInsulin)
+			}
+
+			for t := 0.0; t < 5.0; t += 1.0 {
+				next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
+				sm.SetStateVector(next)
+			}
+
+			predicted := sm.GetBG()
+			actual := step.BGError
+			if actual <= 0 || math.IsNaN(predicted) || math.IsInf(predicted, 0) {
+				targetResiduals = nil
+				break
+			}
+			targetResiduals = append(targetResiduals, actual-predicted)
+		}
+
+		if targetResiduals != nil && len(targetResiduals) == 72 {
+			samples = append(samples, TrainSample{
+				History:         lstmContext,
+				TargetResiduals: targetResiduals,
+			})
+		}
+	}
+
+	return samples
 }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Coffee, Syringe, Droplet, Activity, Radio, AlertTriangle } from 'lucide-react';
-import type { CurrentStateResponse, EditableEvent } from '../../types';
+import type { CurrentStateResponse, EditableEvent, MealSourceConfidence } from '../../types';
 import {
   updateMeal,
   deleteMealById,
@@ -66,6 +66,9 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
   const [gi, setGi] = useState(event.kind === 'meal' ? String(event.glycemic_index) : '0');
   const [caffeine, setCaffeine] = useState(event.kind === 'meal' ? String(event.caffeine_mg ?? 0) : '0');
   const [alcohol, setAlcohol] = useState(event.kind === 'meal' ? String(event.alcohol_grams ?? 0) : '0');
+  const [sourceConfidence, setSourceConfidence] = useState<MealSourceConfidence>(
+    event.kind === 'meal' ? (event.source_confidence ?? 'verified_weighed') : 'verified_weighed'
+  );
 
   // Bolus fields
   const [units, setUnits] = useState(event.kind === 'bolus' ? String(event.units) : '0');
@@ -112,6 +115,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
       setGi(String(event.glycemic_index));
       setCaffeine(String(event.caffeine_mg ?? 0));
       setAlcohol(String(event.alcohol_grams ?? 0));
+      setSourceConfidence(event.source_confidence ?? 'verified_weighed');
     } else if (event.kind === 'bolus') {
       setUnits(String(event.units));
       setBolusType(event.type || 'rapid');
@@ -173,6 +177,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
           glycemic_index: giVal,
           caffeine_mg: caff,
           alcohol_grams: alc,
+          source_confidence: sourceConfidence,
         });
         showNotification('Meal updated and metabolic state replayed', 'success');
         await onSaved(resp.state);
@@ -407,6 +412,18 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
                     onChange={(e) => setAlcohol(e.target.value)}
                     style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
                   />
+                </div>
+                <div className="input-group" style={{ gridColumn: '1 / -1' }}>
+                  <label>Source Confidence</label>
+                  <select
+                    value={sourceConfidence}
+                    onChange={(e) => setSourceConfidence(e.target.value as MealSourceConfidence)}
+                    style={{ padding: '0.6rem 0.8rem', fontSize: '0.95rem' }}
+                  >
+                    <option value="verified_weighed">Verified / Weighed</option>
+                    <option value="chain_menu_api">Chain Menu API</option>
+                    <option value="ai_estimate">AI Estimate (Excluded from calibration)</option>
+                  </select>
                 </div>
               </div>
             </>

@@ -192,6 +192,38 @@ class MLServiceSafetyTests(unittest.TestCase):
             self.assertEqual(code, 200, payload)
             self.assertEqual(predict_modes, [False])
 
+    def test_train_batch_excludes_ai_estimate_samples(self):
+        model = ResidualLSTM(input_dim=INPUT_DIM, hidden_dim=16, num_layers=2, output_dim=OUTPUT_DIM)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+        sample_level_ai = _make_sample(1.0)
+        sample_level_ai["source_confidence"] = "ai_estimate"
+
+        step_level_ai = _make_sample(1.0)
+        step_level_ai["history"][5]["meal_source_confidence"] = "ai_estimate"
+
+        verified_1 = _make_sample(0.5)
+        verified_1["history"][0]["meal_source_confidence"] = "verified_weighed"
+        verified_2 = _make_sample(-0.5)
+        verified_2["source_confidence"] = "chain_menu_api"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "model.pt")
+            # Only AI-estimate samples -> skipped so fewer than 2 valid samples remain -> returns 0.0 without creating checkpoint
+            res_only_ai = ml_trainer.train_batch(model, opt, [sample_level_ai, step_level_ai], model_path=dest)
+            self.assertEqual(res_only_ai, 0.0)
+            self.assertFalse(os.path.exists(dest))
+
+            # Mix with 2 verified samples -> trains only on the 2 verified samples
+            with mock.patch.object(ml_trainer, "extract_sequence", wraps=ml_trainer.extract_sequence) as spy_extract:
+                ml_trainer.train_batch(
+                    model,
+                    opt,
+                    [sample_level_ai, step_level_ai, verified_1, verified_2],
+                    model_path=dest,
+                )
+            self.assertEqual(spy_extract.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

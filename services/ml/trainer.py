@@ -52,6 +52,15 @@ def _atomic_save_state_dict(state_dict, dest_path):
         raise
 
 
+def _is_ai_estimate_sample(sample):
+    if str(sample.get("source_confidence", "") or "").strip().lower() == "ai_estimate":
+        return True
+    for step in sample.get("history", []) or []:
+        if isinstance(step, dict) and str(step.get("meal_source_confidence", "") or "").strip().lower() == "ai_estimate":
+            return True
+    return False
+
+
 def train_batch(model, optimizer, samples, model_path=None):
     if not samples or len(samples) < 2:
         return 0.0
@@ -59,10 +68,12 @@ def train_batch(model, optimizer, samples, model_path=None):
     target_path = model_path or MODEL_PATH
     criterion = shape_loss
 
-    # Pre-process all samples into tensors
+    # Pre-process all samples into tensors, excluding ai_estimate meals
     X_all = []
     Y_all = []
     for sample in samples:
+        if _is_ai_estimate_sample(sample):
+            continue
         hist_seq_raw = sample.get("history", [])
         targets = sample.get("target_residuals", [])
         if len(hist_seq_raw) != 24 or len(targets) != OUTPUT_DIM:

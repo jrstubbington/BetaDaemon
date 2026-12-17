@@ -559,3 +559,53 @@ func TestApplyProviderColumnsCoreFirstDB(t *testing.T) {
 		t.Errorf("core-first insulin row = (%v, %d, %q, %q), want (6, 120, '', '')", units, dur, form, mode)
 	}
 }
+
+func TestEnsureMealSourceConfidenceColumnIdempotentAndDefaults(t *testing.T) {
+	db := openTestDB(t)
+
+	// Missing meals table is a no-op.
+	if err := EnsureMealSourceConfidenceColumn(db); err != nil {
+		t.Fatalf("EnsureMealSourceConfidenceColumn on empty db: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		CREATE TABLE meals (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp DATETIME NOT NULL,
+			name TEXT NOT NULL DEFAULT '',
+			carbs_g REAL NOT NULL DEFAULT 0
+		);
+		INSERT INTO meals (timestamp, name, carbs_g) VALUES ('2026-12-05 12:00:00', 'Weighed Oats', 45);
+	`); err != nil {
+		t.Fatalf("seed legacy meals: %v", err)
+	}
+
+	if err := EnsureMealSourceConfidenceColumn(db); err != nil {
+		t.Fatalf("EnsureMealSourceConfidenceColumn #1: %v", err)
+	}
+	if err := EnsureMealSourceConfidenceColumn(db); err != nil {
+		t.Fatalf("EnsureMealSourceConfidenceColumn #2: %v", err)
+	}
+
+	var srcConf string
+	if err := db.QueryRow(`SELECT source_confidence FROM meals WHERE name = 'Weighed Oats'`).Scan(&srcConf); err != nil {
+		t.Fatalf("query meals.source_confidence: %v", err)
+	}
+	if srcConf != MealSourceVerifiedWeighed {
+		t.Errorf("legacy meal source_confidence = %q, want %q", srcConf, MealSourceVerifiedWeighed)
+	}
+
+	if !IsValidMealSourceConfidence("") || !IsValidMealSourceConfidence("verified_weighed") ||
+		!IsValidMealSourceConfidence("chain_menu_api") || !IsValidMealSourceConfidence("AI_ESTIMATE") {
+		t.Errorf("expected valid source_confidence values to pass validation")
+	}
+	if IsValidMealSourceConfidence("guessed") {
+		t.Errorf("expected unknown source_confidence to fail validation")
+	}
+	if got := NormalizeMealSourceConfidence(" AI_Estimate "); got != MealSourceAIEstimate {
+		t.Errorf("NormalizeMealSourceConfidence = %q, want %q", got, MealSourceAIEstimate)
+	}
+	if got := NormalizeMealSourceConfidence(""); got != MealSourceVerifiedWeighed {
+		t.Errorf("NormalizeMealSourceConfidence(\"\") = %q, want %q", got, MealSourceVerifiedWeighed)
+	}
+}

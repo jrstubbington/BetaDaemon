@@ -561,6 +561,7 @@ export const updateMeal = (
     glycemic_index?: number;
     caffeine_mg?: number;
     alcohol_grams?: number;
+    source_confidence?: import('./types').MealSourceConfidence;
   }
 ) => put<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 
@@ -577,6 +578,7 @@ export const patchMeal = (
     glycemic_index: number;
     caffeine_mg: number;
     alcohol_grams: number;
+    source_confidence: import('./types').MealSourceConfidence;
   }>
 ) => patch<import('./types').EventMutationResponse>(`/api/meals/${id}`, payload);
 
@@ -642,6 +644,9 @@ export interface StatusResponse {
 
 export const logMeal = (data: unknown) =>
   post<StatusResponse>('/api/log/meal', data);
+
+export const estimateMeal = (payload: import('./types').MealEstimateRequest) =>
+  post<import('./types').MealEstimateResponse>('/api/meals/estimate', payload);
 
 export const logInsulin = (data: unknown) =>
   post<StatusResponse>('/api/log/insulin', data);

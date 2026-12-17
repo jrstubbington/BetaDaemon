@@ -22,6 +22,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/dbschema"
 	"betadaemon/pkg/delivery"
 )
 
@@ -1700,10 +1701,11 @@ type LogMealRequest struct {
 	SugarG        float64        `json:"sugar_g"`
 	FiberG        float64        `json:"fiber_g"`
 	GlycemicIndex int            `json:"glycemic_index"`
-	CaffeineMg    float64        `json:"caffeine_mg"`
-	AlcoholGrams  float64        `json:"alcohol_grams"`
-	FoodLinks     []MealFoodLink `json:"food_links,omitempty"`
-	FoodIDs       []int          `json:"food_ids,omitempty"`
+	CaffeineMg       float64        `json:"caffeine_mg"`
+	AlcoholGrams     float64        `json:"alcohol_grams"`
+	SourceConfidence string         `json:"source_confidence,omitempty"`
+	FoodLinks        []MealFoodLink `json:"food_links,omitempty"`
+	FoodIDs          []int          `json:"food_ids,omitempty"`
 }
 
 func handleLogMeal(w http.ResponseWriter, r *http.Request) {
@@ -1725,8 +1727,13 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 	if alcoholGrams < 0 || math.IsNaN(alcoholGrams) || math.IsInf(alcoholGrams, 0) {
 		alcoholGrams = 0
 	}
+	if !dbschema.IsValidMealSourceConfidence(req.SourceConfidence) {
+		http.Error(w, "invalid source_confidence: must be verified_weighed, chain_menu_api, or ai_estimate", http.StatusBadRequest)
+		return
+	}
+	sourceConfidence := dbschema.NormalizeMealSourceConfidence(req.SourceConfidence)
 	links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-	if _, err := LogMealWithFoodsAndForcing(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, links); err != nil {
+	if _, err := LogMealWithFoodsForcingAndConfidence(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1793,6 +1800,7 @@ type ExecutePlanRequest struct {
 	GlycemicIndex       int                    `json:"glycemic_index"`
 	CaffeineMg          float64                `json:"caffeine_mg"`
 	AlcoholGrams        float64                `json:"alcohol_grams"`
+	SourceConfidence    string                 `json:"source_confidence,omitempty"`
 	DeliveryMode        string                 `json:"delivery_mode"`
 	ImmediateUnits      float64                `json:"immediate_units"`
 	DelayedUnits        float64                `json:"delayed_units"`
@@ -1818,6 +1826,11 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !dbschema.IsValidMealSourceConfidence(req.SourceConfidence) {
+		http.Error(w, "invalid source_confidence: must be verified_weighed, chain_menu_api, or ai_estimate", http.StatusBadRequest)
+		return
+	}
+	sourceConfidence := dbschema.NormalizeMealSourceConfidence(req.SourceConfidence)
 
 	now := nowUTC().UTC()
 	var mealTime, immTime time.Time
@@ -1853,7 +1866,7 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 || caffeineMg > 0 || alcoholGrams > 0 {
 		links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-		if _, err := LogMealWithFoodsAndForcing(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, links); err != nil {
+		if _, err := LogMealWithFoodsForcingAndConfidence(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -2489,11 +2502,13 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/sync/status", handleSyncStatus)
 	mux.HandleFunc("/api/settings", handleSettings)
 	foodStore := foodlib.NewStoreWithProvider(getDB)
+	offClient := foodlib.NewOFFClientFromEnv(foodStore)
+	usdaClient := foodlib.NewUSDAClientFromEnv(foodStore)
 	foodHandler := foodlib.NewHandler(
 		foodStore,
-		foodlib.NewOFFClientFromEnv(foodStore),
+		offClient,
 		foodlib.NewVLMClientFromEnv(),
-	).WithUSDA(foodlib.NewUSDAClientFromEnv(foodStore))
+	).WithUSDA(usdaClient).WithMealEstimator(foodlib.NewMealEstimatorFromEnv(foodStore, usdaClient, offClient))
 	foodHandler.RegisterRoutes(mux)
 
 	mux.HandleFunc("/api/meals", func(w http.ResponseWriter, r *http.Request) {

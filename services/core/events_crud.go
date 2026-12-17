@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"betadaemon/pkg/dbschema"
 )
 
 var (
@@ -95,8 +97,18 @@ func UpdateMealFullWithCaffeine(id int, ts time.Time, name string, carbs, fat, p
 	return UpdateMealFullWithForcing(id, ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, existing.AlcoholGrams)
 }
 
-// UpdateMealFullWithForcing updates all editable fields of a meal including caffeine_mg and alcohol_grams.
+// UpdateMealFullWithForcing updates all editable fields of a meal including caffeine_mg and alcohol_grams,
+// preserving existing source_confidence.
 func UpdateMealFullWithForcing(id int, ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64) (*Meal, time.Time, error) {
+	existing, err := GetMealByID(id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return UpdateMealFullWithConfidence(id, ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, existing.SourceConfidence)
+}
+
+// UpdateMealFullWithConfidence updates all editable fields of a meal including caffeine_mg, alcohol_grams, and source_confidence.
+func UpdateMealFullWithConfidence(id int, ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, sourceConfidence string) (*Meal, time.Time, error) {
 	conn := getDB()
 	if conn == nil {
 		return nil, time.Time{}, fmt.Errorf("database unavailable")
@@ -111,11 +123,12 @@ func UpdateMealFullWithForcing(id int, ts time.Time, name string, carbs, fat, pr
 	if !isFiniteNonNeg(alcoholGrams) {
 		alcoholGrams = 0
 	}
+	sourceConfidence = dbschema.NormalizeMealSourceConfidence(sourceConfidence)
 	tsUTC := ts.UTC()
 	tsStr := tsUTC.Format("2006-01-02 15:04:05")
 	res, err := conn.Exec(
-		`UPDATE meals SET timestamp = ?, name = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?, glycemic_index = ?, caffeine_mg = ?, alcohol_grams = ? WHERE id = ?`,
-		tsStr, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, id,
+		`UPDATE meals SET timestamp = ?, name = ?, carbs_g = ?, fat_g = ?, protein_g = ?, sugar_g = ?, fiber_g = ?, glycemic_index = ?, caffeine_mg = ?, alcohol_grams = ?, source_confidence = ? WHERE id = ?`,
+		tsStr, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, id,
 	)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -712,8 +725,9 @@ type UpdateMealRequest struct {
 	SugarG        *float64 `json:"sugar_g"`
 	FiberG        *float64 `json:"fiber_g"`
 	GlycemicIndex *int     `json:"glycemic_index"`
-	CaffeineMg    *float64 `json:"caffeine_mg"`
-	AlcoholGrams  *float64 `json:"alcohol_grams"`
+	CaffeineMg       *float64 `json:"caffeine_mg"`
+	AlcoholGrams     *float64 `json:"alcohol_grams"`
+	SourceConfidence *string  `json:"source_confidence"`
 }
 
 type UpdateBolusRequest struct {
@@ -824,6 +838,14 @@ func updateMealAndReplay(w http.ResponseWriter, id int, req UpdateMealRequest) {
 	if req.AlcoholGrams != nil {
 		alcoholGrams = *req.AlcoholGrams
 	}
+	sourceConfidence := existing.SourceConfidence
+	if req.SourceConfidence != nil {
+		if !dbschema.IsValidMealSourceConfidence(*req.SourceConfidence) {
+			writeJSONError(w, http.StatusBadRequest, "invalid source_confidence: must be verified_weighed, chain_menu_api, or ai_estimate")
+			return
+		}
+		sourceConfidence = dbschema.NormalizeMealSourceConfidence(*req.SourceConfidence)
+	}
 
 	if !isFiniteNonNeg(carbs) || !isFiniteNonNeg(fat) || !isFiniteNonNeg(protein) || !isFiniteNonNeg(sugar) || !isFiniteNonNeg(fiber) {
 		writeJSONError(w, http.StatusBadRequest, "meal macronutrients must be finite and non-negative")
@@ -842,7 +864,7 @@ func updateMealAndReplay(w http.ResponseWriter, id int, req UpdateMealRequest) {
 		return
 	}
 
-	updated, earliestTS, err := UpdateMealFullWithForcing(id, ts, name, carbs, fat, protein, sugar, fiber, gi, caffeineMg, alcoholGrams)
+	updated, earliestTS, err := UpdateMealFullWithConfidence(id, ts, name, carbs, fat, protein, sugar, fiber, gi, caffeineMg, alcoholGrams, sourceConfidence)
 	if err != nil {
 		writeJSONError(w, mapCRUDErrorStatus(err), err.Error())
 		return

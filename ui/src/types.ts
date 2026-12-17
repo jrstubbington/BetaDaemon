@@ -417,6 +417,8 @@ export interface HistoricalBGReading {
   trend?: string;
 }
 
+export type MealSourceConfidence = 'verified_weighed' | 'chain_menu_api' | 'ai_estimate';
+
 export interface HistoricalMealEvent {
   id: number;
   name?: string;
@@ -429,6 +431,7 @@ export interface HistoricalMealEvent {
   glycemic_index?: number;
   caffeine_mg?: number;
   alcohol_grams?: number;
+  source_confidence?: MealSourceConfidence;
 }
 
 export interface HistoricalInsulinEvent {
@@ -487,6 +490,7 @@ export type EditableEvent =
       glycemic_index: number;
       caffeine_mg?: number;
       alcohol_grams?: number;
+      source_confidence?: MealSourceConfidence;
     }
   | {
       kind: 'bolus';
@@ -1358,4 +1362,37 @@ export interface DeviceHistoryItem {
   notes?: string;
   is_seed: boolean;
   active: boolean;
+}
+
+// ── Quick Estimate (/api/meals/estimate) ─────────────────────────────────
+export interface MealEstimateComponent {
+  name: string;
+  portion_desc: string;
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  fiber_g: number;
+  source_tool: string;
+}
+
+export interface MealEstimateTotals {
+  carbs_g: number;
+  fat_g: number;
+  protein_g: number;
+  fiber_g: number;
+}
+
+export interface MealEstimateRequest {
+  text?: string;
+  image_base64?: string;
+}
+
+export interface MealEstimateResponse {
+  meal_name: string;
+  components: MealEstimateComponent[];
+  totals: MealEstimateTotals;
+  confidence: string;
+  source_confidence: MealSourceConfidence;
+  model: string;
+  tool_calls_made: number;
 }

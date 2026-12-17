@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -489,6 +490,81 @@ func (s *Store) ListFoods() ([]FoodItem, error) {
 		applyEffectiveServing(&foods[i], byFood[foods[i].ID])
 	}
 	return foods, nil
+}
+
+// SearchFoods searches the user's saved Food Library by tokenized match against
+// name, brand, and category, returning up to limit (default 8, max 20) best matches.
+func (s *Store) SearchFoods(query string, limit int) ([]FoodItem, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return []FoodItem{}, nil
+	}
+	if limit <= 0 {
+		limit = 8
+	} else if limit > 20 {
+		limit = 20
+	}
+
+	foods, err := s.ListFoods()
+	if err != nil {
+		return nil, err
+	}
+
+	tokens := strings.Fields(q)
+	type scoredFood struct {
+		item  FoodItem
+		score int
+	}
+	var matches []scoredFood
+	for _, f := range foods {
+		nameLower := strings.ToLower(strings.TrimSpace(f.Name))
+		brandLower := strings.ToLower(strings.TrimSpace(f.Brand))
+		catLower := strings.ToLower(strings.TrimSpace(f.Category))
+		haystack := strings.TrimSpace(nameLower + " " + brandLower + " " + catLower)
+
+		score := 0
+		if nameLower == q {
+			score += 100
+		} else if strings.HasPrefix(nameLower, q) {
+			score += 60
+		} else if strings.Contains(nameLower, q) {
+			score += 40
+		}
+
+		matchedTokens := 0
+		for _, tok := range tokens {
+			if strings.Contains(nameLower, tok) {
+				matchedTokens++
+				score += 15
+			} else if strings.Contains(haystack, tok) {
+				matchedTokens++
+				score += 8
+			}
+		}
+		if matchedTokens == 0 {
+			continue
+		}
+		if matchedTokens == len(tokens) {
+			score += 25
+		}
+		matches = append(matches, scoredFood{item: f, score: score})
+	}
+
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return strings.ToLower(matches[i].item.Name) < strings.ToLower(matches[j].item.Name)
+	})
+
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	out := make([]FoodItem, len(matches))
+	for i, m := range matches {
+		out[i] = m.item
+	}
+	return out, nil
 }
 
 // GetFoodByID returns a single food item by primary key.

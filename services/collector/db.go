@@ -51,7 +51,8 @@ func InitDB(filepath string) *sql.DB {
 		protein_g REAL NOT NULL,
 		sugar_g REAL NOT NULL,
 		caffeine_mg REAL NOT NULL DEFAULT 0.0,
-		alcohol_grams REAL NOT NULL DEFAULT 0.0
+		alcohol_grams REAL NOT NULL DEFAULT 0.0,
+		source_confidence TEXT NOT NULL DEFAULT 'verified_weighed'
 	);
 
 	CREATE TABLE IF NOT EXISTS foods (
@@ -64,7 +65,8 @@ func InitDB(filepath string) *sql.DB {
 		protein_g REAL NOT NULL,
 		sugar_g REAL NOT NULL,
 		caffeine_mg REAL NOT NULL DEFAULT 0.0,
-		alcohol_grams REAL NOT NULL DEFAULT 0.0
+		alcohol_grams REAL NOT NULL DEFAULT 0.0,
+		source_confidence TEXT NOT NULL DEFAULT 'verified_weighed'
 	);
 
 	CREATE TABLE IF NOT EXISTS activity_data (
@@ -103,6 +105,9 @@ func InitDB(filepath string) *sql.DB {
 	_, _ = db.Exec(`ALTER TABLE foods ADD COLUMN caffeine_mg REAL NOT NULL DEFAULT 0.0`)
 	if err := dbschema.EnsureAlcoholColumns(db); err != nil {
 		log.Printf("Failed to ensure alcohol_grams columns: %v", err)
+	}
+	if err := dbschema.EnsureMealSourceConfidenceColumn(db); err != nil {
+		log.Printf("Failed to ensure meals.source_confidence column: %v", err)
 	}
 	if err := dbschema.ApplyProviderColumns(db); err != nil {
 		log.Printf("Failed to apply provider schema columns: %v", err)

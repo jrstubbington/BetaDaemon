@@ -24,6 +24,7 @@ import {
 import { attachClinicalCurveToPoints } from './components/optimize/counterfactualHelpers';
 import FoodLibraryWorkspace from './components/FoodLibrary/FoodLibraryWorkspace';
 import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
+import QuickEstimateBar, { type AppliedMealEstimate } from './components/MealBuilder/QuickEstimateBar';
 import {
   triggerPhysiologyCalibration,
   fetchSyncStatus,
@@ -84,6 +85,7 @@ import type {
   ClinicalSettings,
   ResultsData,
   PumpProfile,
+  MealSourceConfidence,
 } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import SimulationSettingsModal from './components/modals/SimulationSettingsModal';
@@ -177,6 +179,7 @@ function App() {
     caffeine_mg: 0.0,
     alcohol_grams: 0.0,
     glycemic_index: 0,
+    source_confidence: 'verified_weighed' as MealSourceConfidence,
     infusion_site: 'Abdomen',
     model_type: 'stubbington',
     delivery_mode: 'extended_wave' as 'extended_wave' | 'split_bolus',
@@ -297,6 +300,7 @@ function App() {
 
   const addMealBuilderRow = useCallback((foodId: number) => {
     setMealBuilderRows((prev) => [...prev, createMealBuilderRow(foodId)]);
+    setFormData((prev) => (prev.source_confidence === 'verified_weighed' ? prev : { ...prev, source_confidence: 'verified_weighed' }));
   }, []);
 
   const updateMealBuilderRowQuantity = useCallback((rowId: string, quantity: string) => {
@@ -580,6 +584,25 @@ function App() {
       }
     };
   }, []);
+
+  const handleApplyQuickEstimate = useCallback((est: AppliedMealEstimate) => {
+    setMealBuilderRows([]);
+    setManualMacrosOpen(true);
+    setCaffeineTouched(false);
+    setFormData((prev) => ({
+      ...prev,
+      name: est.name,
+      carbs_g: est.carbs_g,
+      fat_g: est.fat_g,
+      protein_g: est.protein_g,
+      fiber_g: est.fiber_g,
+      sugar_g: est.sugar_g,
+      caffeine_mg: 0,
+      alcohol_grams: 0,
+      source_confidence: est.source_confidence,
+    }));
+    showNotification('Quick Estimate loaded into meal form', 'success');
+  }, [showNotification]);
 
   // Latest-value refs keep loadLeaderboard's identity stable across
   // evalHours / leaderboardSortBy changes, so the tab-activation effect does
@@ -1022,6 +1045,7 @@ function App() {
           caffeine_mg: finalCaffeine,
           alcohol_grams: finalAlcohol,
           glycemic_index: finalGI,
+          source_confidence: mealBuilderRows.length > 0 ? 'verified_weighed' : formData.source_confidence,
           ...(foodLinks ? { food_links: foodLinks, food_ids: foodIds } : {}),
         });
       } else if (logType === 'site_change') {
@@ -1052,7 +1076,7 @@ function App() {
       if (logType !== 'meal') {
         setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
       } else {
-        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0, alcohol_grams: 0 });
+        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0, alcohol_grams: 0, source_confidence: 'verified_weighed' });
         setCaffeineTouched(false);
         setMealBuilderRows([]);
       }
@@ -1079,6 +1103,7 @@ function App() {
     glycemic_index: meal.glycemic_index ?? 0,
     caffeine_mg: meal.caffeine_mg ?? 0,
     alcohol_grams: meal.alcohol_grams ?? 0,
+    source_confidence: meal.source_confidence ?? 'verified_weighed',
   });
 
   const handleSimulate = async (e: { preventDefault: () => void }) => {
@@ -1614,6 +1639,7 @@ function App() {
               {logType === 'meal' ? (
                 <form onSubmit={handleSimulate} className="optimize-meal-form">
                   <div className="optimize-form-scroll custom-scroll">
+                    <QuickEstimateBar onApplyEstimate={handleApplyQuickEstimate} />
                     {upcomingSchedule && upcomingSchedule.carbs_g > 0 && (
                       <div
                         className="inset-panel tabular-nums"
@@ -1713,7 +1739,21 @@ function App() {
                     </div>
 
                     <div className="input-group">
-                      <label>Meal Name / Description</label>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                        <label>Meal Name / Description</label>
+                        {formData.source_confidence === 'ai_estimate' && mealBuilderRows.length === 0 && (
+                          <span className="quick-estimate-form-pill">
+                            AI Estimate
+                            <button
+                              type="button"
+                              onClick={() => setFormData((prev) => ({ ...prev, source_confidence: 'verified_weighed' }))}
+                              title="Mark as verified/weighed"
+                            >
+                              Mark weighed
+                            </button>
+                          </span>
+                        )}
+                      </div>
                       <input type="text" name="name" value={formData.name || ''} onChange={handleInputChange} placeholder="e.g. Turkey Sandwich" />
                     </div>
 
@@ -1837,7 +1877,15 @@ function App() {
                         {mealsList.slice(0, 6).map(meal => (
                           <div key={meal.id} style={{ background: 'var(--bg-inset)', padding: '0.6rem 0.7rem', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.25rem', gap: '0.5rem' }}>
-                              <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.83rem' }}>{meal.name || 'Unnamed Meal'}</div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.83rem' }}>{meal.name || 'Unnamed Meal'}</span>
+                                {meal.source_confidence === 'ai_estimate' && (
+                                  <span className="meal-confidence-tag ai">AI Est.</span>
+                                )}
+                                {meal.source_confidence === 'chain_menu_api' && (
+                                  <span className="meal-confidence-tag chain">Chain</span>
+                                )}
+                              </div>
                               <div className="tabular-nums" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>{new Date(meal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                             </div>
                             <div className="tabular-nums" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>

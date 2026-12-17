@@ -286,3 +286,57 @@ func TestOFFClient_NotFoundAndRateLimit(t *testing.T) {
 		t.Fatalf("expected ErrRateLimited on 3rd request, got %v", err)
 	}
 }
+
+func TestOFFClient_SearchProducts(t *testing.T) {
+	store, _ := newTestStore(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/cgi/search.pl" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("search_terms"); got != "greek yogurt" {
+			t.Fatalf("search_terms = %q, want 'greek yogurt'", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"products": [
+				{
+					"code": "0012345678905",
+					"product_name_en": "Plain Greek Yogurt",
+					"brands": "Fage",
+					"serving_size": "170g",
+					"serving_quantity": 170,
+					"nutriments": {
+						"carbohydrates_serving": 5.0,
+						"sugars_serving": 5.0,
+						"fat_serving": 0.0,
+						"proteins_serving": 18.0,
+						"fiber_serving": 0.0
+					}
+				},
+				{
+					"code": "00999",
+					"product_name_en": "Empty No Macros",
+					"nutriments": {}
+				}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewOFFClient(OFFConfig{
+		BaseURL:      srv.URL,
+		MaxReqPerMin: 12,
+	}, store)
+
+	results, err := client.SearchProducts(context.Background(), "greek yogurt", 6)
+	if err != nil {
+		t.Fatalf("SearchProducts: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 valid product, got %d", len(results))
+	}
+	if results[0].Name != "Plain Greek Yogurt" || results[0].CarbsG != 5.0 || results[0].ProteinG != 18.0 {
+		t.Fatalf("unexpected product: %+v", results[0])
+	}
+}

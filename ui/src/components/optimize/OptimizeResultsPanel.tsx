@@ -183,6 +183,7 @@ interface OptimizeResultsPanelProps {
     caffeine_mg?: number;
     alcohol_grams?: number;
     glycemic_index: number;
+    source_confidence?: import('../../types').MealSourceConfidence;
     infusion_site: string;
     model_type: string;
     delivery_mode: 'extended_wave' | 'split_bolus';
@@ -593,6 +594,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
       caffeine_mg: logCaffeine,
       alcohol_grams: logAlcohol,
       glycemic_index: logGlycemicIndex,
+      source_confidence: optimizeMealComponents.length > 0 ? 'verified_weighed' : (formData.source_confidence || 'verified_weighed'),
       delivery_mode: results.delivery_mode || formData.delivery_mode,
       immediate_units: executeOverride.immediate,
       delayed_units: executeOverride.delayed,
