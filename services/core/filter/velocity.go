@@ -2,6 +2,7 @@ package filter
 
 import (
 	"math"
+	"sort"
 	"time"
 
 	"betadaemon/core/model/stubbington"
@@ -57,6 +58,100 @@ func PosteriorPlasmaSlopeMgDlMin(m *stubbington.StubbingtonModel) (float64, bool
 		return 0, false
 	}
 	return rate, true
+}
+
+// CGMReadingPoint represents a single timestamped CGM reading (mg/dL) used to
+// compute ordinary least-squares velocity dG_obs.
+type CGMReadingPoint struct {
+	Time time.Time
+	BG   float64
+}
+
+// ComputeCGMOLSSlope computes the observed CGM rate of change (mg/dL/min) via
+// ordinary least-squares linear regression over recent consecutive CGM
+// readings. It requires at least 3 positive readings inside a 15-minute window
+// (scaled by meta cadence, widening to 20 minutes only if fewer than 3 readings
+// fell within 15 minutes) with no internal gap exceeding 15*scale minutes and a
+// strictly positive time span.
+func ComputeCGMOLSSlope(pts []CGMReadingPoint, meta *glucose.SensorMetadata) (slopeMgDlMin float64, spanMin float64, count int, ok bool) {
+	if len(pts) < 3 {
+		return 0, 0, 0, false
+	}
+	valid := make([]CGMReadingPoint, 0, len(pts))
+	for _, pt := range pts {
+		if pt.Time.IsZero() || pt.BG <= 0 || math.IsNaN(pt.BG) || math.IsInf(pt.BG, 0) {
+			continue
+		}
+		valid = append(valid, pt)
+	}
+	if len(valid) < 3 {
+		return 0, 0, 0, false
+	}
+	sort.Slice(valid, func(i, j int) bool {
+		return valid[i].Time.Before(valid[j].Time)
+	})
+
+	scale := glucose.CadenceScaleOf(meta)
+	latest := valid[len(valid)-1].Time
+
+	selectWindow := func(windowMin float64) []CGMReadingPoint {
+		cutoff := latest.Add(-time.Duration(math.Round(windowMin*60)) * time.Second)
+		out := make([]CGMReadingPoint, 0, len(valid))
+		for _, pt := range valid {
+			if !pt.Time.Before(cutoff) {
+				out = append(out, pt)
+			}
+		}
+		return out
+	}
+
+	windowPts := selectWindow(15.0 * scale)
+	if len(windowPts) < 3 {
+		windowPts = selectWindow(20.0 * scale)
+	}
+	if len(windowPts) < 3 {
+		return 0, 0, 0, false
+	}
+
+	maxStepGap := 15.0*scale + 1e-6
+	for i := 1; i < len(windowPts); i++ {
+		if windowPts[i].Time.Sub(windowPts[i-1].Time).Minutes() > maxStepGap {
+			return 0, 0, 0, false
+		}
+	}
+
+	origin := windowPts[0].Time
+	spanMin = windowPts[len(windowPts)-1].Time.Sub(origin).Minutes()
+	if spanMin <= 0 || math.IsNaN(spanMin) {
+		return 0, 0, 0, false
+	}
+
+	n := float64(len(windowPts))
+	var meanX, meanY float64
+	xs := make([]float64, len(windowPts))
+	for i, pt := range windowPts {
+		xs[i] = pt.Time.Sub(origin).Minutes()
+		meanX += xs[i]
+		meanY += pt.BG
+	}
+	meanX /= n
+	meanY /= n
+
+	var num, den float64
+	for i, pt := range windowPts {
+		dx := xs[i] - meanX
+		dy := pt.BG - meanY
+		num += dx * dy
+		den += dx * dx
+	}
+	if den <= 1e-9 || math.IsNaN(num) || math.IsInf(num, 0) {
+		return 0, 0, 0, false
+	}
+	slope := num / den
+	if math.IsNaN(slope) || math.IsInf(slope, 0) {
+		return 0, 0, 0, false
+	}
+	return slope, spanMin, len(windowPts), true
 }
 
 // MeasuredPairSlopeMgDlMin computes dG/dt from two consecutive actual BG

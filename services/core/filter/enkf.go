@@ -67,10 +67,12 @@ type EnKF struct {
 	hasCGM         bool      // any prior accepted CGM observation
 	simMinSinceCGM float64   // simulation minutes since last accepted CGM observation
 	// Last-update gating result, exposed for snapshot/velocity consumers.
-	lastGapMin       float64
-	lastGapKnown     bool
-	lastSparse       bool
-	lastSparseReason string
+	lastGapMin          float64
+	lastGapKnown        bool
+	lastSparse          bool
+	lastSparseReason    string
+	recentCGM           []CGMReadingPoint
+	lastRecordedCGMTime time.Time
 }
 
 // AutoBasalEnabled reports whether the EnKF ensemble should model closed-loop
@@ -483,6 +485,21 @@ func unitSymmetricTemplate(specs []MemberSpec, n int) []float64 {
 		}
 	}
 	return template
+}
+
+// ObservedCGMVelocity returns the 10-15 minute ordinary least-squares slope (mg/dL/min)
+// of recent CGM observations held by the filter when CGM evidence is fresh and has >=3 points.
+func (f *EnKF) ObservedCGMVelocity(now time.Time, meta *glucose.SensorMetadata) (float64, bool) {
+	if f == nil || len(f.recentCGM) < 3 {
+		return 0, false
+	}
+	if !now.IsZero() && !f.lastRecordedCGMTime.IsZero() {
+		if now.Sub(f.lastRecordedCGMTime).Minutes() > 20.0*glucose.CadenceScaleOf(meta) {
+			return 0, false
+		}
+	}
+	slope, _, _, ok := ComputeCGMOLSSlope(f.recentCGM, meta)
+	return slope, ok
 }
 
 // revertOnlineISM applies Ornstein-Uhlenbeck mean reversion (tau = 360 min) on
@@ -907,11 +924,37 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		f.lastObsTime = ctx.ObsTime
 	}
 	if !isFingerstick {
+		simGapCGM := f.simMinSinceCGM
 		f.hasCGM = true
 		f.simMinSinceCGM = 0
+		pointTime := ctx.ObsTime
+		if pointTime.IsZero() {
+			if !f.lastRecordedCGMTime.IsZero() {
+				pointTime = f.lastRecordedCGMTime.Add(time.Duration(math.Round(simGapCGM*60)) * time.Second)
+			} else {
+				pointTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+			}
+		}
 		if !ctx.ObsTime.IsZero() {
 			f.lastCGMObsTime = ctx.ObsTime
 		}
+		f.lastRecordedCGMTime = pointTime
+		if len(f.recentCGM) > 0 && pointTime.Equal(f.recentCGM[len(f.recentCGM)-1].Time) {
+			f.recentCGM[len(f.recentCGM)-1].BG = obsBG
+		} else {
+			f.recentCGM = append(f.recentCGM, CGMReadingPoint{Time: pointTime, BG: obsBG})
+		}
+		keepCutoff := pointTime.Add(-time.Duration(math.Round(45.0*cadenceScale*60)) * time.Second)
+		trimmed := f.recentCGM[:0]
+		for _, pt := range f.recentCGM {
+			if !pt.Time.Before(keepCutoff) {
+				trimmed = append(trimmed, pt)
+			}
+		}
+		if len(trimmed) > 24 {
+			trimmed = trimmed[len(trimmed)-24:]
+		}
+		f.recentCGM = trimmed
 	}
 	f.lastGapMin = gapMin
 	f.lastGapKnown = gapKnown
@@ -1428,6 +1471,8 @@ func (f *EnKF) Clone() *EnKF {
 	copy(specs, f.Specs)
 	innovs := make([]float64, len(f.RecentInnovations))
 	copy(innovs, f.RecentInnovations)
+	recentCGM := make([]CGMReadingPoint, len(f.recentCGM))
+	copy(recentCGM, f.recentCGM)
 	return &EnKF{
 		Models:               models,
 		Scratches:            scratches,
@@ -1437,16 +1482,18 @@ func (f *EnKF) Clone() *EnKF {
 		AlcoholContextActive: f.AlcoholContextActive,
 		// Sparse-update gating bookkeeping (deep-copied so clones keep
 		// identical gap/stream context; EnKF velocity safety plan §2).
-		lastObsTime:      f.lastObsTime,
-		hasPriorObs:      f.hasPriorObs,
-		simMinSinceObs:   f.simMinSinceObs,
-		lastCGMObsTime:   f.lastCGMObsTime,
-		hasCGM:           f.hasCGM,
-		simMinSinceCGM:   f.simMinSinceCGM,
-		lastGapMin:       f.lastGapMin,
-		lastGapKnown:     f.lastGapKnown,
-		lastSparse:       f.lastSparse,
-		lastSparseReason: f.lastSparseReason,
+		lastObsTime:         f.lastObsTime,
+		hasPriorObs:         f.hasPriorObs,
+		simMinSinceObs:      f.simMinSinceObs,
+		lastCGMObsTime:      f.lastCGMObsTime,
+		hasCGM:              f.hasCGM,
+		simMinSinceCGM:      f.simMinSinceCGM,
+		lastGapMin:          f.lastGapMin,
+		lastGapKnown:        f.lastGapKnown,
+		lastSparse:          f.lastSparse,
+		lastSparseReason:    f.lastSparseReason,
+		recentCGM:           recentCGM,
+		lastRecordedCGMTime: f.lastRecordedCGMTime,
 	}
 }
 

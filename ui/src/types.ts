@@ -390,6 +390,7 @@ export interface CurrentStateResponse {
   iob: number;
   cob: number;
   trend: string;
+  observed_slope_mg_dl_min?: number;
   needs_fingerstick: boolean;
   fingerstick_reason: string;
   site_occlusion_suspected?: boolean;

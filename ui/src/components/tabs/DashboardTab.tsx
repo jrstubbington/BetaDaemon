@@ -13,6 +13,7 @@ import { FluxTugOfWarChart } from '../shared/FluxTugOfWarChart';
 import { DashboardChartHeader } from '../shared/DashboardChartHeader';
 import { DEFAULT_DASHBOARD_CHART_VIEW, type DashboardChartView } from '../shared/dashboardChartPresentation';
 import { presentNextCheckBanner } from './nextCheckPresentation';
+import { resolveDashboardTrend } from './dashboardTrend';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -365,8 +366,9 @@ const DashboardTab: React.FC<{
           if (stateResp.last_bg_timestamp) {
             setBgTimestamp(stateResp.last_bg_timestamp);
           }
-          if (stateResp.trend && stateResp.trend !== 'unknown') {
-            setBgTrend(stateResp.trend);
+          const resolvedTrend = resolveDashboardTrend(stateResp);
+          if (resolvedTrend) {
+            setBgTrend(resolvedTrend);
           }
           const pred30Idx = Math.min(6, stateResp.forecast.length - 1);
           setPredictedBG(Math.round(stateResp.forecast[pred30Idx].mean));

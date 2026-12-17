@@ -72,6 +72,7 @@ type CurrentStateResponse struct {
 	IOB                    float64                  `json:"iob"`
 	COB                    float64                  `json:"cob"`
 	Trend                  string                   `json:"trend"`
+	ObservedSlopeMgDlMin   *float64                 `json:"observed_slope_mg_dl_min,omitempty"`
 	NeedsFingerstick       bool                     `json:"needs_fingerstick"`
 	FingerstickReason      string                   `json:"fingerstick_reason"`
 	SiteOcclusionSuspected bool                     `json:"site_occlusion_suspected"`
@@ -1201,8 +1202,33 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	}
 	fluxSummary := SummarizeFluxTimeline(fluxTimeline)
 
+	var observedSlopePtr *float64
+
 	trend := "flat"
-	if len(forecast) > 6 {
+	hasObservedTrend := false
+	if snap.CGMActive {
+		cgmMeta := sensorMetaFor("cgm", ActiveDevicesAt(now))
+		obsSlope, hasObsSlope := snap.EnKF.ObservedCGMVelocity(now, cgmMeta)
+		if !hasObsSlope && snap.PrevAcceptedBG != nil && snap.LastAcceptedBG != nil &&
+			isCGM(snap.PrevAcceptedBG.Source) && isCGM(snap.LastAcceptedBG.Source) &&
+			now.Sub(snap.LastAcceptedBG.Time).Minutes() <= 20.0*glucose.CadenceScaleOf(cgmMeta) {
+			if pairSlope, _, ok := filter.MeasuredPairSlopeMgDlMinMeta(
+				snap.PrevAcceptedBG.ValueMgDl, snap.PrevAcceptedBG.Time,
+				snap.LastAcceptedBG.ValueMgDl, snap.LastAcceptedBG.Time,
+				cgmMeta,
+			); ok {
+				obsSlope = pairSlope
+				hasObsSlope = true
+			}
+		}
+		if hasObsSlope {
+			roundedSlope := math.Round(obsSlope*1000.0) / 1000.0
+			observedSlopePtr = &roundedSlope
+			trend = TrendFromCGMSlope(obsSlope)
+			hasObservedTrend = true
+		}
+	}
+	if !hasObservedTrend && len(forecast) > 6 {
 		delta30 := forecast[6].Mean - forecast[0].Mean
 		switch {
 		case delta30 > 15.0:
@@ -1399,6 +1425,7 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		IOB:                    iob,
 		COB:                    cobGrams,
 		Trend:                  trend,
+		ObservedSlopeMgDlMin:   observedSlopePtr,
 		NeedsFingerstick:       needsFingerstick,
 		FingerstickReason:      fingerstickReason,
 		SiteOcclusionSuspected: siteOcclusionSuspected,
@@ -1418,6 +1445,26 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 		MorningForcing:         morningForcing,
 	}
 	return resp, nil
+}
+
+// TrendFromCGMSlope maps an observed CGM rate of change (mg/dL/min) to the
+// dashboard trend arrow label.
+func TrendFromCGMSlope(slopeMgDlMin float64) string {
+	if math.IsNaN(slopeMgDlMin) || math.IsInf(slopeMgDlMin, 0) {
+		return "flat"
+	}
+	switch {
+	case slopeMgDlMin > 2.0:
+		return "rising_fast"
+	case slopeMgDlMin > 0.5:
+		return "rising"
+	case slopeMgDlMin < -2.0:
+		return "falling_fast"
+	case slopeMgDlMin < -0.5:
+		return "falling"
+	default:
+		return "flat"
+	}
 }
 
 // ComputeClinicalIOB calculates remaining pharmacodynamic Insulin on Board (Units)
