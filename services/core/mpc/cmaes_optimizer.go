@@ -477,6 +477,21 @@ func decodeMultiWaveWithConstraints(
 	c PumpConstraints,
 	autoBasalActive bool,
 ) (DoseSchedule, BolusPlan, float64, string) {
+	return decodeMultiWaveWithGuardrails(
+		u, maxBolus, maxPreBolus, clampImmediate, minExtStart, c, autoBasalActive, MealSplitGuardrails{},
+	)
+}
+
+func decodeMultiWaveWithGuardrails(
+	u []float64,
+	maxBolus float64,
+	maxPreBolus int,
+	clampImmediate bool,
+	minExtStart int,
+	c PumpConstraints,
+	autoBasalActive bool,
+	guardrails MealSplitGuardrails,
+) (DoseSchedule, BolusPlan, float64, string) {
 	if c.IsZero() {
 		c = DefaultConstraints()
 	}
@@ -492,22 +507,34 @@ func decodeMultiWaveWithConstraints(
 	if preStep <= 0 {
 		preStep = 5.0
 	}
+	immWin := c.ImmediateWindowMin()
+	if immWin <= 0 {
+		immWin = ImmediateBolusWindowMin
+	}
 
-	// Parameter 0: preBolusMin in [-maxPre, +45] (negative = before meal, positive = post-meal delay)
-	rawPre := -float64(maxPre) + clamp01(u[0])*(float64(maxPre)+45.0)
-	preBolusMin := snapStep(rawPre, -float64(maxPre), 45.0, preStep)
+	// Parameter 0: preBolusMin in [-maxPre, +45] (negative = before meal, positive = post-meal delay).
+	// Low-fat guardrails forbid post-meal delaying of the upfront bolus (upper bound = 0).
+	maxPostDelay := 45.0
+	if guardrails.EnforceLowFat {
+		maxPostDelay = 0.0
+	}
+	rawPre := -float64(maxPre) + clamp01(u[0])*(float64(maxPre)+maxPostDelay)
+	preBolusMin := snapStep(rawPre, -float64(maxPre), maxPostDelay, preStep)
 
 	// Parameters 1, 2, 4: immediate, extended, follow-up doses in [0, maxBolus]
 	immediateU := snapDose(clamp01(u[1])*maxBolus, c)
-	if clampImmediate {
+	if clampImmediate && !guardrails.EnforceLowFat {
 		immediateU = 0
 	}
 	extendedU := 0.0
+	if extendedAllowed && guardrails.EnforceLowFat && c.ExtendedDurMin() > guardrails.MaxDelayMin {
+		extendedAllowed = false
+	}
 	if extendedAllowed {
 		extendedU = snapDose(clamp01(u[2])*maxBolus, c)
 	}
 	followUpU := snapDose(clamp01(u[4])*maxBolus, c)
-	if followUpU < 1.0 {
+	if !guardrails.EnforceLowFat && followUpU < 1.0 {
 		followUpU = 0
 	}
 
@@ -516,6 +543,9 @@ func decodeMultiWaveWithConstraints(
 	if extendedAllowed {
 		durMin := float64(c.ExtendedDurMin())
 		durMax := float64(c.ExtendedDurMax())
+		if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && float64(guardrails.MaxDelayMin) < durMax {
+			durMax = float64(guardrails.MaxDelayMin)
+		}
 		durStep := float64(c.ExtendedStepMin())
 		if durStep <= 0 {
 			durStep = 15.0
@@ -525,6 +555,11 @@ func decodeMultiWaveWithConstraints(
 		}
 		rawExtDur := durMin + clamp01(u[3])*(durMax-durMin)
 		extendedDurMin = c.ClampExtendedDuration(snapStep(rawExtDur, durMin, durMax, durStep))
+		if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && extendedDurMin > guardrails.MaxDelayMin {
+			extendedAllowed = false
+			extendedU = 0
+			extendedDurMin = 0
+		}
 	}
 
 	// Parameter 6: extended wave start delay in [max(minExtStart, StartDelayMin), StartDelayMax] (StartDelayStepMin steps)
@@ -535,69 +570,101 @@ func decodeMultiWaveWithConstraints(
 			startMin = 0
 		}
 		startMax := c.StartDelayMax()
-		if startMax < startMin {
-			startMax = startMin
-		}
-		startStep := float64(c.StartDelayStepMin())
-		if startStep <= 0 {
-			startStep = 5.0
-		}
-		effMinExtStart := minExtStart
-		if effMinExtStart < startMin {
-			effMinExtStart = startMin
-		}
-		if effMinExtStart > startMax {
-			effMinExtStart = startMax
-		}
-		extendedStartMin = effMinExtStart
-		if len(u) >= 7 {
-			rawExtStart := float64(effMinExtStart) + clamp01(u[6])*float64(startMax-effMinExtStart)
-			extendedStartMin = snapStep(rawExtStart, float64(effMinExtStart), float64(startMax), startStep)
-		}
-
-		// Step 2.4: Enforce AllowRapidDuringExtended == false.
-		// Prevent an immediate rapid bolus from firing during an active extended
-		// wave (extendedStartMin < immSimMin < extendedStartMin + extendedDurMin).
-		// Prefer advancing extendedStartMin on the pump's start-delay grid so the
-		// immediate bolus completes at or before wave start; if StartDelayMax
-		// cannot accommodate immSimMin, pull preBolusMin back to extendedStartMin.
-		if immediateU > 0 && extendedU > 0 && !c.AllowRapidDuringExtended() {
-			immSimMin := 0
-			if preBolusMin > 0 {
-				immSimMin = preBolusMin
+		if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 {
+			maxWaveStart := guardrails.MaxDelayMin - extendedDurMin
+			if maxWaveStart < startMax {
+				startMax = maxWaveStart
 			}
-			if immSimMin > extendedStartMin && immSimMin < extendedStartMin+extendedDurMin {
-				neededStart := int(math.Ceil(float64(immSimMin)/startStep) * startStep)
-				if neededStart <= startMax {
-					extendedStartMin = neededStart
-				} else {
-					clampedPre := int(math.Floor(float64(extendedStartMin)/preStep) * preStep)
-					if clampedPre < -maxPre {
-						clampedPre = -maxPre
+		}
+		if startMax < startMin {
+			extendedAllowed = false
+			extendedU = 0
+			extendedDurMin = 0
+		} else {
+			startStep := float64(c.StartDelayStepMin())
+			if startStep <= 0 {
+				startStep = 5.0
+			}
+			effMinExtStart := minExtStart
+			if effMinExtStart < startMin {
+				effMinExtStart = startMin
+			}
+			if effMinExtStart > startMax {
+				effMinExtStart = startMax
+			}
+			extendedStartMin = effMinExtStart
+			if len(u) >= 7 {
+				rawExtStart := float64(effMinExtStart) + clamp01(u[6])*float64(startMax-effMinExtStart)
+				extendedStartMin = snapStep(rawExtStart, float64(effMinExtStart), float64(startMax), startStep)
+			}
+
+			// Step 2.4: Enforce AllowRapidDuringExtended == false.
+			if immediateU > 0 && extendedU > 0 && !c.AllowRapidDuringExtended() {
+				immSimMin := 0
+				if preBolusMin > 0 {
+					immSimMin = preBolusMin
+				}
+				if immSimMin > extendedStartMin && immSimMin < extendedStartMin+extendedDurMin {
+					neededStart := int(math.Ceil(float64(immSimMin)/startStep) * startStep)
+					if neededStart <= startMax {
+						extendedStartMin = neededStart
+					} else {
+						clampedPre := int(math.Floor(float64(extendedStartMin)/preStep) * preStep)
+						if clampedPre < -maxPre {
+							clampedPre = -maxPre
+						}
+						preBolusMin = clampedPre
 					}
-					preBolusMin = clampedPre
 				}
 			}
 		}
 	}
 
-	// Parameter 5: follow-up timing in [minFollowUp, 300] min (15-min steps).
-	// When an extended wave is active, any non-zero follow-up must occur strictly after
-	// the extended wave finishes (followUpMin >= extendedStartMin + extendedDurMin);
-	// if the extended wave runs past the 300-min follow-up window, zero out followUpU.
-	minFollowMin := 150
-	if extendedU > 0 {
-		waveEndMin := extendedStartMin + extendedDurMin
-		if waveEndMin > 300 {
-			followUpU = 0
-		} else if waveEndMin > minFollowMin {
-			minFollowMin = waveEndMin
+	// Parameter 5: follow-up timing.
+	// Standard high-fat/protein mode: [minFollowUp, 300] min (15-min steps, default minFollowMin = 150).
+	// Low-fat guardrail mode: capped so simulation delivery never exceeds MaxDelayMin (<= 60m).
+	followUpMin := 150
+	if guardrails.EnforceLowFat {
+		mealShift := 0
+		if preBolusMin < 0 {
+			mealShift = -preBolusMin
 		}
-	}
-	followUpMin := minFollowMin
-	if followUpU > 0 {
-		rawFollowMin := float64(minFollowMin) + clamp01(u[5])*float64(300-minFollowMin)
-		followUpMin = snapStep(rawFollowMin, float64(minFollowMin), 300.0, 15.0)
+		minFollowRel := immWin - mealShift
+		if minFollowRel < 15 {
+			minFollowRel = 15
+		}
+		maxFollowRel := guardrails.MaxDelayMin - mealShift
+		if extendedU > 0 {
+			waveEndRel := extendedStartMin + extendedDurMin - mealShift
+			if waveEndRel > minFollowRel {
+				minFollowRel = waveEndRel
+			}
+		}
+		if minFollowRel > maxFollowRel || maxFollowRel < 15 {
+			followUpU = 0
+			followUpMin = minFollowRel
+		} else {
+			followUpMin = minFollowRel
+			if followUpU > 0 {
+				rawFollowMin := float64(minFollowRel) + clamp01(u[5])*float64(maxFollowRel-minFollowRel)
+				followUpMin = snapStep(rawFollowMin, float64(minFollowRel), float64(maxFollowRel), preStep)
+			}
+		}
+	} else {
+		minFollowMin := 150
+		if extendedU > 0 {
+			waveEndMin := extendedStartMin + extendedDurMin
+			if waveEndMin > 300 {
+				followUpU = 0
+			} else if waveEndMin > minFollowMin {
+				minFollowMin = waveEndMin
+			}
+		}
+		followUpMin = minFollowMin
+		if followUpU > 0 {
+			rawFollowMin := float64(minFollowMin) + clamp01(u[5])*float64(300-minFollowMin)
+			followUpMin = snapStep(rawFollowMin, float64(minFollowMin), 300.0, 15.0)
+		}
 	}
 
 	rawTotal := immediateU + extendedU + followUpU
@@ -609,14 +676,54 @@ func decodeMultiWaveWithConstraints(
 		immediateU = snapDose(immediateU*scale, c)
 		extendedU = snapDose(extendedU*scale, c)
 		followUpU = snapDose(followUpU*scale, c)
-		if followUpU < 1.0 {
+		if !guardrails.EnforceLowFat && followUpU < 1.0 {
 			followUpU = 0
 		}
 		doses := []float64{immediateU, extendedU, followUpU}
 		trimToMaxBolus(doses, maxBolus, c)
 		immediateU, extendedU, followUpU = doses[0], doses[1], doses[2]
-		if followUpU < 1.0 {
+		if !guardrails.EnforceLowFat && followUpU < 1.0 {
 			followUpU = 0
+		}
+	}
+
+	if guardrails.EnforceLowFat {
+		totalU := immediateU + extendedU + followUpU
+		if totalU > 0 && immediateU < guardrails.MinUpfrontFraction*totalU-1e-9 {
+			targetImm := math.Min(snapDoseCeil(totalU*guardrails.MinUpfrontFraction, c), maxBolus)
+			cappedTotal := math.Min(totalU, maxBolus)
+			rem := snapDose(math.Max(0, cappedTotal-targetImm), c)
+			immediateU = targetImm
+			tailSum := extendedU + followUpU
+			if tailSum > 0 && rem > 0 {
+				if extendedAllowed && extendedU > 0 && followUpU > 0 {
+					extShare := extendedU / tailSum
+					extendedU = snapDose(rem*extShare, c)
+					followUpU = snapDose(math.Max(0, rem-extendedU), c)
+				} else if extendedAllowed && extendedU > 0 {
+					extendedU = rem
+					followUpU = 0
+				} else {
+					extendedU = 0
+					followUpU = rem
+				}
+			} else {
+				extendedU = 0
+				followUpU = 0
+			}
+			for finalTotal := immediateU + extendedU + followUpU; finalTotal > 0 && immediateU < guardrails.MinUpfrontFraction*finalTotal-1e-9; finalTotal = immediateU + extendedU + followUpU {
+				step := c.BolusStepU()
+				if step <= 0 {
+					step = 0.1
+				}
+				if followUpU >= step-1e-9 {
+					followUpU = snapDose(followUpU-step, c)
+				} else if extendedU >= step-1e-9 {
+					extendedU = snapDose(extendedU-step, c)
+				} else {
+					break
+				}
+			}
 		}
 	}
 
@@ -771,9 +878,10 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		physModel, background,
 		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
 	)
-	clampImmediate := startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0
+	guardrails := ResolveMealSplitGuardrails(mealCarbsG, mealFatG, mealProteinG, startBG, optCtx)
+	clampImmediate := !guardrails.EnforceLowFat && (startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0)
 	minExtStart := 0
-	if startBG < 80.0 || effectiveStartBG < 80.0 {
+	if !guardrails.EnforceLowFat && (startBG < 80.0 || effectiveStartBG < 80.0) {
 		minExtStart = immWin
 	}
 	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
@@ -840,15 +948,28 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		if clampImmediate {
 			immSeed = 0.0
 			extSeed = seedFrac(0.75 * seedTotal)
+		} else if guardrails.EnforceLowFat {
+			immSeed = seedFrac(0.85 * seedTotal)
+			extSeed = seedFrac(0.15 * seedTotal)
+		}
+		preSeed := uPreZero
+		durSeed := 0.50
+		fuSeed := seedFrac(0.20 * seedTotal)
+		fuTimeSeed := 0.40
+		if guardrails.EnforceLowFat {
+			preSeed = 1.0
+			durSeed = 0.0
+			fuSeed = 0.0
+			fuTimeSeed = 0.25
 		}
 		x0 = []float64{
-			uPreZero,
+			preSeed,
 			immSeed,
 			extSeed,
-			0.50, // 150 min extended duration
-			seedFrac(0.20 * seedTotal),
-			0.40, // 210 min follow-up
-			0.0,  // default extended wave start at minExtStart
+			durSeed,
+			fuSeed,
+			fuTimeSeed,
+			0.0, // default extended wave start at minExtStart
 		}
 	} else {
 		// Extended waves are disabled (SupportsExtended == false or
@@ -864,8 +985,17 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		if clampImmediate {
 			immSeed = 0.0
 			fuSeed = seedFrac(0.80 * seedTotal)
+		} else if guardrails.EnforceLowFat {
+			immSeed = seedFrac(0.85 * seedTotal)
+			fuSeed = seedFrac(0.15 * seedTotal)
 		}
-		x0 = []float64{uPreZero, immSeed, fuSeed, 0.40}
+		preSeed := uPreZero
+		fuTimeSeed := 0.40
+		if guardrails.EnforceLowFat {
+			preSeed = 1.0
+			fuTimeSeed = 0.30
+		}
+		x0 = []float64{preSeed, immSeed, fuSeed, fuTimeSeed}
 		expandCandidate = func(v []float64) []float64 {
 			return []float64{v[0], v[1], 0.0, 0.0, v[2], v[3], 0.0}
 		}
@@ -884,8 +1014,8 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		plans := make([]BolusPlan, len(candidates))
 		penalties := make([]float64, len(candidates))
 		for i, u := range candidates {
-			schedules[i], plans[i], penalties[i], _ = decodeMultiWaveWithConstraints(
-				expandCandidate(u), maxBolus, maxPre, clampImmediate, minExtStart, c, autoBasalActive,
+			schedules[i], plans[i], penalties[i], _ = decodeMultiWaveWithGuardrails(
+				expandCandidate(u), maxBolus, maxPre, clampImmediate, minExtStart, c, autoBasalActive, guardrails,
 			)
 			schedules[i].Background = background
 		}
@@ -907,8 +1037,8 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		return costs
 	}, x0, opts)
 
-	bestSched, bestPlan, _, breakdown := decodeMultiWaveWithConstraints(
-		expandCandidate(bestU), maxBolus, maxPre, clampImmediate, minExtStart, c, autoBasalActive,
+	bestSched, bestPlan, _, breakdown := decodeMultiWaveWithGuardrails(
+		expandCandidate(bestU), maxBolus, maxPre, clampImmediate, minExtStart, c, autoBasalActive, guardrails,
 	)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
@@ -963,6 +1093,18 @@ func decodeSplitBolusWithConstraints(
 	clampImmediate bool,
 	c PumpConstraints,
 ) (DoseSchedule, BolusPlan, float64, string) {
+	return decodeSplitBolusWithGuardrails(u, horizonMin, maxBolus, maxPreBolus, clampImmediate, c, MealSplitGuardrails{})
+}
+
+func decodeSplitBolusWithGuardrails(
+	u []float64,
+	horizonMin int,
+	maxBolus float64,
+	maxPreBolus int,
+	clampImmediate bool,
+	c PumpConstraints,
+	guardrails MealSplitGuardrails,
+) (DoseSchedule, BolusPlan, float64, string) {
 	if c.IsZero() {
 		c = DefaultConstraints()
 	}
@@ -982,12 +1124,17 @@ func decodeSplitBolusWithConstraints(
 	}
 
 	// Parameter 0: preBolusMin in [-45, maxPreBolus] using BolusPlan sign convention
-	// (+ = pre-bolus before meal, - = post-bolus delay after meal)
-	rawPre := -45.0 + clamp01(u[0])*(float64(maxPreBolus)+45.0)
-	preBolusMin := snapStep(rawPre, -45.0, float64(maxPreBolus), preStep)
+	// (+ = pre-bolus before meal, - = post-bolus delay after meal).
+	// Low-fat guardrails forbid post-meal delaying of the upfront bolus (lower bound = 0).
+	minPre := -45.0
+	if guardrails.EnforceLowFat {
+		minPre = 0.0
+	}
+	rawPre := minPre + clamp01(u[0])*(float64(maxPreBolus)-minPre)
+	preBolusMin := snapStep(rawPre, minPre, float64(maxPreBolus), preStep)
 
 	immediateU := snapDose(clamp01(u[1])*maxBolus, c)
-	if clampImmediate {
+	if clampImmediate && !guardrails.EnforceLowFat {
 		immediateU = 0
 	}
 	delayedU := snapDose(clamp01(u[2])*maxBolus, c)
@@ -1005,6 +1152,27 @@ func decodeSplitBolusWithConstraints(
 		immediateU, delayedU = doses[0], doses[1]
 	}
 
+	if guardrails.EnforceLowFat {
+		totalU := immediateU + delayedU
+		if totalU > 0 && immediateU < guardrails.MinUpfrontFraction*totalU-1e-9 {
+			targetImm := math.Min(snapDoseCeil(totalU*guardrails.MinUpfrontFraction, c), maxBolus)
+			cappedTotal := math.Min(totalU, maxBolus)
+			immediateU = targetImm
+			delayedU = snapDose(math.Max(0, cappedTotal-targetImm), c)
+			for finalTotal := immediateU + delayedU; finalTotal > 0 && immediateU < guardrails.MinUpfrontFraction*finalTotal-1e-9; finalTotal = immediateU + delayedU {
+				step := c.BolusStepU()
+				if step <= 0 {
+					step = 0.1
+				}
+				if delayedU >= step-1e-9 {
+					delayedU = snapDose(delayedU-step, c)
+				} else {
+					break
+				}
+			}
+		}
+	}
+
 	if immediateU == 0 {
 		preBolusMin = 0
 	}
@@ -1014,12 +1182,15 @@ func decodeSplitBolusWithConstraints(
 		firstDoseMin = -preBolusMin
 	}
 	minDelay := firstDoseMin + 15
-	if clampImmediate && minDelay < immWin {
+	if clampImmediate && !guardrails.EnforceLowFat && minDelay < immWin {
 		minDelay = immWin
 	}
 	maxDelay := horizonMin - 180
 	if maxDelay > 360 {
 		maxDelay = 360
+	}
+	if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && guardrails.MaxDelayMin < maxDelay {
+		maxDelay = guardrails.MaxDelayMin
 	}
 	if maxDelay < minDelay {
 		maxDelay = minDelay
@@ -1134,7 +1305,8 @@ func OptimizeBolusSplitCMAESWithContext(
 		physModel, background,
 		mealCarbsG, mealSugarsG, mealFatG, mealProteinG, mealFiberG, mealGlycemicIndex, optCtx,
 	)
-	clampImmediate := startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0
+	guardrails := ResolveMealSplitGuardrails(mealCarbsG, mealFatG, mealProteinG, startBG, optCtx)
+	clampImmediate := !guardrails.EnforceLowFat && (startBG < 80.0 || effectiveStartBG < 80.0 || earlyZeroNadir < 75.0)
 	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 
 	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, background)
@@ -1224,6 +1396,19 @@ func OptimizeBolusSplitCMAESWithContext(
 			seedFrac(0.80 * seedTotal),
 			clamp01((25.0 - float64(immWin)) / span),
 		}
+	} else if guardrails.EnforceLowFat {
+		x0Broad = []float64{
+			0.0,
+			seedFrac(0.85 * seedTotal),
+			seedFrac(0.15 * seedTotal),
+			0.35,
+		}
+		x0Split = []float64{
+			0.33,
+			seedFrac(seedTotal),
+			0.0,
+			0.0,
+		}
 	}
 
 	starts := []struct {
@@ -1261,7 +1446,7 @@ func OptimizeBolusSplitCMAESWithContext(
 			plans := make([]BolusPlan, len(candidates))
 			penalties := make([]float64, len(candidates))
 			for i, u := range candidates {
-				schedules[i], plans[i], penalties[i], _ = decodeSplitBolusWithConstraints(u, horizonMin, maxBolus, maxPre, clampImmediate, c)
+				schedules[i], plans[i], penalties[i], _ = decodeSplitBolusWithGuardrails(u, horizonMin, maxBolus, maxPre, clampImmediate, c, guardrails)
 				schedules[i].Background = background
 			}
 			evals += len(candidates)
@@ -1288,7 +1473,7 @@ func OptimizeBolusSplitCMAESWithContext(
 		}
 	}
 
-	bestSched, bestPlan, _, breakdown := decodeSplitBolusWithConstraints(bestU, horizonMin, maxBolus, maxPre, clampImmediate, c)
+	bestSched, bestPlan, _, breakdown := decodeSplitBolusWithGuardrails(bestU, horizonMin, maxBolus, maxPre, clampImmediate, c, guardrails)
 	bestSched.Background = background
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
 	// In fingerstick mode (optCtx.UsePlasmaBG) the returned trajectory must sample
@@ -1335,10 +1520,18 @@ func decodeBuckets(u []float64, maxBolus float64, maxPreBolus int) (DoseSchedule
 }
 
 func decodeBucketsWithConstraints(u []float64, maxBolus float64, maxPreBolus int, c PumpConstraints) (DoseSchedule, float64, string) {
+	return decodeBucketsWithGuardrails(u, maxBolus, maxPreBolus, c, MealSplitGuardrails{})
+}
+
+func decodeBucketsWithGuardrails(u []float64, maxBolus float64, maxPreBolus int, c PumpConstraints, guardrails MealSplitGuardrails) (DoseSchedule, float64, string) {
 	if c.IsZero() {
 		c = DefaultConstraints()
 	}
 	maxBolus = effectiveMaxBolus(maxBolus, c)
+	immWin := c.ImmediateWindowMin()
+	if immWin <= 0 {
+		immWin = ImmediateBolusWindowMin
+	}
 
 	kCount := len(BucketTimes)
 	slotU := make([]float64, kCount)
@@ -1346,6 +1539,10 @@ func decodeBucketsWithConstraints(u []float64, maxBolus float64, maxPreBolus int
 
 	for k := 0; k < kCount; k++ {
 		if BucketTimes[k] < 0 && maxPreBolus < -BucketTimes[k] {
+			slotU[k] = 0
+			continue
+		}
+		if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && BucketTimes[k] > guardrails.MaxDelayMin {
 			slotU[k] = 0
 			continue
 		}
@@ -1363,6 +1560,38 @@ func decodeBucketsWithConstraints(u []float64, maxBolus float64, maxPreBolus int
 			slotU[k] = snapDose(slotU[k]*scale, c)
 		}
 		trimToMaxBolus(slotU, maxBolus, c)
+	}
+
+	if guardrails.EnforceLowFat {
+		immU := 0.0
+		totalU := 0.0
+		for k, tMin := range BucketTimes {
+			totalU += slotU[k]
+			if tMin < immWin {
+				immU += slotU[k]
+			}
+		}
+		if totalU > 0 && immU < guardrails.MinUpfrontFraction*totalU-1e-9 {
+			targetImm := math.Min(snapDoseCeil(totalU*guardrails.MinUpfrontFraction, c), maxBolus)
+			need := targetImm - immU
+			gained := 0.0
+			for k := kCount - 1; k >= 0 && need > 1e-9; k-- {
+				if BucketTimes[k] < immWin || slotU[k] <= 0 {
+					continue
+				}
+				take := math.Min(slotU[k], need)
+				newVal := snapDose(slotU[k]-take, c)
+				diff := slotU[k] - newVal
+				if diff > 0 {
+					slotU[k] = newVal
+					gained += diff
+					need -= diff
+				}
+			}
+			if gained > 0 && len(slotU) > 1 {
+				slotU[1] = snapDose(slotU[1]+gained, c)
+			}
+		}
 	}
 
 	jitterPenalty := 0.0
@@ -1436,6 +1665,8 @@ func OptimizeBolusBucketsCMAESWithContext(
 
 	residuals := prepareResiduals(history, horizonMin, enableLSTM)
 	currentBG := physModel.GetBG()
+	startBG, _ := startingBGForContext(physModel, optCtx)
+	guardrails := ResolveMealSplitGuardrails(mealCarbsG, mealFatG, mealProteinG, startBG, optCtx)
 	maxPre := MaxSafePreBolusForContext(currentBG, optCtx, mealCarbsG, mealFatG, mealGlycemicIndex)
 
 	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, nil)
@@ -1461,6 +1692,8 @@ func OptimizeBolusBucketsCMAESWithContext(
 	for i := range bounds {
 		if BucketTimes[i] < 0 && maxPre < -BucketTimes[i] {
 			bounds[i] = [2]float64{0.0, 0.0}
+		} else if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && BucketTimes[i] > guardrails.MaxDelayMin {
+			bounds[i] = [2]float64{0.0, 0.0}
 		} else {
 			bounds[i] = [2]float64{0.0, 1.0}
 		}
@@ -1478,10 +1711,15 @@ func OptimizeBolusBucketsCMAESWithContext(
 	}
 	x0 := make([]float64, n)
 	if seedTotal > 0 && maxBolus > 0 {
-		// Spread gently across t=0..120m (indices 1..5)
-		weights := []float64{0, 0.30, 0.25, 0.20, 0.15, 0.10}
-		for idx, w := range weights {
-			x0[idx] = clamp01((w * seedTotal) / maxBolus)
+		if guardrails.EnforceLowFat {
+			x0[1] = clamp01((0.85 * seedTotal) / maxBolus)
+			x0[2] = clamp01((0.15 * seedTotal) / maxBolus)
+		} else {
+			// Spread gently across t=0..120m (indices 1..5)
+			weights := []float64{0, 0.30, 0.25, 0.20, 0.15, 0.10}
+			for idx, w := range weights {
+				x0[idx] = clamp01((w * seedTotal) / maxBolus)
+			}
 		}
 	}
 
@@ -1497,7 +1735,7 @@ func OptimizeBolusBucketsCMAESWithContext(
 		schedules := make([]DoseSchedule, len(candidates))
 		penalties := make([]float64, len(candidates))
 		for i, u := range candidates {
-			schedules[i], penalties[i], _ = decodeBucketsWithConstraints(u, maxBolus, maxPre, c)
+			schedules[i], penalties[i], _ = decodeBucketsWithGuardrails(u, maxBolus, maxPre, c, guardrails)
 		}
 		evals += len(candidates)
 		return parallelEvaluateSchedulesWithContext(
@@ -1506,7 +1744,7 @@ func OptimizeBolusBucketsCMAESWithContext(
 		)
 	}, x0, opts)
 
-	bestSched, _, breakdown := decodeBucketsWithConstraints(bestU, maxBolus, maxPre, c)
+	bestSched, _, breakdown := decodeBucketsWithGuardrails(bestU, maxBolus, maxPre, c, guardrails)
 	scratch := solver.NewScratchBuffer(len(physModel.GetStateVector()))
 	bucketRollout := PredictScheduleFast
 	if optCtx != nil && optCtx.UsePlasmaBG {

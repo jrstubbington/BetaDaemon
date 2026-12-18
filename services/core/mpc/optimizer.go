@@ -19,9 +19,10 @@ const (
 // DefaultConstraints() and the historical 0.5 U coarse / 0.1 U fine grid
 // resolutions; search resolution is kept distinct from the pump's BolusStepU.
 type GridSearchConfig struct {
-	Constraints *PumpConstraints // Optional pump delivery constraints; nil/zero => DefaultConstraints()
-	SearchStepU float64          // Coarse pass dose search resolution (<=0 defaults to 0.5 U)
-	FineStepU   float64          // Fine pass dose search resolution (<=0 defaults to max(0.1 U, BolusStepU))
+	Constraints    *PumpConstraints // Optional pump delivery constraints; nil/zero => DefaultConstraints()
+	SearchStepU    float64          // Coarse pass dose search resolution (<=0 defaults to 0.5 U)
+	FineStepU      float64          // Fine pass dose search resolution (<=0 defaults to max(0.1 U, BolusStepU))
+	BGSlopeMgDlMin float64          // Optional observed BG slope (mg/dL/min) for low-BG falling guardrail bypass
 }
 
 // ConfidenceMetrics provides statistical boundaries for the recommended bolus calculation.
@@ -193,6 +194,13 @@ func OptimizeBolusWithConfig(
 	// Clinically safe pre-bolus limits based on starting blood glucose.
 	currentBG := physModel.GetBG()
 	maxPreBolus := MaxSafePreBolusMin(currentBG)
+	guardrails := ResolveMealSplitGuardrails(
+		mealCarbsG, mealFatG, mealProteinG, currentBG,
+		&OptimizationContext{BGSlopeMgDlMin: cfg.BGSlopeMgDlMin},
+	)
+	if guardrails.EnforceLowFat && guardrails.MaxDelayMin > 0 && guardrails.MaxDelayMin < maxDelayCap {
+		maxDelayCap = guardrails.MaxDelayMin
+	}
 
 	fasting := isFastingRun(physModel, mealCarbsG, mealSugarsG, nil)
 	var (
@@ -234,9 +242,20 @@ func OptimizeBolusWithConfig(
 
 	// ─── PASS 1: Coarse Search (Parallel) ────────────────────────────────────
 	// Generate all candidate plans, then evaluate in parallel using a worker pool.
+	rStartIdx := 0
+	minPbCoarse := -45
+	maxCoarseDelay := 360
+	if guardrails.EnforceLowFat {
+		rStartIdx = 7
+		minPbCoarse = 0
+		if guardrails.MaxDelayMin > 0 && guardrails.MaxDelayMin < maxCoarseDelay {
+			maxCoarseDelay = guardrails.MaxDelayMin
+		}
+	}
 	var coarseCandidates []BolusPlan
 	for b := coarseMinBolus; b <= coarseMaxBolus; b += searchStepU {
-		for r := 0.0; r <= 1.0; r += 0.1 {
+		for rIdx := rStartIdx; rIdx <= 10; rIdx++ {
+			r := float64(rIdx) / 10.0
 			var immediate, delayed float64
 			if snapComponents {
 				bDose := snapDose(b, c)
@@ -245,6 +264,10 @@ func OptimizeBolusWithConfig(
 				}
 				immediate = snapDose(bDose*r, c)
 				delayed = snapDose(bDose-immediate, c)
+				if guardrails.EnforceLowFat && immediate+delayed > 0 && immediate < guardrails.MinUpfrontFraction*(immediate+delayed)-1e-9 {
+					immediate = math.Min(snapDoseCeil(bDose*guardrails.MinUpfrontFraction, c), maxBolus)
+					delayed = snapDose(math.Max(0, bDose-immediate), c)
+				}
 				if immediate+delayed > maxBolus {
 					doses := []float64{immediate, delayed}
 					trimToMaxBolus(doses, maxBolus, c)
@@ -255,20 +278,20 @@ func OptimizeBolusWithConfig(
 				delayed = b - immediate
 			}
 
-			for pb := -45; pb <= maxPreBolus; pb += startStep {
+			for pb := minPbCoarse; pb <= maxPreBolus; pb += startStep {
 				firstDoseMin := 0
 				if pb < 0 {
 					firstDoseMin = -pb
 				}
 
-				if r == 1.0 || (snapComponents && delayed == 0) {
+				if rIdx == 10 || (snapComponents && delayed == 0) {
 					coarseCandidates = append(coarseCandidates, BolusPlan{
 						ImmediateUnits: immediate, DelayedUnits: 0, DelayMin: 0, PreBolusMin: pb,
 					})
 					continue
 				}
 
-				for delay := firstDoseMin + extStep; delay <= 360; delay += extStep {
+				for delay := firstDoseMin + extStep; delay <= maxCoarseDelay; delay += extStep {
 					if delay > horizonMin-180 {
 						continue
 					}
@@ -304,11 +327,18 @@ func OptimizeBolusWithConfig(
 		coarseRatio = 1.0
 	}
 	minR := math.Max(0.0, coarseRatio-0.2)
+	if guardrails.EnforceLowFat && guardrails.MinUpfrontFraction > minR {
+		minR = guardrails.MinUpfrontFraction
+	}
 	maxR := math.Min(1.0, coarseRatio+0.2)
 
+	minPbFloor := -45
+	if guardrails.EnforceLowFat {
+		minPbFloor = 0
+	}
 	minPb := coarseBestPlan.PreBolusMin - startStep
-	if minPb < -45 {
-		minPb = -45
+	if minPb < minPbFloor {
+		minPb = minPbFloor
 	}
 	maxPb := coarseBestPlan.PreBolusMin + startStep
 	if maxPb > maxPreBolus {
@@ -347,6 +377,10 @@ func OptimizeBolusWithConfig(
 			if snapComponents {
 				immediate = snapDose(totalBolus*ratio, c)
 				delayed = snapDose(totalBolus-immediate, c)
+				if guardrails.EnforceLowFat && immediate+delayed > 0 && immediate < guardrails.MinUpfrontFraction*(immediate+delayed)-1e-9 {
+					immediate = math.Min(snapDoseCeil(totalBolus*guardrails.MinUpfrontFraction, c), maxBolus)
+					delayed = snapDose(math.Max(0, totalBolus-immediate), c)
+				}
 				if immediate+delayed > maxBolus {
 					doses := []float64{immediate, delayed}
 					trimToMaxBolus(doses, maxBolus, c)

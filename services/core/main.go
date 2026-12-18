@@ -1147,7 +1147,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				plasmaStartBG = sm.GetPlasmaBG()
 			}
 			guardStartBG := math.Min(latestBG, plasmaStartBG)
-			canDecoupleDelayed := totalCarbs >= 15.0 && zeroBaseline.Recovering
+			guardrails := mpc.ResolveMealSplitGuardrails(totalCarbs, req.FatG, req.ProteinG, guardStartBG, optCtx)
+			canDecoupleDelayed := totalCarbs >= 15.0 && zeroBaseline.Recovering && !guardrails.EnforceLowFat
 			immediateHypoRisk := guardStartBG < 80.0 || zeroBaseline.P10StartBG < 80.0 || zeroBaseline.P10EarlyMinBG < 75.0
 
 			throttled := false
@@ -1220,6 +1221,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 					throttled = true
 				}
 				guardDetail = fmt.Sprintf("p10Min=%.1f", p10Min)
+			}
+
+			if throttled && guardrails.EnforceLowFat && bestSchedule.TotalUnits() > 0 {
+				mpc.EnforceLowFatScheduleGuardrails(&bestSchedule, guardrails, pumpConstraints)
 			}
 
 			if throttled {

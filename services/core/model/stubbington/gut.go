@@ -59,6 +59,18 @@ const DefaultFatBrakeScale = 1.50
 // producing acute 2-4h post-prandial Randle resistance rather than a multi-hour hangover.
 const DefaultFFAClearanceTau = 75.0
 
+// LowFatBypassMaxFatG and LowFatBypassMaxProteinG bound when a newly ingested
+// meal is treated as low-fat / low-protein for bypassing residual stomach fat
+// left behind by an earlier high-fat meal.
+const (
+	LowFatBypassMaxFatG          = 15.0
+	LowFatBypassMaxProteinG      = 15.0
+	LowFatBypassMaxLiquidFrac    = 0.75
+	LowFatCarbConstraintFloorMax = 0.75
+	LowFatPriorFatThresholdG     = 10.0
+	LowFatFloorFadeHalfSatG      = 5.0
+)
+
 // GutSubsystem holds parameters for multi-stream digestion.
 type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
@@ -136,6 +148,9 @@ type GutSubsystem struct {
 
 	// Fiber state (modifies carb absorption)
 	FiberSlowing float64 // Current fiber-induced Kabs reduction factor
+
+	// Prior-meal fat-brake bypass floor for newly ingested low-fat carbs (0 = inactive).
+	LowFatCarbConstraintFloor float64
 }
 
 func (g *GutSubsystem) fatBrakeScale() float64 {
@@ -176,6 +191,8 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		complexCarbs = 0
 	}
 
+	priorFatG := (state[StateQstoFat] + state[StateQgutFat]) / 1000.0
+
 	cumulativeStomachFatG := state[StateQstoFat]/1000.0 + fat
 	effectiveFatG := cumulativeStomachFatG
 	if totalMealFatG > effectiveFatG {
@@ -184,6 +201,7 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 
 	// Distinguish free-liquid meals (e.g. soda/juice: low solid mass & low fat) from
 	// solid/mixed meals where sugars are physically entrained in the food matrix.
+	hasMealContext := totalMealFatG > 0 || totalMealSolidG > 0
 	solidG := totalMealSolidG
 	if solidG <= 0 {
 		solidG = math.Max(0.0, complexCarbs+fat+protein+fiber)
@@ -191,6 +209,26 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	mealFatG := totalMealFatG
 	if mealFatG <= 0 {
 		mealFatG = fat
+	}
+	mealProtG := protein
+	if hasMealContext && totalMealSolidG > 0 {
+		chunkSolid := math.Max(0.0, complexCarbs+protein+fiber)
+		if chunkSolid > 0 && totalMealSolidG > chunkSolid {
+			mealProtG = protein * (totalMealSolidG / chunkSolid)
+		}
+	}
+
+	hasPriorMealFat := priorFatG > math.Max(LowFatPriorFatThresholdG, mealFatG+5.0)
+	chunkLooksLikeFattySpread := !hasMealContext && hasPriorMealFat && totalCarbs > 0 &&
+		(fat/totalCarbs >= 0.25 || protein/totalCarbs >= 0.25)
+	isLowFatLowProtMeal := totalCarbs > 0 && mealFatG < LowFatBypassMaxFatG && mealProtG < LowFatBypassMaxProteinG && !chunkLooksLikeFattySpread
+
+	if isLowFatLowProtMeal {
+		// Prevent residual fat from an earlier high-fat meal from entraining or
+		// lipid-trapping a newly ingested low-fat, low-protein meal.
+		effectiveFatG = mealFatG
+	} else if mealFatG >= LowFatBypassMaxFatG || mealProtG >= LowFatBypassMaxProteinG {
+		g.LowFatCarbConstraintFloor = 0.0
 	}
 
 	entrainFrac := 0.0
@@ -232,9 +270,26 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	freeCarbs := solidCarbs * (1.0 - lipidBoundFraction)
 	boundCarbs := solidCarbs * lipidBoundFraction
 
+	if isLowFatLowProtMeal {
+		if hasPriorMealFat {
+			// Smooth aqueous-phase (Magenstrasse) bypass for newly ingested low-fat carbs
+			// so prior-meal gastric fat cannot keep fast carbs trapped flat in the fundus.
+			lowFatMargin := math.Sqrt((1.0 - mealFatG/LowFatBypassMaxFatG) * (1.0 - mealProtG/LowFatBypassMaxProteinG))
+			bypassCarbs := freeCarbs * (LowFatBypassMaxLiquidFrac * lowFatMargin)
+			freeCarbs -= bypassCarbs
+			liquidSugar += bypassCarbs
+			targetFloor := LowFatCarbConstraintFloorMax * lowFatMargin
+			if targetFloor > g.LowFatCarbConstraintFloor {
+				g.LowFatCarbConstraintFloor = targetFloor
+			}
+		} else if existingCarbG <= 1.0 {
+			g.LowFatCarbConstraintFloor = 0.0
+		}
+	}
+
 	// For 6-arg chunked callers (where earlier chunks saw lower cumulative stomach fat before later chunks
 	// raised it), shift fundus carbs into LipidBound so chunking stays mass-consistent.
-	if totalMealFatG <= 0 && lipidBoundFraction > 0 && state[StateQsto1Carb] > 0 {
+	if totalMealFatG <= 0 && !isLowFatLowProtMeal && lipidBoundFraction > 0 && state[StateQsto1Carb] > 0 {
 		totalFundusPool := state[StateQsto1Carb] + state[StateQsto_LipidBound]
 		desiredBound := totalFundusPool * lipidBoundFraction
 		if desiredBound > state[StateQsto_LipidBound] {
@@ -567,7 +622,20 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Apply the actual inertial physical constraints ONLY to the active emptying above Kmin.
 	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
-	activeEmptying *= actualPhysicalConstraint
+	// When newly ingested low-fat carbs coexist with residual prior-meal fat, cap the
+	// effective fat brake via LowFatCarbConstraintFloor (fading smoothly as free stomach
+	// carbs empty) while leaving fat/protein/lipid-bound brakes untouched.
+	carbPhysicalConstraint := actualPhysicalConstraint
+	if g.LowFatCarbConstraintFloor > 0 {
+		freeStomachCarbG := (Qsto1_Fundus + Qsto1_Antrum + Qsto2) / 1000.0
+		if freeStomachCarbG > 0 {
+			activeFloor := g.LowFatCarbConstraintFloor * (freeStomachCarbG / (freeStomachCarbG + LowFatFloorFadeHalfSatG))
+			if activeFloor > carbPhysicalConstraint {
+				carbPhysicalConstraint = activeFloor
+			}
+		}
+	}
+	activeEmptying *= carbPhysicalConstraint
 
 	// Apply environmental modifiers (Glycemic/Circadian) to the TOTAL rate
 	kempt := (g.Kmin + activeEmptying) * glycemicMotility * circadianSlowing
