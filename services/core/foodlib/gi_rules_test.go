@@ -350,3 +350,134 @@ func TestTierFromGI_Boundaries(t *testing.T) {
 		t.Fatalf("CapStarchGI(rapid, 90, white bread) = (%q, %d), want (fast, 75)", gotTier, gotGI)
 	}
 }
+
+func TestInferGIFromMacrosAndName_GeneralizedSlowVsProcessed(t *testing.T) {
+	tests := []struct {
+		name        string
+		foodName    string
+		brand       string
+		ingredients string
+		carbs       float64
+		sugar       float64
+		fat         float64
+		protein     float64
+		fiber       float64
+		wantTier    string
+		wantGI      int
+	}{
+		{
+			name:        "Crunch Berries with corn flour and sugar ingredients is fast",
+			foodName:    "Crunch Berries",
+			ingredients: "corn flour, sugar, oat flour, brown sugar, palm and/or coconut oil, salt",
+			carbs:       34, sugar: 17, fat: 2, protein: 2, fiber: 1,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:     "Crunch Berries 1x without ingredients is fast",
+			foodName: "Crunch Berries",
+			carbs:    34, sugar: 17, fat: 2, protein: 2, fiber: 1,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:     "Crunch Berries 2x without ingredients is fast",
+			foodName: "Crunch Berries",
+			carbs:    68, sugar: 34, fat: 4, protein: 4, fiber: 2,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:        "Blue Machine fruit smoothie is fast despite fruit keywords and 6g fiber",
+			foodName:    "Blue Machine",
+			ingredients: "apple juice from concentrate, banana puree, blueberry puree, blackberry puree, chicory root fiber",
+			carbs:       62, sugar: 53, fat: 0, protein: 1, fiber: 6,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:        "Mighty Mango Machine fruit smoothie is fast",
+			foodName:    "Mighty Mango Machine",
+			ingredients: "mango puree, apple juice from concentrate, orange juice, banana puree, lemon juice",
+			carbs:       67, sugar: 51, fat: 0, protein: 1, fiber: 6,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:     "Blueberry Muffin refined pastry is fast",
+			foodName: "Blueberry Muffin",
+			carbs:    45, sugar: 22, fat: 3, protein: 4, fiber: 1,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:     "Strawberry Pop-Tart toaster pastry is fast",
+			foodName: "Strawberry Pop-Tart",
+			carbs:    37, sugar: 17, fat: 4, protein: 2, fiber: 1,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:     "Apple Jacks fruit-named cereal is fast",
+			foodName: "Apple Jacks",
+			carbs:    34, sugar: 16, fat: 1, protein: 1, fiber: 1,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		{
+			name:        "Refined cracker with nonfat milk in ingredients stays fast",
+			foodName:    "Golden Baked Bites",
+			ingredients: "enriched wheat flour, vegetable oil, nonfat milk, salt",
+			carbs:       25, sugar: 2, fat: 2, protein: 3, fiber: 0.5,
+			wantTier: TierFast, wantGI: GIFast,
+		},
+		// Genuine whole fruit, vegetables, plain dairy, and legumes remain slow (37).
+		{
+			name:     "Whole Apple remains slow",
+			foodName: "Apple",
+			carbs:    25, sugar: 19, fat: 0.5, protein: 0.5, fiber: 4,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "Fresh Blueberries remain slow",
+			foodName: "Fresh Blueberries",
+			carbs:    14, sugar: 10, fat: 0.3, protein: 0.7, fiber: 2.4,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "Baby Carrots remain slow",
+			foodName: "Baby Carrots",
+			carbs:    10, sugar: 5, fat: 0.2, protein: 1, fiber: 2.8,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "1% Milk remains slow",
+			foodName: "1% Milk",
+			carbs:    12, sugar: 12, fat: 2.0, protein: 8, fiber: 0,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "Skim Milk remains slow",
+			foodName: "Skim Milk",
+			carbs:    12, sugar: 12, fat: 0.2, protein: 8, fiber: 0,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "Plain Greek Yogurt remains slow",
+			foodName: "Plain Greek Yogurt",
+			carbs:    6, sugar: 4, fat: 0, protein: 17, fiber: 0,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+		{
+			name:     "Black Beans remain slow",
+			foodName: "Black Beans",
+			carbs:    20, sugar: 0.5, fat: 0.5, protein: 7, fiber: 7,
+			wantTier: TierSlow, wantGI: GISlow,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tier, gi, _, rationale := InferGIFromMacrosAndName(
+				tc.foodName, tc.brand, tc.ingredients,
+				tc.carbs, tc.sugar, tc.fat, tc.protein, tc.fiber,
+			)
+			if tier != tc.wantTier || gi != tc.wantGI {
+				t.Fatalf("%s: got (%s, %d, rationale=%q), want (%s, %d)",
+					tc.foodName, tier, gi, rationale, tc.wantTier, tc.wantGI)
+			}
+		})
+	}
+}

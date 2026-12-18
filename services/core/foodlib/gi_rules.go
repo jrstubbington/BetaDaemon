@@ -255,21 +255,41 @@ func ClampGIForMacros(tier string, gi int, carbsG, sugarG, fatG, proteinG, fiber
 	return normTier, gi, false, ""
 }
 
+func containsAnyTerm(text string, terms []string) bool {
+	for _, term := range terms {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	return false
+}
+
 // InferGIFromMacrosAndName provides a deterministic offline heuristic to classify
 // glycemic tier and rationale when a local LLM is offline or unreachable.
 func InferGIFromMacrosAndName(name, brand, ingredientsText string, carbsG, sugarG, fatG, proteinG, fiberG float64) (tier string, gi int, isLiquidRescue bool, rationale string) {
+	lowerName := strings.ToLower(strings.TrimSpace(name))
 	combined := strings.ToLower(strings.TrimSpace(name + " " + brand + " " + ingredientsText))
+	sugarRatio := 0.0
+	fiberRatio := 0.0
+	if carbsG > 0 {
+		sugarRatio = sugarG / carbsG
+		fiberRatio = fiberG / carbsG
+	}
 
 	if IsLikelyLiquidRescue(name, "", carbsG, sugarG, fatG, fiberG) {
 		return TierRapid, GIRapid, true, "Liquid high-sugar rescue beverage with minimal fat/fiber."
 	}
 
-	if fatG < 3.0 && fiberG < 2.0 {
-		for _, term := range pureSugarTerms {
-			if strings.Contains(combined, term) {
-				return TierRapid, GIRapid, false, "Pure fast-acting sugar item with minimal fat and fiber."
-			}
+	if fatG < 3.0 && fiberG < 2.0 && containsAnyTerm(combined, pureSugarTerms) {
+		return TierRapid, GIRapid, false, "Pure fast-acting sugar item with minimal fat and fiber."
+	}
+
+	liquidFruitTerms := []string{"juice", "smoothie", "puree", "concentrate", "nectar", "punch", "drink", "beverage"}
+	if carbsG >= 10.0 && fatG < 3.0 && proteinG < 8.0 && sugarRatio >= 0.65 && fiberRatio < 0.15 && containsAnyTerm(combined, liquidFruitTerms) {
+		if fiberG < 2.0 {
+			return TierRapid, GIRapid, false, "High-sugar liquid fruit beverage with minimal fat and fiber."
 		}
+		return TierFast, GIFast, false, fmt.Sprintf("High-sugar fruit smoothie or pulped juice (%.0f%% sugar, %.0f%% fiber) with fast absorption.", sugarRatio*100, fiberRatio*100)
 	}
 
 	if carbsG <= 5.0 {
@@ -279,54 +299,75 @@ func InferGIFromMacrosAndName(name, brand, ingredientsText string, carbsG, sugar
 		return TierSlow, GISlow, false, fmt.Sprintf("Low carbohydrate load (%.1fg).", carbsG)
 	}
 
-	if carbsG > 0 && (fiberG/carbsG >= 0.25 || fiberG >= 8.0) {
-		if fiberG/carbsG >= 0.40 && sugarG/carbsG < 0.20 {
+	if carbsG > 0 && (fiberRatio >= 0.25 || (fiberG >= 8.0 && sugarRatio < 0.45)) {
+		if fiberRatio >= 0.40 && sugarRatio < 0.20 {
 			return TierVerySlow, GIVerySlow, false, fmt.Sprintf("Very high fiber ratio (%.1fg fiber / %.1fg carbs) strongly slows absorption.", fiberG, carbsG)
 		}
 		return TierSlow, GISlow, false, fmt.Sprintf("High fiber content (%.1fg) slows carbohydrate absorption.", fiberG)
 	}
 
 	if fatG >= 8.0 || (carbsG > 0 && fatG/carbsG >= 0.20) {
-		if fatG >= 15.0 && (fiberG >= 8.0 || (carbsG > 0 && fiberG/carbsG >= 0.15)) {
+		if fatG >= 15.0 && (fiberG >= 8.0 || (carbsG > 0 && fiberRatio >= 0.15)) {
 			return TierSlow, GISlow, false, fmt.Sprintf("Substantial fat (%.1fg) and fiber (%.1fg) slow gastric emptying.", fatG, fiberG)
 		}
 		return TierMedium, GIMedium, false, fmt.Sprintf("Mixed meal fat load (%.1fg) moderates glycemic absorption.", fatG)
 	}
 
-	slowTerms := []string{
-		"lentil", "black bean", "chickpea", "kidney bean", "milk", "yogurt",
-		"apple", "pear", "orange", "berry", "berries", "strawberry", "blueberry", "carrot",
+	// Refined starches and extruded grains digest fast even if flavored like fruit
+	// (e.g. "Crunch Berries") or containing trace dairy/juice ingredients.
+	if containsAnyTerm(lowerName, fastStarchTerms) {
+		return TierFast, GIFast, false, "Low-fat refined starch with fast glucose absorption."
 	}
-	for _, term := range slowTerms {
-		if strings.Contains(combined, term) {
-			return TierSlow, GISlow, false, "Whole fruit, dairy, or legume profile with slower glycemic release."
-		}
+
+	refinedGrainIngredientTerms := []string{
+		"corn flour", "cornmeal", "enriched wheat flour", "enriched bleached flour",
+		"enriched flour", "white flour", "rice flour", "potato starch", "tapioca starch",
+		"puffed rice", "puffed corn",
+	}
+	if carbsG > 0 && fiberRatio < 0.12 && containsAnyTerm(combined, refinedGrainIngredientTerms) {
+		return TierFast, GIFast, false, "Low-fat refined grain or extruded starch product with fast glucose absorption."
 	}
 
 	// Refined starches (instant rice, rice cakes, etc.) are deliberately NOT
-	// rapid: they are starches and must be capped at fast via fastStarchTerms.
+	// rapid: they are starches and must stay capped at fast via fastStarchTerms.
 	rapidSugarTerms := []string{"glucose", "maltodextrin"}
-	for _, term := range rapidSugarTerms {
-		if strings.Contains(combined, term) {
-			return TierRapid, GIRapid, false, "Rapidly absorbing simple carbohydrate source with minimal fat/fiber."
-		}
+	if containsAnyTerm(combined, rapidSugarTerms) {
+		return TierRapid, GIRapid, false, "Rapidly absorbing simple carbohydrate source with minimal fat/fiber."
 	}
 
-	for _, term := range fastStarchTerms {
-		if strings.Contains(combined, term) {
-			return TierFast, GIFast, false, "Low-fat refined starch with fast glucose absorption."
-		}
+	legumeTerms := []string{"lentil", "black bean", "chickpea", "kidney bean", "pinto bean", "edamame", "hummus"}
+	if containsAnyTerm(lowerName, legumeTerms) {
+		return TierSlow, GISlow, false, "Legume profile with slower glycemic release."
+	}
+
+	dairyTerms := []string{"milk", "yogurt", "kefir", "cottage cheese"}
+	if containsAnyTerm(lowerName, dairyTerms) && !(carbsG >= 20.0 && proteinG < 6.0 && sugarRatio >= 0.45) {
+		return TierSlow, GISlow, false, "Dairy profile with slower glycemic release."
+	}
+
+	wholeProduceTerms := []string{
+		"apple", "pear", "orange", "berry", "berries", "strawberry", "blueberry",
+		"raspberry", "blackberry", "peach", "plum", "cherry", "cherries", "carrot",
+	}
+	processedProduceFormTerms := []string{
+		"crunch", "pops", "flakes", "puffs", "loops", "bites", "bar", "tart", "crisp",
+		"chips", "cobbler", "danish", "strudel", "pie", "smoothie", "juice", "punch",
+		"sorbet", "syrup", "sauce",
+	}
+	looksLikeRefinedLowFiber := (carbsG >= 15.0 && fiberG > 0 && fiberRatio < 0.10) || (carbsG >= 20.0 && fiberG == 0 && sugarRatio >= 0.40)
+	if containsAnyTerm(lowerName, wholeProduceTerms) && !containsAnyTerm(lowerName, processedProduceFormTerms) && !looksLikeRefinedLowFiber {
+		return TierSlow, GISlow, false, "Whole fruit or vegetable profile with intact fiber and slower glycemic release."
 	}
 
 	if carbsG > 0 {
-		sugarRatio := sugarG / carbsG
-		if sugarRatio >= 0.60 && fiberG < 2.0 && fatG < 3.0 && proteinG < 5.0 {
+		lowFiber := fiberG < 2.0 || fiberRatio < 0.08
+		if sugarRatio >= 0.60 && lowFiber && fatG < 3.0 && proteinG < 5.0 {
 			// Pure sugars, candy, juice, and liquid rescues are already caught by
 			// the earlier liquid/pure-sugar rules; remaining sugar-dominated foods
 			// cap at fast instead of rapid.
 			return TierFast, GIFast, false, fmt.Sprintf("Sugar-dominated carbohydrate profile (%.0f%% sugar) with minimal fat/fiber/protein capped at fast.", sugarRatio*100)
 		}
-		if sugarRatio >= 0.35 && fiberG < 2.0 && fatG < 5.0 {
+		if sugarRatio >= 0.35 && lowFiber && fatG < 5.0 {
 			return TierFast, GIFast, false, fmt.Sprintf("High sugar fraction (%.0f%% sugar) with low fat and fiber.", sugarRatio*100)
 		}
 	}
