@@ -220,8 +220,10 @@ export default function NotificationsPanel({ pumpProfile }: NotificationsPanelPr
     checked: boolean = false,
     disabled: boolean = false,
     onChange?: (checked: boolean) => void,
+    rowKey?: string,
   ) => (
     <label
+      key={rowKey}
       style={{
         display: 'flex',
         alignItems: 'flex-start',
@@ -332,7 +334,7 @@ export default function NotificationsPanel({ pumpProfile }: NotificationsPanelPr
         </p>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {triggerRows.map((row) =>
-            toggleRow(row.label, row.desc, prefs[row.key], isLoadingPrefs, (checked) => setPref(row.key, checked)),
+            toggleRow(row.label, row.desc, prefs[row.key], isLoadingPrefs, (checked) => setPref(row.key, checked), row.key),
           )}
         </div>
       </section>
