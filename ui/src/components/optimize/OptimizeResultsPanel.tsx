@@ -29,10 +29,11 @@ import {
 import type { ClinicalCounterfactual, DoseSchedule, SyncStatusResponse, OptimizeChartPoint } from '../../types';
 import { giTierToIndex } from '../FoodLibrary/giTiers';
 import { saveLogbookEntry, executePlan } from '../../api';
-import { CoherenceLockNotice, CoherenceSoftWarningBanner, PostHypoBanner } from './postHypoGuard';
+import { CoherenceLockNotice, CoherenceSoftWarningBanner, PlanFeasibilityBanner, PostHypoBanner } from './postHypoGuard';
 import {
   executeDisabledByCoherence,
   isCoherenceBlocked,
+  type PlanFeasibilityInfo,
   type PostHypoGuardInfo,
 } from './postHypoGuardHelpers';
 import { formatCounterfactualDelta, summarizeLiveCounterfactual } from './counterfactualHelpers';
@@ -166,6 +167,8 @@ export interface OptimizeResultsData {
   clinical_counterfactual?: ClinicalCounterfactual | null;
   // Present only while a <70 mg/dL reading occurred in the last 180 min.
   post_hypo_guard?: PostHypoGuardInfo | null;
+  // Present when a substantial meal at normal BG collapsed to 0.0U or diverged from ICR.
+  plan_feasibility?: PlanFeasibilityInfo | null;
 }
 
 interface OptimizeResultsPanelProps {
@@ -742,6 +745,7 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
         />
       )}
       {!coherenceLocked && <CoherenceSoftWarningBanner warning={results.coherence_soft_warning} />}
+      <PlanFeasibilityBanner feasibility={results.plan_feasibility} />
       <PostHypoBanner guard={results.post_hypo_guard} />
 
       {/* 2. Unified Recommended Plan & Execute Card (Inline Editable) */}
@@ -756,7 +760,25 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
             <span className="opt-mode-pill">
               {isSplit ? 'Auto-Safe Split' : 'Extended Wave'}
             </span>
-            {!alertSummary && results.stability?.confidence === 'high' && (
+            {(results.plan_feasibility?.infeasible || results.plan_feasibility?.model_mismatch) && (
+              <span
+                className="opt-confidence-pill"
+                data-testid="plan-mismatch-badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  background: 'var(--status-crit-soft, rgba(239,68,68,0.14))',
+                  borderColor: 'var(--status-crit-border, rgba(239,68,68,0.4))',
+                  color: 'var(--status-crit-text, #ef4444)',
+                }}
+              >
+                <AlertTriangle size={12} /> Model Mismatch
+              </span>
+            )}
+            {!alertSummary &&
+              !(results.plan_feasibility?.infeasible || results.plan_feasibility?.model_mismatch) &&
+              results.stability?.confidence === 'high' && (
               <span className="opt-confidence-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                 <CheckCircle2 size={12} /> High Confidence
               </span>
@@ -1087,7 +1109,9 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
                   <span>
                     Safe Total:{' '}
                     <strong>
-                      {conf.min_total_dose.toFixed(1)}–{conf.max_total_dose.toFixed(1)}U
+                      {results.plan_feasibility?.infeasible && conf.max_total_dose <= 0.05
+                        ? `Infeasible (${conf.min_total_dose.toFixed(1)}–${conf.max_total_dose.toFixed(1)}U)`
+                        : `${conf.min_total_dose.toFixed(1)}–${conf.max_total_dose.toFixed(1)}U`}
                     </strong>
                   </span>
                 )}

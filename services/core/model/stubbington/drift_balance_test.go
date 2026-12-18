@@ -1,0 +1,112 @@
+package stubbington
+
+import (
+	"testing"
+
+	"betadaemon/core/solver"
+)
+
+func runFastCarbMealTrajectory(m *StubbingtonModel, carbs, sugars, fat, protein, fiber, gi, bolusU float64) (bg3h, bg4h, bg6h, minBG, peakBG float64) {
+	m.AddMeal(carbs, sugars, fat, protein, fiber, gi)
+	if bolusU > 0 {
+		m.AddInsulin(bolusU)
+	}
+	scratch := solver.NewScratchBuffer(NumStates)
+	minBG = m.GetBG()
+	peakBG = m.GetBG()
+	for min := 1; min <= 360; min++ {
+		next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scratch)
+		copy(m.State, next)
+		m.CurrentTimeSinceMeal += 1.0
+		bg := m.GetBG()
+		if bg < minBG {
+			minBG = bg
+		}
+		if bg > peakBG {
+			peakBG = bg
+		}
+		switch min {
+		case 180:
+			bg3h = bg
+		case 240:
+			bg4h = bg
+		case 360:
+			bg6h = bg
+		}
+	}
+	return bg3h, bg4h, bg6h, minBG, peakBG
+}
+
+// TestUnbolusedFastCarbMealStaysElevated verifies that a ~70g unbolused fast-carb meal
+// from ~115 mg/dL stays hyperglycemic through 3-6h rather than spuriously dropping back
+// to ~95 mg/dL due to hepatic glycogen depletion or runaway NHGU/AutoBasal extraction.
+func TestUnbolusedFastCarbMealStaysElevated(t *testing.T) {
+	cases := []struct {
+		name      string
+		autoBasal bool
+		initGlyc  float64
+	}{
+		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0},
+		{name: "autobasal_nominal_glycogen", autoBasal: true, initGlyc: 900.0},
+		{name: "autobasal_depleted_glycogen", autoBasal: true, initGlyc: 360.0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+			m.EnableAutoBasal = tc.autoBasal
+			m.AutoBasalGain = 1.5
+			m.State[StateGlycogen] = tc.initGlyc
+			m.InjectBG(115.0)
+
+			bg3h, bg4h, bg6h, _, peakBG := runFastCarbMealTrajectory(m, 70.0, 34.0, 4.0, 4.0, 2.0, 75.0, 0.0)
+			t.Logf("%s 0.0U: peak=%.1f 3h=%.1f 4h=%.1f 6h=%.1f", tc.name, peakBG, bg3h, bg4h, bg6h)
+
+			if bg3h <= 220.0 || bg4h <= 220.0 || bg6h <= 220.0 {
+				t.Errorf("%s: expected 0.0U 70g fast-carb trajectory to stay >220 mg/dL at 3-6h (3h=%.1f, 4h=%.1f, 6h=%.1f)",
+					tc.name, bg3h, bg4h, bg6h)
+			}
+		})
+	}
+}
+
+// TestClinicalICRBolusAvoidsLateHypoCrash verifies that delivering the clinical ICR
+// bolus (~10.7U for 70g carbs at 1:6.5) from 115 mg/dL stays >= 70 mg/dL instead of
+// crashing into late hypoglycemia.
+func TestClinicalICRBolusAvoidsLateHypoCrash(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		autoBasal bool
+		initGlyc  float64
+	}{
+		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0},
+		{name: "autobasal_nominal_glycogen", autoBasal: true, initGlyc: 900.0},
+		{name: "autobasal_depleted_glycogen", autoBasal: true, initGlyc: 360.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+			m.EnableAutoBasal = tc.autoBasal
+			m.AutoBasalGain = 1.5
+			m.State[StateGlycogen] = tc.initGlyc
+			m.InjectBG(115.0)
+
+			_, _, bg6h, minBG, peakBG := runFastCarbMealTrajectory(m, 70.0, 34.0, 4.0, 4.0, 2.0, 75.0, 10.7)
+			t.Logf("%s 10.7U: peak=%.1f nadir=%.1f 6h=%.1f", tc.name, peakBG, minBG, bg6h)
+			if minBG < 70.0 {
+				t.Errorf("%s: 10.7U clinical ICR bolus crashed to %.1f mg/dL (< 70)", tc.name, minBG)
+			}
+		})
+	}
+}
+
+// TestDepletedGlycogenFastingStability verifies that Rothman GNG reciprocity keeps
+// fasting glucose stable even when hepatic glycogen starts depleted at 360 mg/kg.
+func TestDepletedGlycogenFastingStability(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+	m.State[StateGlycogen] = 360.0
+	stepModel(m, 360)
+	bg6h := m.GetBG()
+	if bg6h < 95.0 || bg6h > 125.0 {
+		t.Errorf("6h fasting BG from Glycogen=360 = %.2f mg/dL, want in [95, 125]", bg6h)
+	}
+}

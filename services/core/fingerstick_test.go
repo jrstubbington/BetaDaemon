@@ -167,7 +167,7 @@ func TestEnKFObservationNarrowingAndDriftLearning(t *testing.T) {
 		t.Errorf("expected EnKF spread to narrow after fingerstick assimilation: pre=%.2f, post=%.2f", preSpread, postSpread)
 	}
 
-	for repeat := 0; repeat < 10; repeat++ {
+	for repeat := 0; repeat < 12; repeat++ {
 		for s := 0; s < 3; s++ {
 			enkf.PredictStep(mpc.TimeStep{BasalRateUHr: 0.75, TimeSinceMeal: 360.0}, t0.Add(time.Hour), 0)
 		}

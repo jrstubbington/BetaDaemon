@@ -155,6 +155,9 @@ type OptimizeResponse struct {
 	// PostHypoGuard is set only when a reading <70 mg/dL occurred in the last
 	// 180 min (rescue-carb attenuation / BG floor). Omitted otherwise.
 	PostHypoGuard *mpc.PostHypoGuard `json:"post_hypo_guard,omitempty"`
+	// PlanFeasibility is set when a recommended plan on a substantial meal at
+	// normal glucose collapses to 0.0U or diverges severely from clinical ICR.
+	PlanFeasibility *mpc.PlanFeasibility `json:"plan_feasibility,omitempty"`
 }
 
 // coherenceRMSEThreshold is the 6-hour rolling RMSE (mg/dL) above which the
@@ -981,6 +984,8 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	var trajectory []float64
 	var metrics mpc.ConfidenceMetrics
 	var postHypoGuard *mpc.PostHypoGuard
+	var bgSlopeMgDlMin float64
+	userSettings := GetUserSettings()
 
 	// Fingerstick-mode forecasts sample plasma BG (GetPlasmaBG), matching the
 	// dashboard forecast path (EnKF Summary("fingerstick") reports plasma) and
@@ -1058,7 +1063,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			// glucose against a post-update assimilated glucose. Sparse /
 			// fingerstick-only re-anchors use the post-update ODE derivative;
 			// dense CGM uses a <=20-min same-stream measured pair.
-			bgSlopeMgDlMin := 0.0
 			velSource := filter.VelocitySourceUnavailable
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 				ev := filter.BGSlopeEvidence{
@@ -1094,6 +1098,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				CVaRLambda:         0.65,
 				Constraints:        &pumpConstraints,
 				AutoBasalActive:    autoBasalGating,
+				ClinicalICR:        userSettings.ICR,
+				ClinicalCF:         userSettings.CF,
+				TargetBG:           userSettings.TargetBG,
 			}
 		}
 
@@ -1375,7 +1382,6 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	SavePrediction(rawTrajectory)
 
 	// Compute clinical recommendation from user's known ICR/CF ratios
-	userSettings := GetUserSettings()
 	carbDose := 0.0
 	if userSettings.ICR > 0 {
 		carbDose = totalCarbs / userSettings.ICR
@@ -1393,12 +1399,30 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Omitted for manual simulations and blocked/HI/stale runs so a lockout is
 	// not presented as a negative model adjustment (plan §5).
 	var refBolusU, deltaFromRefU *float64
+	var planFeasibility *mpc.PlanFeasibility
 	if !req.SimulateOnly && isCoherent {
 		if ref, ok := computeICRReferenceBolus(totalCarbs, latestBG, userSettings.TargetBG, userSettings.ICR, userSettings.CF, startIOB); ok {
 			r := ref
 			refBolusU = &r
-			d := finalRecommendedTotalU(bestSchedule, bestPlan) - ref
+			recTotal := finalRecommendedTotalU(bestSchedule, bestPlan)
+			d := recTotal - ref
 			deltaFromRefU = &d
+			feas := mpc.EvaluatePlanFeasibility(mpc.PlanFeasibilityInput{
+				CarbsG:            totalCarbs,
+				StartBG:           latestBG,
+				BGSlopeMgDlMin:    bgSlopeMgDlMin,
+				RecommendedTotalU: recTotal,
+				SafeMinTotalU:     metrics.MinTotalDose,
+				SafeMaxTotalU:     metrics.MaxTotalDose,
+				ClinicalRefU:      ref,
+				PostHypoActive:    postHypoGuard != nil && postHypoGuard.Active,
+			})
+			if feas.Infeasible || feas.ModelMismatch {
+				planFeasibility = &feas
+				scheduleBreakdown = "INFEASIBLE / MODEL MISMATCH: " + scheduleBreakdown
+				log.Printf("[Feasibility-Guard] code=%s rec=%.1fU ref=%.1fU (safe %.1f-%.1fU) reason=%s",
+					feas.Code, recTotal, ref, metrics.MinTotalDose, metrics.MaxTotalDose, feas.Reason)
+			}
 		}
 	}
 
@@ -1449,6 +1473,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		DeltaFromRefU:          deltaFromRefU,
 		ClinicalCounterfactual: clinicalCF,
 		PostHypoGuard:          postHypoGuard,
+		PlanFeasibility:        planFeasibility,
 	}
 
 	return &resp, nil
@@ -1497,12 +1522,17 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// Skip smoothing for manual simulation mode or blocked/incoherent runs so stale-BG 0.0U
 	// safety lockouts never poison doseHistory and trigger false volatility alarms.
 	if !req.SimulateOnly {
-		if !resp.IsCoherent {
+		if !resp.IsCoherent || (resp.PlanFeasibility != nil && (resp.PlanFeasibility.Infeasible || resp.PlanFeasibility.ModelMismatch)) {
+			rawDose := finalRecommendedTotalU(resp.DoseSchedule, resp.BolusPlan)
+			note := resp.CoherenceReason
+			if resp.PlanFeasibility != nil && resp.PlanFeasibility.Reason != "" {
+				note = resp.PlanFeasibility.Reason
+			}
 			resp.Stability = StabilityAssessment{
-				RawDose:        0,
-				SmoothedDose:   0,
+				RawDose:        rawDose,
+				SmoothedDose:   rawDose,
 				Confidence:     "low",
-				ConfidenceNote: resp.CoherenceReason,
+				ConfidenceNote: note,
 				Variance:       0,
 				IsStable:       false,
 				SensorAnomaly:  resp.SensorAnomaly,

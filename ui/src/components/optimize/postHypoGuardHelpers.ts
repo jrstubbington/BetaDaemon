@@ -8,6 +8,17 @@ export interface PostHypoGuardInfo {
   reason: string;
 }
 
+/** Structured plan feasibility / model mismatch warning returned by /api/optimize. */
+export interface PlanFeasibilityInfo {
+  infeasible: boolean;
+  model_mismatch: boolean;
+  code?: string;
+  recommended_total_u: number;
+  clinical_ref_u: number;
+  reduction_frac: number;
+  reason?: string;
+}
+
 /** True when the optimizer reported the model-coherence safety block. */
 export function isCoherenceBlocked(results: { is_coherent?: boolean }): boolean {
   return results.is_coherent === false;

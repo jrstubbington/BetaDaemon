@@ -35,6 +35,9 @@ type OptimizationContext struct {
 	CVaRLambda         float64          // Tail hypo CVaR weight (<=0 defaults to 0.65)
 	Constraints        *PumpConstraints // Optional pump delivery constraints; nil/zero => DefaultConstraints()
 	AutoBasalActive    bool             // True when closed-loop auto-basal is active (gates AutoModeDisablesExtended)
+	ClinicalICR        float64          // Optional clinical ICR (g/U) for feasibility / mismatch checking
+	ClinicalCF         float64          // Optional clinical correction factor (mg/dL/U)
+	TargetBG           float64          // Optional target BG (mg/dL) for correction reference
 }
 
 func (ctx *OptimizationContext) effectiveConstraints() PumpConstraints {
@@ -65,6 +68,7 @@ type CMAESBolusResult struct {
 	TotalDose   float64
 	Breakdown   string
 	Metrics     ConfidenceMetrics
+	Feasibility *PlanFeasibility
 	Evaluations int
 }
 
@@ -957,9 +961,9 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		fuSeed := seedFrac(0.20 * seedTotal)
 		fuTimeSeed := 0.40
 		if guardrails.EnforceLowFat {
-			preSeed = 1.0
-			durSeed = 0.0
-			fuSeed = 0.0
+			preSeed = 0.80
+			durSeed = 0.15
+			fuSeed = 0.02
 			fuTimeSeed = 0.25
 		}
 		x0 = []float64{
@@ -992,8 +996,8 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		preSeed := uPreZero
 		fuTimeSeed := 0.40
 		if guardrails.EnforceLowFat {
-			preSeed = 1.0
-			fuTimeSeed = 0.30
+			preSeed = 0.80
+			fuTimeSeed = 0.25
 		}
 		x0 = []float64{preSeed, immSeed, fuSeed, fuTimeSeed}
 		expandCandidate = func(v []float64) []float64 {
@@ -1067,6 +1071,7 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 	if fasting {
 		clearFastingMinDoseFloor(&metrics)
 	}
+	feasibility := evaluateCMAESFeasibility(mealCarbsG, startBG, totalDose, metrics, optCtx)
 
 	return CMAESBolusResult{
 		Schedule:    bestSched,
@@ -1077,6 +1082,7 @@ func OptimizeBolusMultiWaveCMAESWithContext(
 		TotalDose:   totalDose,
 		Breakdown:   breakdown,
 		Metrics:     metrics,
+		Feasibility: feasibility,
 		Evaluations: evals,
 	}
 }
@@ -1501,6 +1507,7 @@ func OptimizeBolusSplitCMAESWithContext(
 	if fasting {
 		clearFastingMinDoseFloor(&metrics)
 	}
+	feasibility := evaluateCMAESFeasibility(mealCarbsG, startBG, totalDose, metrics, optCtx)
 
 	return CMAESBolusResult{
 		Schedule:    bestSched,
@@ -1511,6 +1518,7 @@ func OptimizeBolusSplitCMAESWithContext(
 		TotalDose:   totalDose,
 		Breakdown:   breakdown,
 		Metrics:     metrics,
+		Feasibility: feasibility,
 		Evaluations: evals,
 	}
 }

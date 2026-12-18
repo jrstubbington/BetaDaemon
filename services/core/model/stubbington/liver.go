@@ -304,20 +304,22 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	// Rothman 1991: as hepatic glycogen depletes below fasting equilibrium,
-	// gluconeogenesis increases reciprocally from lactate/glycerol/amino acids.
+	// gluconeogenesis increases reciprocally from lactate/glycerol/amino acids,
+	// compensating 90% of the glycogenolysis shortfall while keeping Glycogen==GlycogenFasting exact.
 	fastingGlycFactor := 0.6923
 	if l.GlycogenFasting > 0 && l.KmGlycogen > 0 {
 		fastingGlycFactor = l.GlycogenFasting / (l.GlycogenFasting + l.KmGlycogen)
 	}
-	gngReciprocity := 1.0
+	compGNG := 0.0
 	if glycogenFactor < fastingGlycFactor {
-		gngReciprocity = 1.0 + (fastingGlycFactor-glycogenFactor)/fastingGlycFactor
-		if gngReciprocity > 1.8 {
-			gngReciprocity = 1.8
+		deficit := l.VmaxGlycogenolysis * (fastingGlycFactor - glycogenFactor)
+		compGNG = 0.90 * deficit
+		if compGNG > 0.75 {
+			compGNG = 0.75
 		}
 	}
 
-	EGP_gng := l.VmaxGNG * gngReciprocity * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake * alcoholEGPMult
+	EGP_gng := (l.VmaxGNG + compGNG) * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake * alcoholEGPMult
 
 	// =====================================================================
 	// TOTAL EGP
@@ -448,7 +450,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if raExcess < 0 {
 		raExcess = 0
 	}
-	derivs[StateSigma] = smoothChargeDecayRate(sigma, raExcess, 0.5, 120.0)
+	derivs[StateSigma] = smoothChargeDecayRate(sigma, raExcess, 0.5, 40.0)
 
 	GPortal := state[StateGPortal]
 	portalGlucoseConc := 0.0
@@ -461,10 +463,18 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	effectivePortalConc := portalGlucoseConc + (2.0 * sigma)
 	nhguDrive := effectivePortalConc / (effectivePortalConc + l.KmNHGUPortal)
 
-	// Insulin activation of glucokinase/glycogen synthase
-	nhguInsulinFactor := 1.0
+	// Glucokinase plasma-glucose threshold: net hepatic glucose uptake turns off at/below normoglycemia (105 mg/dL).
+	gkGate := 0.0
+	if G > 105.0 {
+		gkGate = (G - 105.0) / ((G - 105.0) + 55.0)
+	}
+
+	// Insulin activation of glucokinase/glycogen synthase:
+	// blunted (~0.25x) at basal-only insulinRatio <= 1.0, rising smoothly with exogenous meal insulin.
+	nhguInsulinFactor := 0.25 * math.Min(1.0, math.Max(0.0, insulinRatio))
 	if insulinRatio > 1.0 {
-		nhguInsulinFactor = 1.0 + l.KNHGUInsulin*(insulinRatio-1.0)/((insulinRatio-1.0)+1.0)
+		excessIns := insulinRatio - 1.0
+		nhguInsulinFactor = 0.25 + (0.75+l.KNHGUInsulin)*excessIns/(excessIns+1.2)
 	}
 
 	// Capacity factor: room remaining in the glycogen store.
@@ -483,7 +493,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		systemicDrive = 0.2 * insAct * (G - 160.0) / ((G - 160.0) + 100.0)
 	}
 
-	nhguRate := l.VmaxNHGU * (nhguDrive + systemicDrive) * nhguInsulinFactor * capacityFactor
+	nhguRate := l.VmaxNHGU * (nhguDrive*gkGate + systemicDrive) * nhguInsulinFactor * capacityFactor
 	if l.SympNHGUInhib > 0 && endocrine.SympTone > 0 {
 		nhguRate /= (1.0 + l.SympNHGUInhib*endocrine.SympTone)
 	}

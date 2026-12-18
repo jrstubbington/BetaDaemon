@@ -4,10 +4,11 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import OptimizeResultsPanel, { type OptimizeResultsData } from './OptimizeResultsPanel';
-import { CoherenceLockNotice, CoherenceSoftWarningBanner, PostHypoBanner } from './postHypoGuard';
+import { CoherenceLockNotice, CoherenceSoftWarningBanner, PlanFeasibilityBanner, PostHypoBanner } from './postHypoGuard';
 import {
   executeDisabledByCoherence,
   isCoherenceBlocked,
+  type PlanFeasibilityInfo,
   type PostHypoGuardInfo,
 } from './postHypoGuardHelpers';
 
@@ -190,5 +191,65 @@ describe('Post-hypo guard banner', () => {
     const html = renderPanel(baseResults({ post_hypo_guard: guard }));
     expect(html.indexOf('post-hypo-banner')).toBeGreaterThan(-1);
     expect(html.indexOf('post-hypo-banner')).toBeLessThan(html.indexOf('opt-plan-card'));
+  });
+});
+
+describe('Plan feasibility / model mismatch banner', () => {
+  const infeasible: PlanFeasibilityInfo = {
+    infeasible: true,
+    model_mismatch: true,
+    code: 'zero_feasible_range',
+    recommended_total_u: 0,
+    clinical_ref_u: 10.7,
+    reduction_frac: 1,
+    reason: 'Model mismatch: safe dose range collapsed to 0.0-0.0U on a 70g carb meal at 115 mg/dL.',
+  };
+
+  it('renders alert banner with optimizer vs ICR comparison when infeasible', () => {
+    const html = renderToStaticMarkup(React.createElement(PlanFeasibilityBanner, { feasibility: infeasible }));
+    expect(html).toContain('data-testid="plan-feasibility-banner"');
+    expect(html).toContain('Model Mismatch — Plan Infeasible');
+    expect(html).toContain('0.0 U vs IOB-adjusted ICR Ref: 10.7 U (100% reduction)');
+  });
+
+  it('renders nothing when feasible or absent', () => {
+    expect(
+      renderToStaticMarkup(
+        React.createElement(PlanFeasibilityBanner, {
+          feasibility: { ...infeasible, infeasible: false, model_mismatch: false },
+        })
+      )
+    ).toBe('');
+    expect(renderToStaticMarkup(React.createElement(PlanFeasibilityBanner, { feasibility: undefined }))).toBe('');
+  });
+
+  it('surfaces mismatch badge, suppresses High Confidence, and marks 0.0-0.0U as Infeasible', () => {
+    const html = renderPanel(
+      baseResults({
+        bolus_plan: { ImmediateUnits: 0, DelayedUnits: 0, DelayMin: 0, PreBolusMin: 0 },
+        stability: {
+          raw_dose: 0,
+          smoothed_dose: 0,
+          confidence: 'high',
+          confidence_note: '',
+          variance: 0,
+          is_stable: true,
+          sensor_anomaly: false,
+        },
+        confidence_metrics: {
+          min_total_dose: 0,
+          max_total_dose: 0,
+          min_immediate_dose: 0,
+          max_immediate_dose: 0,
+          min_delayed_dose: 0,
+          max_delayed_dose: 0,
+        },
+        plan_feasibility: infeasible,
+      })
+    );
+    expect(html).toContain('data-testid="plan-feasibility-banner"');
+    expect(html).toContain('data-testid="plan-mismatch-badge"');
+    expect(html).not.toContain('High Confidence');
+    expect(html).toContain('Infeasible (0.0–0.0U)');
   });
 });

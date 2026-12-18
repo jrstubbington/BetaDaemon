@@ -228,7 +228,7 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 	// Clean-B default (FatBrakeScale=1.50, FFAClearanceTau=75.0) + explicit legacy 180m baselines.
 	runCase(0.0, 0.0, 0.75, false)
 	runCase(0.0, 180.0, 0.88, true)
-	runCase(1.0, 180.0, 0.85, true)
+	runCase(1.0, 180.0, 0.88, true)
 }
 
 func TestProteinGNGTimingAndDelivery(t *testing.T) {

@@ -4,6 +4,7 @@ import { AlertTriangle, Lock } from 'lucide-react';
 import {
   COHERENCE_ACK_LABEL,
   COHERENCE_LOCK_MESSAGE,
+  type PlanFeasibilityInfo,
   type PostHypoGuardInfo,
 } from './postHypoGuardHelpers';
 
@@ -130,6 +131,50 @@ export const PostHypoBanner: React.FC<{ guard?: PostHypoGuardInfo | null }> = ({
           )}
         </div>
         {guard.reason && <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem' }}>{guard.reason}</div>}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Alert callout shown above the plan when the optimizer collapsed to 0.0U or
+ * diverged sharply from the user's clinical ICR on a substantial meal at normal BG.
+ */
+export const PlanFeasibilityBanner: React.FC<{ feasibility?: PlanFeasibilityInfo | null }> = ({
+  feasibility,
+}) => {
+  if (!feasibility || (!feasibility.infeasible && !feasibility.model_mismatch)) return null;
+  const isZero =
+    feasibility.code === 'zero_feasible_range' || feasibility.code === 'zero_bolus_large_meal';
+  return (
+    <div
+      role="alert"
+      data-testid="plan-feasibility-banner"
+      style={{
+        display: 'flex',
+        gap: '0.5rem',
+        alignItems: 'flex-start',
+        padding: '0.6rem 0.75rem',
+        borderRadius: '10px',
+        marginBottom: '0.6rem',
+        background: 'var(--status-crit-soft, rgba(239,68,68,0.12))',
+        border: '1px solid var(--status-crit-border, rgba(239,68,68,0.4))',
+        color: 'var(--text-main)',
+        fontSize: '0.82rem',
+      }}
+    >
+      <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2, color: 'var(--status-crit, #ef4444)' }} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <strong>
+          {isZero ? 'Model Mismatch — Plan Infeasible' : 'Model Mismatch — Extreme ICR Divergence'}
+        </strong>
+        <div className="tabular-nums">
+          Optimizer: {feasibility.recommended_total_u.toFixed(1)} U vs IOB-adjusted ICR Ref:{' '}
+          {feasibility.clinical_ref_u.toFixed(1)} U ({Math.round(feasibility.reduction_frac * 100)}% reduction)
+        </div>
+        {feasibility.reason && (
+          <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem' }}>{feasibility.reason}</div>
+        )}
       </div>
     </div>
   );
