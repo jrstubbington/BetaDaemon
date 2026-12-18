@@ -13,7 +13,7 @@ import { FluxTugOfWarChart } from '../shared/FluxTugOfWarChart';
 import { DashboardChartHeader } from '../shared/DashboardChartHeader';
 import { DEFAULT_DASHBOARD_CHART_VIEW, type DashboardChartView } from '../shared/dashboardChartPresentation';
 import { presentNextCheckBanner } from './nextCheckPresentation';
-import { resolveDashboardTrend } from './dashboardTrend';
+import { formatObservedSlope, resolveDashboardTrend } from './dashboardTrend';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -787,7 +787,16 @@ const getBGColor = (bg: number | null) => {
           )}
           <div className="bg-hero-trend" style={{ color: getBGColor(currentBG) }}>
             {getTrendIcon()}
-            <span>{currentState?.mode === 'no_data' ? 'No recent BG' : getTrendLabel()}</span>
+            <span>
+              {currentState?.mode === 'no_data'
+                ? 'No recent BG'
+                : (() => {
+                    const slopeLabel = currentState?.cgm_active
+                      ? formatObservedSlope(currentState.observed_slope_mg_dl_min)
+                      : null;
+                    return slopeLabel ? `${getTrendLabel()} (${slopeLabel})` : getTrendLabel();
+                  })()}
+            </span>
           </div>
           {predictedBG !== null && (
             <div className="bg-hero-prediction">

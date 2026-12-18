@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveDashboardTrend, trendFromObservedSlope } from './dashboardTrend';
+import { formatObservedSlope, resolveDashboardTrend, trendFromObservedSlope } from './dashboardTrend';
 
 describe('dashboardTrend', () => {
   it('maps observed CGM slopes using clinical thresholds', () => {
@@ -51,5 +51,14 @@ describe('dashboardTrend', () => {
         trend: 'unknown',
       }),
     ).toBeNull();
+  });
+
+  it('formats finite observed slopes cleanly with 1 decimal and sign', () => {
+    expect(formatObservedSlope(-1.84)).toBe('-1.8 mg/dL/min');
+    expect(formatObservedSlope(0.42)).toBe('+0.4 mg/dL/min');
+    expect(formatObservedSlope(0)).toBe('0.0 mg/dL/min');
+    expect(formatObservedSlope(-0.04)).toBe('0.0 mg/dL/min');
+    expect(formatObservedSlope(undefined)).toBeNull();
+    expect(formatObservedSlope(Number.NaN)).toBeNull();
   });
 });

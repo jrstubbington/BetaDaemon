@@ -28,3 +28,14 @@ export function resolveDashboardTrend(
   }
   return null;
 }
+
+/** Format observed CGM slope (mg/dL/min) for concise dashboard display. */
+export function formatObservedSlope(slopeMgDlMin: number | undefined): string | null {
+  if (typeof slopeMgDlMin !== 'number' || !Number.isFinite(slopeMgDlMin)) {
+    return null;
+  }
+  const rounded = Math.round(slopeMgDlMin * 10) / 10;
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  const prefix = normalized > 0 ? '+' : '';
+  return `${prefix}${normalized.toFixed(1)} mg/dL/min`;
+}
