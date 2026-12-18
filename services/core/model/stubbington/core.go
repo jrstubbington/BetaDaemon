@@ -675,16 +675,16 @@ func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
 	}
 	var mult float64
 	switch {
-	case G <= 50.0:
+	case G <= 60.0:
 		mult = 0.0
-	case G < 80.0:
-		mult = (G - 50.0) / 30.0
+	case G < 105.0:
+		mult = (G - 60.0) / 45.0
 	case G <= 180.0:
 		mult = 1.0
 	default:
-		mult = 1.0 + m.AutoBasalGain*(G-180.0)/110.0
-		if mult > 4.0 {
-			mult = 4.0
+		mult = 1.0 + m.AutoBasalGain*(G-180.0)/330.0
+		if mult > 2.5 {
+			mult = 2.5
 		}
 	}
 	return m.BasalRateUHr * mult

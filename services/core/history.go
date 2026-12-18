@@ -1956,11 +1956,17 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol, &maxConfRank)
 	if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
-		_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+		mealAggErr = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
 			CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
 			SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
 			FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 			bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
+		if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
+			_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+				CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END
+				FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+				bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+		}
 	}
 
 	sumInsulinVal := queryDeduplicatedBolusSum(conn, bucketTime, bucketEnd)
