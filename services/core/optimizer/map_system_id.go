@@ -1439,7 +1439,22 @@ func RunMultiWindowSystemIdPipeline(
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
 	promoted, bestParams, champRMSE, chalRMSE, _, _ = runMultiWindowSystemIdPipelineWithFatBrake(
-		weight, windows, currentChampion, medicationDoses, 0, false, exclusions...,
+		weight, windows, currentChampion, medicationDoses, 0, false, false, exclusions...,
+	)
+	return promoted, bestParams, champRMSE, chalRMSE
+}
+
+// RunMultiWindowSystemIdPipelineForce is RunMultiWindowSystemIdPipeline but always
+// returns the all-window Challenger fit as promoted=true (caller applies validity checks).
+func RunMultiWindowSystemIdPipelineForce(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
+	promoted, bestParams, champRMSE, chalRMSE, _, _ = runMultiWindowSystemIdPipelineWithFatBrake(
+		weight, windows, currentChampion, medicationDoses, 0, false, true, exclusions...,
 	)
 	return promoted, bestParams, champRMSE, chalRMSE
 }
@@ -1455,7 +1470,7 @@ func DryRunMultiWindowMAPWithFatBrake(
 	exclusions ...ExclusionInterval,
 ) (fittedParams []float64, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj float64, wouldPromote bool) {
 	wouldPromote, fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj = runMultiWindowSystemIdPipelineWithFatBrake(
-		weight, windows, currentChampion, medicationDoses, fatBrakeScale, true, exclusions...,
+		weight, windows, currentChampion, medicationDoses, fatBrakeScale, true, false, exclusions...,
 	)
 	return fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj, wouldPromote
 }
@@ -1467,6 +1482,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	medicationDoses []MedicationDose,
 	fatBrakeScale float64,
 	dryRunForceAllWin bool,
+	forcePromote bool,
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64, pooledFitRMSE float64, finalObj float64) {
 	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
@@ -1638,7 +1654,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f",
 		totalChalObs, champCVRMSE, chalCVRMSE)
 
-	wouldPromote := chalCVRMSE < champCVRMSE*0.98 && (champCVRMSE-chalCVRMSE) > 1.0
+	wouldPromote := forcePromote || ShouldPromote(champCVRMSE, chalCVRMSE)
 	if wouldPromote || dryRunForceAllWin {
 		finalParams, obj := fitWindows(windows)
 		_, fitRMSE, pooledRateMAE, _ := evaluateStubbingtonWindowsLossWithFatBrake(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale)

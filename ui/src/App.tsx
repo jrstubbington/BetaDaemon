@@ -1243,16 +1243,18 @@ function App() {
     }
   };
 
-  const handleCalibratePhysiology = async () => {
+  const handleCalibratePhysiology = async (forcePromote = false) => {
     setIsCalibrating(true);
     setCalibrationStatus(null);
     try {
-      const res = await triggerPhysiologyCalibration();
+      const res = await triggerPhysiologyCalibration(forcePromote);
       const champStr = Number(res.champion_rmse || 0).toFixed(1);
       const chalStr = Number(res.challenger_rmse || 0).toFixed(1);
+      const ratioStr = `CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`;
+      const reasonStr = res.rejection_reason ? ` — rejected: ${res.rejection_reason}` : '';
       const statusMsg = res.promoted
-        ? `Calibrated on ${res.window_label} (RMSE ${champStr} -> ${chalStr}): Discovered CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`
-        : `Evaluated ${res.window_label} — Kept Champion (RMSE ${champStr} vs. Challenger ${chalStr}): CF ~${Math.round(res.ratios?.discovered_cf || 0)} mg/dL/U, ICR ~1:${Math.round(res.ratios?.discovered_icr || 0)}g`;
+        ? `${forcePromote ? 'Force-calibrated' : 'Calibrated'} on ${res.window_label} (RMSE ${champStr} -> ${chalStr}): Discovered ${ratioStr}`
+        : `Evaluated ${res.window_label} — Kept Champion (RMSE ${champStr} vs. Challenger ${chalStr}${reasonStr}): ${ratioStr}`;
       setCalibrationStatus(statusMsg);
       await loadPhysiology();
     } catch (err: unknown) {

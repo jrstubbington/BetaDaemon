@@ -17,7 +17,7 @@ interface PhysiologyTabProps {
   isLoading: boolean;
   isCalibrating: boolean;
   calibrationStatus: string | null;
-  onCalibrate: () => void;
+  onCalibrate: (forcePromote?: boolean) => void;
   onRefresh: () => void;
   clinicalSettings: ClinicalSettings;
   clinicalDraft: ClinicalSettingsDraft;
@@ -66,6 +66,8 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   const [section, setSection] = useState<ProfileSection>('physiology');
   // Safety guard: Discover Physiology Now needs an explicit confirmation.
   const [confirmDiscover, setConfirmDiscover] = useState(false);
+  // Force Recalibrate: replace a stale Champion with the fitted Challenger (bounds still enforced).
+  const [forceRecalibrate, setForceRecalibrate] = useState(false);
 
   return (
   <div className="custom-scroll" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto', gap: '1.25rem', paddingRight: '4px' }}>
@@ -136,6 +138,15 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
             {physiologyData.is_calibrated ? 'MAP-Calibrated' : 'Population Baseline'}
           </span>
         )}
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', minHeight: 44, fontSize: '0.85rem' }}>
+          <input
+            type="checkbox"
+            checked={forceRecalibrate}
+            onChange={(e) => setForceRecalibrate(e.target.checked)}
+            disabled={isCalibrating}
+          />
+          Force Recalibrate
+        </label>
         <button
           type="button"
           className="btn-secondary"
@@ -474,7 +485,12 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
       onCancel={() => setConfirmDiscover(false)}
       onConfirm={() => {
         setConfirmDiscover(false);
-        onCalibrate();
+        if (forceRecalibrate) {
+          onCalibrate(true);
+          setForceRecalibrate(false);
+        } else {
+          onCalibrate();
+        }
       }}
     />
   </div>

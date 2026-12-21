@@ -3,6 +3,7 @@ package optimizer
 import (
 	"fmt"
 	"log"
+	"math"
 	"time"
 
 	"betadaemon/core/model/stubbington"
@@ -41,6 +42,54 @@ func RunSystemIdPipeline(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
+	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, false)
+}
+
+// RunSystemIdPipelineForce is RunSystemIdPipeline but always returns the fitted
+// Challenger as promoted=true (the caller still applies physiological validity checks).
+func RunSystemIdPipelineForce(
+	weight float64,
+	fullHistory []mpc.TimeStep,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
+	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, true)
+}
+
+// Promotion thresholds: a Challenger must beat the Champion's holdout RMSE by
+// at least MinPromoteRelImprovement (fraction) OR MinPromoteAbsImprovement (mg/dL).
+const (
+	MinPromoteRelImprovement = 0.02
+	MinPromoteAbsImprovement = 1.0
+)
+
+// ShouldPromote reports whether chalRMSE improves on champRMSE enough to promote.
+func ShouldPromote(champRMSE, chalRMSE float64) bool {
+	if math.IsNaN(champRMSE) || math.IsNaN(chalRMSE) || champRMSE <= 0 || chalRMSE <= 0 {
+		return false
+	}
+	d := champRMSE - chalRMSE
+	return d > 0 && (d >= champRMSE*MinPromoteRelImprovement || d >= MinPromoteAbsImprovement)
+}
+
+// PromotionShortfallReason explains why a Challenger did not clear the RMSE gate.
+func PromotionShortfallReason(champRMSE, chalRMSE float64) string {
+	d := champRMSE - chalRMSE
+	pct := 0.0
+	if champRMSE > 0 {
+		pct = 100 * d / champRMSE
+	}
+	return fmt.Sprintf("RMSE improvement %.1f%% (%.2f mg/dL) below required %.0f%% or %.1f mg/dL",
+		pct, d, MinPromoteRelImprovement*100, MinPromoteAbsImprovement)
+}
+
+func runSystemIdPipeline(
+	weight float64,
+	fullHistory []mpc.TimeStep,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	force bool,
+) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
 
 	if len(fullHistory) < 48 {
@@ -72,8 +121,8 @@ func RunSystemIdPipeline(
 		chalObs, champRmse, chalRmse, trainMapObj,
 		challengerParams[0], challengerParams[1], challengerParams[2], challengerParams[16])
 
-	// Promote only when unseen walk-forward holdout RMSE improves meaningfully (>1% AND >0.25 mg/dL)
-	if chalObs > 0 && champObs > 0 && chalRmse < champRmse*0.99 && (champRmse-chalRmse) > 0.25 {
+	// Promote when unseen walk-forward holdout RMSE improves by >=2% or >=1.0 mg/dL (or forced).
+	if chalObs > 0 && champObs > 0 && (force || ShouldPromote(champRmse, chalRmse)) {
 		log.Printf("[SystemID-MAP] PROMOTION! Challenger improved unseen holdout RMSE %.2f -> %.2f", champRmse, chalRmse)
 		return true, challengerParams, champRmse, chalRmse
 	}

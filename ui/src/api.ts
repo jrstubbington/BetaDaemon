@@ -768,14 +768,16 @@ export interface PhysiologyCalibrationResponse {
   window_label: string;
   champion_rmse?: number;
   challenger_rmse?: number;
+  rejection_reason?: string;
+  status?: string;
   ratios?: { discovered_cf?: number; discovered_icr?: number };
 }
 
 export const fetchPhysiology = () =>
   request<PhysiologyResponse>('/api/physiology');
 
-export const triggerPhysiologyCalibration = () =>
-  post<PhysiologyCalibrationResponse>('/api/physiology/calibrate', {});
+export const triggerPhysiologyCalibration = (forcePromote = false) =>
+  post<PhysiologyCalibrationResponse>('/api/physiology/calibrate', forcePromote ? { force_promote: true } : {});
 
 // ── Logbook ─────────────────────────────────────────────
 /** One actual logged bolus matched to a Decision Logbook entry. */

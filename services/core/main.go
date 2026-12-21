@@ -2072,12 +2072,61 @@ type CalibrationResponse struct {
 	ChampionRMSE   float64                          `json:"champion_rmse"`
 	ChallengerRMSE float64                          `json:"challenger_rmse"`
 	Ratios         optimizer.EmergentClinicalRatios `json:"ratios"`
+	// RejectionReason is set when a Challenger was evaluated but not promoted.
+	RejectionReason string `json:"rejection_reason,omitempty"`
+	// Status is a human-readable summary, e.g. "Kept Champion (RMSE X vs. Challenger Y — rejected: <reason>)".
+	Status string `json:"status,omitempty"`
+}
+
+// challengerRejectionReason returns "" when params/rmse are acceptable, else the blocking rule.
+// Hard physiological bounds always apply; coherence and the absolute-RMSE cap are
+// skipped when force is set. The absolute cap applies only to bootstrap fits
+// (relativeToChampion=false); an improving Challenger is judged against the Champion.
+func challengerRejectionReason(params []float64, rmse float64, force, relativeToChampion bool) string {
+	if len(params) < 3 {
+		return "incomplete parameter vector"
+	}
+	if math.IsNaN(rmse) || math.IsInf(rmse, 0) || rmse <= 0 {
+		return "Challenger RMSE is not a valid positive number"
+	}
+	if !(params[0] > 0.38 && params[0] < 2.95) {
+		return fmt.Sprintf("sensitivity %.2fx outside physiological bounds (0.38-2.95x)", params[0])
+	}
+	if !(params[2] > 0.52 && params[2] < 1.78) {
+		return fmt.Sprintf("EGP %.2fx outside physiological bounds (0.52-1.78x)", params[2])
+	}
+	if force {
+		return ""
+	}
+	if !relativeToChampion && rmse > 65.0 {
+		return fmt.Sprintf("Challenger RMSE %.1f exceeds absolute cap 65.0", rmse)
+	}
+	if c := optimizer.ComputeCoherenceScore(params).Score; c < 70 {
+		return fmt.Sprintf("coherence score %.0f/100 below required 70", c)
+	}
+	return ""
+}
+
+func formatCalibrationStatus(promoted bool, champRMSE, chalRMSE float64, reason string) string {
+	if promoted {
+		return fmt.Sprintf("Promoted Challenger (RMSE %.1f -> %.1f)", champRMSE, chalRMSE)
+	}
+	if reason == "" {
+		return fmt.Sprintf("Kept Champion (RMSE %.1f vs. Challenger %.1f)", champRMSE, chalRMSE)
+	}
+	return fmt.Sprintf("Kept Champion (RMSE %.1f vs. Challenger %.1f — rejected: %s)", champRMSE, chalRMSE, reason)
 }
 
 // RunAutoCalibration tunes the 4 orthogonal personal parameters (ISM, GER, EGP, Ktr)
 // on recent CGM data (falling back to the latest historical CGM+meal era when in a sensor gap)
 // and computes emergent CF and ICR from the calibrated physiological ODEs.
 func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error) {
+	return RunAutoCalibrationOpts(weight, force, false)
+}
+
+// RunAutoCalibrationOpts is RunAutoCalibration with an optional forcePromote that replaces
+// the Champion with the fitted Challenger (physiological bounds still enforced).
+func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*CalibrationResponse, error) {
 	if weight <= 0 {
 		weight = GetPatientWeightKg()
 	}
@@ -2179,20 +2228,18 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 	}
 
 	isValidFit := func(params []float64, rmse float64) bool {
-		if len(params) < 3 || math.IsNaN(rmse) || math.IsInf(rmse, 0) || rmse <= 0 || rmse > 65.0 {
-			return false
-		}
-		if !(params[0] > 0.38 && params[0] < 2.95 && params[2] > 0.52 && params[2] < 1.78) {
-			return false
-		}
-		return optimizer.ComputeCoherenceScore(params).Score >= 70
+		return challengerRejectionReason(params, rmse, false, false) == ""
 	}
 
 	var promoted bool
 	var newParams []float64
 	var champRMSE, chalRMSE float64
 	if useCaseStudies {
-		promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses, optExclusions...)
+		if forcePromote {
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipelineForce(weight, csWindows, currentChampion, medDoses, optExclusions...)
+		} else {
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses, optExclusions...)
+		}
 	} else {
 		filteredHistory := history
 		if len(exclusions) > 0 && len(history) > 0 {
@@ -2206,7 +2253,11 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 				}
 			}
 		}
-		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, filteredHistory, currentChampion, medDoses)
+		if forcePromote {
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipelineForce(weight, filteredHistory, currentChampion, medDoses)
+		} else {
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, filteredHistory, currentChampion, medDoses)
+		}
 	}
 	bootstrapped := false
 	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {
@@ -2218,13 +2269,24 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		promoted = true
 		bootstrapped = true
 	}
-	if !isValidFit(newParams, chalRMSE) {
-		if promoted || bootstrapped {
-			coherence := optimizer.ComputeCoherenceScore(newParams)
-			log.Printf("[SystemID] Rejected invalid/low-coherence fit (%s): RMSE=%.2f Coherence=%.0f/100 ISM=%.2f EGP=%.2f",
-				windowLabel, chalRMSE, coherence.Score, newParams[0], newParams[2])
+	rejection := ""
+	if promoted && !bootstrapped {
+		rejection = challengerRejectionReason(newParams, chalRMSE, forcePromote, true)
+	} else if promoted && bootstrapped {
+		rejection = challengerRejectionReason(newParams, chalRMSE, forcePromote, false)
+	} else if chalRMSE > 0 && champRMSE > 0 {
+		rejection = optimizer.PromotionShortfallReason(champRMSE, chalRMSE)
+		if chalRMSE >= champRMSE {
+			rejection = fmt.Sprintf("Challenger RMSE %.2f did not beat Champion %.2f", chalRMSE, champRMSE)
 		}
+	} else {
+		rejection = "insufficient evaluation data for a Champion/Challenger comparison"
+	}
+	if promoted && rejection != "" {
+		log.Printf("[SystemID] Rejected Challenger (%s): %s (RMSE=%.2f)", windowLabel, rejection, chalRMSE)
 		promoted = false
+	} else if promoted {
+		rejection = ""
 	}
 
 	activeParams := currentChampion
@@ -2254,6 +2316,8 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 		ChampionRMSE:   champRMSE,
 		ChallengerRMSE: chalRMSE,
 		Ratios:         ratios,
+		RejectionReason: rejection,
+		Status:          formatCalibrationStatus(promoted, champRMSE, chalRMSE, rejection),
 	}, nil
 }
 
@@ -2375,7 +2439,13 @@ func handleCalibratePhysiology(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := RunAutoCalibration(GetPatientWeightKg(), true)
+	var body struct {
+		ForcePromote bool `json:"force_promote"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body) // empty/absent body => defaults
+	}
+	res, err := RunAutoCalibrationOpts(GetPatientWeightKg(), true, body.ForcePromote)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
