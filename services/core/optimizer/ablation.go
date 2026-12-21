@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sync"
 	"time"
 
 	"betadaemon/core/model"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/solver"
 )
@@ -52,12 +54,425 @@ type AblationStudyProgress struct {
 	Results       []AblationStudyResult `json:"results"`
 }
 
-// Package-level progress state for the ablation study.
-var ablationProgress = AblationStudyProgress{}
+// Package-level progress state for the ablation study (guarded by ablationMu).
+var (
+	ablationMu       sync.Mutex
+	ablationProgress = AblationStudyProgress{}
+)
 
-// GetAblationProgress returns the current progress of the ablation study.
+func cloneAblationProgressLocked() AblationStudyProgress {
+	cp := ablationProgress
+	if ablationProgress.Results != nil {
+		cp.Results = make([]AblationStudyResult, len(ablationProgress.Results))
+		copy(cp.Results, ablationProgress.Results)
+	}
+	return cp
+}
+
+// GetAblationProgress returns a thread-safe snapshot of the ablation study progress.
 func GetAblationProgress() AblationStudyProgress {
-	return ablationProgress
+	ablationMu.Lock()
+	defer ablationMu.Unlock()
+	return cloneAblationProgressLocked()
+}
+
+// TryStartAblationStudy atomically reserves the single-flight ablation slot.
+// Returns (true, snapshot) if the caller now owns the run, or (false, snapshot)
+// if a study is already running. Callers that receive true must invoke
+// RunAblationStudyWithConfig (or ReleaseAblationStudyLock on early error).
+func TryStartAblationStudy() (bool, AblationStudyProgress) {
+	ablationMu.Lock()
+	defer ablationMu.Unlock()
+	if ablationProgress.Running {
+		return false, cloneAblationProgressLocked()
+	}
+	ablationProgress = AblationStudyProgress{
+		Running:       true,
+		CurrentConfig: "Initializing...",
+		StartedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	return true, cloneAblationProgressLocked()
+}
+
+// ReleaseAblationStudyLock clears the Running flag if startup aborts before RunAblationStudyWithConfig.
+func ReleaseAblationStudyLock() {
+	ablationMu.Lock()
+	defer ablationMu.Unlock()
+	ablationProgress.Running = false
+}
+
+// StubbingtonAblationFeature defines one real toggleable feature in StubbingtonModel.
+type StubbingtonAblationFeature struct {
+	Name        string
+	Description string
+	ExtRef      string
+	Disable     func(m *stubbington.StubbingtonModel)
+}
+
+// StubbingtonAblationFeatures lists the 12 active physiological features toggled in Stubbington ablation.
+func StubbingtonAblationFeatures() []StubbingtonAblationFeature {
+	return []StubbingtonAblationFeature{
+		{
+			Name: "No Auto-Basal", Description: "Disable Omnipod 5 SmartAdjust automated basal modulation", ExtRef: "OP5",
+			Disable: func(m *stubbington.StubbingtonModel) { m.EnableAutoBasal = false },
+		},
+		{
+			Name: "No Niacinamide", Description: "Disable Fiasp niacinamide monomer acceleration", ExtRef: "SubQ",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Insulin.EnableNiacinamide = false },
+		},
+		{
+			Name: "No Dual-Pathway Insulin", Description: "Disable fast/slow dual-pathway subcutaneous absorption", ExtRef: "SubQ",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Insulin.EnableDualPathway = false },
+		},
+		{
+			Name: "No Dynamic GI", Description: "Disable meal glycemic-index modulation of intestinal Kabs", ExtRef: "Gut",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Gut.EnableDynamicGI = false },
+		},
+		{
+			Name: "No Circadian Gastric", Description: "Disable circadian slowing of gastric emptying", ExtRef: "Gut",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Gut.EnableCircadianGastric = false },
+		},
+		{
+			Name: "No Glucagon Response", Description: "Disable alpha-cell glucagon secretion and hepatic/endocrine effect", ExtRef: "Endo",
+			Disable: func(m *stubbington.StubbingtonModel) {
+				m.EnableGlucagonResponse = false
+				m.Liver.EnableGlucagonResponse = false
+				m.Endocrine.EnableGlucagonResponse = false
+			},
+		},
+		{
+			Name: "No MITL", Description: "Disable meal-induced transport limitation (K1 throttle during Ra > 0.5)", ExtRef: "Disp",
+			Disable: func(m *stubbington.StubbingtonModel) { m.EnableMITL = false },
+		},
+		{
+			Name: "No FPIA", Description: "Disable first-pass insulin action suppression of liver EGP", ExtRef: "Liver",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Liver.EnableFPIA = false },
+		},
+		{
+			Name: "No Circadian IS", Description: "Disable circadian peripheral insulin sensitivity modulation", ExtRef: "Disp",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Disposal.EnableCircadianInsulinSens = false },
+		},
+		{
+			Name: "No MIIR", Description: "Disable meal-induced FFA/Randle peripheral insulin resistance", ExtRef: "Disp",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Disposal.EnableMIIR = false },
+		},
+		{
+			Name: "No Sympathetic Drive", Description: "Disable stimulant sympathetic EGP/withdrawal drive", ExtRef: "Endo",
+			Disable: func(m *stubbington.StubbingtonModel) { m.Endocrine.EnableSympathetic = false },
+		},
+		{
+			Name: "No Exercise Uptake", Description: "Disable exercise contraction-mediated uptake and SC blood flow boost", ExtRef: "Ex",
+			Disable: func(m *stubbington.StubbingtonModel) {
+				m.Disposal.EnableExerciseContractionUptake = false
+				m.Insulin.EnableExerciseSCBloodFlow = false
+			},
+		},
+	}
+}
+
+type stubbingtonAblationConfig struct {
+	Name                 string
+	Description          string
+	ExtRef               string
+	Depth                int
+	Disables             []func(m *stubbington.StubbingtonModel)
+	UsePublishedBaseline bool
+}
+
+func buildStubbingtonAblationConfigs() []stubbingtonAblationConfig {
+	features := StubbingtonAblationFeatures()
+	configs := make([]stubbingtonAblationConfig, 0, 2+len(features)+len(features)*(len(features)-1)/2)
+	configs = append(configs, stubbingtonAblationConfig{
+		Name:        "All Features (Production)",
+		Description: "Full Stubbington-Padova model with live input parity — production baseline",
+		ExtRef:      "—",
+		Depth:       0,
+	})
+	for _, f := range features {
+		configs = append(configs, stubbingtonAblationConfig{
+			Name:        f.Name,
+			Description: f.Description,
+			ExtRef:      f.ExtRef,
+			Depth:       1,
+			Disables:    []func(m *stubbington.StubbingtonModel){f.Disable},
+		})
+	}
+	for i := 0; i < len(features); i++ {
+		for j := i + 1; j < len(features); j++ {
+			configs = append(configs, stubbingtonAblationConfig{
+				Name:        features[i].Name + " + " + features[j].Name,
+				Description: features[i].Description + "; " + features[j].Description,
+				ExtRef:      features[i].ExtRef + "+" + features[j].ExtRef,
+				Depth:       2,
+				Disables:    []func(m *stubbington.StubbingtonModel){features[i].Disable, features[j].Disable},
+			})
+		}
+	}
+	configs = append(configs, stubbingtonAblationConfig{
+		Name:                 "Original Dalla Man 2014",
+		Description:          "Published UVA/Padova reference control — no Stubbington modifications, no tuning",
+		ExtRef:               "Reference",
+		Depth:                0,
+		UsePublishedBaseline: true,
+	})
+	return configs
+}
+
+func evaluateStubbingtonAblationSinglePass(
+	weight float64,
+	params []float64,
+	studies []CaseStudy,
+	medicationDoses []MedicationDose,
+	autoBasal bool,
+	autoBasalCfg AutoBasalConfig,
+	disables []func(m *stubbington.StubbingtonModel),
+	wantTrajectory bool,
+	cgegaFunc CGEGAFunc,
+) (rmse float64, traj TrajectoryResult, cgOverall, cgBenign, cgHypo, cgEu, cgHyper float64) {
+	if len(studies) == 0 {
+		return math.MaxFloat64, traj, 0, 0, 0, 0, 0
+	}
+
+	var totalSE float64
+	var totalObs int
+	var sumOverall, sumBenign, sumHypo, sumEu, sumHyper float64
+	var cgegaCount int
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+
+	for sIdx, study := range studies {
+		ctx := study.ContextWindow
+		ev := study.EvalWindow
+		if len(ctx) == 0 || len(ev) == 0 {
+			continue
+		}
+
+		basalRate := ctx[0].BasalRateUHr
+		if basalRate <= 0 {
+			basalRate = 1.0
+		}
+		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, ctx[0].TimeSinceMeal)
+		m.ApplyTuning(params)
+		m.EnableAutoBasal = autoBasal
+		applyAutoBasalConfig(m, autoBasalCfg)
+		for _, fn := range disables {
+			fn(m)
+		}
+
+		startBG := 110.0
+		for _, step := range ctx {
+			if step.BGError > 0 {
+				startBG = step.BGError
+				break
+			}
+		}
+		m.InjectBG(startBG)
+
+		var windowStart time.Time
+		if ts, err := time.Parse(time.RFC3339, ctx[0].Timestamp); err == nil {
+			windowStart = ts
+		}
+		medIdx := PreseedStimulantPKState(m, windowStart, medicationDoses)
+
+		var recentBGs []float64
+		for _, step := range ctx {
+			applyReplayStep(m, step, medicationDoses, &medIdx)
+			if step.BGError > 0 {
+				recentBGs = append(recentBGs, step.BGError)
+				if len(recentBGs) > 6 {
+					recentBGs = recentBGs[1:]
+				}
+				m.AdaptEGPFromBGs(recentBGs, step.TimeSinceMeal)
+			}
+			integrateReplayStep(m, step, scratch, true)
+		}
+
+		latestCtxIdx := -1
+		latestCtxBG := 0.0
+		for i := len(ctx) - 1; i >= 0; i-- {
+			if ctx[i].BGError > 0 {
+				latestCtxIdx = i
+				latestCtxBG = ctx[i].BGError
+				break
+			}
+		}
+		if latestCtxIdx >= 0 && latestCtxBG > 0 {
+			rate := 0.0
+			for i := latestCtxIdx - 1; i >= 0 && latestCtxIdx-i <= 12; i-- {
+				if ctx[i].BGError > 0 {
+					dtMin := float64(latestCtxIdx-i) * 5.0
+					if dtMin > 0 {
+						rate = (latestCtxBG - ctx[i].BGError) / dtMin
+					}
+					break
+				}
+			}
+			m.InjectBGWithRate(latestCtxBG, rate)
+		}
+		m.SetEGPOffset(0.0)
+
+		preds := make([]float64, 0, len(ev))
+		acts := make([]float64, 0, len(ev))
+		for _, step := range ev {
+			applyReplayStep(m, step, medicationDoses, &medIdx)
+			integrateReplayStep(m, step, scratch, true)
+			p := m.GetBG()
+			preds = append(preds, p)
+			if step.BGError > 0 {
+				a := step.BGError
+				acts = append(acts, a)
+				if !math.IsNaN(p) && !math.IsInf(p, 0) {
+					d := p - a
+					totalSE += d * d
+					totalObs++
+				}
+			} else {
+				acts = append(acts, -1)
+			}
+		}
+
+		if wantTrajectory && sIdx == 0 {
+			traj = TrajectoryResult{Predictions: preds, Actuals: acts}
+		}
+		if cgegaFunc != nil && len(preds) >= 4 {
+			o, b, h, eu, hy := cgegaFunc(preds, acts, 5.0)
+			if !math.IsNaN(o) && !math.IsInf(o, 0) {
+				sumOverall += o
+				sumBenign += b
+				sumHypo += h
+				sumEu += eu
+				sumHyper += hy
+				cgegaCount++
+			}
+		}
+	}
+
+	if totalObs == 0 {
+		return math.MaxFloat64, traj, 0, 0, 0, 0, 0
+	}
+	rmse = math.Sqrt(totalSE / float64(totalObs))
+	if cgegaCount > 0 {
+		n := float64(cgegaCount)
+		cgOverall = sumOverall / n
+		cgBenign = sumBenign / n
+		cgHypo = sumHypo / n
+		cgEu = sumEu / n
+		cgHyper = sumHyper / n
+	}
+	return rmse, traj, cgOverall, cgBenign, cgHypo, cgEu, cgHyper
+}
+
+func evaluateDallaManBaselineSinglePass(
+	weight float64,
+	studies []CaseStudy,
+	cgegaFunc CGEGAFunc,
+) (rmse float64, traj TrajectoryResult, cgOverall, cgBenign, cgHypo, cgEu, cgHyper float64) {
+	if len(studies) == 0 {
+		return math.MaxFloat64, traj, 0, 0, 0, 0, 0
+	}
+	var totalSE float64
+	var totalObs int
+	var sumOverall, sumBenign, sumHypo, sumEu, sumHyper float64
+	var cgegaCount int
+	for sIdx, study := range studies {
+		ctx := study.ContextWindow
+		ev := study.EvalWindow
+		if len(ctx) == 0 || len(ev) == 0 {
+			continue
+		}
+		basalRate := ctx[0].BasalRateUHr
+		if basalRate <= 0 {
+			basalRate = 1.0
+		}
+		m := model.NewBaselineUvaPadovaModel(weight, 110.0, basalRate, ctx[0].TimeSinceMeal)
+		startBG := 110.0
+		for _, step := range ctx {
+			if step.BGError > 0 {
+				startBG = step.BGError
+				break
+			}
+		}
+		m.InjectBG(startBG)
+		for _, step := range ctx {
+			if step.BasalRateUHr > 0 {
+				m.SetBasalRate(step.BasalRateUHr)
+			}
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+			for t := 0.0; t < 5.0; t += 1.0 {
+				m.SetStateVector(solver.Integrate(t, m.GetStateVector(), 1.0, m.Equations))
+			}
+		}
+		latestCtxBG := startBG
+		for i := len(ctx) - 1; i >= 0; i-- {
+			if ctx[i].BGError > 0 {
+				latestCtxBG = ctx[i].BGError
+				break
+			}
+		}
+		m.InjectBG(latestCtxBG)
+		preds := make([]float64, 0, len(ev))
+		acts := make([]float64, 0, len(ev))
+		for _, step := range ev {
+			if step.BasalRateUHr > 0 {
+				m.SetBasalRate(step.BasalRateUHr)
+			}
+			m.SetTimeSinceMeal(step.TimeSinceMeal)
+			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
+				m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.ActiveInsulin > 0 {
+				m.AddInsulin(step.ActiveInsulin)
+			}
+			for t := 0.0; t < 5.0; t += 1.0 {
+				m.SetStateVector(solver.Integrate(t, m.GetStateVector(), 1.0, m.Equations))
+			}
+			p := m.GetBG()
+			preds = append(preds, p)
+			if step.BGError > 0 {
+				a := step.BGError
+				acts = append(acts, a)
+				if !math.IsNaN(p) && !math.IsInf(p, 0) {
+					d := p - a
+					totalSE += d * d
+					totalObs++
+				}
+			} else {
+				acts = append(acts, -1)
+			}
+		}
+		if sIdx == 0 {
+			traj = TrajectoryResult{Predictions: preds, Actuals: acts}
+		}
+		if cgegaFunc != nil && len(preds) >= 4 {
+			o, b, h, eu, hy := cgegaFunc(preds, acts, 5.0)
+			if !math.IsNaN(o) && !math.IsInf(o, 0) {
+				sumOverall += o
+				sumBenign += b
+				sumHypo += h
+				sumEu += eu
+				sumHyper += hy
+				cgegaCount++
+			}
+		}
+	}
+	if totalObs == 0 {
+		return math.MaxFloat64, traj, 0, 0, 0, 0, 0
+	}
+	rmse = math.Sqrt(totalSE / float64(totalObs))
+	if cgegaCount > 0 {
+		n := float64(cgegaCount)
+		cgOverall = sumOverall / n
+		cgBenign = sumBenign / n
+		cgHypo = sumHypo / n
+		cgEu = sumEu / n
+		cgHyper = sumHyper / n
+	}
+	return rmse, traj, cgOverall, cgBenign, cgHypo, cgEu, cgHyper
 }
 
 // parameterNames maps parameter indices to human-readable names for divergence analysis.
@@ -86,12 +501,8 @@ var parameterNames = []string{
 type SaveResultFunc func(result AblationStudyResult) error
 
 
-// RunAblationStudy executes the leave-one-out ablation pipeline.
-// It re-optimizes parameters for each configuration and computes divergence.
-// completedConfigs: config names that already have results (will be skipped).
-// saveFunc: callback to persist each result immediately (nil = don't persist).
-// cgegaFunc: callback to compute CG-EGA scores (nil = skip CG-EGA).
-// This runs synchronously (call from a goroutine for async).
+// RunAblationStudy executes the Stubbington leave-one-out and pairwise ablation
+// pipeline with default AutoBasalConfig. Kept for backwards compatibility.
 func RunAblationStudy(
 	weight float64,
 	fullHistory []mpc.TimeStep,
@@ -101,62 +512,37 @@ func RunAblationStudy(
 	saveFunc SaveResultFunc,
 	cgegaFunc CGEGAFunc,
 ) []AblationStudyResult {
-	configs := model.LeaveOneOutConfigs()
-	pairwise := model.CombinationConfigs(2)
-	triples := model.CombinationConfigs(3)
+	return RunAblationStudyWithConfig(weight, fullHistory, productionParams, medicationDoses, AutoBasalConfig{}, completedConfigs, saveFunc, cgegaFunc)
+}
 
-	// Build full config list: production → Stubbington H2H → singles → pairs → triples → baselines
-	allConfigs := make([]model.AblationConfig, 0, 2+len(configs)+len(pairwise)+len(triples)+2)
-	allConfigs = append(allConfigs, model.AblationConfig{
-		Name:        "All Features (Production)",
-		Description: "Full Stubbington-Padova model — production baseline",
-		ExtRef:      "—",
-		Flags:       model.AllFeaturesEnabled(),
-		Depth:       0,
-	})
-	// === HEAD-TO-HEAD: Stubbington-Padova vs UvaPadova ===
-	// This config uses a completely different model (different ODEs, 34 states)
-	// with the same tuning vector for direct comparison.
-	allConfigs = append(allConfigs, model.AblationConfig{
-		Name:        "Stubbington-Padova (New Physics)",
-		Description: "Anatomically-decomposed model: multi-stream gut, dual-pathway liver, tissue-specific disposal, 2-step insulin cascade",
-		ExtRef:      "H2H",
-		Flags:       model.AllFeaturesEnabled(), // Not used for Stubbington, but keeps struct valid
-		Depth:       0,
-		IsStubbington: true, // Flag to use Stubbington evaluation path
-	})
-	allConfigs = append(allConfigs, configs...)
-	allConfigs = append(allConfigs, pairwise...)
-	allConfigs = append(allConfigs, triples...)
-	allConfigs = append(allConfigs, model.AblationConfig{
-		Name:        "Baseline Dalla Man",
-		Description: "All extensions disabled — Stubbington base constants + production tuning",
-		ExtRef:      "Control",
-		Flags:       model.BaselineDallaMan(),
-		Depth:       0,
-	})
-	allConfigs = append(allConfigs, model.AblationConfig{
-		Name:                 "Original Dalla Man 2014",
-		Description:          "Published UVA/Padova parameters — no Stubbington modifications, no tuning",
-		ExtRef:               "Reference",
-		Flags:                model.BaselineDallaMan(),
-		UsePublishedBaseline: true,
-		Depth:                0,
-	})
-
+// RunAblationStudyWithConfig executes the Stubbington leave-one-out and pairwise
+// ablation study (80 configs total) in a single pass per config with full input parity.
+// It is thread-safe and single-flight guarded via ablationMu.
+func RunAblationStudyWithConfig(
+	weight float64,
+	fullHistory []mpc.TimeStep,
+	productionParams []float64,
+	medicationDoses []MedicationDose,
+	autoBasalCfg AutoBasalConfig,
+	completedConfigs map[string]bool,
+	saveFunc SaveResultFunc,
+	cgegaFunc CGEGAFunc,
+) []AblationStudyResult {
+	allConfigs := buildStubbingtonAblationConfigs()
 	if completedConfigs == nil {
 		completedConfigs = make(map[string]bool)
 	}
-
-	// Count how many are already done
 	alreadyDone := 0
 	for _, c := range allConfigs {
 		if completedConfigs[c.Name] {
 			alreadyDone++
 		}
 	}
+	if alreadyDone > len(allConfigs) {
+		alreadyDone = len(allConfigs)
+	}
 
-	// Initialize progress tracking
+	ablationMu.Lock()
 	ablationProgress = AblationStudyProgress{
 		Running:      true,
 		TotalConfigs: len(allConfigs),
@@ -164,63 +550,70 @@ func RunAblationStudy(
 		StartedAt:    time.Now().UTC().Format(time.RFC3339),
 		Results:      make([]AblationStudyResult, 0, len(allConfigs)),
 	}
+	ablationMu.Unlock()
+	defer func() {
+		ablationMu.Lock()
+		ablationProgress.Running = false
+		if ablationProgress.CompletedNum > ablationProgress.TotalConfigs {
+			ablationProgress.CompletedNum = ablationProgress.TotalConfigs
+		}
+		if ablationProgress.CurrentConfig != "Complete" {
+			ablationProgress.CurrentConfig = "Complete"
+		}
+		ablationMu.Unlock()
+	}()
+
+	studies := extractCaseStudies(fullHistory)
+	if len(studies) == 0 {
+		log.Printf("[Ablation] Aborting: no valid case-study windows extracted from %d history steps", len(fullHistory))
+		return nil
+	}
+	autoBasal := InferAutoBasalFromHistory(fullHistory)
+	learnedParams := make([]float64, len(productionParams))
+	copy(learnedParams, productionParams)
+	clampToBounds(learnedParams)
 
 	if alreadyDone > 0 {
-		log.Printf("[Ablation] Resuming study: %d/%d configs already completed, %d remaining",
-			alreadyDone, len(allConfigs), len(allConfigs)-alreadyDone)
+		log.Printf("[Ablation] Resuming Stubbington study: %d/%d configs already completed, %d remaining (studies=%d, autoBasal=%v)",
+			alreadyDone, len(allConfigs), len(allConfigs)-alreadyDone, len(studies), autoBasal)
 	} else {
-		log.Printf("[Ablation] Starting leave-one-out ablation study with %d configurations", len(allConfigs))
+		log.Printf("[Ablation] Starting Stubbington ablation study with %d configurations (studies=%d, autoBasal=%v)",
+			len(allConfigs), len(studies), autoBasal)
 	}
 
-	// Compute production RMSE as baseline
-	productionRMSE := EvaluateSystemIdWithFlags(weight, productionParams, fullHistory, medicationDoses, model.AllFeaturesEnabled(), false)
-	log.Printf("[Ablation] Production baseline RMSE: %.2f", productionRMSE)
+	// Compute production Stubbington baseline RMSE once.
+	productionRMSE, _, _, _, _, _, _ := evaluateStubbingtonAblationSinglePass(
+		weight, learnedParams, studies, medicationDoses, autoBasal, autoBasalCfg, nil, false, nil,
+	)
+	log.Printf("[Ablation] Stubbington production baseline RMSE: %.2f", productionRMSE)
 
 	var results []AblationStudyResult
+	divergence := computeDivergence(productionParams, learnedParams)
 
 	for i, config := range allConfigs {
-		// Skip already-completed configs (resumability)
 		if completedConfigs[config.Name] {
 			log.Printf("[Ablation] [%d/%d] SKIP (already completed): %s", i+1, len(allConfigs), config.Name)
 			continue
 		}
 
+		ablationMu.Lock()
 		ablationProgress.CurrentConfig = config.Name
-		log.Printf("[Ablation] [%d/%d] Running: %s", i+1, len(allConfigs), config.Name)
+		ablationMu.Unlock()
 
 		startTime := time.Now()
-
-		// === DIRECT IMPACT MODE ===
-		// Use FIXED production champion parameters for all configs — no re-tuning.
-		// This measures each feature's DIRECT contribution at the current operating point.
-		learnedParams := make([]float64, len(productionParams))
-		copy(learnedParams, productionParams)
-		clampToBounds(learnedParams)
-
 		var ablationRMSE float64
 		var traj TrajectoryResult
+		var cgOverall, cgBenign, cgHypo, cgEu, cgHyper float64
 
-		if config.IsStubbington {
-			// === STUBBINGTON-PADOVA HEAD-TO-HEAD ===
-			// Uses a completely different ODE model with the same tuning vector.
-			// This measures whether the new physics (multi-stream gut, dual-pathway
-			// liver, tissue-specific disposal, 2-step cascade) produces better
-			// predictions than the extended UvaPadova model.
-			ablationRMSE = EvaluateSystemIdStubbington(weight, learnedParams, fullHistory, medicationDoses)
-			if config.Depth <= 1 {
-				traj = generateStubbingtonTrajectory(weight, learnedParams, fullHistory, medicationDoses)
-			}
+		if config.UsePublishedBaseline {
+			ablationRMSE, traj, cgOverall, cgBenign, cgHypo, cgEu, cgHyper = evaluateDallaManBaselineSinglePass(
+				weight, studies, cgegaFunc,
+			)
 		} else {
-			// Standard UvaPadova evaluation with feature flags
-			ablationRMSE = EvaluateSystemIdWithFlags(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
-			if config.Depth <= 1 {
-				traj = generateTrajectoryWithActuals(weight, learnedParams, fullHistory, medicationDoses, config.Flags, config.UsePublishedBaseline)
-			}
+			ablationRMSE, traj, cgOverall, cgBenign, cgHypo, cgEu, cgHyper = evaluateStubbingtonAblationSinglePass(
+				weight, learnedParams, studies, medicationDoses, autoBasal, autoBasalCfg, config.Disables, config.Depth <= 1, cgegaFunc,
+			)
 		}
-		bestLoss := ablationRMSE
-
-		// Compute parameter divergence (will be zero in fixed-param mode — that's expected)
-		divergence := computeDivergence(productionParams, learnedParams)
 
 		result := AblationStudyResult{
 			ConfigName:    config.Name,
@@ -234,41 +627,38 @@ func RunAblationStudy(
 			Divergence:    divergence,
 			Predictions:   traj.Predictions,
 			Actuals:       traj.Actuals,
+			CGEGAOverall:  cgOverall,
+			CGEGABenign:   cgBenign,
+			CGEGAHypo:     cgHypo,
+			CGEGAEu:       cgEu,
+			CGEGAHyper:    cgHyper,
 		}
-		if productionRMSE > 0 {
+		if productionRMSE > 0 && !math.IsInf(productionRMSE, 0) && !math.IsNaN(productionRMSE) {
 			result.DeltaPct = (ablationRMSE - productionRMSE) / productionRMSE * 100.0
 		}
 
-		// Compute CG-EGA clinical accuracy
-		if cgegaFunc != nil {
-			if config.IsStubbington {
-				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
-					computeAveragedCGEGAStubbington(weight, learnedParams, fullHistory, medicationDoses, cgegaFunc)
-			} else {
-				result.CGEGAOverall, result.CGEGABenign, result.CGEGAHypo, result.CGEGAEu, result.CGEGAHyper =
-					computeAveragedCGEGA(weight, learnedParams, fullHistory, medicationDoses, config.Flags, cgegaFunc, config.UsePublishedBaseline)
-			}
-		}
-
 		results = append(results, result)
+		ablationMu.Lock()
 		ablationProgress.Results = append(ablationProgress.Results, result)
-		ablationProgress.CompletedNum++
+		if ablationProgress.CompletedNum < ablationProgress.TotalConfigs {
+			ablationProgress.CompletedNum++
+		}
+		ablationMu.Unlock()
 
-		// Checkpoint: persist immediately so interruption doesn't lose this result
 		if saveFunc != nil {
 			if err := saveFunc(result); err != nil {
 				log.Printf("[Ablation] WARNING: Failed to checkpoint '%s': %v", config.Name, err)
 			}
 		}
 
-		elapsed := time.Since(startTime)
-		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% Loss=%.2f [%s]",
-			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, bestLoss, elapsed.Round(time.Second))
+		log.Printf("[Ablation] [%d/%d] %s: RMSE=%.2f (Δ=%.2f, %.1f%%) CG-EGA=%.1f%% [%s]",
+			i+1, len(allConfigs), config.Name, ablationRMSE, result.DeltaRMSE, result.DeltaPct, result.CGEGAOverall, time.Since(startTime).Round(time.Millisecond))
 	}
 
-	ablationProgress.Running = false
+	ablationMu.Lock()
 	ablationProgress.CompletedNum = len(allConfigs)
 	ablationProgress.CurrentConfig = "Complete"
+	ablationMu.Unlock()
 
 	log.Printf("[Ablation] Study complete. %d configurations evaluated (%d new, %d resumed).",
 		len(allConfigs), len(results), alreadyDone)

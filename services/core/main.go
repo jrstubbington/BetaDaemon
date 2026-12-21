@@ -2815,8 +2815,8 @@ func buildAPIMux() *http.ServeMux {
 			return
 		}
 
-		progress := optimizer.GetAblationProgress()
-		if progress.Running {
+		started, progress := optimizer.TryStartAblationStudy()
+		if !started {
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"status":  "already_running",
 				"current": progress.CurrentConfig,
@@ -2828,12 +2828,32 @@ func buildAPIMux() *http.ServeMux {
 
 		// Check for ?fresh=true to force a full restart
 		fresh := r.URL.Query().Get("fresh") == "true"
+		var completedConfigs map[string]bool
+		if fresh {
+			ClearAblationResults()
+		} else {
+			completedConfigs = FetchCompletedAblationConfigs("default")
+			// Auto-clear stale legacy UVA/Padova rows so they never mix with Stubbington results.
+			if completedConfigs["Stubbington-Padova (New Physics)"] || completedConfigs["Baseline Dalla Man"] {
+				log.Printf("[Ablation] Detected legacy UVA/Padova rows; clearing before running Stubbington ablation.")
+				ClearAblationResults()
+				completedConfigs = nil
+			}
+		}
+		resumingFrom := len(completedConfigs)
 
-		// Launch ablation study in background goroutine
+		// Launch ablation study in background goroutine (single-flight slot already held).
 		go func() {
+			defer optimizer.ReleaseAblationStudyLock()
 			weight := GetPatientWeightKg() // Configured weight (defaults to 81.87 kg)
 			history := FetchExtendedHistoryFromDB(28 * 24)
 			productionParams := FetchChampionParameters()
+			uSettings := GetUserSettings()
+			autoBasalCfg := optimizer.AutoBasalConfig{
+				AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), GetCurrentBasalRateUHr()),
+				MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
+				TargetBG:             uSettings.TargetBG,
+			}
 
 			rawMedDoses, _ := GetRecentMedicationDoses(28*24 + 48)
 			var medDoses []optimizer.MedicationDose
@@ -2845,15 +2865,6 @@ func buildAPIMux() *http.ServeMux {
 					DoseMg:     d.DoseMg,
 					Notes:      d.Notes,
 				})
-			}
-
-			// Resumability: fetch configs already completed in the DB
-			var completedConfigs map[string]bool
-			if fresh {
-				ClearAblationResults()
-				completedConfigs = nil
-			} else {
-				completedConfigs = FetchCompletedAblationConfigs("default")
 			}
 
 			// SaveFunc callback: checkpoint each result immediately to DB
@@ -2882,7 +2893,7 @@ func buildAPIMux() *http.ServeMux {
 				return scores.OverallAccurate, scores.OverallBenign, scores.HypoAccurate, scores.EuAccurate, scores.HyperAccurate
 			}
 
-			optimizer.RunAblationStudy(weight, history, productionParams, medDoses, completedConfigs, saveFunc, cgegaFunc)
+			optimizer.RunAblationStudyWithConfig(weight, history, productionParams, medDoses, autoBasalCfg, completedConfigs, saveFunc, cgegaFunc)
 
 			log.Printf("[Ablation] Study pipeline finished.")
 		}()
@@ -2890,10 +2901,9 @@ func buildAPIMux() *http.ServeMux {
 		if fresh {
 			json.NewEncoder(w).Encode(map[string]string{"status": "started_fresh"})
 		} else {
-			completed := FetchCompletedAblationConfigs("default")
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"status":        "started",
-				"resuming_from": len(completed),
+				"resuming_from": resumingFrom,
 			})
 		}
 	})

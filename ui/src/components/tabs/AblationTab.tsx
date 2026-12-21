@@ -185,7 +185,7 @@ const AblationTab: React.FC = () => {
     // Show synthetic "starting" progress immediately
     setProgress({
       running: true,
-      totalConfigs: 24,
+      totalConfigs: 80,
       completedNum: 0,
       currentConfig: 'Initializing optimizer...',
       startedAt: new Date().toISOString(),
@@ -480,7 +480,7 @@ const AblationTab: React.FC = () => {
             <div style={{
               height: '100%', borderRadius: '3px',
               background: 'var(--gradient-brand)',
-              width: `${progress.totalConfigs > 0 ? (progress.completedNum / progress.totalConfigs * 100) : 0}%`,
+              width: `${progress.totalConfigs > 0 ? Math.min(100, (progress.completedNum / progress.totalConfigs) * 100) : 0}%`,
               transition: 'width 0.5s ease',
             }} />
           </div>
