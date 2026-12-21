@@ -2399,6 +2399,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	}
 	deduped := DeduplicateBolusesInHistory(history)
 	applyExtendedBolusesToHistory(db, startBucket, deduped)
+	applyOP5BasalStatesToHistory(db, startBucket, deduped, time.Time{})
 	return deduped
 }
 

@@ -487,6 +487,9 @@ func integrateStepWithExtendedWave(physModel solver.Model, step mpc.TimeStep) {
 		}
 		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
 		physModel.SetStateVector(newState)
+		if isStub {
+			sm.AdvanceForcingClocks(dt)
+		}
 	}
 	if useBasalWave {
 		sm.SetBasalRate(baseBasalUHr)
@@ -565,6 +568,22 @@ func evaluateSingleWindow(mConfig struct {
 		if !windowStart.IsZero() && len(optMedDoses) > 0 {
 			optimizer.PreseedStimulantPKState(stubModel, windowStart, optMedDoses)
 		}
+		if !windowStart.IsZero() {
+			priorCaff := QueryCaffeineDosesInRange(getDB(), windowStart.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), windowStart)
+			for _, cd := range priorCaff {
+				elapsedMin := windowStart.Sub(cd.ts).Minutes()
+				if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
+					stubModel.AddCaffeineDoseAtOffset(elapsedMin, cd.mg)
+				}
+			}
+			priorAlc := QueryAlcoholDosesInRange(getDB(), windowStart.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), windowStart)
+			for _, ad := range priorAlc {
+				elapsedMin := windowStart.Sub(ad.ts).Minutes()
+				if elapsedMin >= 0 && elapsedMin <= stubbington.AlcoholWindowMin {
+					stubModel.AddAlcoholDoseAtOffset(elapsedMin, ad.grams)
+				}
+			}
+		}
 
 		physModel = stubModel
 	} else if mConfig.ModelType == "uva_padova_legacy" {
@@ -630,6 +649,31 @@ func evaluateSingleWindow(mConfig struct {
 			}
 		}
 	}
+	localLoc := defaultResidualLocation()
+	var sleepSessions []SleepSession
+	if !windowStart.IsZero() && !windowEnd.IsZero() {
+		sleepSessions = QuerySleepSessionsForReplay(getDB(), windowStart, windowEnd)
+	}
+	applyForcingStep := func(stepTime time.Time, step mpc.TimeStep) {
+		sm, ok := physModel.(*stubbington.StubbingtonModel)
+		if !ok {
+			return
+		}
+		if !stepTime.IsZero() {
+			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, localLoc); wakeTS != nil {
+				sm.SetMinutesSinceWake(stepTime.Sub(*wakeTS).Minutes())
+			} else {
+				sm.ClearWakeTime()
+			}
+		}
+		if step.CaffeineMg > 0 {
+			sm.AddCaffeineDose(step.CaffeineMg)
+		}
+		if step.AlcoholGrams > 0 {
+			sm.AddAlcoholDose(step.AlcoholGrams)
+		}
+	}
+
 	lstmContextFull := make([]mpc.TimeStep, len(contextHistory))
 	copy(lstmContextFull, contextHistory)
 
@@ -649,6 +693,7 @@ func evaluateSingleWindow(mConfig struct {
 			physModel.SetWallClockHour(wallHour)
 		}
 		injectDosesAtStep(stepTime)
+		applyForcingStep(stepTime, step)
 
 		// Propagate exercise intensity from step count
 		// Normalization: 120 steps/min = brisk walking = 1.0 activity level
@@ -757,6 +802,7 @@ func evaluateSingleWindow(mConfig struct {
 			physModel.SetWallClockHour(wallHour)
 		}
 		injectDosesAtStep(stepTime)
+		applyForcingStep(stepTime, step)
 
 		// Propagate exercise intensity from step count
 		activityLevel := step.StepRate / 120.0

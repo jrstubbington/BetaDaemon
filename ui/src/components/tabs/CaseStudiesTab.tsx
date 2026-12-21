@@ -105,7 +105,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [error, setError] = useState<string | null>(null);
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [showStarredOnly, setShowStarredOnly] = useState(false);
-  const [autoBasalSim, setAutoBasalSim] = useState(false);
+  const [autoBasalSim, setAutoBasalSim] = useState(true);
   const [windowMode, setWindowMode] = useState<'dynamic' | 'fixed'>('dynamic');
 
   // Aborts the in-flight evaluation on unmount, option changes, refresh, and
