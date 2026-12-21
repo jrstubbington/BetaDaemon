@@ -2400,6 +2400,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	deduped := DeduplicateBolusesInHistory(history)
 	applyExtendedBolusesToHistory(db, startBucket, deduped)
 	applyOP5BasalStatesToHistory(db, startBucket, deduped, time.Time{})
+	applyWakeTimesToHistory(db, startBucket, deduped, time.Time{})
 	return deduped
 }
 
@@ -2460,6 +2461,7 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
 	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
 	applyOP5BasalStatesToHistory(db, startBucket, out, nowCutoff)
+	applyWakeTimesToHistory(db, startBucket, out, nowCutoff)
 	return out
 }
 
@@ -2570,6 +2572,31 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 					history[i].OP5BasalState = "manual"
 				}
 			}
+		}
+	}
+}
+
+// applyWakeTimesToHistory populates HasWakeTime and MinutesSinceWake on each
+// 5-minute replay bucket from sleep_sessions so MAP calibration and trainer
+// receive Feet-on-the-Floor forcing identically to EnKF and Case Studies.
+func applyWakeTimesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	endBucket := startBucket.Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.Before(endBucket) {
+		endBucket = maxEnd
+	}
+	sleepSessions := QuerySleepSessionsForReplay(conn, startBucket, endBucket)
+	if len(sleepSessions) == 0 {
+		return
+	}
+	localLoc := defaultResidualLocation()
+	for i := range history {
+		bStart := startBucket.Add(time.Duration(i*5) * time.Minute).UTC()
+		if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, bStart, localLoc); wakeTS != nil {
+			history[i].HasWakeTime = true
+			history[i].MinutesSinceWake = bStart.Sub(*wakeTS).Minutes()
 		}
 	}
 }

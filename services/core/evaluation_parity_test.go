@@ -1,10 +1,13 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
+	"betadaemon/core/solver"
 )
 
 func TestEvaluateSingleWindowAppliesCaffeineAlcoholAndOP5States(t *testing.T) {
@@ -70,5 +73,25 @@ func TestEvaluateSingleWindowAppliesCaffeineAlcoholAndOP5States(t *testing.T) {
 	}
 	if hist[10].OP5BasalState != "manual" {
 		t.Errorf("FetchHistoryIntervals[10].OP5BasalState = %q, want manual (same-day gap)", hist[10].OP5BasalState)
+	}
+}
+
+func TestIntegrateStubbingtonStepFastAdvancesForcingClocks(t *testing.T) {
+	sm := stubbington.NewStubbingtonModel(81.87, 110.0, 1.0, 360.0)
+	sm.AddCaffeineDose(100.0)
+	sm.AddAlcoholDose(14.0)
+	sm.SetMinutesSinceWake(20.0)
+
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	integrateStubbingtonStepFast(sm, mpc.TimeStep{}, scratch)
+
+	if len(sm.CaffeineDoses) != 1 || math.Abs(sm.CaffeineDoses[0].ElapsedMin-5.0) > 1e-9 {
+		t.Errorf("expected caffeine clock to advance 5.0 min, got %+v", sm.CaffeineDoses)
+	}
+	if len(sm.AlcoholDoses) != 1 || math.Abs(sm.AlcoholDoses[0].ElapsedMin-5.0) > 1e-9 {
+		t.Errorf("expected alcohol clock to advance 5.0 min, got %+v", sm.AlcoholDoses)
+	}
+	if math.Abs(sm.MinutesSinceWake-25.0) > 1e-9 {
+		t.Errorf("expected MinutesSinceWake == 25.0, got %.4f", sm.MinutesSinceWake)
 	}
 }

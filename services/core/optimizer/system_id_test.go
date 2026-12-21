@@ -435,3 +435,48 @@ func TestExtendedWaveNotSuspendedByAutoBasal(t *testing.T) {
 			drop, resNoWave[len(resNoWave)-1], resWave[len(resWave)-1])
 	}
 }
+
+func TestApplyReplayStepAppliesCaffeineAndWakeTime(t *testing.T) {
+	base := DefaultStubbingtonParams()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	makeSpan := func(cafMg float64, withWake bool) []mpc.TimeStep {
+		steps := make([]mpc.TimeStep, 36) // 3h at 5-min resolution
+		for i := range steps {
+			ts := start.Add(time.Duration(i*5) * time.Minute)
+			steps[i] = mpc.TimeStep{
+				Timestamp:     ts.Format(time.RFC3339),
+				BGError:       110.0,
+				HasBG:         true,
+				BasalRateUHr:  1.0,
+				TimeSinceMeal: 360.0,
+			}
+			if i == 0 && cafMg > 0 {
+				steps[i].CaffeineMg = cafMg
+			}
+			if withWake {
+				steps[i].HasWakeTime = true
+				steps[i].MinutesSinceWake = float64(10 + i*5)
+			}
+		}
+		return steps
+	}
+
+	var resBase, resCaf, resWake []float64
+	_, obs0 := evaluateStubbingtonSpanSE(81.87, base, makeSpan(0, false), nil, false, false, &resBase)
+	_, obs1 := evaluateStubbingtonSpanSE(81.87, base, makeSpan(200.0, false), nil, false, false, &resCaf)
+	_, obs2 := evaluateStubbingtonSpanSE(81.87, base, makeSpan(0, true), nil, false, false, &resWake)
+	if obs0 == 0 || obs1 != obs0 || obs2 != obs0 {
+		t.Fatalf("mismatched observation counts: base=%d caf=%d wake=%d", obs0, obs1, obs2)
+	}
+
+	baseEnd := resBase[len(resBase)-1]
+	cafEnd := resCaf[len(resCaf)-1]
+	wakeEnd := resWake[len(resWake)-1]
+	if cafEnd-baseEnd <= 1.0 {
+		t.Errorf("expected 200mg caffeine to raise 3h BG by >1.0 mg/dL: caf=%.2f base=%.2f (delta=%.2f)", cafEnd, baseEnd, cafEnd-baseEnd)
+	}
+	if wakeEnd-baseEnd <= 1.0 {
+		t.Errorf("expected FOTF wake time to raise 3h BG by >1.0 mg/dL: wake=%.2f base=%.2f (delta=%.2f)", wakeEnd, baseEnd, wakeEnd-baseEnd)
+	}
+}

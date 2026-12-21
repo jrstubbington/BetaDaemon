@@ -304,9 +304,17 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 		activityLevel = 1.0
 	}
 	m.SetActivityLevel(activityLevel)
+	if step.HasWakeTime {
+		m.SetMinutesSinceWake(step.MinutesSinceWake)
+	} else {
+		m.ClearWakeTime()
+	}
 
 	if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 		m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+	}
+	if step.CaffeineMg > 0 {
+		m.AddCaffeineDose(step.CaffeineMg)
 	}
 	if step.AlcoholGrams > 0 {
 		m.AddAlcoholDose(step.AlcoholGrams)

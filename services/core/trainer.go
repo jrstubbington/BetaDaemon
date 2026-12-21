@@ -183,6 +183,20 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 		medIdx := 0
 		if startTime, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
 			medIdx = optimizer.PreseedStimulantPKState(sm, startTime, optMeds)
+			priorCaff := QueryCaffeineDosesInRange(getDB(), startTime.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), startTime)
+			for _, cd := range priorCaff {
+				elapsedMin := startTime.Sub(cd.ts).Minutes()
+				if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
+					sm.AddCaffeineDoseAtOffset(elapsedMin, cd.mg)
+				}
+			}
+			priorAlc := QueryAlcoholDosesInRange(getDB(), startTime.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), startTime)
+			for _, ad := range priorAlc {
+				elapsedMin := startTime.Sub(ad.ts).Minutes()
+				if elapsedMin >= 0 && elapsedMin <= stubbington.AlcoholWindowMin {
+					sm.AddAlcoholDoseAtOffset(elapsedMin, ad.grams)
+				}
+			}
 		}
 		sm.InjectBG(startingBG)
 
@@ -211,9 +225,20 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 				act = 1.0
 			}
 			sm.SetActivityLevel(act)
+			if step.HasWakeTime {
+				sm.SetMinutesSinceWake(step.MinutesSinceWake)
+			} else {
+				sm.ClearWakeTime()
+			}
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.CaffeineMg > 0 {
+				sm.AddCaffeineDose(step.CaffeineMg)
+			}
+			if step.AlcoholGrams > 0 {
+				sm.AddAlcoholDose(step.AlcoholGrams)
 			}
 			if step.ActiveInsulin > 0 {
 				sm.AddInsulin(step.ActiveInsulin)
@@ -276,9 +301,20 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 				act = 1.0
 			}
 			sm.SetActivityLevel(act)
+			if step.HasWakeTime {
+				sm.SetMinutesSinceWake(step.MinutesSinceWake)
+			} else {
+				sm.ClearWakeTime()
+			}
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
+			if step.CaffeineMg > 0 {
+				sm.AddCaffeineDose(step.CaffeineMg)
+			}
+			if step.AlcoholGrams > 0 {
+				sm.AddAlcoholDose(step.AlcoholGrams)
 			}
 			if step.ActiveInsulin > 0 {
 				sm.AddInsulin(step.ActiveInsulin)
@@ -321,6 +357,7 @@ func integrateStubbingtonStepFast(sm *stubbington.StubbingtonModel, step mpc.Tim
 		}
 		next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
 		sm.SetStateVector(next)
+		sm.AdvanceForcingClocks(1.0)
 	}
 	if useBasalWave {
 		sm.SetBasalRate(baseBasalUHr)
