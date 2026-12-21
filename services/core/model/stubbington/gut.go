@@ -53,7 +53,7 @@ import "math"
 //     quantities of protein and carbohydrate." J Clin Invest.
 
 // DefaultFatBrakeScale is the validated production dietary-fat gastric-braking multiplier.
-const DefaultFatBrakeScale = 1.50
+const DefaultFatBrakeScale = 1.25
 
 // DefaultFFAClearanceTau is the physiological basal plasma FFA clearance time constant (min),
 // producing acute 2-4h post-prandial Randle resistance rather than a multi-hour hangover.
@@ -63,10 +63,10 @@ const DefaultFFAClearanceTau = 75.0
 // meal is treated as low-fat / low-protein for bypassing residual stomach fat
 // left behind by an earlier high-fat meal.
 const (
-	LowFatBypassMaxFatG          = 10.0
+	LowFatBypassMaxFatG          = 15.0
 	LowFatBypassMaxProteinG      = 15.0
 	LowFatBypassMaxLiquidFrac    = 0.75
-	LowFatCarbConstraintFloorMax = 0.40
+	LowFatCarbConstraintFloorMax = 0.75
 	LowFatPriorFatThresholdG     = 10.0
 	LowFatFloorFadeHalfSatG      = 5.0
 )
@@ -108,7 +108,7 @@ type GutSubsystem struct {
 	CCKHalfSat  float64 // Duodenal fat mass for 50% CCK brake (mg), default 9000
 	CCKMaxBrake float64 // Maximum emptying reduction from CCK (fraction, 0.65 = 65% reduction)
 
-	// FatBrakeScale scales dietary-fat carb-emptying braking strength (<=0 uses DefaultFatBrakeScale=1.50; 1.0 = legacy neutral baseline).
+	// FatBrakeScale scales dietary-fat carb-emptying braking strength (<=0 uses DefaultFatBrakeScale=1.25; 1.0 = legacy neutral baseline).
 	FatBrakeScale float64
 
 	// FFAClearanceTau optionally overrides basal plasma FFA clearance tau (min; <=0 uses DefaultFFAClearanceTau=75.0).

@@ -16,8 +16,10 @@ interface PhysiologyTabProps {
   physiologyData: PhysiologyResponse | null;
   isLoading: boolean;
   isCalibrating: boolean;
+  isResettingBaseline?: boolean;
   calibrationStatus: string | null;
   onCalibrate: (forcePromote?: boolean) => void;
+  onResetBaseline?: () => void;
   onRefresh: () => void;
   clinicalSettings: ClinicalSettings;
   clinicalDraft: ClinicalSettingsDraft;
@@ -46,8 +48,10 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   physiologyData,
   isLoading,
   isCalibrating,
+  isResettingBaseline = false,
   calibrationStatus,
   onCalibrate,
+  onResetBaseline,
   onRefresh,
   clinicalSettings,
   clinicalDraft,
@@ -66,6 +70,8 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   const [section, setSection] = useState<ProfileSection>('physiology');
   // Safety guard: Discover Physiology Now needs an explicit confirmation.
   const [confirmDiscover, setConfirmDiscover] = useState(false);
+  // Safety guard: Reset to Baseline demotes active champion multipliers.
+  const [confirmReset, setConfirmReset] = useState(false);
   // Force Recalibrate: replace a stale Champion with the fitted Challenger (bounds still enforced).
   const [forceRecalibrate, setForceRecalibrate] = useState(false);
 
@@ -151,9 +157,21 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
           type="button"
           className="btn-secondary"
           onClick={() => setConfirmDiscover(true)}
-          disabled={isCalibrating}
+          disabled={isCalibrating || isResettingBaseline}
+          style={{ minHeight: 44 }}
         >
           {isCalibrating ? 'Discovering...' : 'Discover Physiology Now'}
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => {
+            if (onResetBaseline) setConfirmReset(true);
+          }}
+          disabled={!onResetBaseline || isCalibrating || isResettingBaseline || (physiologyData != null && !physiologyData.is_calibrated)}
+          style={{ minHeight: 44 }}
+        >
+          {isResettingBaseline ? 'Resetting...' : 'Reset to Baseline'}
         </button>
         <button type="button" className="btn-primary" onClick={onRefresh} disabled={isLoading}>
           {isLoading ? 'Refreshing...' : 'Refresh Multipliers'}
@@ -531,6 +549,45 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
         }
       }}
     />
+    {confirmReset && (
+      <div
+        role="presentation"
+        onClick={() => setConfirmReset(false)}
+        style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', background: 'rgba(2, 6, 23, 0.6)' }}
+      >
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="reset-baseline-title"
+          aria-describedby="reset-baseline-desc"
+          onClick={(e) => e.stopPropagation()}
+          style={{ width: '100%', maxWidth: 420, boxSizing: 'border-box', padding: '1.1rem', borderRadius: '14px', background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}
+        >
+          <h3 id="reset-baseline-title" style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-main)' }}>
+            Reset to Population Baseline?
+          </h3>
+          <p id="reset-baseline-desc" style={{ margin: 0, fontSize: '0.86rem', lineHeight: 1.45, color: 'var(--text-secondary)' }}>
+            This demotes the active calibrated champion so forecasts and dosing immediately return to neutral 1.0× multipliers. Historical calibration rows are kept in the database.
+          </p>
+          <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+            <button type="button" className="btn-secondary" onClick={() => setConfirmReset(false)} style={{ minHeight: 44, flex: '1 1 120px' }}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                setConfirmReset(false);
+                onResetBaseline?.();
+              }}
+              style={{ minHeight: 44, flex: '1 1 120px' }}
+            >
+              Confirm Reset
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
   </div>
   );
 };

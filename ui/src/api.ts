@@ -779,6 +779,9 @@ export const fetchPhysiology = () =>
 export const triggerPhysiologyCalibration = (forcePromote = false) =>
   post<PhysiologyCalibrationResponse>('/api/physiology/calibrate', forcePromote ? { force_promote: true } : {});
 
+export const resetPhysiologyToBaseline = () =>
+  post<PhysiologyResponse>('/api/physiology/reset', {});
+
 // ── Logbook ─────────────────────────────────────────────
 /** One actual logged bolus matched to a Decision Logbook entry. */
 export interface LogbookBolusEvent {

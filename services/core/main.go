@@ -2361,19 +2361,24 @@ func StartDailySystemIdPipeline() {
 	}
 }
 
-func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+type physiologyAPIResponse struct {
+	IsCalibrated          bool                      `json:"is_calibrated"`
+	InsulinSensitivity    float64                   `json:"insulin_sensitivity_multiplier"`
+	GastricEmptyingRate   float64                   `json:"gastric_emptying_multiplier"`
+	EndogenousGlucoseProd float64                   `json:"egp_multiplier"`
+	InsulinActionSpeed    float64                   `json:"insulin_action_speed_multiplier"`
+	CarbBioavailability   float64                   `json:"carb_bioavailability_multiplier"`
+	Km0Multiplier         float64                   `json:"km0_multiplier"`
+	KtrMultiplier         float64                   `json:"ktr_multiplier"`
+	ADawn                 float64                   `json:"a_dawn"`
+	AFotf                 float64                   `json:"a_fotf"`
+	DiscoveredCF          float64                   `json:"discovered_cf"`
+	DiscoveredICR         float64                   `json:"discovered_icr"`
+	PeakActionMin         int                       `json:"peak_action_min"`
+	Coherence             optimizer.CoherenceResult `json:"coherence"`
+}
 
+func buildPhysiologyResponse() physiologyAPIResponse {
 	params := FetchChampionParameters()
 	coherence := optimizer.ComputeCoherenceScore(params)
 	ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(GetPatientWeightKg(), GetCurrentBasalRateUHr(), params)
@@ -2391,22 +2396,7 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 		aFotf = stubbington.ClampAFotf(params[21])
 	}
 
-	resp := struct {
-		IsCalibrated          bool                      `json:"is_calibrated"`
-		InsulinSensitivity    float64                   `json:"insulin_sensitivity_multiplier"`
-		GastricEmptyingRate   float64                   `json:"gastric_emptying_multiplier"`
-		EndogenousGlucoseProd float64                   `json:"egp_multiplier"`
-		InsulinActionSpeed    float64                   `json:"insulin_action_speed_multiplier"`
-		CarbBioavailability   float64                   `json:"carb_bioavailability_multiplier"`
-		Km0Multiplier         float64                   `json:"km0_multiplier"`
-		KtrMultiplier         float64                   `json:"ktr_multiplier"`
-		ADawn                 float64                   `json:"a_dawn"`
-		AFotf                 float64                   `json:"a_fotf"`
-		DiscoveredCF          float64                   `json:"discovered_cf"`
-		DiscoveredICR         float64                   `json:"discovered_icr"`
-		PeakActionMin         int                       `json:"peak_action_min"`
-		Coherence             optimizer.CoherenceResult `json:"coherence"`
-	}{
+	resp := physiologyAPIResponse{
 		IsCalibrated:          HasCalibratedChampion(),
 		InsulinSensitivity:    params[0],
 		GastricEmptyingRate:   params[1],
@@ -2438,8 +2428,52 @@ func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
 		resp.Km0Multiplier = 1.0 // GDE fixed — molecular constant
 	}
 
+	return resp
+}
+
+func handleGetPhysiology(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	resp := buildPhysiologyResponse()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+func handleResetPhysiology(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	calibrationMu.Lock()
+	defer calibrationMu.Unlock()
+
+	if err := ResetChampionToBaseline(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	invalidateOptCache()
+
+	resp := buildPhysiologyResponse()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func handleCalibratePhysiology(w http.ResponseWriter, r *http.Request) {
@@ -2578,6 +2612,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/state/current", handleGetCurrentState)
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/physiology/calibrate", handleCalibratePhysiology)
+	mux.HandleFunc("/api/physiology/reset", handleResetPhysiology)
 	mux.HandleFunc("/api/log/bg", handleLogBG)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)

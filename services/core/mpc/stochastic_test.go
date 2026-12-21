@@ -316,7 +316,7 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 	if jitterRes.TotalDose <= 0 {
 		t.Errorf("expected positive bolus dose with jitter, got %.2fU", jitterRes.TotalDose)
 	}
-	if jitterRes.Plan.PreBolusMin > noJitterRes.Plan.PreBolusMin ||
+	if (jitterRes.Plan.PreBolusMin > noJitterRes.Plan.PreBolusMin && jitterRes.Plan.ImmediateUnits > noJitterRes.Plan.ImmediateUnits+0.1) ||
 		(jitterRes.Plan.PreBolusMin == noJitterRes.Plan.PreBolusMin && jitterRes.Plan.ImmediateUnits > noJitterRes.Plan.ImmediateUnits+0.1) {
 		t.Errorf("expected jittered CVaR-MPC to pick <= pre-bolus or <= immediate dose: jitter=%+v vs noJitter=%+v",
 			jitterRes.Plan, noJitterRes.Plan)

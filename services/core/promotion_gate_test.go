@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -172,5 +175,56 @@ func TestAutoPromotionGuardrailRejectsRunawayChampionUnlessForced(t *testing.T) 
 	// Well-aligned parameters within guardrail pass cleanly.
 	if r := challengerRejectionReasonWithClinical(inRange, 50.0, false, true, 81.87, 1.0, settings); r != "" {
 		t.Errorf("expected aligned parameters to pass guardrail, got %q", r)
+	}
+}
+
+func TestResetChampionToBaselineAndEndpoint(t *testing.T) {
+	setupTestDB(t)
+
+	bad := optimizer.DefaultStubbingtonParams()
+	bad[0] = 0.75
+	bad[1] = 0.50
+	bad[2] = 1.23
+	bad[16] = 1.12
+	if err := SaveChallengerParameters(bad, 96.1, true); err != nil {
+		t.Fatalf("SaveChallengerParameters: %v", err)
+	}
+	if !HasCalibratedChampion() {
+		t.Fatalf("expected HasCalibratedChampion() == true before reset")
+	}
+
+	mux := buildAPIMux()
+	req := httptest.NewRequest(http.MethodPost, "/api/physiology/reset", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/physiology/reset status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	var resp physiologyAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.IsCalibrated {
+		t.Errorf("expected is_calibrated=false after reset")
+	}
+	if resp.InsulinSensitivity != 1.0 || resp.GastricEmptyingRate != 1.0 || resp.EndogenousGlucoseProd != 1.0 || resp.KtrMultiplier != 1.0 {
+		t.Errorf("expected neutral 1.0x multipliers after reset, got ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f",
+			resp.InsulinSensitivity, resp.GastricEmptyingRate, resp.EndogenousGlucoseProd, resp.KtrMultiplier)
+	}
+	if HasCalibratedChampion() {
+		t.Errorf("expected HasCalibratedChampion() == false after reset")
+	}
+	got := FetchChampionParameters()
+	if got[0] != 1.0 || got[1] != 1.0 || got[2] != 1.0 || got[16] != 1.0 {
+		t.Errorf("expected FetchChampionParameters() neutral 1.0x after reset, got [%.2f %.2f %.2f %.2f]", got[0], got[1], got[2], got[16])
+	}
+
+	var totalRows, activeRows int
+	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_champion = 1 THEN 1 ELSE 0 END), 0) FROM patient_parameters`).Scan(&totalRows, &activeRows); err != nil {
+		t.Fatalf("query patient_parameters: %v", err)
+	}
+	if totalRows != 1 || activeRows != 0 {
+		t.Errorf("expected historical row preserved with is_champion=0 (total=1, active=0), got total=%d active=%d", totalRows, activeRows)
 	}
 }

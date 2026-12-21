@@ -27,6 +27,7 @@ import MealQuantityInput from './components/MealBuilder/MealQuantityInput';
 import type { AppliedMealEstimate } from './components/MealBuilder/QuickEstimateBar';
 import {
   triggerPhysiologyCalibration,
+  resetPhysiologyToBaseline,
   fetchSyncStatus,
   fetchCurrentState,
   deleteExclusion,
@@ -544,6 +545,7 @@ function App() {
     };
   }, [isDocumentVisible, loadSyncStatus]);
   const [isCalibrating, setIsCalibrating] = useState(false);
+  const [isResettingPhysiology, setIsResettingPhysiology] = useState(false);
   const [calibrationStatus, setCalibrationStatus] = useState<string | null>(null);
 
   // Clinical Settings State (ICR, CF, Target BG)
@@ -1261,6 +1263,20 @@ function App() {
       showNotification(errorMessage(err, 'Calibration failed'), 'error');
     } finally {
       setIsCalibrating(false);
+    }
+  };
+
+  const handleResetPhysiologyToBaseline = async () => {
+    setIsResettingPhysiology(true);
+    setCalibrationStatus(null);
+    try {
+      const data = await resetPhysiologyToBaseline();
+      setPhysiologyData(data);
+      setCalibrationStatus('Reset to Population Baseline (1.0× multipliers).');
+    } catch (err: unknown) {
+      showNotification(errorMessage(err, 'Failed to reset physiology to baseline'), 'error');
+    } finally {
+      setIsResettingPhysiology(false);
     }
   };
 
@@ -2647,8 +2663,10 @@ function App() {
               physiologyData={physiologyData}
               isLoading={isPhysiologyLoading}
               isCalibrating={isCalibrating}
+              isResettingBaseline={isResettingPhysiology}
               calibrationStatus={calibrationStatus}
               onCalibrate={handleCalibratePhysiology}
+              onResetBaseline={handleResetPhysiologyToBaseline}
               onRefresh={loadPhysiology}
               clinicalSettings={clinicalSettings}
               clinicalDraft={clinicalDraft}

@@ -16,16 +16,34 @@ describe('Discover Physiology confirmation guard', () => {
   let container: HTMLDivElement;
   let root: Root;
   const onCalibrate = vi.fn();
+  const onResetBaseline = vi.fn();
 
-  const render = () =>
+  const render = (overrides?: { isCalibrated?: boolean; withReset?: boolean }) =>
     act(async () => {
+      const withReset = overrides?.withReset ?? true;
       root.render(
         React.createElement(PhysiologyTab, {
-          physiologyData: null,
+          physiologyData: overrides?.isCalibrated === undefined
+            ? null
+            : {
+                is_calibrated: overrides.isCalibrated,
+                insulin_sensitivity_multiplier: overrides.isCalibrated ? 0.75 : 1.0,
+                gastric_emptying_multiplier: overrides.isCalibrated ? 0.5 : 1.0,
+                egp_multiplier: overrides.isCalibrated ? 1.23 : 1.0,
+                insulin_action_speed_multiplier: 1.0,
+                carb_bioavailability_multiplier: 1.0,
+                km0_multiplier: 1.0,
+                ktr_multiplier: overrides.isCalibrated ? 1.12 : 1.0,
+                discovered_cf: 32,
+                discovered_icr: 7.5,
+                peak_action_min: 52,
+                coherence: { score: 96, rating: 'Excellent', flags: null, totalDivergence: 0 },
+              },
           isLoading: false,
           isCalibrating: false,
           calibrationStatus: null,
           onCalibrate,
+          onResetBaseline: withReset ? onResetBaseline : undefined,
           onRefresh: noop,
           clinicalSettings: DEFAULT_CLINICAL_SETTINGS,
           clinicalDraft: clinicalSettingsToDraft(DEFAULT_CLINICAL_SETTINGS),
@@ -46,6 +64,7 @@ describe('Discover Physiology confirmation guard', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     onCalibrate.mockReset();
+    onResetBaseline.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -95,5 +114,32 @@ describe('Discover Physiology confirmation guard', () => {
     expect(renderToStaticMarkup(React.createElement(DiscoverConfirmDialog, { open: false, onConfirm: noop, onCancel: noop }))).toBe('');
     const html = renderToStaticMarkup(React.createElement(DiscoverConfirmDialog, { open: true, onConfirm: noop, onCancel: noop }));
     expect(html.match(/min-height:44px/g)).toHaveLength(2);
+  });
+
+  it('requires confirmation before Reset to Baseline invokes onResetBaseline', async () => {
+    await render({ isCalibrated: true });
+    const resetBtn = button('Reset to Baseline');
+    expect(resetBtn).toBeDefined();
+    expect(resetBtn!.disabled).toBe(false);
+
+    await act(async () => { resetBtn!.click(); });
+    expect(onResetBaseline).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    await act(async () => { button('Cancel')!.click(); });
+    expect(onResetBaseline).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+
+    await act(async () => { resetBtn!.click(); });
+    await act(async () => { button('Confirm Reset')!.click(); });
+    expect(onResetBaseline).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('disables Reset to Baseline when already at population baseline', async () => {
+    await render({ isCalibrated: false });
+    const resetBtn = button('Reset to Baseline');
+    expect(resetBtn).toBeDefined();
+    expect(resetBtn!.disabled).toBe(true);
   });
 });

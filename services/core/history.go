@@ -435,6 +435,7 @@ func configureDB(conn *sql.DB) {
 	if err := foodlib.EnsureMealMatrixSchema(conn); err != nil {
 		log.Printf("Failed to initialize food matrix snapshot columns on meals/links: %v", err)
 	}
+	applyStaleLowGIBackfillMigration(conn)
 
 	// Track A: additive, versioned, reversible basal telemetry schema (shadow
 	// collection). Unlike the legacy statements above, this migration is checked:
@@ -2576,10 +2577,11 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 		}
 	}
 
-	// Also mark days where Glooko reports Manual Mode time (>0%) so gaps with no
-	// basalBarAutomated* bar fall back to flat programmed basal instead of SmartAdjust.
+	// Also mark days where Glooko reports essentially pure Manual Mode (>=95% manual,
+	// <=5% auto) so days without basalBarAutomated* rows fall back to flat programmed
+	// basal. Mixed days without op5_basal_states bars stay "" for SmartAdjust estimation.
 	if dayRows, dErr := conn.Query(
-		`SELECT day_date FROM glooko_daily_insulin WHERE manual_mode_pct > 0 AND day_date >= ? AND day_date <= ?`,
+		`SELECT day_date FROM glooko_daily_insulin WHERE manual_mode_pct >= 95.0 AND auto_mode_pct <= 5.0 AND day_date >= ? AND day_date <= ?`,
 		startBucket.UTC().Format("2006-01-02"),
 		endBucket.UTC().Format("2006-01-02"),
 	); dErr == nil {
@@ -4190,6 +4192,156 @@ func applyMorningForcingDefaultsMigration(conn *sql.DB) {
 	_ = tx.Commit()
 }
 
+const staleLowGIBackfillMigrationID = "stale_low_gi_backfill_v1_2026_12_21"
+
+// applyStaleLowGIBackfillMigration runs once per SQLite DB to re-infer stale low-GI
+// classifications (GI in (0, 45] with >=15g carbs) saved before the generalized GI
+// rules in foodlib.InferGIFromMacrosAndName were deployed.
+func applyStaleLowGIBackfillMigration(conn *sql.DB) {
+	if conn == nil {
+		return
+	}
+	if _, err := conn.Exec(`CREATE TABLE IF NOT EXISTS core_migrations (
+		name TEXT PRIMARY KEY,
+		applied_at DATETIME NOT NULL
+	)`); err != nil {
+		return
+	}
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM core_migrations WHERE name = ?`, staleLowGIBackfillMigrationID).Scan(&count); err != nil || count > 0 {
+		return
+	}
+
+	type foodMeta struct {
+		brand string
+		ing   string
+	}
+	type foodUpd struct {
+		id   int
+		tier string
+		gi   int
+	}
+	type mealUpd struct {
+		id int
+		gi int
+	}
+
+	foodMetaByName := make(map[string]foodMeta)
+	var foodUpds []foodUpd
+	if fRows, err := conn.Query(`SELECT id, name, COALESCE(brand,''), COALESCE(ingredients_text,''), carbs_g, sugar_g, fat_g, protein_g, fiber_g, glycemic_index FROM foods`); err == nil {
+		for fRows.Next() {
+			var id, oldGI int
+			var name, brand, ing string
+			var c, s, f, p, fib float64
+			if fRows.Scan(&id, &name, &brand, &ing, &c, &s, &f, &p, &fib, &oldGI) != nil {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key != "" {
+				foodMetaByName[key] = foodMeta{brand: brand, ing: ing}
+			}
+			if oldGI > 0 && oldGI <= 45 && c >= 15.0 {
+				tier, gi, _, _ := foodlib.InferGIFromMacrosAndName(name, brand, ing, c, s, f, p, fib)
+				if gi > oldGI && gi >= 55 {
+					foodUpds = append(foodUpds, foodUpd{id: id, tier: tier, gi: gi})
+				}
+			}
+		}
+		fRows.Close()
+	}
+
+	linkMetaByMeal := make(map[int]foodMeta)
+	if lRows, err := conn.Query(`
+		SELECT l.meal_id, COALESCE(f.brand,''), COALESCE(f.ingredients_text,'')
+		FROM meal_food_links l
+		JOIN foods f ON f.id = l.food_id
+		ORDER BY l.id ASC`); err == nil {
+		for lRows.Next() {
+			var mealID int
+			var brand, ing string
+			if lRows.Scan(&mealID, &brand, &ing) != nil {
+				continue
+			}
+			if _, exists := linkMetaByMeal[mealID]; !exists && (strings.TrimSpace(brand) != "" || strings.TrimSpace(ing) != "") {
+				linkMetaByMeal[mealID] = foodMeta{brand: brand, ing: ing}
+			}
+		}
+		lRows.Close()
+	}
+
+	var mealUpds []mealUpd
+	if mRows, err := conn.Query(`SELECT id, name, COALESCE(ingredients_text,''), carbs_g, sugar_g, fat_g, protein_g, fiber_g, glycemic_index FROM meals WHERE glycemic_index > 0 AND glycemic_index <= 45 AND carbs_g >= 15.0`); err == nil {
+		for mRows.Next() {
+			var id, oldGI int
+			var name, ing string
+			var c, s, f, p, fib float64
+			if mRows.Scan(&id, &name, &ing, &c, &s, &f, &p, &fib, &oldGI) != nil {
+				continue
+			}
+			brand := ""
+			if strings.TrimSpace(ing) == "" {
+				if lm, ok := linkMetaByMeal[id]; ok {
+					brand = lm.brand
+					ing = lm.ing
+				}
+			}
+			if strings.TrimSpace(ing) == "" {
+				ln := strings.ToLower(strings.TrimSpace(name))
+				if fm, ok := foodMetaByName[ln]; ok {
+					brand = fm.brand
+					ing = fm.ing
+				} else {
+					stripped := ln
+					if idx := strings.Index(stripped, "x "); idx > 0 && idx < 8 {
+						if v, pErr := strconv.ParseFloat(stripped[:idx], 64); pErr == nil && v > 0 {
+							stripped = strings.TrimSpace(stripped[idx+2:])
+						}
+					}
+					if idx := strings.Index(stripped, " ("); idx > 0 {
+						stripped = strings.TrimSpace(stripped[:idx])
+					}
+					if fm, ok := foodMetaByName[stripped]; ok {
+						brand = fm.brand
+						ing = fm.ing
+					}
+				}
+			}
+			_, gi, _, _ := foodlib.InferGIFromMacrosAndName(name, brand, ing, c, s, f, p, fib)
+			if gi > oldGI && gi >= 55 {
+				mealUpds = append(mealUpds, mealUpd{id: id, gi: gi})
+			}
+		}
+		mRows.Close()
+	}
+
+	tx, err := conn.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+
+	for _, u := range foodUpds {
+		if _, err := tx.Exec(`UPDATE foods SET glycemic_index = ?, gi_tier = ? WHERE id = ?`, u.gi, u.tier, u.id); err != nil {
+			log.Printf("[Migration] stale low-GI food update failed (id=%d): %v", u.id, err)
+			return
+		}
+	}
+	for _, u := range mealUpds {
+		if _, err := tx.Exec(`UPDATE meals SET glycemic_index = ? WHERE id = ?`, u.gi, u.id); err != nil {
+			log.Printf("[Migration] stale low-GI meal update failed (id=%d): %v", u.id, err)
+			return
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO core_migrations (name, applied_at) VALUES (?, ?)`,
+		staleLowGIBackfillMigrationID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	log.Printf("[Migration] Backfilled stale low-GI rows: foods=%d meals=%d", len(foodUpds), len(mealUpds))
+}
+
 // FetchChampionParameters fetches the current valid champion tuning parameters from the database.
 // Filters out legacy or rail-pinned / high-RMSE fits so corrupted calibrations fall back cleanly.
 func FetchChampionParameters() []float64 {
@@ -4350,6 +4502,24 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 		return err
 	}
 
+	return nil
+}
+
+// ResetChampionToBaseline demotes active champion rows so the model returns to
+// neutral 1.0x population baseline defaults while preserving historical rows.
+func ResetChampionToBaseline() error {
+	if db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	_, err := db.Exec(`UPDATE patient_parameters SET is_champion = 0 WHERE is_champion = 1`)
+	if err != nil {
+		log.Printf("[DB] Error resetting champion to baseline: %v", err)
+		return err
+	}
 	return nil
 }
 

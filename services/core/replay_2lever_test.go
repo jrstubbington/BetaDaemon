@@ -1247,7 +1247,8 @@ func TestFatBrakeScaleNeutralIdentity(t *testing.T) {
 		early2 += raFat2[i]
 	}
 	if !(early2 < earlyDef && earlyDef < early1) {
-		t.Fatalf("expected monotonic early 0-90m Ra braking (2.0 < 1.50 < 1.0): 2.0=%.3f 1.50=%.3f 1.0=%.3f", early2, earlyDef, early1)
+		t.Fatalf("expected monotonic early 0-90m Ra braking (2.0 < %.2f < 1.0): 2.0=%.3f %.2f=%.3f 1.0=%.3f",
+			stubbington.DefaultFatBrakeScale, early2, stubbington.DefaultFatBrakeScale, earlyDef, early1)
 	}
 	if !(early2 < early1*0.85) {
 		t.Fatalf("expected FatBrakeScale=2.0 to strongly brake early 0-90m Ra vs 1.0: base=%.3f scaled=%.3f", early1, early2)

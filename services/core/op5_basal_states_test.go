@@ -25,10 +25,17 @@ func TestApplyOP5BasalStatesMarksGapsManual(t *testing.T) {
 		t.Fatalf("seed glooko_daily_insulin: %v", err)
 	}
 	// Day 3 (2026-12-21): no rows in either table -> stays "" (SmartAdjust fallback).
+	// Day 4 (2026-12-22): mixed day (54% auto / 46% manual) with zero op5_basal_states rows -> stays "".
+	if _, err := db.Exec(
+		`INSERT INTO glooko_daily_insulin (day_date, basal_units, bolus_units, total_units, auto_mode_pct, manual_mode_pct)
+		 VALUES ('2026-12-22', 32.6, 36.2, 68.8, 54.0, 46.0)`,
+	); err != nil {
+		t.Fatalf("seed day4 glooko_daily_insulin: %v", err)
+	}
 
 	start := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
-	steps := make([]mpc.TimeStep, 3*24*12) // 3 days at 5-min resolution
-	applyOP5BasalStatesToHistory(db, start, steps, start.Add(72*time.Hour))
+	steps := make([]mpc.TimeStep, 4*24*12) // 4 days at 5-min resolution
+	applyOP5BasalStatesToHistory(db, start, steps, start.Add(96*time.Hour))
 
 	// Day 1 @ 02:10Z (index 26) -> automated_max
 	if got := steps[26].OP5BasalState; got != "automated_max" {
@@ -50,6 +57,12 @@ func TestApplyOP5BasalStatesMarksGapsManual(t *testing.T) {
 	for _, idx := range []int{576, 720} {
 		if got := steps[idx].OP5BasalState; got != "" {
 			t.Errorf("day3 idx=%d = %q, want empty (SmartAdjust fallback)", idx, got)
+		}
+	}
+	// Day 4 @ 00:00Z (864) and 12:00Z (1008): mixed day with zero OP5 bars must stay ""
+	for _, idx := range []int{864, 1008} {
+		if got := steps[idx].OP5BasalState; got != "" {
+			t.Errorf("day4 mixed idx=%d = %q, want empty (must not force 100%% manual)", idx, got)
 		}
 	}
 }

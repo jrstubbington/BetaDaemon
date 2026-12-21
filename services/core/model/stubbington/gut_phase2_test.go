@@ -146,8 +146,7 @@ func TestLipidBoundDelayedWaveAndConservation(t *testing.T) {
 		}
 	}
 
-	// DefaultFatBrakeScale = 1.50 slightly extends the 81g-fat lipid-bound tail (~640 mg / 0.31% of 204g
-	// remaining at 12h vs < 500 mg under legacy FatBrakeScale=1.0).
+	// DefaultFatBrakeScale = 1.25 slightly extends the 81g-fat lipid-bound tail vs legacy FatBrakeScale=1.0.
 	runCase(0.0, 800.0)
 	runCase(1.0, 500.0)
 }
