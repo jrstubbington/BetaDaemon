@@ -2276,11 +2276,6 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {
 		promoted = true
 		bootstrapped = true
-	} else if !alreadyCalibrated && !promoted && isValidFit(currentChampion, champRMSE) {
-		newParams = currentChampion
-		chalRMSE = champRMSE
-		promoted = true
-		bootstrapped = true
 	}
 	rejection := ""
 	if promoted && !bootstrapped {
@@ -2299,6 +2294,14 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		log.Printf("[SystemID] Rejected Challenger (%s): %s (RMSE=%.2f)", windowLabel, rejection, chalRMSE)
 		promoted = false
 	} else if promoted {
+		rejection = ""
+	}
+	if !alreadyCalibrated && !promoted && isValidFit(currentChampion, champRMSE) {
+		log.Printf("[SystemID] Bootstrapping with valid baseline Champion (%s, RMSE=%.2f) after Challenger rejection (%s)", windowLabel, champRMSE, rejection)
+		newParams = currentChampion
+		chalRMSE = champRMSE
+		promoted = true
+		bootstrapped = true
 		rejection = ""
 	}
 
