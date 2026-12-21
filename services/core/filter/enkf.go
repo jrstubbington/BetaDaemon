@@ -152,14 +152,10 @@ func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
 // SetAutoBasalConfig configures Omnipod 5 SmartAdjust parameters across all ensemble members.
 func (f *EnKF) SetAutoBasalConfig(adaptiveBasalUHr, maxAutoBasalUHr, targetBG float64) {
 	for _, sm := range f.Models {
-		if adaptiveBasalUHr > 0 {
-			sm.AdaptiveBasalRateUHr = adaptiveBasalUHr
-		}
-		if maxAutoBasalUHr > 0 {
-			sm.MaxAutoBasalRateUHr = maxAutoBasalUHr
-		}
-		if targetBG > 0 {
-			sm.TargetBG = targetBG
+		bg := sm.GetBG()
+		sm.SetAutoBasalConfig(adaptiveBasalUHr, maxAutoBasalUHr, targetBG)
+		if bg > 0 {
+			sm.InjectBG(bg)
 		}
 	}
 }

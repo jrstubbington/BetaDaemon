@@ -765,12 +765,44 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 	return rate
 }
 
+func (m *StubbingtonModel) effectiveFastingBasalRate() float64 {
+	if m.EnableAutoBasal && m.AdaptiveBasalRateUHr > 0 {
+		return m.AdaptiveBasalRateUHr
+	}
+	return m.BasalRateUHr
+}
+
+// SetAutoBasalConfig sets Omnipod 5 SmartAdjust settings and re-seeds the fasting
+// steady-state insulin depot and DisposalIpb when AutoBasal is active so euglycemic
+// equilibrium matches AdaptiveBasalRateUHr (preventing spurious fasting drift).
+func (m *StubbingtonModel) SetAutoBasalConfig(adaptiveUHr, maxCapUHr, targetBG float64) {
+	if m == nil {
+		return
+	}
+	changedAdaptive := false
+	if adaptiveUHr > 0 {
+		if m.AdaptiveBasalRateUHr != adaptiveUHr {
+			changedAdaptive = true
+		}
+		m.AdaptiveBasalRateUHr = adaptiveUHr
+	}
+	if maxCapUHr > 0 {
+		m.MaxAutoBasalRateUHr = maxCapUHr
+	}
+	if targetBG > 0 {
+		m.TargetBG = targetBG
+	}
+	if changedAdaptive && m.EnableAutoBasal && m.AdaptiveBasalRateUHr > 0 {
+		m.InitializeFastingState()
+	}
+}
+
 // InitializeFastingState sets the state vector to steady-state fasting.
 func (m *StubbingtonModel) InitializeFastingState() {
 	p := &m.Params
 	Gp0 := p.Gpb * p.VG
 
-	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
+	basalPmolMin := m.effectiveFastingBasalRate() * 6000.0 / 60.0
 
 	// Steady-state Niacinamide
 	if p.Kn > 0 {

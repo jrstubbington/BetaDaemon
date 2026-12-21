@@ -544,6 +544,14 @@ func ComputeRollingAdaptiveBasalUHrAt(conn *sql.DB, asOf time.Time, fallbackBasa
 			} else {
 				v = 1.0
 			}
+		} else if fallbackBasal > 0 {
+			lo := 0.80 * fallbackBasal
+			hi := 1.20 * fallbackBasal
+			if v < lo {
+				v = lo
+			} else if v > hi {
+				v = hi
+			}
 		}
 		if v < 0.2 {
 			return 0.2
@@ -563,27 +571,24 @@ func ComputeRollingAdaptiveBasalUHrAt(conn *sql.DB, asOf time.Time, fallbackBasa
 	}
 
 	// 1. Prefer Glooko authoritative daily insulin totals strictly before asOf's UTC date.
-	// Use actual delivered basal_units/24.0 when recorded, falling back to (total_units*0.50)/24.0.
+	// Use Omnipod 5's (total_units * 0.50) / 24.0 rather than basal_units / 24.0 so
+	// automated_max correction surges are never double-counted into the euglycemic baseline.
 	asOfDate := asOf.Format("2006-01-02")
-	rows, err := conn.Query(`SELECT basal_units, total_units FROM glooko_daily_insulin WHERE (basal_units > 0 OR total_units > 0) AND day_date < ? ORDER BY day_date DESC LIMIT 14`, asOfDate)
+	rows, err := conn.Query(`SELECT total_units FROM glooko_daily_insulin WHERE total_units > 0 AND day_date < ? ORDER BY day_date DESC LIMIT 14`, asOfDate)
 	if err == nil {
-		var sumRates float64
+		var sum float64
 		var count int
 		for rows.Next() {
-			var basalU, totalU sql.NullFloat64
-			if scanErr := rows.Scan(&basalU, &totalU); scanErr == nil {
-				if basalU.Valid && basalU.Float64 > 0 {
-					sumRates += basalU.Float64 / 24.0
-					count++
-				} else if totalU.Valid && totalU.Float64 > 0 {
-					sumRates += (totalU.Float64 * 0.50) / 24.0
-					count++
-				}
+			var u float64
+			if scanErr := rows.Scan(&u); scanErr == nil && u > 0 {
+				sum += u
+				count++
 			}
 		}
 		rows.Close()
 		if count > 0 {
-			return clampAdaptive(sumRates / float64(count))
+			avgTDI := sum / float64(count)
+			return clampAdaptive((avgTDI * 0.50) / 24.0)
 		}
 	}
 
@@ -633,9 +638,7 @@ func configureAutoBasalModelAt(sm *stubbington.StubbingtonModel, conn *sql.DB, a
 		return
 	}
 	settings := getUserSettingsFromConn(conn)
-	sm.MaxAutoBasalRateUHr = settings.MaxAutoBasalRate
-	sm.TargetBG = settings.TargetBG
-	sm.AdaptiveBasalRateUHr = ComputeRollingAdaptiveBasalUHrAt(conn, asOf, sm.BasalRateUHr)
+	sm.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, asOf, sm.BasalRateUHr), settings.MaxAutoBasalRate, settings.TargetBG)
 }
 
 func GetUserSettings() UserSettings {

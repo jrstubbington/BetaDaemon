@@ -3,6 +3,8 @@ package stubbington
 import (
 	"math"
 	"testing"
+
+	"betadaemon/core/solver"
 )
 
 func TestEffectiveBasalRateCurve(t *testing.T) {
@@ -94,5 +96,21 @@ func TestEffectiveBasalRateCurve(t *testing.T) {
 	dampMax := m.effectiveBasalRate(200.0)
 	if dampMax >= 5.0 || dampMax <= m.AdaptiveBasalRateUHr {
 		t.Errorf("expected automated_max with 4U IOB to dampen into (%.2f, 5.00), got %.2f", m.AdaptiveBasalRateUHr, dampMax)
+	}
+}
+
+func TestAutoBasalFastingEquilibriumStaysFlat(t *testing.T) {
+	m := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	m.EnableAutoBasal = true
+	m.AutoBasalGain = 1.5
+	m.SetAutoBasalConfig(1.50, 6.0, 110.0)
+	scratch := solver.NewScratchBuffer(NumStates)
+	for min := 0; min < 360; min++ {
+		next := solver.IntegrateFast(0, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
+		m.SetStateVector(next)
+	}
+	bg6h := m.GetBG()
+	if bg6h < 108.0 || bg6h > 112.0 {
+		t.Fatalf("6h fasting BG with init=1.10 and SetAutoBasalConfig(1.50) = %.2f mg/dL, want in [108.0, 112.0]", bg6h)
 	}
 }

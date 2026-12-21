@@ -555,3 +555,33 @@ func TestBuildRollingCalibrationWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestAmplitudeUnderPenaltyPenalizesCompression(t *testing.T) {
+	const n = 24
+	actual := make([]float64, n)
+	compressed := make([]float64, n)
+	tracked := make([]float64, n)
+	flatActual := make([]float64, n)
+	flatPred := make([]float64, n)
+	for i := 0; i < n; i++ {
+		sw := 60.0 * math.Sin(float64(i)*0.4)
+		actual[i] = 150.0 + sw
+		compressed[i] = 150.0 + 0.50*sw // ampRatio = 0.50 < 0.85
+		tracked[i] = 150.0 + 0.90*sw    // ampRatio = 0.90 >= 0.85
+		flatActual[i] = 150.0 + 5.0*math.Sin(float64(i)*0.4)
+		flatPred[i] = 150.0
+	}
+
+	if pen := ComputeAmplitudeUnderPenalty(compressed, actual); pen <= 1.0 {
+		t.Errorf("expected positive penalty (>1.0) for compressed curve, got %.3f", pen)
+	}
+	if pen := ComputeAmplitudeUnderPenalty(tracked, actual); pen != 0 {
+		t.Errorf("expected 0 penalty for ampRatio=0.90 (>=0.85), got %.3f", pen)
+	}
+	if pen := ComputeAmplitudeUnderPenalty(flatPred, flatActual); pen != 0 {
+		t.Errorf("expected 0 penalty for low-variability actual (SD<15), got %.3f", pen)
+	}
+	if pen := ComputeAmplitudeUnderPenalty(compressed[:4], actual[:4]); pen != 0 {
+		t.Errorf("expected 0 penalty for sparse observations (<6), got %.3f", pen)
+	}
+}

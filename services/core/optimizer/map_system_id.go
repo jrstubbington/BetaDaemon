@@ -439,6 +439,58 @@ const DerivativeLossWeight = 35.0
 // training objective so flat mean-hugging curves cannot win purely on L2 RMSE.
 const CVDerivativeLossWeight = DerivativeLossWeight
 
+// Under-amplitude penalty constants penalize predictions whose swing standard deviation
+// falls below TargetAmplitudeRatio of actual CGM variability on dynamic windows.
+const (
+	AmplitudeLossWeight         = 0.40
+	TargetAmplitudeRatio        = 0.85
+	MinAmplitudePenaltyActualSD = 15.0
+)
+
+// ComputeAmplitudeUnderPenalty returns a positive mg/dL penalty when std(preds)/std(actuals)
+// drops below TargetAmplitudeRatio on dynamic observed segments (obs >= 6, std(actuals) >= 15).
+func ComputeAmplitudeUnderPenalty(preds, actuals []float64) float64 {
+	n := len(preds)
+	if len(actuals) < n {
+		n = len(actuals)
+	}
+	var sumP, sumA float64
+	var obs int
+	for k := 0; k < n; k++ {
+		if actuals[k] <= 0 || math.IsNaN(preds[k]) || math.IsInf(preds[k], 0) {
+			continue
+		}
+		sumP += preds[k]
+		sumA += actuals[k]
+		obs++
+	}
+	if obs < 6 {
+		return 0
+	}
+	meanP := sumP / float64(obs)
+	meanA := sumA / float64(obs)
+	var varP, varA float64
+	for k := 0; k < n; k++ {
+		if actuals[k] <= 0 || math.IsNaN(preds[k]) || math.IsInf(preds[k], 0) {
+			continue
+		}
+		dp := preds[k] - meanP
+		da := actuals[k] - meanA
+		varP += dp * dp
+		varA += da * da
+	}
+	stdA := math.Sqrt(varA / float64(obs))
+	if stdA < MinAmplitudePenaltyActualSD {
+		return 0
+	}
+	stdP := math.Sqrt(varP / float64(obs))
+	ampRatio := stdP / stdA
+	if ampRatio >= TargetAmplitudeRatio {
+		return 0
+	}
+	return AmplitudeLossWeight * (TargetAmplitudeRatio - ampRatio) * stdA
+}
+
 // ComputeDerivativeMAE15m computes the mean absolute error of the 15-minute (3 x 5-min steps)
 // smoothed glucose rate of change |dG/dt_pred - dG/dt_actual| (mg/dL/min) over valid observed pairs.
 func ComputeDerivativeMAE15m(preds, actuals []float64) (mae float64, pairs int) {
@@ -488,10 +540,15 @@ func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (tot
 		return math.MaxFloat64, math.MaxFloat64, 0, 0
 	}
 	rmse = math.Sqrt(sumSE / float64(obsCount))
+	var ampPen float64
 	if derivWeight > 0 {
-		rateMAE, _ = ComputeDerivativeMAE15m(preds[:n], actuals[:n])
+		var pairs int
+		rateMAE, pairs = ComputeDerivativeMAE15m(preds[:n], actuals[:n])
+		if pairs > 0 {
+			ampPen = ComputeAmplitudeUnderPenalty(preds[:n], actuals[:n])
+		}
 	}
-	return rmse + derivWeight*rateMAE, rmse, rateMAE, obsCount
+	return rmse + derivWeight*rateMAE + ampPen, rmse, rateMAE, obsCount
 }
 
 // AutoBasalConfig carries Omnipod 5 SmartAdjust settings for MAP System ID replay.
@@ -506,15 +563,7 @@ func applyAutoBasalConfig(m *stubbington.StubbingtonModel, cfg AutoBasalConfig) 
 	if m == nil {
 		return
 	}
-	if cfg.AdaptiveBasalRateUHr > 0 {
-		m.AdaptiveBasalRateUHr = cfg.AdaptiveBasalRateUHr
-	}
-	if cfg.MaxAutoBasalRateUHr > 0 {
-		m.MaxAutoBasalRateUHr = cfg.MaxAutoBasalRateUHr
-	}
-	if cfg.TargetBG > 0 {
-		m.TargetBG = cfg.TargetBG
-	}
+	m.SetAutoBasalConfig(cfg.AdaptiveBasalRateUHr, cfg.MaxAutoBasalRateUHr, cfg.TargetBG)
 }
 
 func evaluateStubbingtonSpanMetrics(weight float64, fullParams []float64, history []mpc.TimeStep, medicationDoses []MedicationDose, autoBasal bool, preseedPK bool, trackDeriv bool, outResiduals *[]float64) (sumSE float64, obsCount int, sumRateAE float64, ratePairs int) {
@@ -777,7 +826,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 	}
 
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
-	var sumSE, sumRateAE float64
+	var sumSE, sumRateAE, sumAmpPen float64
 	totalRatePairs := 0
 
 	for _, win := range windows {
@@ -877,6 +926,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 			wRateMAE, wPairs := ComputeDerivativeMAE15m(preds, acts)
 			if wPairs > 0 {
 				sumRateAE += wRateMAE * float64(wPairs)
+				sumAmpPen += ComputeAmplitudeUnderPenalty(preds, acts) * float64(wPairs)
 				totalRatePairs += wPairs
 			}
 		}
@@ -886,10 +936,12 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		return math.MaxFloat64, math.MaxFloat64, 0, 0
 	}
 	rmse = math.Sqrt(sumSE / float64(obsCount))
+	var ampPen float64
 	if totalRatePairs > 0 {
 		rateMAE = sumRateAE / float64(totalRatePairs)
+		ampPen = sumAmpPen / float64(totalRatePairs)
 	}
-	loss = rmse + derivWeight*rateMAE
+	loss = rmse + derivWeight*rateMAE + ampPen
 	return loss, rmse, rateMAE, obsCount
 }
 
@@ -1727,12 +1779,13 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	}
 
 	type cvFoldResult struct {
-		champSE, chalSE         float64
-		champRateAE, chalRateAE float64
-		champObs, chalObs       int
-		champR, chalR           float64
-		champRateMAE            float64
-		chalRateMAE             float64
+		champSE, chalSE             float64
+		champRateAE, chalRateAE     float64
+		champShapePen, chalShapePen float64
+		champObs, chalObs           int
+		champR, chalR               float64
+		champRateMAE                float64
+		chalRateMAE                 float64
 	}
 	foldResults := make([]cvFoldResult, 3)
 	var wg sync.WaitGroup
@@ -1756,16 +1809,18 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 				return
 			}
 			foldParams, _ := fitWindows(trainW)
-			_, cR, cRateMAE, cObs := evaluateStubbingtonWindowsLossWithConfig(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, champFB, autoBasalCfg)
-			_, xR, xRateMAE, xObs := evaluateStubbingtonWindowsLossWithConfig(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, fatBrakeScale, autoBasalCfg)
+			cLoss, cR, cRateMAE, cObs := evaluateStubbingtonWindowsLossWithConfig(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, champFB, autoBasalCfg)
+			xLoss, xR, xRateMAE, xObs := evaluateStubbingtonWindowsLossWithConfig(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, fatBrakeScale, autoBasalCfg)
 			res := cvFoldResult{champObs: cObs, chalObs: xObs, champR: cR, chalR: xR, champRateMAE: cRateMAE, chalRateMAE: xRateMAE}
 			if cObs > 0 && !math.IsNaN(cR) && !math.IsInf(cR, 0) {
 				res.champSE = cR * cR * float64(cObs)
 				res.champRateAE = cRateMAE * float64(cObs)
+				res.champShapePen = (cLoss - cR) * float64(cObs)
 			}
 			if xObs > 0 && !math.IsNaN(xR) && !math.IsInf(xR, 0) {
 				res.chalSE = xR * xR * float64(xObs)
 				res.chalRateAE = xRateMAE * float64(xObs)
+				res.chalShapePen = (xLoss - xR) * float64(xObs)
 			}
 			foldResults[f] = res
 		}(fold)
@@ -1774,6 +1829,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 
 	var totalChampSE, totalChalSE float64
 	var totalChampRateAE, totalChalRateAE float64
+	var totalChampShapePen, totalChalShapePen float64
 	var totalChampObs, totalChalObs int
 	for f, r := range foldResults {
 		if r.champObs > 0 && r.chalObs > 0 {
@@ -1782,6 +1838,8 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 			totalChalSE += r.chalSE
 			totalChampRateAE += r.champRateAE
 			totalChalRateAE += r.chalRateAE
+			totalChampShapePen += r.champShapePen
+			totalChalShapePen += r.chalShapePen
 			totalChampObs += r.champObs
 			totalChalObs += r.chalObs
 		}
@@ -1794,8 +1852,8 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	chalCVRMSE := math.Sqrt(totalChalSE / float64(totalChalObs))
 	champCVRateMAE := totalChampRateAE / float64(totalChampObs)
 	chalCVRateMAE := totalChalRateAE / float64(totalChalObs)
-	champCVScore := champCVRMSE + CVDerivativeLossWeight*champCVRateMAE
-	chalCVScore := chalCVRMSE + CVDerivativeLossWeight*chalCVRateMAE
+	champCVScore := champCVRMSE + totalChampShapePen/float64(totalChampObs)
+	chalCVScore := chalCVRMSE + totalChalShapePen/float64(totalChalObs)
 
 	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f (score=%.2f, rateMAE=%.3f) | Challenger RMSE=%.2f (score=%.2f, rateMAE=%.3f)",
 		totalChalObs, champCVRMSE, champCVScore, champCVRateMAE, chalCVRMSE, chalCVScore, chalCVRateMAE)
