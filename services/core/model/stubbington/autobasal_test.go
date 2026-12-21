@@ -88,4 +88,11 @@ func TestEffectiveBasalRateCurve(t *testing.T) {
 	if withIOB >= noIOB || withIOB <= m.AdaptiveBasalRateUHr {
 		t.Errorf("expected active IOB to dampen surge into (%.2f, %.2f), got %.2f", m.AdaptiveBasalRateUHr, noIOB, withIOB)
 	}
+
+	// automated_max also honors active IOB dampening (IOB=0 returns ceiling; IOB>0 drops strictly below ceiling).
+	m.OP5StateOverride = "automated_max"
+	dampMax := m.effectiveBasalRate(200.0)
+	if dampMax >= 5.0 || dampMax <= m.AdaptiveBasalRateUHr {
+		t.Errorf("expected automated_max with 4U IOB to dampen into (%.2f, 5.00), got %.2f", m.AdaptiveBasalRateUHr, dampMax)
+	}
 }

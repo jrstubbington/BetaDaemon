@@ -2503,6 +2503,7 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 	defer rows.Close()
 
 	priorities := make([]int, len(history))
+	daysWithOP5Data := make(map[string]bool)
 	for rows.Next() {
 		var startStr, endStr, state string
 		if scanErr := rows.Scan(&startStr, &endStr, &state); scanErr != nil {
@@ -2518,6 +2519,11 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 			continue
 		}
 		sTS, eTS = sTS.UTC(), eTS.UTC()
+		firstDay := time.Date(sTS.Year(), sTS.Month(), sTS.Day(), 0, 0, 0, 0, time.UTC)
+		lastDay := time.Date(eTS.Add(-time.Nanosecond).Year(), eTS.Add(-time.Nanosecond).Month(), eTS.Add(-time.Nanosecond).Day(), 0, 0, 0, 0, time.UTC)
+		for d := firstDay; !d.After(lastDay); d = d.AddDate(0, 0, 1) {
+			daysWithOP5Data[d.Format("2006-01-02")] = true
+		}
 		firstIdx := int(math.Floor(sTS.Sub(startBucket).Minutes() / 5.0))
 		if firstIdx < 0 {
 			firstIdx = 0
@@ -2535,6 +2541,33 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 			if prio > priorities[i] {
 				priorities[i] = prio
 				history[i].OP5BasalState = state
+			}
+		}
+	}
+
+	// Also mark days where Glooko reports Manual Mode time (>0%) so gaps with no
+	// basalBarAutomated* bar fall back to flat programmed basal instead of SmartAdjust.
+	if dayRows, dErr := conn.Query(
+		`SELECT day_date FROM glooko_daily_insulin WHERE manual_mode_pct > 0 AND day_date >= ? AND day_date <= ?`,
+		startBucket.UTC().Format("2006-01-02"),
+		endBucket.UTC().Format("2006-01-02"),
+	); dErr == nil {
+		for dayRows.Next() {
+			var d string
+			if dayRows.Scan(&d) == nil && d != "" {
+				daysWithOP5Data[d] = true
+			}
+		}
+		dayRows.Close()
+	}
+
+	if len(daysWithOP5Data) > 0 {
+		for i := range history {
+			if history[i].OP5BasalState == "" {
+				dayStr := startBucket.Add(time.Duration(i*5) * time.Minute).UTC().Format("2006-01-02")
+				if daysWithOP5Data[dayStr] {
+					history[i].OP5BasalState = "manual"
+				}
 			}
 		}
 	}

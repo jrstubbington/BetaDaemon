@@ -703,11 +703,20 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 		maxCap = 6.0
 	}
 	ceiling := math.Min(4.0*adaptive, maxCap)
+	iob := 0.0
+	if len(state) > StateId {
+		iob = m.computeIOBFromState(state)
+	}
+	iobDamp := 1.0 / (1.0 + 0.35*math.Max(0.0, iob))
 	switch m.OP5StateOverride {
 	case "automated_suspend":
 		return 0.0
 	case "automated_max":
-		return ceiling
+		rate := adaptive + (ceiling-adaptive)*iobDamp
+		if rate > ceiling {
+			rate = ceiling
+		}
+		return rate
 	}
 
 	target := m.TargetBG
@@ -748,11 +757,6 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 	} else if rawMult > 4.0 {
 		rawMult = 4.0
 	}
-	iob := 0.0
-	if len(state) > StateId {
-		iob = m.computeIOBFromState(state)
-	}
-	iobDamp := 1.0 / (1.0 + 0.35*math.Max(0.0, iob))
 	effMult := 1.0 + (rawMult-1.0)*iobDamp
 	rate := adaptive * effMult
 	if rate > ceiling {
