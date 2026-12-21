@@ -820,10 +820,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	steps = spreadMealMacros(DeduplicateBolusesInHistory(steps))
 	applyExtendedBolusesToHistoryUntil(conn, simStart, steps, endUTC)
 
-	weight := 81.87
-	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 30.0 && w < 250.0 {
-		weight = w
-	}
+	weight := getPatientWeightKgFromConn(conn)
 	champParams := fetchChampionParamsFromConn(conn)
 	firstSrc := normalizeBacktestBGSource(firstObs.source, "cgm")
 	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, filter.AutoBasalEnabled(ActiveDevicesAt(simStart).Pump.SupportsAutoBasal, firstSrc))

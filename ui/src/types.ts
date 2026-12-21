@@ -1073,6 +1073,7 @@ export interface ClinicalSettings {
   cf: number;
   target_bg: number;
   max_auto_basal_rate?: number;
+  body_weight_kg?: number;
 }
 
 export interface ResidualBucketStats {

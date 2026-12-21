@@ -39,9 +39,9 @@ type MAPParamSpec struct {
 //   - p[2]  EGP: hepatic endogenous glucose production scaling
 //   - p[16] KtrMultiplier: subcutaneous insulin depot absorption speed
 var MAPParamSpecs = [4]MAPParamSpec{
-	{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.40, Min: 0.35, Max: 3.00},
+	{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.35, Max: 3.00},
 	{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.30, Min: 0.50, Max: 2.00},
-	{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.25, Min: 0.50, Max: 1.80},
+	{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.20, Min: 0.50, Max: 1.80},
 	{Index: 16, Name: "KtrMultiplier", Prior: 1.0, Sigma: 0.25, Min: 0.50, Max: 1.80},
 }
 
@@ -434,6 +434,10 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 // DerivativeLossWeight weights the 15-minute smoothed rate-of-change (dG/dt) MAE penalty
 // (mg/dL per mg/dL/min) in the MAP SystemID objective so CMA-ES penalizes over-damped flat-lining.
 const DerivativeLossWeight = 35.0
+
+// CVDerivativeLossWeight aligns 3-fold out-of-sample CV promotion scoring with the
+// training objective so flat mean-hugging curves cannot win purely on L2 RMSE.
+const CVDerivativeLossWeight = DerivativeLossWeight
 
 // ComputeDerivativeMAE15m computes the mean absolute error of the 15-minute (3 x 5-min steps)
 // smoothed glucose rate of change |dG/dt_pred - dG/dt_actual| (mg/dL/min) over valid observed pairs.
@@ -1677,9 +1681,12 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	}
 
 	type cvFoldResult struct {
-		champSE, chalSE   float64
-		champObs, chalObs int
-		champR, chalR     float64
+		champSE, chalSE         float64
+		champRateAE, chalRateAE float64
+		champObs, chalObs       int
+		champR, chalR           float64
+		champRateMAE            float64
+		chalRateMAE             float64
 	}
 	foldResults := make([]cvFoldResult, 3)
 	var wg sync.WaitGroup
@@ -1703,14 +1710,16 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 				return
 			}
 			foldParams, _ := fitWindows(trainW)
-			_, cR, _, cObs := evaluateStubbingtonWindowsLossWithConfig(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions, 0.0, champFB, autoBasalCfg)
-			_, xR, _, xObs := evaluateStubbingtonWindowsLossWithConfig(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions, 0.0, fatBrakeScale, autoBasalCfg)
-			res := cvFoldResult{champObs: cObs, chalObs: xObs, champR: cR, chalR: xR}
+			_, cR, cRateMAE, cObs := evaluateStubbingtonWindowsLossWithConfig(weight, clampedChampion, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, champFB, autoBasalCfg)
+			_, xR, xRateMAE, xObs := evaluateStubbingtonWindowsLossWithConfig(weight, foldParams, evalW, medicationDoses, autoBasal, exclusions, CVDerivativeLossWeight, fatBrakeScale, autoBasalCfg)
+			res := cvFoldResult{champObs: cObs, chalObs: xObs, champR: cR, chalR: xR, champRateMAE: cRateMAE, chalRateMAE: xRateMAE}
 			if cObs > 0 && !math.IsNaN(cR) && !math.IsInf(cR, 0) {
 				res.champSE = cR * cR * float64(cObs)
+				res.champRateAE = cRateMAE * float64(cObs)
 			}
 			if xObs > 0 && !math.IsNaN(xR) && !math.IsInf(xR, 0) {
 				res.chalSE = xR * xR * float64(xObs)
+				res.chalRateAE = xRateMAE * float64(xObs)
 			}
 			foldResults[f] = res
 		}(fold)
@@ -1718,12 +1727,15 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	wg.Wait()
 
 	var totalChampSE, totalChalSE float64
+	var totalChampRateAE, totalChalRateAE float64
 	var totalChampObs, totalChalObs int
 	for f, r := range foldResults {
 		if r.champObs > 0 && r.chalObs > 0 {
-			log.Printf("[SystemID-MAP] CV Fold %d (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f", f, r.chalObs, r.champR, r.chalR)
+			log.Printf("[SystemID-MAP] CV Fold %d (obs=%d): Champion RMSE=%.2f (rateMAE=%.3f) | Challenger RMSE=%.2f (rateMAE=%.3f)", f, r.chalObs, r.champR, r.champRateMAE, r.chalR, r.chalRateMAE)
 			totalChampSE += r.champSE
 			totalChalSE += r.chalSE
+			totalChampRateAE += r.champRateAE
+			totalChalRateAE += r.chalRateAE
 			totalChampObs += r.champObs
 			totalChalObs += r.chalObs
 		}
@@ -1734,11 +1746,15 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 
 	champCVRMSE := math.Sqrt(totalChampSE / float64(totalChampObs))
 	chalCVRMSE := math.Sqrt(totalChalSE / float64(totalChalObs))
+	champCVRateMAE := totalChampRateAE / float64(totalChampObs)
+	chalCVRateMAE := totalChalRateAE / float64(totalChalObs)
+	champCVScore := champCVRMSE + CVDerivativeLossWeight*champCVRateMAE
+	chalCVScore := chalCVRMSE + CVDerivativeLossWeight*chalCVRateMAE
 
-	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f",
-		totalChalObs, champCVRMSE, chalCVRMSE)
+	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f (score=%.2f, rateMAE=%.3f) | Challenger RMSE=%.2f (score=%.2f, rateMAE=%.3f)",
+		totalChalObs, champCVRMSE, champCVScore, champCVRateMAE, chalCVRMSE, chalCVScore, chalCVRateMAE)
 
-	wouldPromote := forcePromote || ShouldPromote(champCVRMSE, chalCVRMSE)
+	wouldPromote := forcePromote || ShouldPromote(champCVScore, chalCVScore)
 	if wouldPromote || dryRunForceAllWin {
 		finalParams, obj := fitWindows(windows)
 		_, fitRMSE, pooledRateMAE, _ := evaluateStubbingtonWindowsLossWithConfig(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale, autoBasalCfg)

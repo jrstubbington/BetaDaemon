@@ -830,10 +830,7 @@ func ComputeCounterfactualScorecardWithOptions(conn *sql.DB, days int, includeDe
 		return resp, nil
 	}
 
-	weight := 81.87
-	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 30.0 && w < 250.0 {
-		weight = w
-	}
+	weight := getPatientWeightKgFromConn(conn)
 
 	queryStartStr := startUTC.Add(-time.Hour).Format("2006-01-02 15:04:05")
 	queryEndStr := endUTC.Add(5 * time.Hour).Format("2006-01-02 15:04:05")

@@ -469,7 +469,7 @@ func enableCORS(next http.Handler) http.Handler {
 
 func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	if req.Weight <= 0 {
-		req.Weight = 81.87
+		req.Weight = GetPatientWeightKg()
 	}
 
 	isStubbingtonEnKF := req.ModelType == "uva_padova" || req.ModelType == "stubbington" || req.ModelType == ""
@@ -1489,7 +1489,7 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Weight <= 0 {
-		req.Weight = 81.87
+		req.Weight = GetPatientWeightKg()
 	}
 
 	// --- OPTIMIZATION CACHE ---
@@ -2042,7 +2042,7 @@ func StartAutonomousPredictor() {
 
 		// Default values for autonomous prediction run
 		req := OptimizeRequest{
-			Weight:       81.87,
+			Weight:       GetPatientWeightKg(),
 			InfusionSite: "Abdomen",
 			CarbsG:       0.0,
 			SugarG:       0.0,
@@ -2081,6 +2081,12 @@ type CalibrationResponse struct {
 // skipped when force is set. The absolute cap applies only to bootstrap fits
 // (relativeToChampion=false); an improving Challenger is judged against the Champion.
 func challengerRejectionReason(params []float64, rmse float64, force, relativeToChampion bool) string {
+	return challengerRejectionReasonWithClinical(params, rmse, force, relativeToChampion, 0, 0, UserSettings{})
+}
+
+// challengerRejectionReasonWithClinical extends challengerRejectionReason with
+// auto-promotion multiplier and clinical CF/ICR divergence guardrails when force is false.
+func challengerRejectionReasonWithClinical(params []float64, rmse float64, force, relativeToChampion bool, weight, basalRate float64, settings UserSettings) string {
 	if len(params) < 3 {
 		return "incomplete parameter vector"
 	}
@@ -2101,6 +2107,9 @@ func challengerRejectionReason(params []float64, rmse float64, force, relativeTo
 	}
 	if c := optimizer.ComputeCoherenceScore(params).Score; c < 70 {
 		return fmt.Sprintf("coherence score %.0f/100 below required 70", c)
+	}
+	if reason := optimizer.CheckAutoPromotionGuardrail(params, weight, basalRate, settings.ICR, settings.CF); reason != "" {
+		return reason
 	}
 	return ""
 }
@@ -2225,13 +2234,14 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		})
 	}
 
+	uSettings := GetUserSettings()
+	basalRate := GetCurrentBasalRateUHr()
 	isValidFit := func(params []float64, rmse float64) bool {
-		return challengerRejectionReason(params, rmse, false, false) == ""
+		return challengerRejectionReasonWithClinical(params, rmse, false, false, weight, basalRate, uSettings) == ""
 	}
 
-	uSettings := GetUserSettings()
 	autoBasalCfg := optimizer.AutoBasalConfig{
-		AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), GetCurrentBasalRateUHr()),
+		AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), basalRate),
 		MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
 		TargetBG:             uSettings.TargetBG,
 	}
@@ -2268,9 +2278,9 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 	}
 	rejection := ""
 	if promoted && !bootstrapped {
-		rejection = challengerRejectionReason(newParams, chalRMSE, forcePromote, true)
+		rejection = challengerRejectionReasonWithClinical(newParams, chalRMSE, forcePromote, true, weight, basalRate, uSettings)
 	} else if promoted && bootstrapped {
-		rejection = challengerRejectionReason(newParams, chalRMSE, forcePromote, false)
+		rejection = challengerRejectionReasonWithClinical(newParams, chalRMSE, forcePromote, false, weight, basalRate, uSettings)
 	} else if chalRMSE > 0 && champRMSE > 0 {
 		rejection = optimizer.PromotionShortfallReason(champRMSE, chalRMSE)
 		if chalRMSE >= champRMSE {
@@ -2821,7 +2831,7 @@ func buildAPIMux() *http.ServeMux {
 
 		// Launch ablation study in background goroutine
 		go func() {
-			weight := 81.87 // Default weight
+			weight := GetPatientWeightKg() // Configured weight (defaults to 81.87 kg)
 			history := FetchExtendedHistoryFromDB(28 * 24)
 			productionParams := FetchChampionParameters()
 
@@ -3038,6 +3048,11 @@ func validateUserSettings(s UserSettings) error {
 	if s.MaxAutoBasalRate != 0 {
 		if math.IsNaN(s.MaxAutoBasalRate) || math.IsInf(s.MaxAutoBasalRate, 0) || s.MaxAutoBasalRate < 0.5 || s.MaxAutoBasalRate > 15.0 {
 			return fmt.Errorf("max_auto_basal_rate must be between 0.5 and 15.0 U/hr")
+		}
+	}
+	if s.BodyWeightKg != 0 {
+		if math.IsNaN(s.BodyWeightKg) || math.IsInf(s.BodyWeightKg, 0) || s.BodyWeightKg < 30.0 || s.BodyWeightKg > 250.0 {
+			return fmt.Errorf("body_weight_kg must be between 30 and 250 kg")
 		}
 	}
 	return nil

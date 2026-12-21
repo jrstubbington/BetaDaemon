@@ -258,10 +258,7 @@ func ComputeFoodCorrelations(days int, now time.Time) (*FoodCorrelationsResponse
 	preds := loadInsightPredictions(conn, startUTC.Add(-2*time.Hour), now)
 	boluses := loadInsightBoluses(conn, startUTC.Add(-4*time.Hour), now)
 	basals := loadInsightBasals(conn)
-	weight := 81.87
-	if w, _, err := queryPatientProfileWeight(conn); err == nil && w > 20 {
-		weight = w
-	}
+	weight := getPatientWeightKgFromConn(conn)
 	champParams := FetchChampionParameters()
 
 	// Partition meals: strictly exclude any meal whose 0–6h post-prandial window overlaps an exclusion_windows entry.

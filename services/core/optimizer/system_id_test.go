@@ -480,3 +480,50 @@ func TestApplyReplayStepAppliesCaffeineAndWakeTime(t *testing.T) {
 		t.Errorf("expected FOTF wake time to raise 3h BG by >1.0 mg/dL: wake=%.2f base=%.2f (delta=%.2f)", wakeEnd, baseEnd, wakeEnd-baseEnd)
 	}
 }
+
+func TestCompositeCVScoreRejectsFlatMeanHuggingCandidate(t *testing.T) {
+	// Actual oscillating BG curve (e.g., 150 +/- 80 mg/dL meal swings, 5-min steps).
+	const n = 72
+	actual := make([]float64, n)
+	flat := make([]float64, n)
+	tracker := make([]float64, n)
+	for i := 0; i < n; i++ {
+		actual[i] = 150.0 + 80.0*math.Sin(float64(i)*0.22)
+		flat[i] = 150.0 // flat mean-hugging prediction (0 amplitude)
+		// Tracks swings faithfully with a 1-step (5-min) phase lag and 95% amplitude.
+		tracker[i] = 150.0 + 76.0*math.Sin(float64(i-1)*0.22)
+	}
+
+	flatScore, flatRMSE, flatRateMAE, _ := ComputeMAPObjectiveLoss(flat, actual, CVDerivativeLossWeight)
+	trackScore, trackRMSE, trackRateMAE, _ := ComputeMAPObjectiveLoss(tracker, actual, CVDerivativeLossWeight)
+
+	t.Logf("Flat: RMSE=%.2f rateMAE=%.3f score=%.2f | Tracker: RMSE=%.2f rateMAE=%.3f score=%.2f",
+		flatRMSE, flatRateMAE, flatScore, trackRMSE, trackRateMAE, trackScore)
+
+	// Confirm the tracking candidate clearly beats the flat mean-hugging candidate under composite CV scoring.
+	if !ShouldPromote(flatScore, trackScore) {
+		t.Fatalf("expected composite CV score to promote tracking candidate (%.2f) over flat candidate (%.2f)",
+			trackScore, flatScore)
+	}
+	if ShouldPromote(trackScore, flatScore) {
+		t.Fatalf("flat candidate (%.2f) must never promote over tracking candidate (%.2f)", flatScore, trackScore)
+	}
+}
+
+func TestTightenedISMPriorPenalizesRunawayValues(t *testing.T) {
+	mod := ExtractMAPParams([]float64{1.25, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0})
+	high := ExtractMAPParams([]float64{1.80, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0})
+
+	penMod := ComputeMAPPenalty(mod, 1440)
+	penHigh := ComputeMAPPenalty(high, 1440)
+	// With Sigma(ISM)=0.20 and lambda floor=0.50: z=4.0 -> 0.50*16 = 8.0 vs. z=1.25 -> 0.50*1.5625 = 0.78125.
+	if penHigh < 7.5 {
+		t.Errorf("expected strong MAP penalty (>=7.5) for ISM=1.80, got %.3f", penHigh)
+	}
+	if penHigh <= penMod*8.0 {
+		t.Errorf("expected ISM=1.80 penalty (%.3f) to vastly exceed ISM=1.25 penalty (%.3f)", penHigh, penMod)
+	}
+	if MAPParamSpecs[0].Sigma > 0.20 {
+		t.Errorf("expected tightened ISM Sigma <= 0.20, got %.2f", MAPParamSpecs[0].Sigma)
+	}
+}

@@ -338,6 +338,7 @@ func configureDB(conn *sql.DB) {
 		"cf":                  40.0,  // 1U per 40 mg/dL above target
 		"target_bg":           110.0, // Target BG in mg/dL
 		"max_auto_basal_rate": 6.0,   // Omnipod 5 SmartAdjust max basal ceiling (U/hr)
+		"body_weight_kg":      81.87, // Patient body weight in kg (scales glucose distribution volume V_G)
 	} {
 		conn.Exec(`INSERT OR IGNORE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
 	}
@@ -478,10 +479,11 @@ type UserSettings struct {
 	CF               float64 `json:"cf"`                  // Correction factor (mg/dL per unit)
 	TargetBG         float64 `json:"target_bg"`           // Target blood glucose
 	MaxAutoBasalRate float64 `json:"max_auto_basal_rate"` // Omnipod 5 SmartAdjust max basal ceiling (U/hr)
+	BodyWeightKg     float64 `json:"body_weight_kg"`      // Patient body weight in kg (used for V_G)
 }
 
 func getUserSettingsFromConn(conn *sql.DB) UserSettings {
-	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0, MaxAutoBasalRate: 6.0}
+	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0, MaxAutoBasalRate: 6.0, BodyWeightKg: 81.87}
 	if conn == nil {
 		return settings
 	}
@@ -515,6 +517,10 @@ func getUserSettingsFromConn(conn *sql.DB) UserSettings {
 		case "max_auto_basal_rate":
 			if value >= 0.5 && value <= 15.0 {
 				settings.MaxAutoBasalRate = value
+			}
+		case "body_weight_kg":
+			if value >= 30.0 && value <= 250.0 {
+				settings.BodyWeightKg = value
 			}
 		}
 	}
@@ -645,19 +651,28 @@ func formatICRValue(icr float64) string {
 	return strconv.FormatFloat(math.Round(icr*10.0)/10.0, 'f', -1, 64)
 }
 
-// GetPatientWeightKg returns the user's configured weight (kg) from patient_profile,
-// falling back to 81.87 kg if the profile table/row is unavailable or out of range.
-func GetPatientWeightKg() float64 {
+// getPatientWeightKgFromConn returns the user's configured weight (kg), checking
+// user_settings.body_weight_kg first, then patient_profile.weight_kg, and falling
+// back to 81.87 kg if neither is available or in range.
+func getPatientWeightKgFromConn(conn *sql.DB) float64 {
 	const fallbackWeight = 81.87
-	conn := getDB()
 	if conn == nil {
 		return fallbackWeight
 	}
 	var w float64
-	if err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w); err == nil && w > 30.0 && w < 250.0 {
+	if err := conn.QueryRow(`SELECT value FROM user_settings WHERE key = 'body_weight_kg'`).Scan(&w); err == nil && !math.IsNaN(w) && !math.IsInf(w, 0) && w >= 30.0 && w <= 250.0 {
+		return w
+	}
+	if err := conn.QueryRow(`SELECT weight_kg FROM patient_profile LIMIT 1`).Scan(&w); err == nil && !math.IsNaN(w) && !math.IsInf(w, 0) && w > 30.0 && w < 250.0 {
 		return w
 	}
 	return fallbackWeight
+}
+
+// GetPatientWeightKg returns the user's configured weight (kg) from user_settings
+// (falling back to patient_profile, then 81.87 kg).
+func GetPatientWeightKg() float64 {
+	return getPatientWeightKgFromConn(getDB())
 }
 
 // GetCurrentBasalRateUHr returns the most recently recorded basal rate (U/hr),
@@ -700,6 +715,10 @@ func SaveUserSettings(s UserSettings) error {
 	if conn == nil {
 		return fmt.Errorf("database not available")
 	}
+	bodyWeight := s.BodyWeightKg
+	if bodyWeight <= 0 {
+		bodyWeight = getPatientWeightKgFromConn(conn)
+	}
 	tx, err := conn.Begin()
 	if err != nil {
 		return err
@@ -718,6 +737,7 @@ func SaveUserSettings(s UserSettings) error {
 		"cf":                  s.CF,
 		"target_bg":           s.TargetBG,
 		"max_auto_basal_rate": maxAutoBasal,
+		"body_weight_kg":      bodyWeight,
 	} {
 		if _, err = tx.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, k, v); err != nil {
 			return err

@@ -91,3 +91,86 @@ func TestPromotedHighRMSEChampionPersistsAndIsCalibrated(t *testing.T) {
 		}
 	}
 }
+
+func TestBodyWeightPersistsInUserSettingsAndValidates(t *testing.T) {
+	setupTestDB(t)
+
+	// Default falls back to 81.87 kg.
+	if got := GetPatientWeightKg(); math.Abs(got-81.87) > 1e-6 {
+		t.Fatalf("default GetPatientWeightKg() = %.2f, want 81.87", got)
+	}
+
+	s := UserSettings{
+		ICR:              6.5,
+		CF:               32.0,
+		TargetBG:         110.0,
+		MaxAutoBasalRate: 6.0,
+		BodyWeightKg:     74.5,
+	}
+	if err := validateUserSettings(s); err != nil {
+		t.Fatalf("validateUserSettings rejected valid weight: %v", err)
+	}
+	if err := SaveUserSettings(s); err != nil {
+		t.Fatalf("SaveUserSettings: %v", err)
+	}
+	if got := GetPatientWeightKg(); math.Abs(got-74.5) > 1e-6 {
+		t.Fatalf("GetPatientWeightKg() = %.2f, want 74.5", got)
+	}
+	if loaded := GetUserSettings(); math.Abs(loaded.BodyWeightKg-74.5) > 1e-6 {
+		t.Fatalf("GetUserSettings().BodyWeightKg = %.2f, want 74.5", loaded.BodyWeightKg)
+	}
+
+	// Out-of-bounds body_weight_kg must be rejected.
+	for _, badW := range []float64{29.9, 250.1, math.NaN(), math.Inf(1)} {
+		bad := s
+		bad.BodyWeightKg = badW
+		if err := validateUserSettings(bad); err == nil {
+			t.Errorf("expected validateUserSettings error for body_weight_kg=%v", badW)
+		}
+	}
+
+	// Omitting body_weight_kg (0) in SaveUserSettings preserves existing value.
+	omitted := UserSettings{ICR: 7.0, CF: 30.0, TargetBG: 110.0, MaxAutoBasalRate: 6.0}
+	if err := SaveUserSettings(omitted); err != nil {
+		t.Fatalf("SaveUserSettings(omitted): %v", err)
+	}
+	if got := GetPatientWeightKg(); math.Abs(got-74.5) > 1e-6 {
+		t.Fatalf("omitted body_weight_kg overwrote saved value: got %.2f, want 74.5", got)
+	}
+}
+
+func TestAutoPromotionGuardrailRejectsRunawayChampionUnlessForced(t *testing.T) {
+	settings := UserSettings{ICR: 6.5, CF: 32.0, TargetBG: 110.0, MaxAutoBasalRate: 6.0, BodyWeightKg: 81.87}
+
+	// Row 1365-like runaway parameters: ISM=1.814, GER=1.316, EGP=0.765.
+	runaway := optimizer.DefaultStubbingtonParams()
+	runaway[0] = 1.814
+	runaway[1] = 1.316
+	runaway[2] = 0.765
+	runaway[16] = 1.033
+
+	if r := challengerRejectionReasonWithClinical(runaway, 84.96, false, true, 81.87, 1.0, settings); r == "" {
+		t.Fatalf("expected auto-promotion to reject runaway ISM=1.814x")
+	} else if !strings.Contains(r, "ISM") {
+		t.Errorf("expected rejection reason to mention ISM, got %q", r)
+	}
+	// Explicit force_promote bypasses the auto-promotion guardrail (hard physiological bounds still hold).
+	if r := challengerRejectionReasonWithClinical(runaway, 84.96, true, true, 81.87, 1.0, settings); r != "" {
+		t.Errorf("expected force_promote to allow ISM=1.814x inside hard bounds, got %q", r)
+	}
+
+	// Clinical CF/ICR divergence check rejects extreme ratio mismatch even when ISM is in [0.65, 1.45].
+	inRange := optimizer.DefaultStubbingtonParams()
+	inRange[0] = 1.15
+	inRange[1] = 1.05
+	inRange[2] = 0.95
+	tightMismatch := UserSettings{ICR: 2.0, CF: 10.0, TargetBG: 110.0}
+	if r := challengerRejectionReasonWithClinical(inRange, 50.0, false, true, 81.87, 1.0, tightMismatch); r == "" {
+		t.Errorf("expected clinical CF/ICR divergence guardrail to reject extreme mismatch")
+	}
+
+	// Well-aligned parameters within guardrail pass cleanly.
+	if r := challengerRejectionReasonWithClinical(inRange, 50.0, false, true, 81.87, 1.0, settings); r != "" {
+		t.Errorf("expected aligned parameters to pass guardrail, got %q", r)
+	}
+}

@@ -74,7 +74,54 @@ func RunSystemIdPipelineWithConfig(
 const (
 	MinPromoteRelImprovement = 0.02
 	MinPromoteAbsImprovement = 1.0
+
+	// Auto-promotion guardrail bounds prevent noisy 5-day windows from promoting
+	// runaway physiological multipliers unless explicitly forced by the user.
+	AutoPromoteMinISM = 0.65
+	AutoPromoteMaxISM = 1.45
+	AutoPromoteMinEGP = 0.65
+	AutoPromoteMaxEGP = 1.35
+
+	AutoPromoteMaxCFRatio  = 1.75
+	AutoPromoteMinCFRatio  = 0.50
+	AutoPromoteMaxICRRatio = 2.00
+	AutoPromoteMinICRRatio = 0.45
 )
+
+// CheckAutoPromotionGuardrail rejects non-forced Challengers whose key multipliers
+// or discovered clinical ratios drift far outside clinical coherence. Returns ""
+// when acceptable.
+func CheckAutoPromotionGuardrail(params []float64, weight, basalRate, clinicalICR, clinicalCF float64) string {
+	if len(params) < 3 {
+		return "incomplete parameter vector"
+	}
+	ism := params[0]
+	egp := params[2]
+	if ism < AutoPromoteMinISM || ism > AutoPromoteMaxISM {
+		return fmt.Sprintf("ISM %.2fx outside auto-promotion guardrail (%.2f-%.2fx)", ism, AutoPromoteMinISM, AutoPromoteMaxISM)
+	}
+	if egp < AutoPromoteMinEGP || egp > AutoPromoteMaxEGP {
+		return fmt.Sprintf("EGP %.2fx outside auto-promotion guardrail (%.2f-%.2fx)", egp, AutoPromoteMinEGP, AutoPromoteMaxEGP)
+	}
+	if clinicalCF > 0 || clinicalICR > 0 {
+		ratios := DiscoverEmergentClinicalRatiosWithBasal(weight, basalRate, params)
+		if clinicalCF > 0 {
+			ratio := ratios.DiscoveredCF / clinicalCF
+			if ratio > AutoPromoteMaxCFRatio || ratio < AutoPromoteMinCFRatio {
+				return fmt.Sprintf("discovered CF %.1f diverges from clinical CF %.1f (%.2fx, allowed %.2f-%.2fx)",
+					ratios.DiscoveredCF, clinicalCF, ratio, AutoPromoteMinCFRatio, AutoPromoteMaxCFRatio)
+			}
+		}
+		if clinicalICR > 0 {
+			ratio := ratios.DiscoveredICR / clinicalICR
+			if ratio > AutoPromoteMaxICRRatio || ratio < AutoPromoteMinICRRatio {
+				return fmt.Sprintf("discovered ICR 1:%.1fg diverges from clinical ICR 1:%.1fg (%.2fx, allowed %.2f-%.2fx)",
+					ratios.DiscoveredICR, clinicalICR, ratio, AutoPromoteMinICRRatio, AutoPromoteMaxICRRatio)
+			}
+		}
+	}
+	return ""
+}
 
 // ShouldPromote reports whether chalRMSE improves on champRMSE enough to promote.
 func ShouldPromote(champRMSE, chalRMSE float64) bool {

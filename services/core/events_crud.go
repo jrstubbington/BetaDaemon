@@ -664,7 +664,7 @@ func ReplayFromAffectedTimestamp(earliestAffected time.Time) (*CurrentStateRespo
 		t := earliestAffected.UTC()
 		ptr = &t
 	}
-	state, err := ComputeCurrentStateFrom(81.87, ptr)
+	state, err := ComputeCurrentStateFrom(GetPatientWeightKg(), ptr)
 	if err != nil {
 		return nil, err
 	}

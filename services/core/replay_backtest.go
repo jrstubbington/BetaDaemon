@@ -365,7 +365,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 	}
 	weight := cfg.Weight
 	if weight <= 0 {
-		weight = 81.87
+		weight = getPatientWeightKgFromConn(conn)
 	}
 	startUTC := cfg.StartUTC.UTC()
 	endUTC := cfg.EndUTC.UTC()
@@ -846,7 +846,7 @@ func RunMealReplayBacktest(conn *sql.DB, cfg MealReplayConfig) (*MealReplayResul
 	}
 	weight := cfg.Weight
 	if weight <= 0 {
-		weight = 81.87
+		weight = getPatientWeightKgFromConn(conn)
 	}
 	minCarbs := cfg.MinCarbsG
 	if minCarbs <= 0 {

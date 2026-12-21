@@ -518,7 +518,7 @@ func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) stri
 // it runs BuildLiveEnKFSnapshot at time.Now().UTC().
 func GetOrBuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time) (*LiveEnKFSnapshot, error) {
 	if weight <= 0 {
-		weight = 81.87
+		weight = GetPatientWeightKg()
 	}
 	now := nowUTC()
 	if earliestAffected == nil {
@@ -538,7 +538,7 @@ func GetOrBuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time) (*L
 // updates the live snapshot cache, and returns the resulting snapshot.
 func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time.Time) (*LiveEnKFSnapshot, error) {
 	if weight <= 0 {
-		weight = 81.87
+		weight = GetPatientWeightKg()
 	}
 	now = now.UTC()
 	fp := queryLiveStateFingerprint(getDB(), weight, now)
@@ -1608,7 +1608,7 @@ func handleGetCurrentState(w http.ResponseWriter, r *http.Request) {
 			displayLoc = time.FixedZone("ClientLocal", -tzOffsetMin*60)
 		}
 	}
-	resp, err := ComputeCurrentStateWithLoc(81.87, displayLoc)
+	resp, err := ComputeCurrentStateWithLoc(GetPatientWeightKg(), displayLoc)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

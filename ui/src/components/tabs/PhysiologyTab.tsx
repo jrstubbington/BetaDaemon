@@ -451,6 +451,25 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
                         </span>
                       </div>
                     </div>
+
+                    <div className="input-group" style={{ marginBottom: 0 }}>
+                      <label htmlFor="clinical-body-weight">Body Weight</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <input
+                          id="clinical-body-weight"
+                          type="number"
+                          step="0.1"
+                          min="30"
+                          max="250"
+                          value={clinicalDraft.body_weight_kg}
+                          style={{ width: '96px', background: 'var(--bg-surface)' }}
+                          onChange={(e) => onClinicalFieldChange('body_weight_kg', e.target.value)}
+                        />
+                        <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                          kg (used for glucose distribution volume V_G)
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   {(!validation.valid || clinicalSaveError) && (
