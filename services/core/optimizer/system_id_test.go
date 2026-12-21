@@ -396,3 +396,42 @@ func TestMAPCalibrationMasksActiveAlcoholWindows(t *testing.T) {
 		t.Fatalf("expected active-alcohol observations to be masked out of span loss, got %.2f", lossMasked)
 	}
 }
+
+func TestExtendedWaveNotSuspendedByAutoBasal(t *testing.T) {
+	base := DefaultStubbingtonParams()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	makeSpan := func(extUHr float64) []mpc.TimeStep {
+		steps := make([]mpc.TimeStep, 36) // 3h at 5-min resolution
+		for i := range steps {
+			ts := start.Add(time.Duration(i*5) * time.Minute)
+			wave := 0.0
+			if i < 12 {
+				wave = extUHr
+			}
+			steps[i] = mpc.TimeStep{
+				Timestamp:          ts.Format(time.RFC3339),
+				BGError:            68.0, // Below AutoBasal suspend threshold (<= 70 mg/dL)
+				HasBG:              true,
+				BasalRateUHr:       1.0,
+				TimeSinceMeal:      360.0,
+				ExtendedInsulinUHr: wave,
+			}
+		}
+		return steps
+	}
+
+	var resNoWave, resWave []float64
+	_, obs0 := evaluateStubbingtonSpanSE(81.87, base, makeSpan(0.0), nil, true, false, &resNoWave)
+	_, obs1 := evaluateStubbingtonSpanSE(81.87, base, makeSpan(6.0), nil, true, false, &resWave)
+	if obs0 == 0 || obs1 != obs0 || len(resNoWave) != len(resWave) {
+		t.Fatalf("expected matching observation counts, got obs0=%d obs1=%d", obs0, obs1)
+	}
+
+	// diff = pred - actual, so resNoWave[last] - resWave[last] = predNoWave - predWave.
+	drop := resNoWave[len(resNoWave)-1] - resWave[len(resWave)-1]
+	if drop < 15.0 {
+		t.Fatalf("autoBasal=true at BG=68: expected 6U/60m extended wave to NOT be suspended (drop >= 15 mg/dL), got %.2f (noWaveResid=%.1f, waveResid=%.1f)",
+			drop, resNoWave[len(resNoWave)-1], resWave[len(resWave)-1])
+	}
+}

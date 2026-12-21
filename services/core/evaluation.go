@@ -469,6 +469,30 @@ func ageHoursAt(changes []time.Time, t time.Time, maxHours float64) float64 {
 	return 0.0
 }
 
+// integrateStepWithExtendedWave advances physModel by 5 minutes (5 × 1 min RK4),
+// delivering any active extended-wave bolus (step.ExtendedInsulinUHr) without
+// letting Stubbington EnableAutoBasal suspend or scale the extended wave.
+func integrateStepWithExtendedWave(physModel solver.Model, step mpc.TimeStep) {
+	sm, isStub := physModel.(*stubbington.StubbingtonModel)
+	var baseBasalUHr float64
+	useBasalWave := step.ExtendedInsulinUHr > 0 && isStub && !sm.EnableAutoBasal
+	if useBasalWave {
+		baseBasalUHr = sm.BasalRateUHr
+		sm.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
+	}
+	dt := 1.0
+	for t := 0.0; t < 5.0; t += dt {
+		if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+			physModel.AddInsulin(step.ExtendedInsulinUHr / 60.0)
+		}
+		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
+		physModel.SetStateVector(newState)
+	}
+	if useBasalWave {
+		sm.SetBasalRate(baseBasalUHr)
+	}
+}
+
 func evaluateSingleWindow(mConfig struct {
 	Name            string
 	ModelType       string
@@ -666,11 +690,7 @@ func evaluateSingleWindow(mConfig struct {
 			lstmContextFull[idx].BGError = 0.0
 		}
 
-		dt := 1.0
-		for t := 0.0; t < 5.0; t += dt {
-			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-			physModel.SetStateVector(newState)
-		}
+		integrateStepWithExtendedWave(physModel, step)
 	}
 
 	// 2. Force match to the latest observed actual BG at the start of evaluation window.
@@ -746,11 +766,7 @@ func evaluateSingleWindow(mConfig struct {
 			physModel.AddInsulin(step.ActiveInsulin)
 		}
 
-		dt := 1.0
-		for t := 0.0; t < 5.0; t += dt {
-			newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-			physModel.SetStateVector(newState)
-		}
+		integrateStepWithExtendedWave(physModel, step)
 
 		predictions = append(predictions, physModel.GetBG())
 		actuals = append(actuals, stepObservedBG(step, hasEvalFlags))

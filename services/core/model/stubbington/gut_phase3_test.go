@@ -270,3 +270,59 @@ func TestProteinGNGTimingAndDelivery(t *testing.T) {
 			100.0*deliveredFrac, cumProtG)
 	}
 }
+
+func TestHeavyMixedMealFatProteinGrindBrake(t *testing.T) {
+	simMeal := func(carbs, fat, prot float64) (bgAt60 float64, cumCarbG float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
+		m.SetWallClockHour(12.0)
+		m.AddMeal(carbs, 0.0, fat, prot, 0.0, 55.0)
+		for min := 0; min < 600; min++ {
+			ctx := &StepContext{
+				T:                0,
+				TimeSinceMeal:    float64(min),
+				WallClockHour:    m.WallClockHour,
+				BW:               m.Params.BW,
+				BasalInsulinRate: m.BasalRateUHr * 100.0,
+			}
+			gutOut, _ := m.Gut.ComputeDerivatives(m.State, ctx, m.State[StateId], m.State[StateGp]/m.Params.VG)
+			cumCarbG += (gutOut.Ra - gutOut.RaProtein) * m.Params.BW / 1000.0
+			next := solver.Integrate(float64(min%5), m.GetStateVector(), 1.0, m.Equations)
+			m.SetStateVector(next)
+			m.AdvanceWallClock(1.0)
+			if min == 59 {
+				bgAt60 = m.GetPlasmaBG()
+			}
+		}
+		return bgAt60, cumCarbG
+	}
+
+	// Verify 0g fat / 0g protein has mixedMealGrindBrake == 1.0 (completely unaffected).
+	mZero := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
+	mZero.AddMeal(50.0, 0.0, 0.0, 0.0, 0.0, 55.0)
+	ctxZero := &StepContext{
+		T:                0,
+		TimeSinceMeal:    0,
+		WallClockHour:    12.0,
+		BW:               mZero.Params.BW,
+		BasalInsulinRate: mZero.BasalRateUHr * 100.0,
+	}
+	_, dZero := mZero.Gut.ComputeDerivatives(mZero.State, ctxZero, mZero.State[StateId], mZero.State[StateGp]/mZero.Params.VG)
+	if mZero.State[StateQstoFat] != 0 || mZero.State[StateQstoProt] != 0 || math.IsNaN(dZero[StateQsto1Carb]) {
+		t.Fatalf("unexpected zero-fat/zero-protein gut state")
+	}
+
+	bg60Mixed, cumMixed := simMeal(130.0, 45.0, 60.0)
+	bg60Light, cumLight := simMeal(130.0, 5.0, 5.0)
+	riseMixed := bg60Mixed - 110.0
+	riseLight := bg60Light - 110.0
+	if riseMixed >= riseLight*0.80 {
+		t.Fatalf("expected heavy mixed meal (130C/45F/60P) 60m BG rise < 80%% of light meal (130C/5F/5P), got %.1f vs %.1f mg/dL",
+			riseMixed, riseLight)
+	}
+	// Mass conservation: bioavailable carb budget is 0.90 * 130g = 117g.
+	wantBudget := 0.90 * 130.0
+	if cumMixed < wantBudget*0.75 || cumLight < wantBudget*0.90 {
+		t.Fatalf("expected carbs to absorb without stranding over 10h: mixed=%.1fg (want>=%.1fg) light=%.1fg (want>=%.1fg)",
+			cumMixed, wantBudget*0.75, cumLight, wantBudget*0.90)
+	}
+}

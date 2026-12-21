@@ -541,7 +541,23 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	actualPhysicalConstraint := 1.0 - actualBrakeStrength
 
 	// ─── Solid → Liquid Grinding ────────────────────────────────────────
-	envGrindModifier := ghrelinGrindBoost * glycemicMotility
+	// High-fat + high-protein mixed meals (e.g. >=25g fat & >=25g protein) form a dense,
+	// emulsified chyme bolus that slows fundus transit and antral trituration.
+	// Smoothly gated on gastric fat*protein product (half-max 900 g^2) so low-fat,
+	// pure-carb, and moderate-fat (<=18g F / <=12g P) meals are virtually unaffected.
+	mixedMealGrindBrake := 1.0
+	if QstoFat > 0 && QstoProt > 0 {
+		fg := QstoFat / 1000.0
+		pg := QstoProt / 1000.0
+		fpProd := fg * pg
+		fp2 := fpProd * fpProd
+		mixedGate := fp2 / (fp2 + 900.0*900.0)
+		mixedMealGrindBrake = 1.0 - 0.55*mixedGate
+		if g.LowFatCarbConstraintFloor > mixedMealGrindBrake {
+			mixedMealGrindBrake = g.LowFatCarbConstraintFloor
+		}
+	}
+	envGrindModifier := ghrelinGrindBoost * glycemicMotility * mixedMealGrindBrake
 
 	effectiveKGri := g.KGri * envGrindModifier * circadianSlowing
 
@@ -550,7 +566,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// When fasted, the stomach is empty and lacks tone, so food falls rapidly through the fundus.
 	baseFundusTransit := 0.04 // ~25 minute transit time (fed state)
 	fastingFundusBoost := 1.0 + (5 * Ghrelin) // Up to 5x faster transit when fully fasted (10 min transit)
-	fundusTransitRate := baseFundusTransit * fastingFundusBoost
+	fundusTransitRate := baseFundusTransit * fastingFundusBoost * mixedMealGrindBrake
 	fundusToAntrum := fundusTransitRate * Qsto1_Fundus
 
 	// Grinding only happens to food that has reached the Antrum

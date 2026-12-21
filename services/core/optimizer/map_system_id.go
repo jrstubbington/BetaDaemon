@@ -270,12 +270,8 @@ func advanceMedDoseIndex(startTime time.Time, medicationDoses []MedicationDose) 
 }
 
 func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicationDoses []MedicationDose, medDoseIdx *int) {
-	if step.BasalRateUHr > 0 || step.ExtendedInsulinUHr > 0 {
-		effBasal := step.BasalRateUHr
-		if effBasal <= 0 {
-			effBasal = 0.75
-		}
-		m.SetBasalRate(effBasal + step.ExtendedInsulinUHr)
+	if step.BasalRateUHr > 0 {
+		m.SetBasalRate(step.BasalRateUHr)
 	}
 	m.SetTimeSinceMeal(step.TimeSinceMeal)
 
@@ -316,6 +312,30 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 	}
 	if step.ActiveInsulin > 0 {
 		m.AddInsulin(step.ActiveInsulin)
+	}
+}
+
+// integrateReplayStep advances m by 5 minutes (5 × 1 min RK4), delivering any
+// active extended-wave bolus (step.ExtendedInsulinUHr) without letting
+// EnableAutoBasal suspend or scale the extended wave.
+func integrateReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, scratch *solver.ScratchBuffer, advanceClocks bool) {
+	baseBasalUHr := m.BasalRateUHr
+	useBasalWave := step.ExtendedInsulinUHr > 0 && !m.EnableAutoBasal
+	if useBasalWave {
+		m.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
+	}
+	for t := 0.0; t < 5.0; t += 1.0 {
+		if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+			m.AddInsulin(step.ExtendedInsulinUHr / 60.0)
+		}
+		next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
+		m.SetStateVector(next)
+		if advanceClocks {
+			m.AdvanceForcingClocks(1.0)
+		}
+	}
+	if useBasalWave {
+		m.SetBasalRate(baseBasalUHr)
 	}
 }
 
@@ -587,11 +607,7 @@ func evaluateStubbingtonSpanMetricsWithFatBrake(weight float64, fullParams []flo
 			}
 		}
 
-		for t := 0.0; t < 5.0; t += 1.0 {
-			next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
-			m.SetStateVector(next)
-			m.AdvanceForcingClocks(1.0)
-		}
+		integrateReplayStep(m, step, scratch, true)
 		stepsSinceAnchor++
 		if aiEstimateMaskSteps > 0 {
 			aiEstimateMaskSteps--
@@ -766,11 +782,7 @@ func evaluateStubbingtonWindowsLossWithFatBrake(weight float64, fullParams []flo
 					recentContextBGs = recentContextBGs[1:]
 				}
 			}
-			for t := 0.0; t < 5.0; t += 1.0 {
-				next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
-				m.SetStateVector(next)
-				m.AdvanceForcingClocks(1.0)
-			}
+			integrateReplayStep(m, step, scratch, true)
 		}
 
 		// Anchor at context->eval boundary with sensor-lag rate deconvolution.
@@ -792,11 +804,7 @@ func evaluateStubbingtonWindowsLossWithFatBrake(weight float64, fullParams []flo
 		}
 		for i, step := range win.Eval {
 			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
-			for t := 0.0; t < 5.0; t += 1.0 {
-				next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
-				m.SetStateVector(next)
-				m.AdvanceForcingClocks(1.0)
-			}
+			integrateReplayStep(m, step, scratch, true)
 			pred := m.GetBG()
 			if derivWeight > 0 {
 				preds[i] = pred

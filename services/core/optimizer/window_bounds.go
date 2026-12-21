@@ -580,10 +580,7 @@ func estimatePhysicsDecayTailSteps(timeline []mpc.TimeStep, contextStartIdx, eva
 				recentBGs = recentBGs[1:]
 			}
 		}
-		for t := 0.0; t < 5.0; t += 1.0 {
-			next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
-			m.SetStateVector(next)
-		}
+		integrateReplayStep(m, step, scratch, false)
 	}
 
 	if len(recentBGs) > 0 {
@@ -633,10 +630,7 @@ func estimatePhysicsDecayTailSteps(timeline []mpc.TimeStep, contextStartIdx, eva
 			peakCOB = cob
 		}
 
-		for t := 0.0; t < 5.0; t += 1.0 {
-			next := solver.IntegrateFast(t, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
-			m.SetStateVector(next)
-		}
+		integrateReplayStep(m, step, scratch, false)
 
 		cob := ComputeStubbingtonCOBG(m.State)
 		if cob > peakCOB {

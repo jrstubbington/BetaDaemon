@@ -722,11 +722,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 			}
 
-			dt := 1.0
-			for t := 0.0; t < 5.0; t += dt {
-				newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-				physModel.SetStateVector(newState)
-			}
+			integrateStepWithExtendedWave(physModel, step)
 		}
 
 		if len(contextHistory) > 0 && contextHistory[len(contextHistory)-1].HasBG {
@@ -811,11 +807,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				lstmHistory[i].BGError = 0.0
 			}
 
-			dt := 1.0
-			for t := 0.0; t < 5.0; t += dt {
-				newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
-				physModel.SetStateVector(newState)
-			}
+			integrateStepWithExtendedWave(physModel, step)
 			if step.HasBG && step.BGError > 0 {
 				simulatedBGs = append(simulatedBGs, physModel.GetBG())
 				actualBGs = append(actualBGs, step.BGError)

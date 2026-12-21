@@ -167,3 +167,53 @@ func TestExtendedWaveBolusCRUDPersistsDurationMin(t *testing.T) {
 		t.Fatalf("updated bolus = %+v, want units=9.0 duration_min=180", got)
 	}
 }
+
+func TestEvaluateSingleWindowDeliversExtendedWave(t *testing.T) {
+	setupTestDB(t)
+
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	makeSteps := func(n, offsetMin int, extUHr float64) []mpc.TimeStep {
+		steps := make([]mpc.TimeStep, n)
+		for i := 0; i < n; i++ {
+			ts := start.Add(time.Duration(offsetMin+i*5) * time.Minute)
+			steps[i] = mpc.TimeStep{
+				Timestamp:          ts.Format(time.RFC3339),
+				BGError:            180.0,
+				HasBG:              true,
+				BasalRateUHr:       1.0,
+				TimeSinceMeal:      360.0,
+				ExtendedInsulinUHr: extUHr,
+			}
+		}
+		return steps
+	}
+
+	for _, autoBasal := range []bool{false, true} {
+		cfg := struct {
+			Name            string
+			ModelType       string
+			EnableLSTM      bool
+			IsBaseline      bool
+			EnableAutoBasal bool
+		}{"Stubbington-Padova", "stubbington", false, false, autoBasal}
+
+		ctxNoWave := makeSteps(24, -120, 0.0)
+		evalNoWave := makeSteps(36, 0, 0.0)
+		predsNoWave, _ := evaluateSingleWindow(cfg, 81.87, ctxNoWave, evalNoWave)
+
+		evalWave := makeSteps(36, 0, 0.0)
+		// 6U extended over 60 minutes (12 × 5-min steps at 6.0 U/hr)
+		for i := 0; i < 12; i++ {
+			evalWave[i].ExtendedInsulinUHr = 6.0
+		}
+		predsWave, _ := evaluateSingleWindow(cfg, 81.87, ctxNoWave, evalWave)
+
+		endNoWave := predsNoWave[len(predsNoWave)-1]
+		endWave := predsWave[len(predsWave)-1]
+		drop := endNoWave - endWave
+		if drop < 30.0 {
+			t.Fatalf("autoBasal=%v: expected 6U/60m extended wave to lower 3h BG by >=30 mg/dL, got %.2f (noWave=%.1f, wave=%.1f)",
+				autoBasal, drop, endNoWave, endWave)
+		}
+	}
+}
