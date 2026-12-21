@@ -527,3 +527,31 @@ func TestTightenedISMPriorPenalizesRunawayValues(t *testing.T) {
 		t.Errorf("expected tightened ISM Sigma <= 0.20, got %.2f", MAPParamSpecs[0].Sigma)
 	}
 }
+
+func TestBuildRollingCalibrationWindows(t *testing.T) {
+	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	steps := make([]mpc.TimeStep, 1440) // 5 days at 5-min steps
+	for i := range steps {
+		steps[i] = mpc.TimeStep{
+			Timestamp: start.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339),
+			BGError:   120.0,
+			HasBG:     true,
+		}
+	}
+	// Blank out a full eval span so one window is skipped.
+	for i := 36 + 72; i < 36+144; i++ {
+		steps[i].HasBG = false
+		steps[i].BGError = 0
+	}
+
+	wins := BuildRollingCalibrationWindows(steps, 36, 72, 72)
+	// Expected positions: (1440 - 108)/72 + 1 = 19 candidate windows; blanking [108,180) empties window 1's eval and window 2's context -> 17.
+	if len(wins) != 17 {
+		t.Fatalf("got %d rolling windows, want 17", len(wins))
+	}
+	for idx, w := range wins {
+		if len(w.Context) != 36 || len(w.Eval) != 72 {
+			t.Errorf("window %d: got ctx=%d eval=%d, want 36/72", idx, len(w.Context), len(w.Eval))
+		}
+	}
+}

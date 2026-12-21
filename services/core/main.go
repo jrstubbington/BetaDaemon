@@ -2264,7 +2264,13 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 				}
 			}
 		}
-		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipelineWithConfig(weight, filteredHistory, currentChampion, medDoses, forcePromote, autoBasalCfg)
+		rollingWins := optimizer.BuildRollingCalibrationWindows(filteredHistory, 36, 72, 72)
+		if len(rollingWins) >= 6 {
+			log.Printf("[SystemID-MAP] Using %d anchored rolling 3h+6h windows from %s (avoids 120h open-loop drift)", len(rollingWins), windowLabel)
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipelineWithConfig(weight, rollingWins, currentChampion, medDoses, forcePromote, autoBasalCfg, optExclusions...)
+		} else {
+			promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipelineWithConfig(weight, filteredHistory, currentChampion, medDoses, forcePromote, autoBasalCfg)
+		}
 	}
 	bootstrapped := false
 	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {

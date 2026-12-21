@@ -53,3 +53,36 @@ func TestApplyOP5BasalStatesMarksGapsManual(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeRollingAdaptiveBasalPrefersBasalUnits(t *testing.T) {
+	setupTestDB(t)
+
+	// Day 1 (before asOf): basal_units=36.0 -> 1.50 U/hr (even though total_units*0.50/24 = 1.25).
+	if _, err := db.Exec(
+		`INSERT INTO glooko_daily_insulin (day_date, basal_units, bolus_units, total_units, auto_mode_pct, manual_mode_pct)
+		 VALUES ('2026-12-19', 36.0, 24.0, 60.0, 80, 20)`,
+	); err != nil {
+		t.Fatalf("seed day1: %v", err)
+	}
+	// Day 2 (before asOf): basal_units=0 (unknown), total_units=48.0 -> fallback (48*0.50)/24 = 1.00 U/hr.
+	if _, err := db.Exec(
+		`INSERT INTO glooko_daily_insulin (day_date, basal_units, bolus_units, total_units, auto_mode_pct, manual_mode_pct)
+		 VALUES ('2026-12-20', 0.0, 48.0, 48.0, 50, 50)`,
+	); err != nil {
+		t.Fatalf("seed day2: %v", err)
+	}
+	// Day 3 (on/after asOf): must be excluded by strict causality (day_date < asOfDate).
+	if _, err := db.Exec(
+		`INSERT INTO glooko_daily_insulin (day_date, basal_units, bolus_units, total_units, auto_mode_pct, manual_mode_pct)
+		 VALUES ('2026-12-21', 72.0, 10.0, 82.0, 100, 0)`,
+	); err != nil {
+		t.Fatalf("seed day3: %v", err)
+	}
+
+	asOf := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	got := ComputeRollingAdaptiveBasalUHrAt(db, asOf, 1.0)
+	want := (1.50 + 1.00) / 2.0 // 1.25 U/hr
+	if got < want-1e-6 || got > want+1e-6 {
+		t.Fatalf("ComputeRollingAdaptiveBasalUHrAt = %.4f, want %.4f (prefer basal_units/24 and exclude day_date >= asOf)", got, want)
+	}
+}

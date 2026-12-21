@@ -1505,6 +1505,52 @@ func FilterAIEstimateCalibrationWindows(windows []CalibrationWindow) []Calibrati
 	return filtered
 }
 
+// BuildRollingCalibrationWindows slices a continuous history timeline into
+// anchored overlapping or non-overlapping CalibrationWindow segments so 5-day
+// MAP calibration never accumulates 120-hour open-loop drift. Windows missing
+// context observations or with fewer than 6 eval observations are skipped.
+func BuildRollingCalibrationWindows(history []mpc.TimeStep, warmupSteps, evalSteps, strideSteps int) []CalibrationWindow {
+	if warmupSteps <= 0 || evalSteps <= 0 || strideSteps <= 0 || len(history) < warmupSteps+evalSteps {
+		return nil
+	}
+	useHasBG := false
+	for _, s := range history {
+		if s.HasBG {
+			useHasBG = true
+			break
+		}
+	}
+	var windows []CalibrationWindow
+	for start := 0; start+warmupSteps+evalSteps <= len(history); start += strideSteps {
+		ctx := history[start : start+warmupSteps]
+		ev := history[start+warmupSteps : start+warmupSteps+evalSteps]
+		ctxObs := 0
+		for _, s := range ctx {
+			if hasObservation(s, useHasBG) {
+				ctxObs++
+				break
+			}
+		}
+		if ctxObs == 0 {
+			continue
+		}
+		evObs := 0
+		for _, s := range ev {
+			if hasObservation(s, useHasBG) {
+				evObs++
+			}
+		}
+		if evObs < 6 {
+			continue
+		}
+		windows = append(windows, CalibrationWindow{
+			Context: ctx,
+			Eval:    ev,
+		})
+	}
+	return windows
+}
+
 // RunMultiWindowSystemIdPipeline fits the MAP subspace across curated multi-window
 // events (e.g. pinned Case Studies) using parallel 3-fold interleaved out-of-sample CV.
 func RunMultiWindowSystemIdPipeline(

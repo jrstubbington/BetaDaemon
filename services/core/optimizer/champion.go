@@ -80,7 +80,7 @@ const (
 	AutoPromoteMinISM = 0.65
 	AutoPromoteMaxISM = 1.45
 	AutoPromoteMinEGP = 0.65
-	AutoPromoteMaxEGP = 1.35
+	AutoPromoteMaxEGP = 1.40
 
 	AutoPromoteMaxCFRatio  = 1.75
 	AutoPromoteMinCFRatio  = 0.50

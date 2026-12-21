@@ -63,10 +63,10 @@ const DefaultFFAClearanceTau = 75.0
 // meal is treated as low-fat / low-protein for bypassing residual stomach fat
 // left behind by an earlier high-fat meal.
 const (
-	LowFatBypassMaxFatG          = 15.0
+	LowFatBypassMaxFatG          = 10.0
 	LowFatBypassMaxProteinG      = 15.0
 	LowFatBypassMaxLiquidFrac    = 0.75
-	LowFatCarbConstraintFloorMax = 0.75
+	LowFatCarbConstraintFloorMax = 0.40
 	LowFatPriorFatThresholdG     = 10.0
 	LowFatFloorFadeHalfSatG      = 5.0
 )
