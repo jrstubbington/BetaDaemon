@@ -61,11 +61,15 @@ type StubbingtonModel struct {
 	sensorPreset *SensorPreset
 
 	// Optimizer integration
-	EGPOffset       float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
-	AutoBasalGain   float64 // Reactive basal scaling (Omnipod 5 virtual pump)
-	EnableAutoBasal bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
-	EnableMITL      bool    // Meal-Induced Transport Limitation (K1 throttle during Ra > 0.5); default true
-	SympGain        float64 // Sympathetic drive EGP boost from stimulant medications
+	EGPOffset            float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
+	AutoBasalGain        float64 // Reactive basal scaling (Omnipod 5 virtual pump)
+	EnableAutoBasal      bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
+	AdaptiveBasalRateUHr float64 // Omnipod 5 SmartAdjust adaptive baseline (U/hr; <=0 falls back to BasalRateUHr)
+	MaxAutoBasalRateUHr  float64 // Omnipod 5 SmartAdjust ceiling (U/hr; <=0 defaults to 6.0)
+	TargetBG             float64 // Omnipod 5 SmartAdjust target BG (mg/dL; <=0 defaults to 110.0)
+	OP5StateOverride     string  // Optional Glooko OP5 mode state: automated|automated_max|automated_suspend|limited|manual
+	EnableMITL           bool    // Meal-Induced Transport Limitation (K1 throttle during Ra > 0.5); default true
+	SympGain             float64 // Sympathetic drive EGP boost from stimulant medications
 }
 
 // StubbingtonParameters is the flat parameter struct for SystemID compatibility.
@@ -639,7 +643,14 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 // ComputeIOB calculates total active insulin on board (Units) above the basal steady state,
 // summing subcutaneous depot, plasma/hepatic insulin, and signaling action compartments.
 func (m *StubbingtonModel) ComputeIOB() float64 {
-	s := m.State
+	return m.computeIOBFromState(m.State)
+}
+
+// computeIOBFromState is the pure state-vector form of ComputeIOB (safe inside EquationsInto).
+func (m *StubbingtonModel) computeIOBFromState(s []float64) float64 {
+	if len(s) <= StateId {
+		return 0
+	}
 	p := &m.Params
 
 	totalDepot := s[StateT1] + s[StateT2] + s[StateT3] + s[StateT4] + s[StateT5] + s[StateTLymph]
@@ -670,24 +681,84 @@ func (m *StubbingtonModel) ComputeIOB() float64 {
 }
 
 func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
+	return m.effectiveBasalRateFromState(m.State, G)
+}
+
+// effectiveBasalRateFromState models Omnipod 5 SmartAdjust automated basal delivery
+// anchored to adaptive_basal_rate, capped at min(4.0*adaptive, max_auto_basal_rate),
+// using 60-minute predicted glucose (from interstitial lag velocity) and IOB dampening.
+func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float64) float64 {
 	if !m.EnableAutoBasal || m.AutoBasalGain <= 0 {
 		return m.BasalRateUHr
 	}
-	var mult float64
-	switch {
-	case G <= 70.0:
-		mult = 0.0
-	case G < 115.0:
-		mult = (G - 70.0) / 45.0
-	case G <= 180.0:
-		mult = 1.0
-	default:
-		mult = 1.0 + m.AutoBasalGain*(G-180.0)/660.0
-		if mult > 1.5 {
-			mult = 1.5
+	if m.OP5StateOverride == "manual" {
+		return m.BasalRateUHr
+	}
+	adaptive := m.AdaptiveBasalRateUHr
+	if adaptive <= 0 {
+		adaptive = m.BasalRateUHr
+	}
+	maxCap := m.MaxAutoBasalRateUHr
+	if maxCap <= 0 {
+		maxCap = 6.0
+	}
+	ceiling := math.Min(4.0*adaptive, maxCap)
+	switch m.OP5StateOverride {
+	case "automated_suspend":
+		return 0.0
+	case "automated_max":
+		return ceiling
+	}
+
+	target := m.TargetBG
+	if target <= 0 {
+		target = 110.0
+	}
+	tauCGM := m.Params.TauCGM
+	if tauCGM <= 0 {
+		tauCGM = 10.0
+	}
+	dGdt := 0.0
+	if len(state) > StateGcgm && state[StateGcgm] > 0 {
+		dGdt = (G - state[StateGcgm]) / tauCGM
+		if dGdt > 3.0 {
+			dGdt = 3.0
+		} else if dGdt < -3.0 {
+			dGdt = -3.0
 		}
 	}
-	return m.BasalRateUHr * mult
+	gPred := G + 60.0*dGdt
+	if gPred < 40.0 {
+		gPred = 40.0
+	} else if gPred > 450.0 {
+		gPred = 450.0
+	}
+
+	if gPred <= 65.0 {
+		return 0.0
+	}
+	if gPred < target {
+		return adaptive * (gPred - 65.0) / (target - 65.0)
+	}
+
+	gainScale := m.AutoBasalGain / 1.5
+	rawMult := 1.0 + 3.0*gainScale*(gPred-target)/140.0
+	if rawMult < 1.0 {
+		rawMult = 1.0
+	} else if rawMult > 4.0 {
+		rawMult = 4.0
+	}
+	iob := 0.0
+	if len(state) > StateId {
+		iob = m.computeIOBFromState(state)
+	}
+	iobDamp := 1.0 / (1.0 + 0.35*math.Max(0.0, iob))
+	effMult := 1.0 + (rawMult-1.0)*iobDamp
+	rate := adaptive * effMult
+	if rate > ceiling {
+		rate = ceiling
+	}
+	return rate
 }
 
 // InitializeFastingState sets the state vector to steady-state fasting.
@@ -976,7 +1047,7 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 	Gt := state[StateGt]
 	G := Gp / p.VG
 
-	effBasal := m.effectiveBasalRate(G)
+	effBasal := m.effectiveBasalRateFromState(state, G)
 
 	// CLOCK CONVENTION: `t` is integration time WITHIN the current solver step
 	// (each driver restarts it at 0 every ≤5-minute bucket). It is NOT wall-clock

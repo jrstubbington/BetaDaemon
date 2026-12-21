@@ -827,6 +827,10 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	champParams := fetchChampionParamsFromConn(conn)
 	firstSrc := normalizeBacktestBGSource(firstObs.source, "cgm")
 	enkf := filter.NewEnKF(weight, steps[0].BasalRateUHr, steps[0].TimeSinceMeal, firstObs.value, champParams, filter.AutoBasalEnabled(ActiveDevicesAt(simStart).Pump.SupportsAutoBasal, firstSrc))
+	{
+		uSettings := getUserSettingsFromConn(conn)
+		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, simStart, steps[0].BasalRateUHr), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
+	}
 	if cfg.UseCustomForcing {
 		for _, sm := range enkf.Models {
 			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)

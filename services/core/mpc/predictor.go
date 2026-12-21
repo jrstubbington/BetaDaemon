@@ -415,6 +415,7 @@ type TimeStep struct {
 	ActiveInsulin      float64 `json:"active_insulin"`
 	ExtendedInsulinUHr float64 `json:"extended_insulin_u_hr,omitempty"`
 	BasalRateUHr       float64 `json:"basal_rate_u_hr"`
+	OP5BasalState      string  `json:"op5_basal_state,omitempty"`
 	TimeSin        float64 `json:"time_sin"`
 	TimeCos        float64 `json:"time_cos"`
 	TimeSinceMeal  float64 `json:"time_since_meal"`

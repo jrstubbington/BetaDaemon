@@ -62,6 +62,14 @@ func StartGlookoPolling() {
 				if telemetryOn && db != nil {
 					runBasalTelemetryCycle(client)
 				}
+
+				// Omnipod 5 Automated Mode state blocks & daily insulin totals (non-fatal).
+				if db != nil && client.PatientID != "" {
+					nowUTC := time.Now().UTC()
+					if err := client.FetchOP5AutoBasalData(db, nowUTC.Add(-48*time.Hour), nowUTC); err != nil {
+						log.Printf("[GlookoOP5] Fetch error: %v", err)
+					}
+				}
 			}
 
 			time.Sleep(5 * time.Minute)

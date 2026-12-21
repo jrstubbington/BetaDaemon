@@ -62,9 +62,17 @@ func TestUnbolusedFastCarbMealStaysElevated(t *testing.T) {
 			bg3h, bg4h, bg6h, _, peakBG := runFastCarbMealTrajectory(m, 70.0, 34.0, 4.0, 4.0, 2.0, 75.0, 0.0)
 			t.Logf("%s 0.0U: peak=%.1f 3h=%.1f 4h=%.1f 6h=%.1f", tc.name, peakBG, bg3h, bg4h, bg6h)
 
-			if bg3h <= 220.0 || bg4h <= 220.0 || bg6h <= 220.0 {
-				t.Errorf("%s: expected 0.0U 70g fast-carb trajectory to stay >220 mg/dL at 3-6h (3h=%.1f, 4h=%.1f, 6h=%.1f)",
-					tc.name, bg3h, bg4h, bg6h)
+			if !tc.autoBasal {
+				if bg3h <= 220.0 || bg4h <= 220.0 || bg6h <= 220.0 {
+					t.Errorf("%s: expected 0.0U 70g fast-carb trajectory to stay >220 mg/dL at 3-6h (3h=%.1f, 4h=%.1f, 6h=%.1f)",
+						tc.name, bg3h, bg4h, bg6h)
+				}
+			} else {
+				// SmartAdjust meaningfully corrects unbolused hyperglycemia without crashing into hypo.
+				if peakBG <= 220.0 || bg3h <= 160.0 || bg6h < 90.0 {
+					t.Errorf("%s: expected SmartAdjust 0.0U 70g fast-carb peak>220, 3h>160, 6h>=90 (peak=%.1f, 3h=%.1f, 6h=%.1f)",
+						tc.name, peakBG, bg3h, bg6h)
+				}
 			}
 		})
 	}

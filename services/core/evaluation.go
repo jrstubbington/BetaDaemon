@@ -556,6 +556,7 @@ func evaluateSingleWindow(mConfig struct {
 		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
 		stubModel.ApplyTuning(FetchChampionParameters())
 		stubModel.EnableAutoBasal = mConfig.EnableAutoBasal
+		configureAutoBasalModelAt(stubModel, getDB(), windowStart)
 		// Site cap from the active profile (0 disables site tracking for MDI,
 		// step 2.10); sensor cap is a sensor property (plan step 3.6).
 		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, ActiveDevicesAt(windowStart).Pump.SiteLifeHours)
@@ -634,6 +635,9 @@ func evaluateSingleWindow(mConfig struct {
 
 	for idx, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			sm.OP5StateOverride = step.OP5BasalState
+		}
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate local wall-clock hour for circadian modifiers
@@ -739,6 +743,9 @@ func evaluateSingleWindow(mConfig struct {
 	var actuals []float64
 	for _, step := range evalHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			sm.OP5StateOverride = step.OP5BasalState
+		}
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
 		// Propagate local wall-clock hour and replay historical stimulant/site age

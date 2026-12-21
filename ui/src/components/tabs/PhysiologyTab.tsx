@@ -432,6 +432,25 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
                         </span>
                       </div>
                     </div>
+
+                    <div className="input-group" style={{ marginBottom: 0 }}>
+                      <label htmlFor="clinical-max-auto-basal">Max Auto-Basal Rate</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <input
+                          id="clinical-max-auto-basal"
+                          type="number"
+                          step="0.1"
+                          min="0.5"
+                          max="15"
+                          value={clinicalDraft.max_auto_basal_rate}
+                          style={{ width: '96px', background: 'var(--bg-surface)' }}
+                          onChange={(e) => onClinicalFieldChange('max_auto_basal_rate', e.target.value)}
+                        />
+                        <span className="tabular-nums" style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                          U/hr (Omnipod 5 SmartAdjust ceiling)
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   {(!validation.valid || clinicalSaveError) && (

@@ -673,6 +673,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 
 			physModel.SetBasalRate(step.BasalRateUHr)
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.OP5StateOverride = step.OP5BasalState
+			}
 			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			if !stepTime.IsZero() {
 				localTS := stepTime.Local()
@@ -741,6 +744,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 
 			physModel.SetBasalRate(step.BasalRateUHr)
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.OP5StateOverride = step.OP5BasalState
+			}
 			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			if !stepTime.IsZero() {
 				localTS := stepTime.Local()
@@ -2223,15 +2229,18 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		return challengerRejectionReason(params, rmse, false, false) == ""
 	}
 
+	uSettings := GetUserSettings()
+	autoBasalCfg := optimizer.AutoBasalConfig{
+		AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), GetCurrentBasalRateUHr()),
+		MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
+		TargetBG:             uSettings.TargetBG,
+	}
+
 	var promoted bool
 	var newParams []float64
 	var champRMSE, chalRMSE float64
 	if useCaseStudies {
-		if forcePromote {
-			promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipelineForce(weight, csWindows, currentChampion, medDoses, optExclusions...)
-		} else {
-			promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipeline(weight, csWindows, currentChampion, medDoses, optExclusions...)
-		}
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunMultiWindowSystemIdPipelineWithConfig(weight, csWindows, currentChampion, medDoses, forcePromote, autoBasalCfg, optExclusions...)
 	} else {
 		filteredHistory := history
 		if len(exclusions) > 0 && len(history) > 0 {
@@ -2245,11 +2254,7 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 				}
 			}
 		}
-		if forcePromote {
-			promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipelineForce(weight, filteredHistory, currentChampion, medDoses)
-		} else {
-			promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipeline(weight, filteredHistory, currentChampion, medDoses)
-		}
+		promoted, newParams, champRMSE, chalRMSE = optimizer.RunSystemIdPipelineWithConfig(weight, filteredHistory, currentChampion, medDoses, forcePromote, autoBasalCfg)
 	}
 	bootstrapped := false
 	if !alreadyCalibrated && isValidFit(newParams, chalRMSE) && chalRMSE <= champRMSE {
@@ -3029,6 +3034,11 @@ func validateUserSettings(s UserSettings) error {
 	}
 	if math.IsNaN(s.TargetBG) || math.IsInf(s.TargetBG, 0) || s.TargetBG < 70 || s.TargetBG > 180 {
 		return fmt.Errorf("target_bg must be between 70 and 180 mg/dL")
+	}
+	if s.MaxAutoBasalRate != 0 {
+		if math.IsNaN(s.MaxAutoBasalRate) || math.IsInf(s.MaxAutoBasalRate, 0) || s.MaxAutoBasalRate < 0.5 || s.MaxAutoBasalRate > 15.0 {
+			return fmt.Errorf("max_auto_basal_rate must be between 0.5 and 15.0 U/hr")
+		}
 	}
 	return nil
 }

@@ -128,5 +128,26 @@ func InitDB(filepath string) *sql.DB {
 		log.Printf("[SleepContext] sleep/context telemetry schema migration failed (sleep collection unavailable): %v", err)
 	}
 
+	// Omnipod 5 Automated Mode state intervals & daily insulin totals from Glooko
+	// (additive, idempotent; matches services/core/history.go).
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS op5_basal_states (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		start_ts DATETIME NOT NULL,
+		end_ts DATETIME NOT NULL,
+		state TEXT NOT NULL CHECK (state IN ('automated', 'automated_max', 'automated_suspend', 'limited', 'manual')),
+		source TEXT NOT NULL DEFAULT 'glooko',
+		UNIQUE(start_ts, end_ts, state)
+	)`)
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_op5_basal_states_range ON op5_basal_states(start_ts, end_ts)`)
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS glooko_daily_insulin (
+		day_date TEXT PRIMARY KEY,
+		basal_units REAL NOT NULL DEFAULT 0,
+		bolus_units REAL NOT NULL DEFAULT 0,
+		total_units REAL NOT NULL DEFAULT 0,
+		auto_mode_pct REAL NOT NULL DEFAULT 0,
+		manual_mode_pct REAL NOT NULL DEFAULT 0,
+		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+
 	return db
 }

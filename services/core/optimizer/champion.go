@@ -42,7 +42,7 @@ func RunSystemIdPipeline(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
-	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, false)
+	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, false, AutoBasalConfig{})
 }
 
 // RunSystemIdPipelineForce is RunSystemIdPipeline but always returns the fitted
@@ -53,7 +53,20 @@ func RunSystemIdPipelineForce(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
-	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, true)
+	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, true, AutoBasalConfig{})
+}
+
+// RunSystemIdPipelineWithConfig is RunSystemIdPipeline with explicit force flag and
+// Omnipod 5 SmartAdjust AutoBasal settings.
+func RunSystemIdPipelineWithConfig(
+	weight float64,
+	fullHistory []mpc.TimeStep,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	force bool,
+	autoBasalCfg AutoBasalConfig,
+) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
+	return runSystemIdPipeline(weight, fullHistory, currentChampion, medicationDoses, force, autoBasalCfg)
 }
 
 // Promotion thresholds: a Challenger must beat the Champion's holdout RMSE by
@@ -89,6 +102,7 @@ func runSystemIdPipeline(
 	currentChampion []float64,
 	medicationDoses []MedicationDose,
 	force bool,
+	autoBasalCfg AutoBasalConfig,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
 	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
 
@@ -109,13 +123,13 @@ func runSystemIdPipeline(
 	log.Printf("[SystemID-MAP] Starting 4D CMA-ES fit (train=%d, eval=%d steps, autoBasal=%v)",
 		len(trainHistory), len(evalHistory), autoBasal)
 
-	challengerParams, trainMapObj := OptimizeMAP4D(
-		weight, trainHistory, clampedChampion, medicationDoses, autoBasal, DefaultMAPOptimizeOptions(),
+	challengerParams, trainMapObj := OptimizeMAP4DWithConfig(
+		weight, trainHistory, clampedChampion, medicationDoses, autoBasal, DefaultMAPOptimizeOptions(), autoBasalCfg,
 	)
 
 	var champObs, chalObs int
-	champRmse, champObs = EvaluateStubbingtonReplayRMSE(weight, clampedChampion, evalHistory, medicationDoses, autoBasal)
-	chalRmse, chalObs = EvaluateStubbingtonReplayRMSE(weight, challengerParams, evalHistory, medicationDoses, autoBasal)
+	champRmse, champObs = EvaluateStubbingtonReplayRMSEWithConfig(weight, clampedChampion, evalHistory, medicationDoses, autoBasal, autoBasalCfg)
+	chalRmse, chalObs = EvaluateStubbingtonReplayRMSEWithConfig(weight, challengerParams, evalHistory, medicationDoses, autoBasal, autoBasalCfg)
 
 	log.Printf("[SystemID-MAP] Holdout (obs=%d): Champion RMSE=%.2f | Challenger RMSE=%.2f (Train MAP=%.2f) | ISM=%.2f GER=%.2f EGP=%.2f Ktr=%.2f",
 		chalObs, champRmse, chalRmse, trainMapObj,

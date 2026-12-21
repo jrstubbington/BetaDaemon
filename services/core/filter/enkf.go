@@ -149,6 +149,21 @@ func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
 	}
 }
 
+// SetAutoBasalConfig configures Omnipod 5 SmartAdjust parameters across all ensemble members.
+func (f *EnKF) SetAutoBasalConfig(adaptiveBasalUHr, maxAutoBasalUHr, targetBG float64) {
+	for _, sm := range f.Models {
+		if adaptiveBasalUHr > 0 {
+			sm.AdaptiveBasalRateUHr = adaptiveBasalUHr
+		}
+		if maxAutoBasalUHr > 0 {
+			sm.MaxAutoBasalRateUHr = maxAutoBasalUHr
+		}
+		if targetBG > 0 {
+			sm.TargetBG = targetBG
+		}
+	}
+}
+
 // ResetSubcutaneousDepot zeros the subcutaneous insulin depot states (T1..T5,
 // TLymph, and Nia) across all ensemble members, resets site age to 0, and
 // modestly inflates ensemble covariance on glucose and plasma/hepatic insulin
@@ -382,6 +397,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		if step.BasalRateUHr >= 0 {
 			sm.SetBasalRate(step.BasalRateUHr)
 		}
+		sm.OP5StateOverride = step.OP5BasalState
 		sm.SetTimeSinceMeal(step.TimeSinceMeal)
 		if !stepTime.IsZero() {
 			localTS := stepTime

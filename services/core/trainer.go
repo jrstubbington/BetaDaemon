@@ -176,6 +176,7 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 		}
 		initialTSM := contextHistory[0].TimeSinceMeal
 		sm := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, initialTSM)
+		configureAutoBasalModel(sm, getDB())
 		sm.ApplyTuning(champParams)
 		sm.EnableAutoBasal = false
 
@@ -194,6 +195,7 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 			if step.BasalRateUHr >= 0 {
 				sm.SetBasalRate(step.BasalRateUHr)
 			}
+			sm.OP5StateOverride = step.OP5BasalState
 			sm.SetTimeSinceMeal(step.TimeSinceMeal)
 
 			var stepTime time.Time
@@ -258,6 +260,7 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 			if step.BasalRateUHr >= 0 {
 				sm.SetBasalRate(step.BasalRateUHr)
 			}
+			sm.OP5StateOverride = step.OP5BasalState
 			sm.SetTimeSinceMeal(step.TimeSinceMeal)
 
 			var stepTime time.Time

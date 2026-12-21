@@ -691,6 +691,11 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	champParams := FetchChampionParameters()
 	hasCalibrated := HasCalibratedChampion()
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(pumpProfile.SupportsAutoBasal, mode))
+	{
+		dbConn := getDB()
+		uSettings := getUserSettingsFromConn(dbConn)
+		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHr(dbConn, basalRate), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
+	}
 
 	if len(simHistory) > 0 {
 		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {

@@ -425,6 +425,10 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 	devTL := loadDeviceTimeline(conn)
 	devAtStart := devTL.At(startUTC)
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(devAtStart.Pump.SupportsAutoBasal, firstSrc))
+	{
+		uSettings := getUserSettingsFromConn(conn)
+		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, startUTC, basalRate), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
+	}
 
 	simStartTime := startUTC
 	if t0, err := parseFlexibleTimestamp(simHistory[0].Timestamp); err == nil {
@@ -661,6 +665,10 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	devTL := loadDeviceTimeline(conn)
 	devAtStart := devTL.At(startUTC)
 	enkf := filter.NewEnKF(weight, basalRate, initialTSM, startBG, champParams, filter.AutoBasalEnabled(devAtStart.Pump.SupportsAutoBasal, mode))
+	{
+		uSettings := getUserSettingsFromConn(conn)
+		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, decisionTime, basalRate), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
+	}
 
 	simStartTime := startUTC
 	if len(simHistory) > 0 {

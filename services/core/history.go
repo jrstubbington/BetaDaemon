@@ -334,12 +334,34 @@ func configureDB(conn *sql.DB) {
 
 	// Seed defaults if not already set
 	for k, v := range map[string]float64{
-		"icr":       10.0,  // 1U per 10g carbs
-		"cf":        40.0,  // 1U per 40 mg/dL above target
-		"target_bg": 110.0, // Target BG in mg/dL
+		"icr":                 10.0,  // 1U per 10g carbs
+		"cf":                  40.0,  // 1U per 40 mg/dL above target
+		"target_bg":           110.0, // Target BG in mg/dL
+		"max_auto_basal_rate": 6.0,   // Omnipod 5 SmartAdjust max basal ceiling (U/hr)
 	} {
 		conn.Exec(`INSERT OR IGNORE INTO user_settings (key, value) VALUES (?, ?)`, k, v)
 	}
+
+	// Omnipod 5 Automated Mode state intervals & daily insulin totals from Glooko
+	// (additive, idempotent; matches services/collector/db.go).
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS op5_basal_states (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		start_ts DATETIME NOT NULL,
+		end_ts DATETIME NOT NULL,
+		state TEXT NOT NULL CHECK (state IN ('automated', 'automated_max', 'automated_suspend', 'limited', 'manual')),
+		source TEXT NOT NULL DEFAULT 'glooko',
+		UNIQUE(start_ts, end_ts, state)
+	)`)
+	_, _ = conn.Exec(`CREATE INDEX IF NOT EXISTS idx_op5_basal_states_range ON op5_basal_states(start_ts, end_ts)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS glooko_daily_insulin (
+		day_date TEXT PRIMARY KEY,
+		basal_units REAL NOT NULL DEFAULT 0,
+		bolus_units REAL NOT NULL DEFAULT 0,
+		total_units REAL NOT NULL DEFAULT 0,
+		auto_mode_pct REAL NOT NULL DEFAULT 0,
+		manual_mode_pct REAL NOT NULL DEFAULT 0,
+		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
 
 	// Ablation study results — stores per-config learned parameters and RMSE
 	// for leave-one-out feature ablation studies (paper defense)
@@ -452,13 +474,14 @@ func configureDB(conn *sql.DB) {
 
 // UserSettings holds the user's clinical ratios
 type UserSettings struct {
-	ICR      float64 `json:"icr"`       // Insulin-to-carb ratio (grams per unit)
-	CF       float64 `json:"cf"`        // Correction factor (mg/dL per unit)
-	TargetBG float64 `json:"target_bg"` // Target blood glucose
+	ICR              float64 `json:"icr"`                 // Insulin-to-carb ratio (grams per unit)
+	CF               float64 `json:"cf"`                  // Correction factor (mg/dL per unit)
+	TargetBG         float64 `json:"target_bg"`           // Target blood glucose
+	MaxAutoBasalRate float64 `json:"max_auto_basal_rate"` // Omnipod 5 SmartAdjust max basal ceiling (U/hr)
 }
 
 func getUserSettingsFromConn(conn *sql.DB) UserSettings {
-	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0}
+	settings := UserSettings{ICR: 10.0, CF: 40.0, TargetBG: 110.0, MaxAutoBasalRate: 6.0}
 	if conn == nil {
 		return settings
 	}
@@ -489,9 +512,119 @@ func getUserSettingsFromConn(conn *sql.DB) UserSettings {
 			if value >= 70.0 && value <= 180.0 {
 				settings.TargetBG = value
 			}
+		case "max_auto_basal_rate":
+			if value >= 0.5 && value <= 15.0 {
+				settings.MaxAutoBasalRate = value
+			}
 		}
 	}
 	return settings
+}
+
+// ComputeRollingAdaptiveBasalUHr estimates the Omnipod 5 adaptive basal baseline
+// from the most recent 14 days of TDI: (rolling_tdi * 0.50) / 24.0.
+// Falls back to insulin_doses + basal_rates, then fallbackBasal (or 1.0 U/hr).
+func ComputeRollingAdaptiveBasalUHr(conn *sql.DB, fallbackBasal float64) float64 {
+	return ComputeRollingAdaptiveBasalUHrAt(conn, time.Now().UTC(), fallbackBasal)
+}
+
+// ComputeRollingAdaptiveBasalUHrAt is the strictly causal form of
+// ComputeRollingAdaptiveBasalUHr, bounding all queries to strictly before asOf.
+func ComputeRollingAdaptiveBasalUHrAt(conn *sql.DB, asOf time.Time, fallbackBasal float64) float64 {
+	clampAdaptive := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			if fallbackBasal > 0 {
+				v = fallbackBasal
+			} else {
+				v = 1.0
+			}
+		}
+		if v < 0.2 {
+			return 0.2
+		}
+		if v > 15.0 {
+			return 15.0
+		}
+		return v
+	}
+	if conn == nil {
+		return clampAdaptive(fallbackBasal)
+	}
+	if asOf.IsZero() {
+		asOf = time.Now().UTC()
+	} else {
+		asOf = asOf.UTC()
+	}
+
+	// 1. Prefer Glooko authoritative daily insulin totals strictly before asOf's UTC date.
+	asOfDate := asOf.Format("2006-01-02")
+	rows, err := conn.Query(`SELECT total_units FROM glooko_daily_insulin WHERE total_units > 0 AND day_date < ? ORDER BY day_date DESC LIMIT 14`, asOfDate)
+	if err == nil {
+		var sum float64
+		var count int
+		for rows.Next() {
+			var u float64
+			if scanErr := rows.Scan(&u); scanErr == nil && u > 0 {
+				sum += u
+				count++
+			}
+		}
+		rows.Close()
+		if count > 0 {
+			avgTDI := sum / float64(count)
+			return clampAdaptive((avgTDI * 0.50) / 24.0)
+		}
+	}
+
+	// 2. Fallback: estimate 14d rolling TDI from logged boluses + average programmed basal
+	// strictly inside [asOf-14d, asOf). Require >= 3 active days so sparse/synthetic
+	// windows cleanly preserve fallbackBasal.
+	var bolusSum float64
+	var activeDays int
+	cutoffStart := asOf.Add(-14 * 24 * time.Hour).Format("2006-01-02 15:04:05")
+	cutoffEnd := asOf.Format("2006-01-02 15:04:05")
+	if err := conn.QueryRow(`
+		SELECT COALESCE(SUM(units), 0), COUNT(DISTINCT substr(timestamp, 1, 10))
+		FROM insulin_doses
+		WHERE units > 0 AND LOWER(COALESCE(type,'')) != 'basal'
+		  AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+	`, cutoffStart, cutoffEnd).Scan(&bolusSum, &activeDays); err == nil && activeDays >= 3 {
+		var avgBasal float64
+		_ = conn.QueryRow(`
+			SELECT COALESCE(AVG(rate_u_hr), 0) FROM basal_rates
+			WHERE rate_u_hr > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
+		`, cutoffStart, cutoffEnd).Scan(&avgBasal)
+		if avgBasal <= 0 {
+			if fallbackBasal > 0 {
+				avgBasal = fallbackBasal
+			} else {
+				avgBasal = 1.0
+			}
+		}
+		estTDI := (bolusSum / float64(activeDays)) + (24.0 * avgBasal)
+		if estTDI > 0 {
+			return clampAdaptive((estTDI * 0.50) / 24.0)
+		}
+	}
+
+	return clampAdaptive(fallbackBasal)
+}
+
+// configureAutoBasalModel applies the persisted UserSettings (max_auto_basal_rate, target_bg)
+// and rolling 14-day TDI adaptive baseline to a Stubbington model instance.
+func configureAutoBasalModel(sm *stubbington.StubbingtonModel, conn *sql.DB) {
+	configureAutoBasalModelAt(sm, conn, time.Now().UTC())
+}
+
+// configureAutoBasalModelAt is the strictly causal form of configureAutoBasalModel.
+func configureAutoBasalModelAt(sm *stubbington.StubbingtonModel, conn *sql.DB, asOf time.Time) {
+	if sm == nil {
+		return
+	}
+	settings := getUserSettingsFromConn(conn)
+	sm.MaxAutoBasalRateUHr = settings.MaxAutoBasalRate
+	sm.TargetBG = settings.TargetBG
+	sm.AdaptiveBasalRateUHr = ComputeRollingAdaptiveBasalUHrAt(conn, asOf, sm.BasalRateUHr)
 }
 
 func GetUserSettings() UserSettings {
@@ -576,10 +709,15 @@ func SaveUserSettings(s UserSettings) error {
 			_ = tx.Rollback()
 		}
 	}()
+	maxAutoBasal := s.MaxAutoBasalRate
+	if maxAutoBasal <= 0 {
+		maxAutoBasal = 6.0
+	}
 	for k, v := range map[string]float64{
-		"icr":       s.ICR,
-		"cf":        s.CF,
-		"target_bg": s.TargetBG,
+		"icr":                 s.ICR,
+		"cf":                  s.CF,
+		"target_bg":           s.TargetBG,
+		"max_auto_basal_rate": maxAutoBasal,
 	} {
 		if _, err = tx.Exec(`INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)`, k, v); err != nil {
 			return err
@@ -2320,7 +2458,86 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 	// then spread extended-wave boluses so equal 5-min wave buckets are preserved intact.
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
 	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
+	applyOP5BasalStatesToHistory(db, startBucket, out, nowCutoff)
 	return out
+}
+
+// op5BasalStatePriority ranks overlapping OP5 basal state intervals when
+// mapping them onto a 5-minute replay bucket (automated_max > automated_suspend > automated > manual).
+func op5BasalStatePriority(state string) int {
+	switch state {
+	case "automated_max":
+		return 4
+	case "automated_suspend":
+		return 3
+	case "automated":
+		return 2
+	case "limited":
+		return 1
+	case "manual":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	endBucket := startBucket.Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.Before(endBucket) {
+		endBucket = maxEnd
+	}
+	queryStart := startBucket.UTC().Format("2006-01-02 15:04:05")
+	queryEnd := endBucket.UTC().Format("2006-01-02 15:04:05")
+	rows, err := conn.Query(
+		`SELECT start_ts, end_ts, state FROM op5_basal_states
+		 WHERE datetime(end_ts) > datetime(?) AND datetime(start_ts) < datetime(?)
+		 ORDER BY datetime(start_ts) ASC`,
+		queryStart, queryEnd,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	priorities := make([]int, len(history))
+	for rows.Next() {
+		var startStr, endStr, state string
+		if scanErr := rows.Scan(&startStr, &endStr, &state); scanErr != nil {
+			continue
+		}
+		prio := op5BasalStatePriority(state)
+		if prio == 0 {
+			continue
+		}
+		sTS, err1 := parseFlexibleTimestamp(startStr)
+		eTS, err2 := parseFlexibleTimestamp(endStr)
+		if err1 != nil || err2 != nil || !eTS.After(sTS) {
+			continue
+		}
+		sTS, eTS = sTS.UTC(), eTS.UTC()
+		firstIdx := int(math.Floor(sTS.Sub(startBucket).Minutes() / 5.0))
+		if firstIdx < 0 {
+			firstIdx = 0
+		}
+		lastIdx := int(math.Ceil(eTS.Sub(startBucket).Minutes() / 5.0))
+		if lastIdx > len(history) {
+			lastIdx = len(history)
+		}
+		for i := firstIdx; i < lastIdx; i++ {
+			bStart := startBucket.Add(time.Duration(i*5) * time.Minute)
+			bEnd := bStart.Add(5 * time.Minute)
+			if !bEnd.After(sTS) || !bStart.Before(eTS) {
+				continue
+			}
+			if prio > priorities[i] {
+				priorities[i] = prio
+				history[i].OP5BasalState = state
+			}
+		}
+	}
 }
 
 // UpcomingEventsSummary summarizes future-scheduled meals/boluses and active extended

@@ -1072,6 +1072,7 @@ export interface ClinicalSettings {
   icr: number;
   cf: number;
   target_bg: number;
+  max_auto_basal_rate?: number;
 }
 
 export interface ResidualBucketStats {
