@@ -138,7 +138,7 @@ func TestSeedChampionDryRunAndApplyAndRevert(t *testing.T) {
 	if err := db.QueryRow(`
 		SELECT COUNT(*) FROM patient_parameters
 		WHERE is_champion = 1 AND model_version = 'stubbington_map_v4'
-		  AND eval_rmse > 0 AND eval_rmse <= 65.0
+		  AND eval_rmse > 0 AND eval_rmse <= 250.0
 		  AND p_is > 0.38 AND p_is < 2.95 AND p_egp > 0.52 AND p_egp < 1.78
 	`).Scan(&validCount); err != nil {
 		t.Fatalf("validChampionWhere check: %v", err)
@@ -194,8 +194,8 @@ func TestSeedChampionRejectsInvalidEvalRMSEAndEmptyFallback(t *testing.T) {
 	if err := runSeed(seedOptions{DBPath: dbPath, Apply: true, EvalRMSE: 0}, &out); err == nil {
 		t.Fatalf("expected error for eval-rmse=0")
 	}
-	if err := runSeed(seedOptions{DBPath: dbPath, Apply: true, EvalRMSE: 70.0}, &out); err == nil {
-		t.Fatalf("expected error for eval-rmse=70.0")
+	if err := runSeed(seedOptions{DBPath: dbPath, Apply: true, EvalRMSE: 260.0}, &out); err == nil {
+		t.Fatalf("expected error for eval-rmse=260.0")
 	}
 
 	// Applying to an empty table falls back to GSymp=0.1524 / GWithdraw=0.1997 cleanly.

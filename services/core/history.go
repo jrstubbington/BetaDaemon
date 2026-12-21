@@ -3724,7 +3724,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 	return data, nil
 }
 
-const validChampionWhere = `is_champion = 1 AND model_version = 'stubbington_map_v4' AND eval_rmse > 0 AND eval_rmse <= 65.0 AND p_is > 0.38 AND p_is < 2.95 AND p_egp > 0.52 AND p_egp < 1.78`
+const validChampionWhere = `is_champion = 1 AND model_version = 'stubbington_map_v4' AND eval_rmse > 0 AND eval_rmse <= 250.0 AND p_is > 0.38 AND p_is < 2.95 AND p_egp > 0.52 AND p_egp < 1.78`
 
 // HasCalibratedChampion reports whether a valid, non-boundary-pinned stubbington_map_v4
 // champion exists in patient_parameters.

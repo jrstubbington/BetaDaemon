@@ -256,8 +256,8 @@ func runSeed(opts seedOptions, out io.Writer) error {
 		return fmt.Errorf("resolve db path: %w", err)
 	}
 	if opts.RevertID <= 0 {
-		if opts.EvalRMSE <= 0 || opts.EvalRMSE > 65.0 {
-			return fmt.Errorf("eval-rmse %.4f violates validChampionWhere (must be > 0 and <= 65.0)", opts.EvalRMSE)
+		if opts.EvalRMSE <= 0 || opts.EvalRMSE > 250.0 {
+			return fmt.Errorf("eval-rmse %.4f violates validChampionWhere (must be > 0 and <= 250.0)", opts.EvalRMSE)
 		}
 	}
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -56,5 +57,37 @@ func TestFormatCalibrationStatus(t *testing.T) {
 	}
 	if s := formatCalibrationStatus(true, 35.8, 32.7, ""); !strings.HasPrefix(s, "Promoted") {
 		t.Errorf("unexpected %q", s)
+	}
+}
+
+func TestPromotedHighRMSEChampionPersistsAndIsCalibrated(t *testing.T) {
+	setupTestDB(t)
+
+	params := optimizer.DefaultStubbingtonParams()
+	params[0] = 1.35  // ISM
+	params[1] = 1.15  // GER
+	params[2] = 0.92  // EGP
+	params[16] = 0.88 // Ktr
+
+	if err := SaveChallengerParameters(params, 76.36, true); err != nil {
+		t.Fatalf("SaveChallengerParameters: %v", err)
+	}
+	if !HasCalibratedChampion() {
+		t.Fatalf("expected HasCalibratedChampion() == true for promoted RMSE=76.36 champion")
+	}
+	got := FetchChampionParameters()
+	for _, tc := range []struct {
+		idx  int
+		name string
+		want float64
+	}{
+		{0, "ISM", 1.35},
+		{1, "GER", 1.15},
+		{2, "EGP", 0.92},
+		{16, "Ktr", 0.88},
+	} {
+		if math.Abs(got[tc.idx]-tc.want) > 1e-9 {
+			t.Errorf("%s = %.4f, want %.4f (must not fall back to Population Baseline 1.0)", tc.name, got[tc.idx], tc.want)
+		}
 	}
 }
