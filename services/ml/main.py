@@ -47,7 +47,7 @@ if os.path.exists(MODEL_PATH):
         print(f"Warning: Failed to load {MODEL_PATH} (fresh weights will be used): {e}")
 
 # Initialize the optimizer
-optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-2)
+optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-3)
 
 model.eval()
 

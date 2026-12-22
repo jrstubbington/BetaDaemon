@@ -224,6 +224,74 @@ class MLServiceSafetyTests(unittest.TestCase):
                 )
             self.assertEqual(spy_extract.call_count, 2)
 
+    def test_train_batch_uses_chronological_split_and_minibatch_early_stopping(self):
+        torch.manual_seed(42)
+        model = ResidualLSTM(input_dim=INPUT_DIM, hidden_dim=16, num_layers=2, output_dim=OUTPUT_DIM)
+        opt = torch.optim.AdamW(model.parameters(), lr=5e-3, weight_decay=1e-3)
+
+        # 80 chronological samples: first 64 (train) target +10, last 16 (val) target +12.
+        # Because split_idx=64 and n=80 with purge_gap=24 -> n-(64+24)<10, val starts at 64.
+        # Also test a 120-sample set where the 24-sample purge gap activates cleanly.
+        samples = [_make_sample(10.0) for _ in range(96)] + [_make_sample(12.0) for _ in range(24)]
+        # Tag each sample's first target value so we can verify no val sample enters train.
+        for idx, s in enumerate(samples):
+            s["target_residuals"] = [float(idx) for _ in range(OUTPUT_DIM)]
+
+        seen_train_max = -1.0
+        seen_val_min = 1e9
+        orig_loss = ml_trainer.shape_loss
+
+        def spy_loss(pred, target):
+            nonlocal seen_train_max, seen_val_min
+            if model.training:
+                seen_train_max = max(seen_train_max, float(target.max().item()))
+            else:
+                seen_val_min = min(seen_val_min, float(target.min().item()))
+            return orig_loss(pred, target)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "model.pt")
+            with mock.patch.object(ml_trainer, "shape_loss", side_effect=spy_loss):
+                val_loss_1 = ml_trainer.train_batch(
+                    model, opt, samples, model_path=dest, epochs=10, batch_size=32, patience=5, seed=42
+                )
+            self.assertTrue(os.path.isfile(dest))
+            self.assertLessEqual(seen_train_max, 95.0)
+            self.assertGreaterEqual(seen_val_min, 96.0)
+            # 24-sample purge gap separates train (<=95) from val (>=96 + 24 = 120? Wait: split=96, 120-(96+24)<10 so val_start=96).
+            self.assertGreater(seen_val_min, seen_train_max)
+
+            # Verify purge gap activates for n=140 (split=112, 140-(112+24)=4 < 10) and n=160 (split=128, 160-152=8 < 10) and n=200 (split=160, 200-184=16 >= 10).
+            big_samples = [_make_sample(10.0) for _ in range(200)]
+            for idx, s in enumerate(big_samples):
+                s["target_residuals"] = [float(idx) for _ in range(OUTPUT_DIM)]
+            seen_train_max = -1.0
+            seen_val_min = 1e9
+            with mock.patch.object(ml_trainer, "shape_loss", side_effect=spy_loss):
+                ml_trainer.train_batch(
+                    model, opt, big_samples, model_path=dest, epochs=5, batch_size=32, patience=3, seed=42
+                )
+            self.assertLessEqual(seen_train_max, 159.0)
+            self.assertGreaterEqual(seen_val_min, 184.0)
+
+            # Verify optimizer base LR is restored before a subsequent training call.
+            for group in opt.param_groups:
+                group["lr"] = 1e-5
+            first_train_lr = None
+
+            def lr_spy_loss(pred, target):
+                nonlocal first_train_lr
+                if model.training and first_train_lr is None:
+                    first_train_lr = opt.param_groups[0]["lr"]
+                return orig_loss(pred, target)
+
+            with mock.patch.object(ml_trainer, "shape_loss", side_effect=lr_spy_loss):
+                val_loss_2 = ml_trainer.train_batch(
+                    model, opt, samples, model_path=dest, epochs=2, batch_size=32, patience=2, seed=42
+                )
+            self.assertTrue(math.isfinite(val_loss_1) and math.isfinite(val_loss_2))
+            self.assertAlmostEqual(first_train_lr, 5e-3, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

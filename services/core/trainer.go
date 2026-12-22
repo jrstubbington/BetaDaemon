@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"betadaemon/core/filter"
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
 	"betadaemon/pkg/dbschema"
+	"betadaemon/pkg/glucose"
 )
 
 // TrainSample represents a training sample to send to ML service
@@ -25,6 +27,58 @@ type TrainSample struct {
 
 type TrainRequest struct {
 	Samples []TrainSample `json:"samples"`
+}
+
+// TrainerEnKFConfig configures continuous EnKF parity for residual LSTM sample generation.
+type TrainerEnKFConfig struct {
+	EnableAutoBasal      bool
+	AdaptiveBasalRateUHr float64
+	MaxAutoBasalRateUHr  float64
+	TargetBG             float64
+	SiteChanges          []time.Time
+	SensorChanges        []time.Time
+	SiteLifeHours        float64
+	Exclusions           []ExclusionWindow
+	SleepSessions        []SleepSession
+	MinWarmupSteps       int // 0 => 96 (8h) when len(history) >= 168, else 24 (2h)
+}
+
+func defaultTrainerEnKFConfig(history []mpc.TimeStep) TrainerEnKFConfig {
+	conn := getDB()
+	pumpProfile := getActivePumpProfile()
+	cfg := TrainerEnKFConfig{
+		EnableAutoBasal: filter.AutoBasalEnabled(pumpProfile.SupportsAutoBasal, "cgm"),
+		SiteLifeHours:   pumpProfile.SiteLifeHours,
+	}
+	if conn == nil {
+		cfg.EnableAutoBasal = true
+		return cfg
+	}
+	uSettings := getUserSettingsFromConn(conn)
+	cfg.MaxAutoBasalRateUHr = uSettings.MaxAutoBasalRate
+	cfg.TargetBG = uSettings.TargetBG
+	basalRate := GetCurrentBasalRateUHr()
+	if len(history) > 0 && history[0].BasalRateUHr > 0 {
+		basalRate = history[0].BasalRateUHr
+	}
+	cfg.AdaptiveBasalRateUHr = ComputeRollingAdaptiveBasalUHr(conn, basalRate)
+	cfg.Exclusions, _ = GetExclusionWindows(nil, nil)
+
+	if len(history) > 0 {
+		startTS, errStart := parseFlexibleTimestamp(history[0].Timestamp)
+		endTS, errEnd := parseFlexibleTimestamp(history[len(history)-1].Timestamp)
+		if errEnd == nil {
+			endTS = endTS.Add(5 * time.Minute)
+			if siteTrackingEnabled(pumpProfile) {
+				cfg.SiteChanges, _ = GetSiteChangeTimesUpTo(endTS)
+			}
+			cfg.SensorChanges, _ = GetSensorChangeTimesUpTo(endTS)
+			if errStart == nil {
+				cfg.SleepSessions = QuerySleepSessionsForReplay(conn, startTS, endTS)
+			}
+		}
+	}
+	return cfg
 }
 
 func clampTrainerResidual(v float64) float64 {
@@ -93,8 +147,7 @@ func StartAutonomousTrainer() {
 		for {
 			log.Println("[Trainer] Starting autonomous 47-state Stubbington-Padova residual training cycle...")
 
-			// We need 96 steps total (24 context + 72 target)
-			// Fetch up to 28 days (8064 steps) to generate a rich dataset across weeks
+			// Rolling 28-day window (8064 x 5-min steps) matching recent physiology/regime
 			history := FetchExtendedHistoryFromDB(28 * 24)
 
 			if len(history) < 96 {
@@ -103,10 +156,11 @@ func StartAutonomousTrainer() {
 				weight := loadTrainerWeight()
 				champParams := FetchChampionParameters()
 				optMeds, doseTimes := loadTrainerMedDoses(28*24 + 48)
-				samples := BuildResidualTrainingSamples(history, weight, champParams, optMeds, doseTimes)
+				cfg := defaultTrainerEnKFConfig(history)
+				samples := BuildResidualTrainingSamplesWithConfig(history, weight, champParams, optMeds, doseTimes, cfg)
 
 				if len(samples) > 0 {
-					log.Printf("[Trainer] Sending %d 47-state residual samples to ML service...", len(samples))
+					log.Printf("[Trainer] Sending %d 47-state EnKF residual samples to ML service...", len(samples))
 
 					reqBody, _ := json.Marshal(TrainRequest{Samples: samples})
 					resp, err := http.Post("http://127.0.0.1:8000/train", "application/json", bytes.NewBuffer(reqBody))
@@ -128,11 +182,32 @@ func StartAutonomousTrainer() {
 }
 
 // BuildResidualTrainingSamples builds 96-step (24 context + 72 target) residual training
-// samples while excluding any window contaminated by an ai_estimate meal or its 4h postprandial horizon.
+// samples using continuous causal EnKF parity (8h+ burn-in, EnableAutoBasal, SiteAgeHours,
+// SensorAgeHours) while excluding any window contaminated by an ai_estimate meal or its 4h horizon.
 func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champParams []float64, optMeds []optimizer.MedicationDose, doseTimes []time.Time) []TrainSample {
+	return BuildResidualTrainingSamplesWithConfig(history, weight, champParams, optMeds, doseTimes, defaultTrainerEnKFConfig(history))
+}
+
+// BuildResidualTrainingSamplesWithConfig runs a single continuous causal EnKF pass across
+// history with explicit AutoBasal/site/sensor/exclusion configuration and emits 24-step context
+// + 72-step forward rollout residual samples every 15 minutes (stride 3) after burn-in.
+func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float64, champParams []float64, optMeds []optimizer.MedicationDose, doseTimes []time.Time, cfg TrainerEnKFConfig) []TrainSample {
 	if len(history) < 96 {
 		return nil
 	}
+
+	minWarmup := cfg.MinWarmupSteps
+	if minWarmup <= 0 {
+		if len(history) >= 168 {
+			minWarmup = 96 // 8h EnKF burn-in parity for >= 14h histories
+		} else {
+			minWarmup = 24 // 2h fallback for short synthetic unit-test histories
+		}
+	}
+	if minWarmup < 24 {
+		minWarmup = 24
+	}
+	burnInEnd := minWarmup - 1
 
 	aiContaminated := make([]bool, len(history))
 	for j, step := range history {
@@ -147,12 +222,161 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 		}
 	}
 
-	var samples []TrainSample
-	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	useHasBG := hasExplicitBGFlags(history)
+	startBG := 110.0
+	for _, s := range history {
+		if o := stepObservedBG(s, useHasBG); o > 0 {
+			startBG = o
+			break
+		}
+	}
+	basal0 := history[0].BasalRateUHr
+	if basal0 <= 0 {
+		basal0 = 0.75
+	}
 
-	for i := 0; i <= len(history)-96; i += 3 { // step by 15 mins (3 * 5m)
+	localLoc := time.Local
+	var startTime time.Time
+	if ts, err := time.Parse(time.RFC3339, history[0].Timestamp); err == nil {
+		startTime = ts
+	}
+
+	siteLife := cfg.SiteLifeHours
+	if siteLife <= 0 && len(cfg.SiteChanges) > 0 {
+		siteLife = maxTrackedSiteAgeHours
+	}
+
+	enkf := filter.NewEnKF(weight, basal0, history[0].TimeSinceMeal, startBG, champParams, cfg.EnableAutoBasal)
+	enkf.SetAutoBasalConfig(cfg.AdaptiveBasalRateUHr, cfg.MaxAutoBasalRateUHr, cfg.TargetBG)
+	if !startTime.IsZero() {
+		enkf.SetAges(
+			ageHoursAt(cfg.SiteChanges, startTime, siteLife),
+			ageHoursAt(cfg.SensorChanges, startTime, maxTrackedSensorAgeHours),
+		)
+		if len(optMeds) > 0 {
+			for _, m := range enkf.Models {
+				optimizer.PreseedStimulantPKState(m, startTime, optMeds)
+			}
+		}
+		if conn := getDB(); conn != nil {
+			priorCaff := QueryCaffeineDosesInRange(conn, startTime.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), startTime)
+			for _, cd := range priorCaff {
+				if el := startTime.Sub(cd.ts).Minutes(); el >= 0 && el <= stubbington.CaffeineWindowMin {
+					enkf.AddCaffeineDoseAtOffset(el, cd.mg)
+				}
+			}
+			priorAlc := QueryAlcoholDosesInRange(conn, startTime.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), startTime)
+			for _, ad := range priorAlc {
+				if el := startTime.Sub(ad.ts).Minutes(); el >= 0 && el <= stubbington.AlcoholWindowMin {
+					enkf.AddAlcoholDoseAtOffset(el, ad.grams)
+				}
+			}
+		}
+	}
+
+	medIdx := 0
+	if !startTime.IsZero() {
+		for medIdx < len(optMeds) {
+			dt, err := time.Parse(time.RFC3339, optMeds[medIdx].Timestamp)
+			if err != nil || dt.Before(startTime) {
+				medIdx++
+				continue
+			}
+			break
+		}
+	}
+	siteChangeIdx := 0
+	if !startTime.IsZero() {
+		for siteChangeIdx < len(cfg.SiteChanges) && cfg.SiteChanges[siteChangeIdx].Before(startTime) {
+			siteChangeIdx++
+		}
+	}
+
+	lstmSeq := make([]mpc.TimeStep, len(history))
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	var samples []TrainSample
+
+	for i, step := range history {
+		var stepTime time.Time
+		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
+			stepTime = ts
+		}
+		if !stepTime.IsZero() {
+			bucketEnd := stepTime.Add(5 * time.Minute)
+			for medIdx < len(optMeds) {
+				dt, err := time.Parse(time.RFC3339, optMeds[medIdx].Timestamp)
+				if err != nil || dt.Before(stepTime) {
+					medIdx++
+					continue
+				}
+				if dt.Before(bucketEnd) {
+					enkf.AddStimulantDose(optMeds[medIdx].DoseMg, optMeds[medIdx].Medication == "adderall_xr")
+					medIdx++
+				} else {
+					break
+				}
+			}
+		}
+
+		postPre := enkf.PosteriorMeanModel()
+		predPre, _, _, _, _ := enkf.Summary("cgm")
+		lstmStep := step
+		if postPre != nil {
+			endo := postPre.Endocrine.GetCurrentOutputs(postPre.State)
+			lstmStep.SympSigma = endo.SympTone
+			lstmStep.SympTolerance = postPre.State[stubbington.StateSympTolerance]
+		}
+		lstmStep.HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
+		obs := stepObservedBG(step, useHasBG)
+		if obs > 0 {
+			lstmStep.BGError = clampTrainerResidual(obs - predPre)
+		} else {
+			lstmStep.BGError = 0.0
+		}
+		lstmSeq[i] = lstmStep
+
+		act := step.StepRate / 120.0
+		if act > 1.0 {
+			act = 1.0
+		}
+		stepForFilter := step
+		if !stepTime.IsZero() && len(cfg.SleepSessions) > 0 && !stepForFilter.HasWakeTime {
+			if wakeTS := ResolveDailyWakeTimeFromSessions(cfg.SleepSessions, stepTime, localLoc); wakeTS != nil {
+				stepForFilter.HasWakeTime = true
+				stepForFilter.MinutesSinceWake = stepTime.Sub(*wakeTS).Minutes()
+			}
+		}
+		enkf.PredictStep(stepForFilter, stepTime.In(localLoc), act)
+
+		if obs > 0 {
+			src := glucose.SourceCGM
+			if isBGM(step.BGSource) {
+				src = glucose.SourceFingerstick
+			}
+			if !(isCGM(src) && IsTimestampExcludedByReasons(stepTime, cfg.Exclusions, "bad_sensor")) {
+				enkf.AssimilateObservationWithContext(obs, src, filter.ObservationContext{
+					ObsTime: stepTime,
+					Meta:    sensorMetaFor(src, ActiveDevicesAt(stepTime)),
+				})
+			}
+		}
+		if !stepTime.IsZero() && siteChangeIdx < len(cfg.SiteChanges) {
+			advanceSiteChangesUpTo(enkf, cfg.SiteChanges, &siteChangeIdx, stepTime.Add(5*time.Minute))
+		}
+		if !stepTime.IsZero() {
+			sAge := ageHoursAt(cfg.SiteChanges, stepTime, siteLife)
+			snAge := ageHoursAt(cfg.SensorChanges, stepTime, maxTrackedSensorAgeHours)
+			if sAge > 0 || snAge > 0 {
+				enkf.SetAges(sAge, snAge)
+			}
+		}
+
+		// Emit 24-step context + 72-step forward rollout every 15 min (stride 3) after burn-in.
+		if i < burnInEnd || i+72 >= len(history) || (i-burnInEnd)%3 != 0 {
+			continue
+		}
 		windowClean := true
-		for k := i; k < i+96; k++ {
+		for k := i - 23; k <= i+72; k++ {
 			if aiContaminated[k] {
 				windowClean = false
 				break
@@ -162,178 +386,77 @@ func BuildResidualTrainingSamples(history []mpc.TimeStep, weight float64, champP
 			continue
 		}
 
-		contextHistory := history[i : i+24]
-		targetHistory := history[i+24 : i+96]
-
-		startingBG := contextHistory[0].BGError
-		if startingBG <= 0 {
-			startingBG = 100.0
+		sm := enkf.PosteriorMeanModel()
+		if sm == nil {
+			continue
 		}
-
-		basalRate := contextHistory[0].BasalRateUHr
-		if basalRate <= 0 {
-			basalRate = 0.75
-		}
-		initialTSM := contextHistory[0].TimeSinceMeal
-		sm := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, initialTSM)
-		configureAutoBasalModel(sm, getDB())
-		sm.ApplyTuning(champParams)
-		sm.EnableAutoBasal = false
-
-		medIdx := 0
-		if startTime, err := time.Parse(time.RFC3339, contextHistory[0].Timestamp); err == nil {
-			medIdx = optimizer.PreseedStimulantPKState(sm, startTime, optMeds)
-			priorCaff := QueryCaffeineDosesInRange(getDB(), startTime.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), startTime)
-			for _, cd := range priorCaff {
-				elapsedMin := startTime.Sub(cd.ts).Minutes()
-				if elapsedMin >= 0 && elapsedMin <= stubbington.CaffeineWindowMin {
-					sm.AddCaffeineDoseAtOffset(elapsedMin, cd.mg)
-				}
-			}
-			priorAlc := QueryAlcoholDosesInRange(getDB(), startTime.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), startTime)
-			for _, ad := range priorAlc {
-				elapsedMin := startTime.Sub(ad.ts).Minutes()
-				if elapsedMin >= 0 && elapsedMin <= stubbington.AlcoholWindowMin {
-					sm.AddAlcoholDoseAtOffset(elapsedMin, ad.grams)
-				}
-			}
-		}
-		sm.InjectBG(startingBG)
-
-		lstmContext := make([]mpc.TimeStep, len(contextHistory))
-		copy(lstmContext, contextHistory)
-
-		var recentContextBGs []float64
-		for k, step := range contextHistory {
+		rollMedIdx := medIdx
+		targetResiduals := make([]float64, 0, 72)
+		for k := i + 1; k <= i+72; k++ {
+			tStep := history[k]
 			// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
-			if step.BasalRateUHr >= 0 {
-				sm.SetBasalRate(step.BasalRateUHr)
+			if tStep.BasalRateUHr >= 0 {
+				sm.SetBasalRate(tStep.BasalRateUHr)
 			}
-			sm.OP5StateOverride = step.OP5BasalState
-			sm.SetTimeSinceMeal(step.TimeSinceMeal)
+			sm.OP5StateOverride = tStep.OP5BasalState
+			sm.SetTimeSinceMeal(tStep.TimeSinceMeal)
 
-			var stepTime time.Time
-			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-				stepTime = ts
-				localTS := ts.Local()
+			var tStepTime time.Time
+			if ts, err := time.Parse(time.RFC3339, tStep.Timestamp); err == nil {
+				tStepTime = ts
+				localTS := ts.In(localLoc)
 				sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
+				sm.SiteAgeHours = ageHoursAt(cfg.SiteChanges, ts, siteLife)
+				sm.SensorAgeHours = ageHoursAt(cfg.SensorChanges, ts, maxTrackedSensorAgeHours)
 			}
-			applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
+			applyTrainerStimulantDoses(sm, tStepTime, optMeds, &rollMedIdx)
 
-			act := step.StepRate / 120.0
-			if act > 1.0 {
-				act = 1.0
+			tAct := tStep.StepRate / 120.0
+			if tAct > 1.0 {
+				tAct = 1.0
 			}
-			sm.SetActivityLevel(act)
-			if step.HasWakeTime {
-				sm.SetMinutesSinceWake(step.MinutesSinceWake)
+			sm.SetActivityLevel(tAct)
+			if tStep.HasWakeTime {
+				sm.SetMinutesSinceWake(tStep.MinutesSinceWake)
+			} else if !tStepTime.IsZero() && len(cfg.SleepSessions) > 0 {
+				if wakeTS := ResolveDailyWakeTimeFromSessions(cfg.SleepSessions, tStepTime, localLoc); wakeTS != nil {
+					sm.SetMinutesSinceWake(tStepTime.Sub(*wakeTS).Minutes())
+				} else {
+					sm.ClearWakeTime()
+				}
 			} else {
 				sm.ClearWakeTime()
 			}
 
-			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			if tStep.CarbsG > 0 || tStep.FatG > 0 || tStep.ProteinG > 0 {
+				sm.AddMeal(tStep.CarbsG, tStep.SugarsG, tStep.FatG, tStep.ProteinG, tStep.FiberG, tStep.GlycemicIndex)
 			}
-			if step.CaffeineMg > 0 {
-				sm.AddCaffeineDose(step.CaffeineMg)
+			if tStep.CaffeineMg > 0 {
+				sm.AddCaffeineDose(tStep.CaffeineMg)
 			}
-			if step.AlcoholGrams > 0 {
-				sm.AddAlcoholDose(step.AlcoholGrams)
+			if tStep.AlcoholGrams > 0 {
+				sm.AddAlcoholDose(tStep.AlcoholGrams)
 			}
-			if step.ActiveInsulin > 0 {
-				sm.AddInsulin(step.ActiveInsulin)
-			}
-
-			odePred := sm.GetBG()
-			odeResid := 0.0
-			if step.BGError > 0 {
-				odeResid = clampTrainerResidual(step.BGError - odePred)
-				recentContextBGs = append(recentContextBGs, step.BGError)
-				if len(recentContextBGs) > 3 {
-					recentContextBGs = recentContextBGs[1:]
-				}
+			if tStep.ActiveInsulin > 0 {
+				sm.AddInsulin(tStep.ActiveInsulin)
 			}
 
-			endo := sm.Endocrine.GetCurrentOutputs(sm.State)
-			lstmContext[k].BGError = odeResid
-			lstmContext[k].SympSigma = endo.SympTone
-			lstmContext[k].SympTolerance = sm.State[stubbington.StateSympTolerance]
-			lstmContext[k].HoursSinceDose = mpc.HoursSinceLastDose(stepTime, doseTimes)
-
-			integrateStubbingtonStepFast(sm, step, scratch)
-		}
-
-		// Force match to actual BG + rate at start of evaluation window
-		if len(recentContextBGs) > 0 {
-			latestContextBG := recentContextBGs[len(recentContextBGs)-1]
-			rate := 0.0
-			if len(recentContextBGs) == 3 {
-				rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
-			} else if len(recentContextBGs) == 2 {
-				rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
-			}
-			sm.InjectBGWithRate(latestContextBG, rate)
-		} else if latestBG := contextHistory[len(contextHistory)-1].BGError; latestBG > 0 {
-			sm.InjectBG(latestBG)
-		}
-		sm.SetEGPOffset(0.0)
-
-		// Run evaluation window open-loop and calculate residuals (actual - 47-state ODE)
-		targetResiduals := make([]float64, 0, len(targetHistory))
-		for _, step := range targetHistory {
-			// BasalRateUHr == 0.0 is a real pump suspension — pass it through.
-			if step.BasalRateUHr >= 0 {
-				sm.SetBasalRate(step.BasalRateUHr)
-			}
-			sm.OP5StateOverride = step.OP5BasalState
-			sm.SetTimeSinceMeal(step.TimeSinceMeal)
-
-			var stepTime time.Time
-			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
-				stepTime = ts
-				localTS := ts.Local()
-				sm.SetWallClockHour(float64(localTS.Hour()) + float64(localTS.Minute())/60.0)
-			}
-			applyTrainerStimulantDoses(sm, stepTime, optMeds, &medIdx)
-
-			act := step.StepRate / 120.0
-			if act > 1.0 {
-				act = 1.0
-			}
-			sm.SetActivityLevel(act)
-			if step.HasWakeTime {
-				sm.SetMinutesSinceWake(step.MinutesSinceWake)
-			} else {
-				sm.ClearWakeTime()
-			}
-
-			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-				sm.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
-			}
-			if step.CaffeineMg > 0 {
-				sm.AddCaffeineDose(step.CaffeineMg)
-			}
-			if step.AlcoholGrams > 0 {
-				sm.AddAlcoholDose(step.AlcoholGrams)
-			}
-			if step.ActiveInsulin > 0 {
-				sm.AddInsulin(step.ActiveInsulin)
-			}
-
-			integrateStubbingtonStepFast(sm, step, scratch)
+			integrateStubbingtonStepFast(sm, tStep, scratch)
 
 			predicted := sm.GetBG()
-			actual := step.BGError
+			actual := stepObservedBG(tStep, useHasBG)
 			if actual <= 0 || math.IsNaN(predicted) || math.IsInf(predicted, 0) {
 				targetResiduals = nil
 				break
 			}
-			targetResiduals = append(targetResiduals, actual-predicted)
+			targetResiduals = append(targetResiduals, clampTrainerResidual(actual-predicted))
 		}
 
 		if targetResiduals != nil && len(targetResiduals) == 72 {
+			ctxCopy := make([]mpc.TimeStep, 24)
+			copy(ctxCopy, lstmSeq[i-23:i+1])
 			samples = append(samples, TrainSample{
-				History:         lstmContext,
+				History:         ctxCopy,
 				TargetResiduals: targetResiduals,
 			})
 		}

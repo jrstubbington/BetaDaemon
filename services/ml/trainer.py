@@ -3,6 +3,7 @@ import os
 import tempfile
 import torch
 import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
 
 from features import OUTPUT_DIM, TARGET_SCALE, extract_sequence
 
@@ -61,14 +62,23 @@ def _is_ai_estimate_sample(sample):
     return False
 
 
-def train_batch(model, optimizer, samples, model_path=None):
+def train_batch(
+    model,
+    optimizer,
+    samples,
+    model_path=None,
+    epochs=120,
+    batch_size=32,
+    patience=20,
+    seed=42,
+):
     if not samples or len(samples) < 2:
         return 0.0
 
     target_path = model_path or MODEL_PATH
     criterion = shape_loss
 
-    # Pre-process all samples into tensors, excluding ai_estimate meals
+    # Pre-process all samples in chronological order, excluding ai_estimate meals
     X_all = []
     Y_all = []
     for sample in samples:
@@ -88,20 +98,46 @@ def train_batch(model, optimizer, samples, model_path=None):
     X_all = torch.tensor(X_all, dtype=torch.float32)
     Y_all = torch.tensor(Y_all, dtype=torch.float32)
 
-    # Shuffle the dataset so the validation set contains a mix of meals and fasting
-    indices = torch.randperm(len(X_all))
-    X_all = X_all[indices]
-    Y_all = Y_all[indices]
-
-    # Split into Train (80%) and Validation (20%)
-    split_idx = int(len(X_all) * 0.8)
+    # Strictly chronological 80/20 split (never shuffle across train/val).
+    # When enough samples exist, insert a 24-sample (6h) purge gap so adjacent
+    # overlapping 6h target horizons cannot leak across the split boundary.
+    n = len(X_all)
+    split_idx = int(n * 0.8)
     if split_idx == 0:
         split_idx = 1
-    if split_idx == len(X_all):
-        split_idx = len(X_all) - 1
+    if split_idx == n:
+        split_idx = n - 1
+
+    purge_gap = 24
+    val_start = split_idx
+    if n >= 60 and n - (split_idx + purge_gap) >= 10:
+        val_start = split_idx + purge_gap
 
     X_train, Y_train = X_all[:split_idx], Y_all[:split_idx]
-    X_val, Y_val = X_all[split_idx:], Y_all[split_idx:]
+    X_val, Y_val = X_all[val_start:], Y_all[val_start:]
+
+    # Restore base LR on each training cycle so prior CosineAnnealingLR runs
+    # don't leave optimizer param_groups pinned at eta_min across /train calls.
+    for group in optimizer.param_groups:
+        base_lr = group.setdefault("initial_lr", float(group.get("lr", 1e-3)))
+        group["lr"] = base_lr
+
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=max(1, epochs),
+        eta_min=1e-5,
+    )
+
+    use_minibatch = batch_size > 0 and split_idx > batch_size
+    if use_minibatch:
+        gen = torch.Generator()
+        gen.manual_seed(seed)
+        loader = DataLoader(
+            TensorDataset(X_train, Y_train),
+            batch_size=batch_size,
+            shuffle=True,
+            generator=gen,
+        )
 
     try:
         # 1. Baseline Evaluation
@@ -112,26 +148,42 @@ def train_batch(model, optimizer, samples, model_path=None):
 
         best_weights = copy.deepcopy(model.state_dict())
         best_val_loss = baseline_val_loss
+        bad_epochs = 0
 
-        # 2. Train on Training Set
-        epochs = 100
-        for epoch in range(epochs):
+        # 2. Train on Chronological Training Set (mini-batch AdamW + cosine LR + early stopping)
+        for _ in range(epochs):
             model.train()
-            optimizer.zero_grad()
-            pred = model(X_train)
-            loss = criterion(pred, Y_train)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+            if use_minibatch:
+                for xb, yb in loader:
+                    optimizer.zero_grad()
+                    pred = model(xb)
+                    loss = criterion(pred, yb)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    optimizer.step()
+            else:
+                optimizer.zero_grad()
+                pred = model(X_train)
+                loss = criterion(pred, Y_train)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+
+            scheduler.step()
 
             model.eval()
             with torch.no_grad():
                 new_pred = model(X_val)
                 val_loss = criterion(new_pred, Y_val).item()
 
-            if val_loss < best_val_loss:
+            if val_loss < best_val_loss - 1e-5:
                 best_val_loss = val_loss
                 best_weights = copy.deepcopy(model.state_dict())
+                bad_epochs = 0
+            else:
+                bad_epochs += 1
+                if patience > 0 and bad_epochs >= patience:
+                    break
 
         # 4. Election
         model.load_state_dict(best_weights)
