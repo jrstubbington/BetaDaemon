@@ -57,7 +57,8 @@ func TestEffectiveBasalRateCurve(t *testing.T) {
 	}{
 		{50.0, 0.0},
 		{65.0, 0.0},
-		{87.5, 1.25 * 0.5},  // halfway between 65 and 110
+		{87.5, 0.0},         // below TargetBG (110) suspends to 0.0
+		{109.9, 0.0},        // strictly below TargetBG (110) suspends to 0.0
 		{110.0, 1.25 * 1.0}, // at target
 		{180.0, 1.25 * 2.5}, // 1 + 3*(70/140) = 2.5
 		{250.0, 1.25 * 4.0}, // 1 + 3*(140/140) = 4.0 -> 5.0 <= 6.0
@@ -191,5 +192,53 @@ func TestCGMHistoryPreservedAcrossClone(t *testing.T) {
 	clone.SeedCGMHistory(250.0, +2.0)
 	if m.CGMHistory5m[0] != 160.0 || m.CGMHistory5m[3] != 142.0 || m.CGMHistoryAccumMn != 2.0 {
 		t.Fatalf("mutating clone corrupted original CGM history: %v accum=%.1f", m.CGMHistory5m, m.CGMHistoryAccumMn)
+	}
+}
+
+func TestEffectiveBasalSuspendsBelowDynamicTargetBG(t *testing.T) {
+	m := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	m.EnableAutoBasal = true
+	m.AutoBasalGain = 1.5
+	m.AdaptiveBasalRateUHr = 1.25
+	m.MaxAutoBasalRateUHr = 5.0
+	m.AutoBasalUpsideCapMult = DefaultRolloutAutoBasalCapMult
+
+	// TargetBG = 110: falling BG=120 at -0.25 mg/dL/min gives gPred=105 < 110 -> 0.0 U/hr.
+	m.TargetBG = 110.0
+	m.State[StateGcgm] = 120.0
+	m.SeedCGMHistory(120.0, -0.25)
+	if got := m.effectiveBasalRate(120.0); got != 0.0 {
+		t.Fatalf("TargetBG=110 with gPred=105: got %.4f, want 0.0", got)
+	}
+	m.State[StateGcgm] = 110.0
+	m.SeedCGMHistory(110.0, 0.0)
+	if got := m.effectiveBasalRate(110.0); math.Abs(got-1.25) > 1e-9 {
+		t.Fatalf("TargetBG=110 with flat gPred=110: got %.6f, want 1.25", got)
+	}
+
+	// Raising TargetBG to 130 moves the suspend cutoff dynamically to 130.
+	m.TargetBG = 130.0
+	m.State[StateGcgm] = 125.0
+	m.SeedCGMHistory(125.0, 0.0)
+	if got := m.effectiveBasalRate(125.0); got != 0.0 {
+		t.Fatalf("TargetBG=130 with flat gPred=125: got %.4f, want 0.0", got)
+	}
+	m.State[StateGcgm] = 130.0
+	m.SeedCGMHistory(130.0, 0.0)
+	if got := m.effectiveBasalRate(130.0); math.Abs(got-1.25) > 1e-9 {
+		t.Fatalf("TargetBG=130 with flat gPred=130: got %.6f, want 1.25", got)
+	}
+
+	// TargetBG <= 0 safely falls back to 110.0.
+	m.TargetBG = 0.0
+	m.State[StateGcgm] = 105.0
+	m.SeedCGMHistory(105.0, 0.0)
+	if got := m.effectiveBasalRate(105.0); got != 0.0 {
+		t.Fatalf("TargetBG=0 fallback with flat gPred=105: got %.4f, want 0.0", got)
+	}
+	m.State[StateGcgm] = 110.0
+	m.SeedCGMHistory(110.0, 0.0)
+	if got := m.effectiveBasalRate(110.0); math.Abs(got-1.25) > 1e-9 {
+		t.Fatalf("TargetBG=0 fallback with flat gPred=110: got %.6f, want 1.25", got)
 	}
 }

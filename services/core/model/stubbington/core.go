@@ -842,11 +842,8 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 		gPred = 450.0
 	}
 
-	if gPred <= 65.0 {
-		return 0.0
-	}
 	if gPred < target {
-		return adaptive * (gPred - 65.0) / (target - 65.0)
+		return 0.0
 	}
 
 	gainScale := m.AutoBasalGain / 1.5

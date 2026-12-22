@@ -175,7 +175,7 @@ pull-prod-db:
 	fi; \
 	mkdir -p $(dir $(LOCAL_DEV_DB)); \
 	rm -f $(LOCAL_DEV_DB) $(LOCAL_DEV_DB)-wal $(LOCAL_DEV_DB)-shm; \
-	$(KUBECTL) -n $(KUBE_NAMESPACE) cp -c $(KUBE_CONTAINER) "$$pod:/tmp/dev-snapshot.db" '$(LOCAL_DEV_DB)'; \
+	$(KUBECTL) -n $(KUBE_NAMESPACE) exec $$pod -c $(KUBE_CONTAINER) -- gzip -c /tmp/dev-snapshot.db | gunzip > '$(LOCAL_DEV_DB)'; \
 	if command -v sqlite3 >/dev/null 2>&1; then \
 		check=$$(sqlite3 '$(LOCAL_DEV_DB)' 'PRAGMA integrity_check;'); \
 		[ "$$check" = "ok" ] || { echo "pull-prod-db: integrity_check failed ($$check); keeping $(LOCAL_DEV_DB) for inspection" >&2; exit 1; }; \
