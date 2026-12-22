@@ -130,7 +130,7 @@ func TestGlookoFetchInsulinDataDST(t *testing.T) {
 }
 
 func TestGlookoBolusDeduplicationWindow(t *testing.T) {
-	for _, seconds := range []int{0, 150, 300, 301, 3600} {
+	for _, seconds := range []int{0, 150, 300, 600, 900, 901, 3600} {
 		t.Run(fmt.Sprintf("%ds", seconds), func(t *testing.T) {
 			db := newGlookoTestDB(t)
 			want := mustGlookoTestTime(t, "2026-12-03T16:38:20Z")
@@ -139,11 +139,11 @@ func TestGlookoBolusDeduplicationWindow(t *testing.T) {
 			}
 			c := NewGlookoClient()
 			res := c.parseAndInsertBolus(db, map[string]interface{}{"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6}, "deliveredBolus", nil)
-			if res.Inserted != (seconds > 300) {
-				t.Errorf("inserted = %v at %ds separation, want %v", res.Inserted, seconds, seconds > 300)
+			if res.Inserted != (seconds > 900) {
+				t.Errorf("inserted = %v at %ds separation, want %v", res.Inserted, seconds, seconds > 900)
 			}
 			wantCount := 1
-			if seconds > 300 {
+			if seconds > 900 {
 				wantCount = 2
 			}
 			assertGlookoRowCount(t, db, "insulin_doses", wantCount)

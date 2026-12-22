@@ -352,10 +352,14 @@ func TestGlookoBolusDedupeTimeBoundary(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		offset  time.Duration
+		units   float64
 		deduped bool
 	}{
-		{"delta exactly 300 s", 300 * time.Second, true},
-		{"delta 301 s", 301 * time.Second, false},
+		{"delta exactly 300 s, same units", 300 * time.Second, 7.6, true},
+		{"delta 301 s, 0.15 U apart (outside 0.05 U clock-skew rule)", 301 * time.Second, 7.45, false},
+		{"delta 900 s, identical units vs rapid", 900 * time.Second, 7.6, true},
+		{"delta 901 s, identical units vs rapid", 901 * time.Second, 7.6, false},
+		{"delta 583 s, 0.05 U apart vs rapid", 583 * time.Second, 7.55, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newGlookoTestDB(t)
@@ -365,10 +369,10 @@ func TestGlookoBolusDedupeTimeBoundary(t *testing.T) {
 			}
 			c := NewGlookoClient()
 			res := c.parseAndInsertBolus(db, map[string]interface{}{
-				"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": 7.6,
+				"timestamp": "2026-12-03T10:38:20.000Z", "insulinDelivered": tt.units,
 			}, "deliveredBolus", nil)
 			if res.Inserted == tt.deduped {
-				t.Errorf("offset %v: inserted = %v, want deduped = %v", tt.offset, res.Inserted, tt.deduped)
+				t.Errorf("offset %v units %v: inserted = %v, want deduped = %v", tt.offset, tt.units, res.Inserted, tt.deduped)
 			}
 		})
 	}

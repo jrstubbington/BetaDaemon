@@ -2035,62 +2035,175 @@ func hasFreshFingerstick(now time.Time, withinMin float64) bool {
 	return false
 }
 
-func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64 {
+type bolusRow struct {
+	ts           time.Time
+	units        float64
+	bolusType    string
+	deliveryMode string
+}
+
+func isGlookoBolusType(bolusType string) bool {
+	t := strings.ToLower(strings.TrimSpace(bolusType))
+	return t == "manual" || t == "deliveredbolus"
+}
+
+func isMDIBolusMode(mode string) bool {
+	return mode == string(delivery.ModalityMDI)
+}
+
+// deduplicateBolusRows collapses sync-duplicate boluses while always preserving
+// MDI pen injections and distinct same-source boluses:
+//   - Rule 1 (same-dose): dt <= 5m and |Δu| <= 0.15U -> drop later row.
+//   - Rule 2 (cross-source near-simultaneous): Glooko (manual/deliveredBolus)
+//     vs. App (rapid, etc.) with dt <= 2m -> keep Glooko ground-truth row.
+//   - Rule 3 (cross-source clock-skew): Glooko vs. App with dt <= 15m and
+//     |Δu| <= 0.10U -> keep Glooko ground-truth row.
+func deduplicateBolusRows(rows []bolusRow) []bolusRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	sorted := make([]bolusRow, len(rows))
+	copy(sorted, rows)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].ts.Before(sorted[j].ts)
+	})
+
+	kept := make([]bolusRow, 0, len(sorted))
+	for _, cand := range sorted {
+		candMDI := isMDIBolusMode(cand.deliveryMode)
+		candGlooko := isGlookoBolusType(cand.bolusType)
+		skip := false
+		for i := len(kept) - 1; i >= 0; i-- {
+			prev := kept[i]
+			dt := cand.ts.Sub(prev.ts)
+			if dt > 15*time.Minute {
+				break
+			}
+			// MDI pen injections are never cross-source duplicates and are always preserved.
+			if candMDI || isMDIBolusMode(prev.deliveryMode) {
+				continue
+			}
+			prevGlooko := isGlookoBolusType(prev.bolusType)
+			crossSource := candGlooko != prevGlooko
+			du := math.Abs(cand.units - prev.units)
+
+			// Rule 2 & Rule 3: cross-source reconciliation — Glooko wins.
+			if crossSource && (dt <= 2*time.Minute || (dt <= 15*time.Minute && du <= 0.10)) {
+				if candGlooko {
+					// Replace earlier App row with Glooko ground-truth delivery.
+					kept[i] = cand
+				}
+				skip = true
+				break
+			}
+			// Rule 1: existing near-identical sync-duplicate suppression.
+			if dt <= 5*time.Minute && du <= 0.15 {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, cand)
+		}
+	}
+	return kept
+}
+
+func queryBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow {
 	if conn == nil {
-		return 0
+		return nil
 	}
 	startStr := startUTC.UTC().Format("2006-01-02 15:04:05")
 	endStr := endUTC.UTC().Format("2006-01-02 15:04:05")
 	hasMode := true
 	insRows, insErr := conn.Query(
-		`SELECT timestamp, units, COALESCE(delivery_mode, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+		`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
 		startStr, endStr,
 	)
 	if insErr != nil && strings.Contains(insErr.Error(), "no such column") {
 		hasMode = false
 		insRows, insErr = conn.Query(
-			`SELECT timestamp, units FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+			`SELECT timestamp, units, COALESCE(type, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
 			startStr, endStr,
 		)
 	}
 	if insErr != nil {
-		return 0
+		return nil
 	}
 	defer insRows.Close()
 
-	var total float64
-	var prevTS time.Time
-	var prevUnits float64
-	var prevMode string
-	hasPrev := false
+	var out []bolusRow
 	for insRows.Next() {
-		var tsStr, deliveryMode string
+		var tsStr, bolusType, deliveryMode string
 		var u float64
 		var scanErr error
 		if hasMode {
-			scanErr = insRows.Scan(&tsStr, &u, &deliveryMode)
+			scanErr = insRows.Scan(&tsStr, &u, &bolusType, &deliveryMode)
 		} else {
-			scanErr = insRows.Scan(&tsStr, &u)
+			scanErr = insRows.Scan(&tsStr, &u, &bolusType)
 		}
 		if scanErr != nil {
 			continue
 		}
 		ts, parseErr := parseFlexibleTimestamp(tsStr)
-		isMDI := deliveryMode == string(delivery.ModalityMDI) || prevMode == string(delivery.ModalityMDI)
-		if !isMDI && hasPrev && parseErr == nil && ts.Sub(prevTS) <= 5*time.Minute && math.Abs(u-prevUnits) <= 0.15 {
-			// Skip near-identical rapid bolus sync duplicate (e.g. 21:04 1.80U + 21:08 1.82U).
-			// MDI pen injections are never cross-source duplicates and are always preserved.
+		if parseErr != nil {
 			continue
 		}
-		total += u
-		if parseErr == nil {
-			prevTS = ts
-			prevUnits = u
-			prevMode = deliveryMode
-			hasPrev = true
-		}
+		out = append(out, bolusRow{
+			ts:           ts.UTC(),
+			units:        u,
+			bolusType:    bolusType,
+			deliveryMode: deliveryMode,
+		})
+	}
+	return out
+}
+
+func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64 {
+	if conn == nil {
+		return 0
+	}
+	rows := deduplicateBolusRows(queryBolusRowsInRange(conn, startUTC, endUTC))
+	var total float64
+	for _, r := range rows {
+		total += r.units
 	}
 	return total
+}
+
+// reconcileCrossSourceBolusesInHistory deduplicates discrete (duration_min = 0)
+// boluses across the entire history window — including cross-source pairs up to
+// 15 minutes apart that span different 5-minute buckets — and re-buckets them
+// into history[i].ActiveInsulin.
+func reconcileCrossSourceBolusesInHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	startUTC := startBucket.UTC()
+	endUTC := startUTC.Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.UTC().Before(endUTC) {
+		endUTC = maxEnd.UTC()
+	}
+	if !endUTC.After(startUTC) {
+		return
+	}
+	// Query 15 minutes before startUTC so a bolus right before the window can
+	// suppress a duplicate just inside the window start without itself being added.
+	raw := queryBolusRowsInRange(conn, startUTC.Add(-15*time.Minute), endUTC)
+	deduped := deduplicateBolusRows(raw)
+
+	for i := range history {
+		history[i].ActiveInsulin = 0
+	}
+	for _, r := range deduped {
+		if r.ts.Before(startUTC) || !r.ts.Before(endUTC) {
+			continue
+		}
+		idx := int(r.ts.Sub(startUTC) / (5 * time.Minute))
+		if idx >= 0 && idx < len(history) {
+			history[idx].ActiveInsulin += r.units
+		}
+	}
 }
 
 func queryHistoryBucket(conn *sql.DB, bucketTime time.Time, lastMealTime *time.Time) mpc.TimeStep {
@@ -2426,6 +2539,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		bucketTime := startBucket.Add(time.Duration(i*5) * time.Minute)
 		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
 	}
+	reconcileCrossSourceBolusesInHistory(db, startBucket, history, time.Time{})
 	deduped := DeduplicateBolusesInHistory(history)
 	applyExtendedBolusesToHistory(db, startBucket, deduped)
 	applyOP5BasalStatesToHistory(db, startBucket, deduped, time.Time{})
@@ -2485,8 +2599,10 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 		history[i] = queryHistoryBucketRange(db, bucketTime, bucketEnd, &lastMealTime)
 	}
 
-	// Second pass: Deduplicate adjacent discrete sync-duplicate boluses, spread macros,
-	// then spread extended-wave boluses so equal 5-min wave buckets are preserved intact.
+	// Second pass: Reconcile cross-source boluses across bucket boundaries, deduplicate
+	// adjacent discrete sync-duplicate boluses, spread macros, then spread extended-wave
+	// boluses so equal 5-min wave buckets are preserved intact.
+	reconcileCrossSourceBolusesInHistory(db, startBucket, history, nowCutoff)
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
 	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
 	applyOP5BasalStatesToHistory(db, startBucket, out, nowCutoff)

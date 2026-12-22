@@ -327,6 +327,7 @@ func fetchCausalHistoryRange(conn *sql.DB, startUTC, endUTC time.Time) []mpc.Tim
 		history[i] = queryHistoryBucketRange(conn, bucketTime, bucketEnd, &lastMealTime)
 	}
 
+	reconcileCrossSourceBolusesInHistory(conn, startBucket, history, nowCutoff)
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
 	applyExtendedBolusesToHistoryUntil(conn, startBucket, out, nowCutoff)
 	return out
