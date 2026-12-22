@@ -166,6 +166,12 @@ type DisposalSubsystem struct {
 
 	EnableGlucoseToxicity bool
 
+	// ─── Pod / Site-Age Efficacy (P3 centered curve) ────────────────────
+	// Centered around ~48h: 1.20x Day 1-2 (0..40h), linearly tapering to 0.85x
+	// at 72h+, and neutral 1.0x when SiteAgeHours <= 0 (unknown/untracked).
+	// Legacy EnableSiteAgePenalty in insulin.go stays off to avoid double-counting.
+	EnableSiteAgeEfficacy bool
+
 	// ─── TEF ─────────────────────────────────────────────────────────────
 
 	TEFGain float64 // Max utilization boost from TEF (mg/kg/min per normalized TEF)
@@ -179,6 +185,26 @@ type DisposalSubsystem struct {
 	// 50/50 blend on fast path & IpbAdapt on slow path; 1 = pre-Arm-3a pure
 	// IpbAdapt on both; 2 = no IpbAdapt / pure fasting ipb on both).
 	FastPathIpbAdaptMode int
+}
+
+// PodAgeEfficacyFactor returns the centered infusion-site insulin efficacy
+// multiplier (P3) as a function of cannula/pod age in hours:
+//   - <= 0 (unknown/untracked): 1.00 (neutral)
+//   - (0, 40h] (Day 1–2): 1.20
+//   - (40h, 72h): linear taper from 1.20 down to 0.85
+//   - >= 72h (Day 3+): 0.85
+func PodAgeEfficacyFactor(siteAgeHours float64) float64 {
+	if siteAgeHours <= 0 {
+		return 1.0
+	}
+	if siteAgeHours <= 40.0 {
+		return 1.20
+	}
+	frac := (siteAgeHours - 40.0) / 32.0
+	if frac > 1.0 {
+		frac = 1.0
+	}
+	return 1.20 - 0.35*frac
 }
 
 // ComputeDerivatives calculates tissue-specific disposal derivatives.
@@ -360,7 +386,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 	output.CaffeineISFactor = caffISFactor
 	output.FOTFISFactor = fotfISFactor
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor
+	podEffMult := 1.0
+	if d.EnableSiteAgeEfficacy {
+		podEffMult = PodAgeEfficacyFactor(ctx.SiteAgeHours)
+	}
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.

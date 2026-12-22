@@ -452,7 +452,8 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableExerciseContractionUptake: true,
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           false, // Chronic glucotoxicity is captured by T1D kp2=0.0007 and RenalThreshold=200; acute feedback loop disabled per ablation findings
-		EnableMIIR:                      true, // Re-enabled Meal-Induced Insulin Resistance
+		EnableSiteAgeEfficacy:           true,  // P3 centered pod-age efficacy (1.20x Day 1-2 -> 0.85x at 72h; neutral 1.0x when unknown)
+		EnableMIIR:                      true,  // Re-enabled Meal-Induced Insulin Resistance
 		TEFGain:                         p.TEFGain, TEFRef: p.TEFRef,
 		// Epinephrine peripheral IR (Params.EpiIR replaces a dead 0.25 literal)
 		EpiIR:   p.EpiIR,
@@ -1818,6 +1819,9 @@ func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 	}
 	if m.HasWakeTime {
 		m.MinutesSinceWake += dtMinutes
+	}
+	if m.SiteAgeHours > 0 {
+		m.SiteAgeHours += dtMinutes / 60.0
 	}
 	if len(m.CaffeineDoses) > 0 {
 		for i := range m.CaffeineDoses {

@@ -672,8 +672,10 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	pumpProfile := getActivePumpProfile()
 	trackSite := siteTrackingEnabled(pumpProfile)
 	var siteChanges []time.Time
+	var allSiteChanges []time.Time
 	if trackSite {
 		siteChanges = fetchSiteChangeTimesInRangeFromConn(getDB(), simStart, now)
+		allSiteChanges = fetchSiteChangeTimesInRangeFromConn(getDB(), simStart.Add(-time.Duration(pumpProfile.SiteLifeHours)*time.Hour), now)
 	}
 	siteChangeIdx := 0
 
@@ -700,10 +702,8 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	if len(simHistory) > 0 {
 		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {
 			var siteAge, sensorAge float64
-			if trackSite && lastSite != nil {
-				if age := t0.Sub(lastSite.Timestamp).Hours(); age > 0 && age <= pumpProfile.SiteLifeHours {
-					siteAge = age
-				}
+			if trackSite {
+				siteAge = ageHoursAt(allSiteChanges, t0, pumpProfile.SiteLifeHours)
 			}
 			if lastSensor != nil {
 				if age := t0.Sub(lastSensor.Timestamp).Hours(); age > 0 && age <= maxTrackedSensorAgeHours {
@@ -891,6 +891,11 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 
 		if !stepTime.IsZero() && siteChangeIdx < len(siteChanges) {
 			advanceSiteChangesUpTo(enkf, siteChanges, &siteChangeIdx, stepTime.Add(5*time.Minute))
+		}
+		if !stepTime.IsZero() && trackSite && len(allSiteChanges) > 0 {
+			if age := ageHoursAt(allSiteChanges, stepTime, pumpProfile.SiteLifeHours); age > 0 {
+				enkf.SetAges(age, 0)
+			}
 		}
 
 		if !stepTime.IsZero() && len(exclusions) > 0 {
