@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata"
 
 	"betadaemon/core/filter"
 	"betadaemon/core/foodlib"
@@ -678,7 +679,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			if !stepTime.IsZero() {
-				localTS := stepTime.Local()
+				localTS := stepTime.In(defaultResidualLocation())
 				wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 				physModel.SetWallClockHour(wallHour)
 			}
@@ -749,7 +750,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			}
 			physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 			if !stepTime.IsZero() {
-				localTS := stepTime.Local()
+				localTS := stepTime.In(defaultResidualLocation())
 				wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 				physModel.SetWallClockHour(wallHour)
 			}
@@ -3014,6 +3015,9 @@ func buildAPIMux() *http.ServeMux {
 }
 
 func main() {
+	time.Local = defaultResidualLocation()
+	log.Printf("Active patient timezone: %s", time.Local.String())
+
 	demoFlag := flag.Bool("demo", false, "run against an anonymized synthetic demo database in /tmp")
 	flag.Parse()
 

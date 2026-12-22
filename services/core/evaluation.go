@@ -688,7 +688,7 @@ func evaluateSingleWindow(mConfig struct {
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 			stepTime = ts
-			localTS := ts.Local()
+			localTS := ts.In(localLoc)
 			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
@@ -797,7 +797,7 @@ func evaluateSingleWindow(mConfig struct {
 		var stepTime time.Time
 		if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 			stepTime = ts
-			localTS := ts.Local()
+			localTS := ts.In(localLoc)
 			wallHour := float64(localTS.Hour()) + float64(localTS.Minute())/60.0
 			physModel.SetWallClockHour(wallHour)
 		}
