@@ -1160,8 +1160,7 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 	effectiveX := dispOut.EffectiveX
 
 	// Decay the EGPOffset over time based on the integration time (t).
-	decayTimeConstant := 60.0 // 1 hour half-life for transient disturbances
-	decayedEGPOffset := m.EGPOffset * math.Exp(-t/decayTimeConstant)
+	decayedEGPOffset := m.EGPOffset * math.Exp(-t/EGPOffsetDecayTauMin)
 
 	liverOut, liverDeriv := m.Liver.ComputeDerivatives(state, ctx,
 		insOut, endoOut, gutOut, Gp, Gt, effectiveX, state[StateXs], decayedEGPOffset)
@@ -1840,6 +1839,21 @@ func (m *StubbingtonModel) SetAlcoholDoses(doses []AlcoholDose) {
 // ActiveAlcoholLoadGrams returns the current active hepatic ethanol load (grams).
 func (m *StubbingtonModel) ActiveAlcoholLoadGrams() float64 {
 	return ActiveAlcoholLoadGrams(m.AlcoholDoses, m.Params.BW)
+}
+
+// EGPOffsetDecayTauMin is the exponential decay time constant (minutes) for
+// EnKF-estimated hepatic EGP offsets during forward forecasts.
+const EGPOffsetDecayTauMin = 60.0
+
+// DecayEGPOffset exponentially decays the EnKF-estimated hepatic EGP offset
+// toward 0 over dtMinutes with time constant EGPOffsetDecayTauMin (60 min).
+// Forward rollout loops that restart solver t=0 each bucket must call this
+// explicitly so EGPOffset does not stay frozen across multi-hour forecasts.
+func (m *StubbingtonModel) DecayEGPOffset(dtMinutes float64) {
+	if m == nil || m.EGPOffset == 0 || dtMinutes <= 0 || math.IsNaN(dtMinutes) || math.IsInf(dtMinutes, 0) {
+		return
+	}
+	m.EGPOffset *= math.Exp(-dtMinutes / EGPOffsetDecayTauMin)
 }
 
 // AdvanceForcingClocks advances wake-relative FOTF, caffeine, and alcohol elapsed clocks

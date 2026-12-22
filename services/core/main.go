@@ -978,9 +978,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	autoBasalGating := autoBasalActive(activeProfile, startMode) && !manualModeOverride
 	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+		sm.OP5StateOverride = ""
 	}
 	if enkf != nil {
 		enkf.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
+		enkf.ClearOP5StateOverride()
 	}
 
 	var bestPlan mpc.BolusPlan

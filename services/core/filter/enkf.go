@@ -1381,18 +1381,35 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	return diag
 }
 
+// ClearOP5StateOverride clears any historical OP5 basal state override across
+// all ensemble members so forward forecasts always run live SmartAdjust instead
+// of staying frozen in the last historical bar's mode.
+func (f *EnKF) ClearOP5StateOverride() {
+	if f == nil {
+		return
+	}
+	for _, sm := range f.Models {
+		if sm != nil {
+			sm.OP5StateOverride = ""
+		}
+	}
+}
+
 // ForecastStep integrates all ensemble members forward open-loop by minutes.
 func (f *EnKF) ForecastStep(minutes int) {
 	for idx, sm := range f.Models {
+		sm.OP5StateOverride = ""
 		for m := 0; m < minutes; m++ {
 			next := solver.IntegrateFast(float64(m), sm.GetStateVector(), 1.0, sm.EquationsInto, f.Scratches[idx])
 			sm.SetStateVector(next)
 			sm.AdvanceWallClock(1.0)
+			sm.DecayEGPOffset(1.0)
 		}
 	}
 }
 
 func stepModelWithSchedule(sm *stubbington.StubbingtonModel, scratch *solver.ScratchBuffer, minute int, carbScale float64, sched *mpc.FutureSchedule) {
+	sm.OP5StateOverride = ""
 	extraWaveUHr := 0.0
 	if sched != nil && !sched.IsEmpty() {
 		extraWaveUHr = sched.ApplyAtMinute(sm, minute, carbScale)
@@ -1407,6 +1424,7 @@ func stepModelWithSchedule(sm *stubbington.StubbingtonModel, scratch *solver.Scr
 	next := solver.IntegrateFast(0.0, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
 	sm.SetStateVector(next)
 	sm.AdvanceWallClock(1.0)
+	sm.DecayEGPOffset(1.0)
 	if useBasalWave {
 		sm.SetBasalRate(baseBasalUHr)
 	}
@@ -1435,6 +1453,7 @@ func RolloutModelWithSchedule(m *stubbington.StubbingtonModel, horizonSteps int,
 		return nil
 	}
 	clone := m.Clone().(*stubbington.StubbingtonModel)
+	clone.OP5StateOverride = ""
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	modeKind, _ := glucose.NormalizeSource(mode)
 	usePlasma := modeKind == glucose.KindBGM

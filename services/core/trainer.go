@@ -482,6 +482,7 @@ func integrateStubbingtonStepFast(sm *stubbington.StubbingtonModel, step mpc.Tim
 		next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
 		sm.SetStateVector(next)
 		sm.AdvanceForcingClocks(1.0)
+		sm.DecayEGPOffset(1.0)
 	}
 	if useBasalWave {
 		sm.SetBasalRate(baseBasalUHr)

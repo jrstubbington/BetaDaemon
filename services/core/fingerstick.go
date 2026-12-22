@@ -1174,10 +1174,12 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	futureSched, upcoming := QueryFutureSchedule(getDB(), snap.HistoryCoveredUntil, now, horizonSteps*5)
 	rolloutModel := nowModel.Clone().(*stubbington.StubbingtonModel)
 	rolloutModel.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+	rolloutModel.OP5StateOverride = ""
 	pureODEForecast := filter.RolloutModelWithSchedule(rolloutModel, horizonSteps, futureSched, mode)
 
 	forecastEnKF := snap.EnKF.Clone()
 	forecastEnKF.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
+	forecastEnKF.ClearOP5StateOverride()
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
 	forecastIOB := make([]float64, 0, horizonSteps+1)
 	forecastCOB := make([]float64, 0, horizonSteps+1)
