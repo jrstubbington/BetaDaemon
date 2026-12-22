@@ -252,8 +252,13 @@ func TestDerivativeLossPenalizesOverDampedFlatTrajectory(t *testing.T) {
 		t.Errorf("expected 0 derivative pairs on >15m sparse observations, got pairs=%d rateMAE=%.4f", pairs, rateMAE)
 	}
 	sparseTotal, sparseRMSE, _, sparseObs := ComputeMAPObjectiveLoss(flatPred, sparseActual, DerivativeLossWeight)
-	if sparseObs != 5 || math.Abs(sparseTotal-sparseRMSE) > 1e-9 {
-		t.Errorf("expected sparse totalLoss == RMSE (%.2f == %.2f, obs=%d)", sparseTotal, sparseRMSE, sparseObs)
+	sparseZeroDeriv, _, _, _ := ComputeMAPObjectiveLoss(flatPred, sparseActual, 0.0)
+	if sparseObs != 5 || math.Abs(sparseTotal-sparseZeroDeriv) > 1e-9 {
+		t.Errorf("expected sparse totalLoss == zero-deriv Huber RMSE (%.2f == %.2f, obs=%d)", sparseTotal, sparseZeroDeriv, sparseObs)
+	}
+	if sparseTotal >= sparseRMSE {
+		t.Errorf("expected point-level Huber loss to damp >%.0f mg/dL sparse errors below raw RMSE: huber=%.2f >= rmse=%.2f",
+			MAPHuberDelta, sparseTotal, sparseRMSE)
 	}
 }
 
@@ -583,5 +588,98 @@ func TestAmplitudeUnderPenaltyPenalizesCompression(t *testing.T) {
 	}
 	if pen := ComputeAmplitudeUnderPenalty(compressed[:4], actual[:4]); pen != 0 {
 		t.Errorf("expected 0 penalty for sparse observations (<6), got %.3f", pen)
+	}
+}
+
+func TestRobustMAPResistsOutlierWindow(t *testing.T) {
+	// (a) SoftCapWindowLoss is identity at/below cap and strictly sublinear above cap.
+	for _, x := range []float64{0, 25, MAPWindowLossSoftCap} {
+		if got := SoftCapWindowLoss(x, MAPWindowLossSoftCap, MAPWindowLossSoftScale); got != x {
+			t.Errorf("SoftCapWindowLoss(%.1f) = %.6f, want %.1f", x, got, x)
+		}
+	}
+	hi1 := SoftCapWindowLoss(120, MAPWindowLossSoftCap, MAPWindowLossSoftScale)
+	hi2 := SoftCapWindowLoss(180, MAPWindowLossSoftCap, MAPWindowLossSoftScale)
+	if hi1 >= 120 || hi2 >= 180 || hi2 <= hi1 || (hi2-hi1) >= (180-120)*0.5 {
+		t.Errorf("expected strictly increasing sublinear soft cap above %.0f: f(120)=%.2f f(180)=%.2f", MAPWindowLossSoftCap, hi1, hi2)
+	}
+
+	// (b) Point-level Huber equals RMSE inside +/-MAPHuberDelta and damps extreme outliers.
+	cleanAct := []float64{100, 110, 120, 130, 140, 150, 160}
+	cleanPred := []float64{110, 100, 135, 115, 150, 140, 170} // all |err| <= 15 <= 40
+	cleanLoss, cleanRMSE, _, _ := ComputeMAPObjectiveLoss(cleanPred, cleanAct, 0.0)
+	if math.Abs(cleanLoss-cleanRMSE) > 1e-9 {
+		t.Errorf("expected exact RMSE equivalence when |err|<=%.0f: huber=%.6f rmse=%.6f", MAPHuberDelta, cleanLoss, cleanRMSE)
+	}
+	outPred := []float64{260, 270, 280, 290, 300, 310, 320} // +160 mg/dL bias
+	outLoss, outRMSE, _, _ := ComputeMAPObjectiveLoss(outPred, cleanAct, 0.0)
+	if outLoss >= outRMSE*0.75 {
+		t.Errorf("expected Huber loss to strongly damp +160 mg/dL outlier: huber=%.2f vs rmse=%.2f", outLoss, outRMSE)
+	}
+
+	// (c) Multi-window fit with 7 clean baseline windows + 1 extreme +160 mg/dL outlier window.
+	// Robust Huber + soft-capped window aggregation must keep ISM and GER near 1.0 and
+	// drift strictly less than a raw pooled-L2 fit on the exact same windows.
+	base := DefaultStubbingtonParams()
+	windows := make([]CalibrationWindow, 8)
+	for i := 0; i < 8; i++ {
+		tl := generateSyntheticTimeline(9, []float64{1.0, 1.0, 1.0, 1.0}, false, 2.0, int64(700+i))
+		ctx := append([]mpc.TimeStep(nil), tl[:36]...)
+		ev := append([]mpc.TimeStep(nil), tl[36:108]...)
+		if i == 7 {
+			// Inject extreme +160 mg/dL outlier into eval segment (simulating ~160 RMSE crash/artifact).
+			for j := range ev {
+				if ev[j].HasBG {
+					ev[j].BGError += 160.0
+				}
+			}
+		}
+		windows[i] = CalibrationWindow{Context: ctx, Eval: ev}
+	}
+
+	opts := MAPOptimizeOptions{
+		MaxGenerations: 16,
+		PopulationSize: 10,
+		Sigma0:         0.20,
+		Seed:           42,
+	}
+
+	// Robust fit via evaluateStubbingtonWindowsLossWithConfig (Huber + soft window cap).
+	robustParams, _ := optimizeMAP4DWithEval(base, opts, func(full []float64) (float64, int) {
+		loss, _, _, obs := evaluateStubbingtonWindowsLossWithConfig(81.87, full, windows, nil, false, nil, DerivativeLossWeight, 0, AutoBasalConfig{})
+		return loss, obs
+	})
+
+	// Raw pooled-L2 comparison fit on the exact same 8 windows (no Huber, no window cap).
+	rawL2Params, _ := optimizeMAP4DWithEval(base, opts, func(full []float64) (float64, int) {
+		_, rmse, rateMAE, obs := evaluateStubbingtonWindowsLossWithConfig(81.87, full, windows, nil, false, nil, DerivativeLossWeight, 0, AutoBasalConfig{})
+		if obs == 0 {
+			return math.MaxFloat64, 0
+		}
+		return rmse + DerivativeLossWeight*rateMAE, obs
+	})
+
+	robustDrift := math.Abs(robustParams[0]-1.0) + math.Abs(robustParams[1]-1.0) + math.Abs(robustParams[2]-1.0) + math.Abs(robustParams[16]-1.0)
+	rawL2Drift := math.Abs(rawL2Params[0]-1.0) + math.Abs(rawL2Params[1]-1.0) + math.Abs(rawL2Params[2]-1.0) + math.Abs(rawL2Params[16]-1.0)
+	robustEGPDrift := math.Abs(robustParams[2] - 1.0)
+	rawL2EGPDrift := math.Abs(rawL2Params[2] - 1.0)
+	t.Logf("Robust fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (4D drift=%.3f, EGP drift=%.3f) | Raw L2 fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (4D drift=%.3f, EGP drift=%.3f)",
+		robustParams[0], robustParams[1], robustParams[2], robustParams[16], robustDrift, robustEGPDrift,
+		rawL2Params[0], rawL2Params[1], rawL2Params[2], rawL2Params[16], rawL2Drift, rawL2EGPDrift)
+
+	if robustParams[0] < 0.80 || robustParams[0] > 1.20 {
+		t.Errorf("expected robust ISM in [0.80, 1.20], got %.3f", robustParams[0])
+	}
+	if robustParams[1] < 0.80 || robustParams[1] > 1.20 {
+		t.Errorf("expected robust GER in [0.80, 1.20], got %.3f", robustParams[1])
+	}
+	if robustParams[2] < 0.80 || robustParams[2] > 1.20 {
+		t.Errorf("expected robust EGP in [0.80, 1.20], got %.3f", robustParams[2])
+	}
+	if robustEGPDrift >= rawL2EGPDrift {
+		t.Errorf("expected robust fit EGP drift (%.3f) < raw pooled L2 EGP drift (%.3f)", robustEGPDrift, rawL2EGPDrift)
+	}
+	if robustDrift >= rawL2Drift {
+		t.Errorf("expected robust fit 4D drift (%.3f) < raw pooled L2 4D drift (%.3f)", robustDrift, rawL2Drift)
 	}
 }
