@@ -704,7 +704,11 @@ func evaluateSingleWindow(mConfig struct {
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
+			} else {
+				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)
@@ -819,7 +823,11 @@ func evaluateSingleWindow(mConfig struct {
 
 		// Apply actual inputs as they happened
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-			physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
+			} else {
+				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+			}
 		}
 		if step.ActiveInsulin > 0 {
 			physModel.AddInsulin(step.ActiveInsulin)

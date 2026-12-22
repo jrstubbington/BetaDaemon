@@ -48,6 +48,8 @@ type OptimizeRequest struct {
 	ProteinG      float64 `json:"protein_g"`
 	FiberG        float64 `json:"fiber_g"`
 	GlycemicIndex float64 `json:"glycemic_index"`
+	Viscosity     float64 `json:"viscosity,omitempty"`
+	MatrixSource  string  `json:"matrix_source,omitempty"`
 	CaffeineMg    float64 `json:"caffeine_mg"`
 	AlcoholGrams  float64 `json:"alcohol_grams"`
 	InfusionSite  string  `json:"infusion_site"`
@@ -707,7 +709,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			physModel.SetActivityLevel(activityLevel)
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+				if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+					sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
+				} else {
+					physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+				}
 			}
 			if step.ActiveInsulin > 0 {
 				physModel.AddInsulin(step.ActiveInsulin)
@@ -775,7 +781,11 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			physModel.SetActivityLevel(activityLevel)
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+				if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+					sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
+				} else {
+					physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+				}
 			}
 			if step.ActiveInsulin > 0 {
 				physModel.AddInsulin(step.ActiveInsulin)
@@ -979,10 +989,16 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 		sm.OP5StateOverride = ""
+		sm.SetPendingMealViscosity(req.Viscosity, req.MatrixSource)
 	}
 	if enkf != nil {
 		enkf.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
 		enkf.ClearOP5StateOverride()
+		for _, m := range enkf.Models {
+			if m != nil {
+				m.SetPendingMealViscosity(req.Viscosity, req.MatrixSource)
+			}
+		}
 	}
 
 	var bestPlan mpc.BolusPlan

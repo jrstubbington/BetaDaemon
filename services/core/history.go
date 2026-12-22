@@ -2223,7 +2223,8 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		FROM bg_readings WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
 		bucketTimeStr, bucketEndStr).Scan(&avgBg, &bgSrc)
 
-	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, sumCaffeine, sumAlcohol sql.NullFloat64
+	var sumCarbs, sumFat, sumProtein, sumSugars, sumFiber, weightedGI, weightedVisc, sumCaffeine, sumAlcohol sql.NullFloat64
+	var matrixSource sql.NullString
 	var maxConfRank sql.NullInt64
 	mealAggErr := conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
 		CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
@@ -2232,20 +2233,39 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 			WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'ai_estimate' THEN 2
 			WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'chain_menu_api' THEN 1
 			ELSE 0
-		END)
+		END),
+		CASE WHEN SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g ELSE 0 END) > 0
+			THEN SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g * viscosity ELSE 0 END)
+				/ SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g ELSE 0 END)
+			ELSE 0 END,
+		MAX(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 THEN matrix_source ELSE '' END)
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol, &maxConfRank)
+		bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol, &maxConfRank, &weightedVisc, &matrixSource)
 	if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
+		weightedVisc = sql.NullFloat64{}
+		matrixSource = sql.NullString{}
 		mealAggErr = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
 			CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
-			SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
+			SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0)),
+			MAX(CASE
+				WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'ai_estimate' THEN 2
+				WHEN LOWER(COALESCE(NULLIF(source_confidence,''), 'verified_weighed')) = 'chain_menu_api' THEN 1
+				ELSE 0
+			END)
 			FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-			bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
+			bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol, &maxConfRank)
 		if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
-			_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
-				CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END
+			mealAggErr = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+				CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END,
+				SUM(COALESCE(caffeine_mg, 0.0)), SUM(COALESCE(alcohol_grams, 0.0))
 				FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-				bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+				bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI, &sumCaffeine, &sumAlcohol)
+			if mealAggErr != nil && strings.Contains(mealAggErr.Error(), "no such column") {
+				_ = conn.QueryRow(`SELECT SUM(carbs_g), SUM(fat_g), SUM(protein_g), SUM(sugar_g), SUM(fiber_g),
+					CASE WHEN SUM(carbs_g) > 0 THEN SUM(carbs_g * glycemic_index) / SUM(carbs_g) ELSE 0 END
+					FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+					bucketTimeStr, bucketEndStr).Scan(&sumCarbs, &sumFat, &sumProtein, &sumSugars, &sumFiber, &weightedGI)
+			}
 		}
 	}
 
@@ -2313,6 +2333,10 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	}
 	if weightedGI.Valid {
 		step.GlycemicIndex = weightedGI.Float64
+	}
+	if matrixSource.Valid && matrixSource.String != "" && weightedVisc.Valid && weightedVisc.Float64 > 0 {
+		step.MealViscosity = weightedVisc.Float64
+		step.MealMatrixSource = matrixSource.String
 	}
 	if sumCaffeine.Valid && sumCaffeine.Float64 > 0 {
 		step.CaffeineMg = sumCaffeine.Float64
@@ -2393,6 +2417,9 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 
 	giWeightedSum := make([]float64, numSteps)
 	giCarbWeight := make([]float64, numSteps)
+	viscWeightedSum := make([]float64, numSteps)
+	viscCarbWeight := make([]float64, numSteps)
+	viscMatrixSource := make([]string, numSteps)
 
 	for i := 0; i < numSteps; i++ {
 		historyWithSpread[i].CarbsG = 0.0
@@ -2401,6 +2428,8 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 		historyWithSpread[i].SugarsG = 0.0
 		historyWithSpread[i].FiberG = 0.0
 		historyWithSpread[i].GlycemicIndex = 0.0
+		historyWithSpread[i].MealViscosity = 0.0
+		historyWithSpread[i].MealMatrixSource = ""
 		historyWithSpread[i].MealSourceConfidence = ""
 	}
 
@@ -2434,6 +2463,13 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 					giWeightedSum[i+j] += history[i].GlycemicIndex * carbPerStep
 					giCarbWeight[i+j] += carbPerStep
 				}
+				if history[i].MealMatrixSource != "" && history[i].MealViscosity > 0 && carbPerStep > 0 {
+					viscWeightedSum[i+j] += history[i].MealViscosity * carbPerStep
+					viscCarbWeight[i+j] += carbPerStep
+					if viscMatrixSource[i+j] == "" {
+						viscMatrixSource[i+j] = history[i].MealMatrixSource
+					}
+				}
 				historyWithSpread[i+j].MealSourceConfidence = mergeMealSourceConfidence(
 					historyWithSpread[i+j].MealSourceConfidence,
 					history[i].MealSourceConfidence,
@@ -2445,6 +2481,10 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 	for k := 0; k < numSteps; k++ {
 		if giCarbWeight[k] > 0 {
 			historyWithSpread[k].GlycemicIndex = giWeightedSum[k] / giCarbWeight[k]
+		}
+		if viscCarbWeight[k] > 0 && viscMatrixSource[k] != "" {
+			historyWithSpread[k].MealViscosity = viscWeightedSum[k] / viscCarbWeight[k]
+			historyWithSpread[k].MealMatrixSource = viscMatrixSource[k]
 		}
 	}
 	return historyWithSpread

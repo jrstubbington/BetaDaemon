@@ -59,6 +59,17 @@ const DefaultFatBrakeScale = 1.25
 // producing acute 2-4h post-prandial Randle resistance rather than a multi-hour hangover.
 const DefaultFFAClearanceTau = 75.0
 
+// Food-matrix viscosity decoupled carb pyloric floor parameters (M7 ViscOnly):
+// low-viscosity meals (e.g., ~0.20 extruded/crisp snacks) relieve only
+// carbPhysicalConstraint (leaving fat/protein/LipidBound/fundus lag untouched).
+// High-viscosity meals (>= 0.55) and unset meals (matrix_source=="" or viscosity<=0)
+// receive zero relief (exact fallback to baseline brake).
+const (
+	MatrixViscosityCarbFloorMax = 0.50
+	MatrixViscosityNeutralRef   = 0.55
+	MatrixViscosityReliefSpan   = 0.40
+)
+
 // LowFatBypassMaxFatG and LowFatBypassMaxProteinG bound when a newly ingested
 // meal is treated as low-fat / low-protein for bypassing residual stomach fat
 // left behind by an earlier high-fat meal.
@@ -113,6 +124,15 @@ type GutSubsystem struct {
 
 	// FFAClearanceTau optionally overrides basal plasma FFA clearance tau (min; <=0 uses DefaultFFAClearanceTau=75.0).
 	FFAClearanceTau float64
+
+	// Carb-weighted active stomach food-matrix viscosity state (M7 ViscOnly).
+	// Strictly inert when ActiveMatrixValid is false (matrix_source=="" or viscosity<=0).
+	ActiveMatrixValid bool
+	ActiveViscosity   float64
+	// Optional pending planned-meal viscosity applied by AddMealChunk / AddMealWithMealContext
+	// during MPC forward rollouts (Log & Optimize) without changing mpc signatures.
+	PendingMealMatrixValid bool
+	PendingMealViscosity   float64
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
@@ -175,11 +195,69 @@ func (g *GutSubsystem) AddMeal(state []float64, totalCarbs, sugars, fat, protein
 	return g.AddMealWithMealContext(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, 0, 0)
 }
 
+// SetPendingMealViscosity configures a planned meal's food-matrix viscosity for
+// subsequent AddMealChunk / AddMealWithMealContext calls. Clears pending state
+// when matrixSource == "" or viscosity <= 0.
+func (g *GutSubsystem) SetPendingMealViscosity(viscosity float64, matrixSource string) {
+	if matrixSource == "" || viscosity <= 0 || math.IsNaN(viscosity) || math.IsInf(viscosity, 0) {
+		g.PendingMealMatrixValid = false
+		g.PendingMealViscosity = 0
+		return
+	}
+	if viscosity > 1.0 {
+		viscosity = 1.0
+	}
+	g.PendingMealMatrixValid = true
+	g.PendingMealViscosity = viscosity
+}
+
+func (g *GutSubsystem) blendActiveViscosity(state []float64, newCarbsG, viscosity float64, matrixSource string) {
+	existingStoCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb]) / 1000.0
+	if matrixSource == "" || viscosity <= 0 || math.IsNaN(viscosity) || math.IsInf(viscosity, 0) {
+		if existingStoCarbG < 1.0 {
+			g.ActiveMatrixValid = false
+			g.ActiveViscosity = 0
+		}
+		return
+	}
+	if viscosity > 1.0 {
+		viscosity = 1.0
+	}
+	if newCarbsG <= 0 {
+		return
+	}
+	if !g.ActiveMatrixValid || existingStoCarbG < 1.0 {
+		g.ActiveMatrixValid = true
+		g.ActiveViscosity = viscosity
+		return
+	}
+	wTot := existingStoCarbG + newCarbsG
+	g.ActiveViscosity = (g.ActiveViscosity*existingStoCarbG + viscosity*newCarbsG) / wTot
+}
+
+// AddMealWithViscosity blends optional stored food-matrix viscosity into the active
+// stomach state before calling AddMealWithMealContext. Strictly falls back to baseline
+// AddMeal behavior when matrixSource == "" or viscosity <= 0.
+func (g *GutSubsystem) AddMealWithViscosity(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, viscosity float64, matrixSource string) float64 {
+	prevPendingValid := g.PendingMealMatrixValid
+	prevPendingVisc := g.PendingMealViscosity
+	g.PendingMealMatrixValid = false
+	g.PendingMealViscosity = 0
+	g.blendActiveViscosity(state, totalCarbs, viscosity, matrixSource)
+	tef := g.AddMealWithMealContext(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, 0, 0)
+	g.PendingMealMatrixValid = prevPendingValid
+	g.PendingMealViscosity = prevPendingVisc
+	return tef
+}
+
 // AddMealWithMealContext partitions a meal chunk using meal-level fat and solid mass context
 // so multi-minute meal chunking routes the exact same fraction into StateQsto_LipidBound as
 // a single unchunked meal call. When totalMealFatG == 0 (legacy 6-arg callers), it falls back
 // to cumulative stomach fat (StateQstoFat/1000 + fat) and re-equilibrates existing fundus carbs.
 func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG float64) float64 {
+	if g.PendingMealMatrixValid && totalCarbs > 0 {
+		g.blendActiveViscosity(state, totalCarbs, g.PendingMealViscosity, "pending")
+	}
 	// Capture active remaining carb mass BEFORE adding the new chunk so modifier
 	// resets and cross-meal blending reflect true pre-meal gut/stomach state.
 	existingCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQgutCarb]) / 1000.0
@@ -651,6 +729,21 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// effective fat brake via LowFatCarbConstraintFloor (fading smoothly as free stomach
 	// carbs empty) while leaving fat/protein/lipid-bound brakes untouched.
 	carbPhysicalConstraint := actualPhysicalConstraint
+	if g.ActiveMatrixValid {
+		stoCarbG := (Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2) / 1000.0
+		if stoCarbG >= 1.0 {
+			vRelief := (MatrixViscosityNeutralRef - g.ActiveViscosity) / MatrixViscosityReliefSpan
+			if vRelief < 0 {
+				vRelief = 0
+			} else if vRelief > 1.0 {
+				vRelief = 1.0
+			}
+			matrixFloor := MatrixViscosityCarbFloorMax * vRelief
+			if matrixFloor > carbPhysicalConstraint {
+				carbPhysicalConstraint = matrixFloor
+			}
+		}
+	}
 	if g.LowFatCarbConstraintFloor > 0 {
 		freeStomachCarbG := (Qsto1_Fundus + Qsto1_Antrum + Qsto2) / 1000.0
 		if freeStomachCarbG > 0 {

@@ -406,6 +406,8 @@ type TimeStep struct {
 	ProteinG      float64 `json:"protein_g"`
 	FiberG           float64 `json:"fiber_g"`
 	GlycemicIndex        float64 `json:"glycemic_index"` // GI value (0 = use legacy heuristic)
+	MealViscosity        float64 `json:"meal_viscosity,omitempty"`
+	MealMatrixSource     string  `json:"meal_matrix_source,omitempty"`
 	CaffeineMg           float64 `json:"caffeine_mg,omitempty"`
 	AlcoholGrams         float64 `json:"alcohol_grams,omitempty"`
 	MealSourceConfidence string  `json:"meal_source_confidence,omitempty"`

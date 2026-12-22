@@ -311,7 +311,7 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 	}
 
 	if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
-		m.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
+		m.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
 	}
 	if step.CaffeineMg > 0 {
 		m.AddCaffeineDose(step.CaffeineMg)

@@ -425,13 +425,15 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			// Preserve and damp ensemble EGPOffset anomalies across meals instead of
 			// wiping all 15 members to 0.0 simultaneously (AddMeal resets EGPOffset).
 			prevEGP := sm.EGPOffset
-			sm.AddMeal(
+			sm.AddMealWithViscosity(
 				step.CarbsG*spec.CarbScale,
 				step.SugarsG*spec.CarbScale,
 				step.FatG*spec.CarbScale,
 				step.ProteinG*spec.CarbScale,
 				step.FiberG*spec.CarbScale,
 				step.GlycemicIndex,
+				step.MealViscosity,
+				step.MealMatrixSource,
 			)
 			sm.EGPOffset = prevEGP * 0.5
 		}
@@ -1667,6 +1669,21 @@ func (f *EnKF) PosteriorMeanModel() *stubbington.StubbingtonModel {
 		if accumN > 0 {
 			meanModel.CGMHistoryAccumMn = accumSum / float64(accumN)
 		}
+	}
+	var viscSum float64
+	viscN := 0
+	for _, sm := range f.Models {
+		if sm != nil && sm.Gut.ActiveMatrixValid {
+			viscSum += sm.Gut.ActiveViscosity
+			viscN++
+		}
+	}
+	if viscN > 0 {
+		meanModel.Gut.ActiveMatrixValid = true
+		meanModel.Gut.ActiveViscosity = viscSum / float64(viscN)
+	} else {
+		meanModel.Gut.ActiveMatrixValid = false
+		meanModel.Gut.ActiveViscosity = 0
 	}
 	return meanModel
 }

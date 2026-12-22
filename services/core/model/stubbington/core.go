@@ -1095,6 +1095,21 @@ func (m *StubbingtonModel) AddMeal(totalCarbs, sugars, fat, protein, fiber, gi f
 	m.EGPOffset = 0.0 // Reset offset when eating — let the carb physics drive everything
 }
 
+// AddMealWithViscosity adds a meal carrying optional stored food-matrix viscosity.
+// Strictly falls back to AddMeal behavior when matrixSource == "" or viscosity <= 0.
+func (m *StubbingtonModel) AddMealWithViscosity(totalCarbs, sugars, fat, protein, fiber, gi, viscosity float64, matrixSource string) {
+	tefCharge := m.Gut.AddMealWithViscosity(m.State, totalCarbs, sugars, fat, protein, fiber, gi, viscosity, matrixSource)
+	m.State[StateTEFGut] += tefCharge
+	m.CurrentTimeSinceMeal = 0
+	m.EGPOffset = 0.0
+}
+
+// SetPendingMealViscosity configures a planned meal's viscosity for subsequent
+// AddMealChunk calls during MPC forward rollouts (Log & Optimize).
+func (m *StubbingtonModel) SetPendingMealViscosity(viscosity float64, matrixSource string) {
+	m.Gut.SetPendingMealViscosity(viscosity, matrixSource)
+}
+
 // AddMealChunk adds a 1-minute or multi-minute meal chunk while passing full-meal fat and solid
 // context so lipid trapping and matrix partitioning remain invariant to chunking duration.
 func (m *StubbingtonModel) AddMealChunk(totalCarbs, sugars, fat, protein, fiber, gi, totalMealFatG, totalMealSolidG float64) {
