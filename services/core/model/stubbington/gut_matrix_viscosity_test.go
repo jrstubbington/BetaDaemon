@@ -141,3 +141,35 @@ func TestMatrixViscosityStackedBlendingCloneAndPending(t *testing.T) {
 		t.Fatalf("expected SetPendingMealViscosity(0, \"\") to clear pending state")
 	}
 }
+
+func TestMatrixViscosityUntaggedDilutesActiveState(t *testing.T) {
+	// 1. Empty stomach: untagged meal keeps strict fallback (ActiveMatrixValid=false).
+	mEmpty := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+	mEmpty.AddMealWithViscosity(50.0, 0.0, 5.0, 5.0, 0.0, 60.0, 0.0, "")
+	if mEmpty.Gut.ActiveMatrixValid || mEmpty.Gut.ActiveViscosity != 0 {
+		t.Fatalf("empty stomach untagged meal must stay inactive: valid=%v visc=%.4f", mEmpty.Gut.ActiveMatrixValid, mEmpty.Gut.ActiveViscosity)
+	}
+
+	// 2. Active low viscosity (0.20, 20g in stomach) + untagged 80g meal ->
+	//    carb-weighted blend toward MatrixViscosityNeutralRef (0.55): (0.20*20 + 0.55*80)/100 = 0.48.
+	mLow := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+	mLow.AddMealWithViscosity(20.0, 0.0, 5.0, 5.0, 0.0, 55.0, 0.20, "llm_scan")
+	mLow.AddMealWithViscosity(80.0, 0.0, 5.0, 5.0, 0.0, 60.0, 0.0, "")
+	if !mLow.Gut.ActiveMatrixValid {
+		t.Fatalf("expected ActiveMatrixValid=true while stomach retains carbs")
+	}
+	wantLow := (0.20*20.0 + MatrixViscosityNeutralRef*80.0) / 100.0
+	if math.Abs(mLow.Gut.ActiveViscosity-wantLow) > 1e-6 {
+		t.Fatalf("untagged dilution of low-viscosity state: got %.6f want %.6f", mLow.Gut.ActiveViscosity, wantLow)
+	}
+
+	// 3. Active high viscosity (0.60, 10g in stomach) + untagged 90g meal (viscosity=0, source set) ->
+	//    carb-weighted blend toward 0.55: (0.60*10 + 0.55*90)/100 = 0.555.
+	mHigh := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+	mHigh.AddMealWithViscosity(10.0, 0.0, 5.0, 5.0, 0.0, 55.0, 0.60, "llm_name_only")
+	mHigh.AddMealWithViscosity(90.0, 0.0, 5.0, 5.0, 0.0, 60.0, 0.0, "llm_name_only")
+	wantHigh := (0.60*10.0 + MatrixViscosityNeutralRef*90.0) / 100.0
+	if math.Abs(mHigh.Gut.ActiveViscosity-wantHigh) > 1e-6 {
+		t.Fatalf("untagged dilution of high-viscosity state: got %.6f want %.6f", mHigh.Gut.ActiveViscosity, wantHigh)
+	}
+}

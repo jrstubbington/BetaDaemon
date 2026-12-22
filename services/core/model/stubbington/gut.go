@@ -217,6 +217,10 @@ func (g *GutSubsystem) blendActiveViscosity(state []float64, newCarbsG, viscosit
 		if existingStoCarbG < 1.0 {
 			g.ActiveMatrixValid = false
 			g.ActiveViscosity = 0
+		} else if g.ActiveMatrixValid && newCarbsG > 0 {
+			// Untagged follow-up meal dilutes active viscosity toward the neutral reference by carb mass.
+			wTot := existingStoCarbG + newCarbsG
+			g.ActiveViscosity = (g.ActiveViscosity*existingStoCarbG + MatrixViscosityNeutralRef*newCarbsG) / wTot
 		}
 		return
 	}
