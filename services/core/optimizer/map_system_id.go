@@ -577,12 +577,53 @@ func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (tot
 	return huberRMSE + derivWeight*rateMAE + ampPen, rmse, rateMAE, obsCount
 }
 
-// AutoBasalConfig carries Omnipod 5 SmartAdjust settings for MAP System ID replay.
-// Zero fields fall back to StubbingtonModel defaults (BasalRateUHr, 6.0 U/hr, 110 mg/dL).
+// AutoBasalConfig carries Omnipod 5 SmartAdjust and infusion-site age settings
+// for MAP System ID replay. Zero fields fall back to StubbingtonModel defaults
+// (BasalRateUHr, 6.0 U/hr, 110 mg/dL; empty SiteChanges leaves SiteAgeHours = 0).
 type AutoBasalConfig struct {
 	AdaptiveBasalRateUHr float64
 	MaxAutoBasalRateUHr  float64
 	TargetBG             float64
+	SiteChanges          []time.Time
+	MaxSiteAgeHours      float64
+}
+
+const defaultMaxTrackedSiteAgeHours = 168.0
+
+// siteAgeHoursAt mirrors evaluation.go's ageHoursAt semantics: returns 0.0 when
+// t is zero, changes is empty, no change occurred at or before t, or the latest
+// change is older than 14 days. Caps age at maxHours (default 168h when <= 0).
+func siteAgeHoursAt(changes []time.Time, t time.Time, maxHours float64) float64 {
+	if t.IsZero() || len(changes) == 0 {
+		return 0.0
+	}
+	if maxHours <= 0 {
+		maxHours = defaultMaxTrackedSiteAgeHours
+	}
+	for i := len(changes) - 1; i >= 0; i-- {
+		if !changes[i].After(t) {
+			hrs := t.Sub(changes[i]).Hours()
+			if hrs > 14.0*24.0 {
+				return 0.0
+			}
+			if hrs > maxHours {
+				return maxHours
+			}
+			return hrs
+		}
+	}
+	return 0.0
+}
+
+func applySiteAgeAtTimestamp(m *stubbington.StubbingtonModel, ts string, cfg AutoBasalConfig) {
+	if m == nil || len(cfg.SiteChanges) == 0 || ts == "" {
+		return
+	}
+	parsed, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return
+	}
+	m.SiteAgeHours = siteAgeHoursAt(cfg.SiteChanges, parsed, cfg.MaxSiteAgeHours)
 }
 
 func applyAutoBasalConfig(m *stubbington.StubbingtonModel, cfg AutoBasalConfig) {
@@ -640,6 +681,7 @@ func evaluateStubbingtonSpanMetricsRobust(weight float64, fullParams []float64, 
 	}
 	m.EnableAutoBasal = autoBasal
 	applyAutoBasalConfig(m, autoBasalCfg)
+	applySiteAgeAtTimestamp(m, history[startIdx].Timestamp, autoBasalCfg)
 
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	medDoseIdx := 0
@@ -689,6 +731,7 @@ func evaluateStubbingtonSpanMetricsRobust(weight float64, fullParams []float64, 
 			aiEstimateMaskSteps = AIEstimateExclusionSteps
 		}
 		applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+		applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 
 		if i > startIdx {
 			if hasObservation(step, useHasBG) {
@@ -893,6 +936,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		}
 		m.EnableAutoBasal = autoBasal
 		applyAutoBasalConfig(m, autoBasalCfg)
+		applySiteAgeAtTimestamp(m, win.Context[startIdx].Timestamp, autoBasalCfg)
 		m.InjectBG(startingBG)
 
 		medDoseIdx := 0
@@ -904,6 +948,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		for i := startIdx; i < len(win.Context); i++ {
 			step := win.Context[i]
 			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			if hasObservation(step, useHasBG) {
 				recentContextBGs = append(recentContextBGs, step.BGError)
 				if len(recentContextBGs) > 3 {
@@ -934,6 +979,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		wObs := 0
 		for i, step := range win.Eval {
 			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			integrateReplayStep(m, step, scratch, true)
 			pred := m.GetBG()
 			if derivWeight > 0 {

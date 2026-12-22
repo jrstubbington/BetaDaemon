@@ -254,6 +254,7 @@ func evaluateStubbingtonAblationSinglePass(
 		m.ApplyTuning(params)
 		m.EnableAutoBasal = autoBasal
 		applyAutoBasalConfig(m, autoBasalCfg)
+		applySiteAgeAtTimestamp(m, ctx[0].Timestamp, autoBasalCfg)
 		for _, fn := range disables {
 			fn(m)
 		}
@@ -276,6 +277,7 @@ func evaluateStubbingtonAblationSinglePass(
 		var recentBGs []float64
 		for _, step := range ctx {
 			applyReplayStep(m, step, medicationDoses, &medIdx)
+			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			if step.BGError > 0 {
 				recentBGs = append(recentBGs, step.BGError)
 				if len(recentBGs) > 6 {
@@ -314,6 +316,7 @@ func evaluateStubbingtonAblationSinglePass(
 		acts := make([]float64, 0, len(ev))
 		for _, step := range ev {
 			applyReplayStep(m, step, medicationDoses, &medIdx)
+			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			integrateReplayStep(m, step, scratch, true)
 			p := m.GetBG()
 			preds = append(preds, p)

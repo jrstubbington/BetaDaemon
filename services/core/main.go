@@ -2246,6 +2246,26 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
 		TargetBG:             uSettings.TargetBG,
 	}
+	pumpProfile := getActivePumpProfile()
+	if siteTrackingEnabled(pumpProfile) {
+		siteEnd := time.Now().Add(24 * time.Hour)
+		if useCaseStudies {
+			for _, w := range csWindows {
+				if len(w.Eval) > 0 {
+					if ts, err := parseFlexibleTimestamp(w.Eval[len(w.Eval)-1].Timestamp); err == nil && ts.After(siteEnd) {
+						siteEnd = ts
+					}
+				}
+			}
+		} else if len(history) > 0 {
+			if ts, err := parseFlexibleTimestamp(history[len(history)-1].Timestamp); err == nil && ts.After(siteEnd) {
+				siteEnd = ts
+			}
+		}
+		calSiteChanges, _ := GetSiteChangeTimesUpTo(siteEnd)
+		autoBasalCfg.SiteChanges = calSiteChanges
+		autoBasalCfg.MaxSiteAgeHours = pumpProfile.SiteLifeHours
+	}
 
 	var promoted bool
 	var newParams []float64
@@ -2898,6 +2918,18 @@ func buildAPIMux() *http.ServeMux {
 				AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), GetCurrentBasalRateUHr()),
 				MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
 				TargetBG:             uSettings.TargetBG,
+			}
+			pumpProfile := getActivePumpProfile()
+			if siteTrackingEnabled(pumpProfile) {
+				siteEnd := time.Now().Add(24 * time.Hour)
+				if len(history) > 0 {
+					if ts, err := parseFlexibleTimestamp(history[len(history)-1].Timestamp); err == nil && ts.After(siteEnd) {
+						siteEnd = ts
+					}
+				}
+				ablationSiteChanges, _ := GetSiteChangeTimesUpTo(siteEnd)
+				autoBasalCfg.SiteChanges = ablationSiteChanges
+				autoBasalCfg.MaxSiteAgeHours = pumpProfile.SiteLifeHours
 			}
 
 			rawMedDoses, _ := GetRecentMedicationDoses(28*24 + 48)
