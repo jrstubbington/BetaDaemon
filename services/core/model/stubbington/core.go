@@ -220,7 +220,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KabsFat = 0.008 // Lymphatic chylomicron transit delay (crisper post-peak intestinal fat clearance)
 	p.KemptProt = 0.025
 	p.KabsProt = 0.010
-	p.ProteinGNGFraction = 0.375 // Calibrated late-protein GNG appearance (between Fromentin 2013 ~0.25 and Conn 1936 ~0.50)
+	p.ProteinGNGFraction = 0.30 // Recentered for T1 sigmoidal trituration gate (between Fromentin 2013 ~0.25 and Conn 1936 ~0.50)
 	p.KProtGNG1 = 0.012         // Amino acid → hepatic GNG processing rate (~2.5-4.5h Ra_prot peak)
 	p.KProtGNG2 = 0.010         // Hepatic GNG → glucose release rate
 	p.CCKHalfSat = 9000.0

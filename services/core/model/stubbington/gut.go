@@ -656,7 +656,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// StateQsto1Carb (Fundus) -> StateQsto1_Antrum -> StateQsto2 (Liquid)
 	// When fasted, the stomach is empty and lacks tone, so food falls rapidly through the fundus.
 	baseFundusTransit := 0.04 // ~25 minute transit time (fed state)
-	fastingFundusBoost := 1.0 + (5 * Ghrelin) // Up to 5x faster transit when fully fasted (10 min transit)
+	fastingFundusBoost := 1.0 + (1.0 * Ghrelin) // Gentle up to 2x faster fundus transit when fully fasted
 	fundusTransitRate := baseFundusTransit * fastingFundusBoost * mixedMealGrindBrake
 	fundusToAntrum := fundusTransitRate * Qsto1_Fundus
 
@@ -665,7 +665,17 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if activeGrindingMass > 60000.0 {
 		activeGrindingMass = 60000.0
 	}
-	grindingRate := effectiveKGri * activeGrindingMass
+	solidTotal := Qsto1_Fundus + Qsto1_Antrum
+	antralFrac := 1.0
+	if solidTotal > 1.0 {
+		antralFrac = Qsto1_Antrum / solidTotal
+	}
+	// Sigmoidal Hill (n=2, K=0.35) gastric trituration gate: solids must
+	// progress into the antrum before exiting at full grinding speed (1.8x KGri).
+	af2 := antralFrac * antralFrac
+	const tritK2 = 0.35 * 0.35
+	tritGate := af2 / (tritK2 + af2)
+	grindingRate := effectiveKGri * 1.8 * tritGate * activeGrindingMass
 
 	// ─── Shared Pyloric Gate for Fat & Protein Chyme ────────────────────
 	pyloricFactor := 0.20 + 0.80*actualPhysicalConstraint
