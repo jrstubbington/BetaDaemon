@@ -1172,9 +1172,12 @@ func computeCurrentStateFromSnapshotWithLoc(snap *LiveEnKFSnapshot, displayLoc *
 	// any future-scheduled meals, discrete boluses, and remaining extended waves from SQLite.
 	const horizonSteps = 72
 	futureSched, upcoming := QueryFutureSchedule(getDB(), snap.HistoryCoveredUntil, now, horizonSteps*5)
-	pureODEForecast := filter.RolloutModelWithSchedule(nowModel, horizonSteps, futureSched, mode)
+	rolloutModel := nowModel.Clone().(*stubbington.StubbingtonModel)
+	rolloutModel.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+	pureODEForecast := filter.RolloutModelWithSchedule(rolloutModel, horizonSteps, futureSched, mode)
 
 	forecastEnKF := snap.EnKF.Clone()
+	forecastEnKF.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
 	forecast := make([]ForecastPoint, 0, horizonSteps+1)
 	forecastIOB := make([]float64, 0, horizonSteps+1)
 	forecastCOB := make([]float64, 0, horizonSteps+1)

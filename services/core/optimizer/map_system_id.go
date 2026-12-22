@@ -969,6 +969,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 			}
 			m.InjectBGWithRate(latestBG, rate)
 		}
+		m.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 
 		var preds, acts []float64
 		if derivWeight > 0 {

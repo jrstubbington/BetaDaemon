@@ -779,6 +779,9 @@ func evaluateSingleWindow(mConfig struct {
 	if mm, ok := physModel.(solver.MetabolicModel); ok {
 		mm.SetEGPOffset(0.0)
 	}
+	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+	}
 
 	// 3. Run evaluation window — pure open-loop physics.
 	// EGP adaptation is intentionally NOT used here. During eval, live EGP adaptation

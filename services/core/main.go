@@ -976,6 +976,12 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	// Auto-basal gates extended waves inside the optimizers
 	// (PumpConstraints.ExtendedAllowed); a Manual Mode override must not.
 	autoBasalGating := autoBasalActive(activeProfile, startMode) && !manualModeOverride
+	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+	}
+	if enkf != nil {
+		enkf.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
+	}
 
 	var bestPlan mpc.BolusPlan
 	var bestSchedule mpc.DoseSchedule

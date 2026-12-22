@@ -311,6 +311,7 @@ func evaluateStubbingtonAblationSinglePass(
 			m.InjectBGWithRate(latestCtxBG, rate)
 		}
 		m.SetEGPOffset(0.0)
+		m.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 
 		preds := make([]float64, 0, len(ev))
 		acts := make([]float64, 0, len(ev))

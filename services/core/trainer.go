@@ -390,6 +390,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 		if sm == nil {
 			continue
 		}
+		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 		rollMedIdx := medIdx
 		targetResiduals := make([]float64, 0, 72)
 		for k := i + 1; k <= i+72; k++ {

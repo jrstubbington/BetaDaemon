@@ -64,8 +64,9 @@ type StubbingtonModel struct {
 	EGPOffset            float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain        float64 // Reactive basal scaling (Omnipod 5 virtual pump)
 	EnableAutoBasal      bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
-	AdaptiveBasalRateUHr float64 // Omnipod 5 SmartAdjust adaptive baseline (U/hr; <=0 falls back to BasalRateUHr)
-	MaxAutoBasalRateUHr  float64 // Omnipod 5 SmartAdjust ceiling (U/hr; <=0 defaults to 6.0)
+	AdaptiveBasalRateUHr   float64 // Omnipod 5 SmartAdjust adaptive baseline (U/hr; <=0 falls back to BasalRateUHr)
+	MaxAutoBasalRateUHr    float64 // Omnipod 5 SmartAdjust ceiling (U/hr; <=0 defaults to 6.0)
+	AutoBasalUpsideCapMult float64 // Upside surge cap multiplier vs adaptive basal (0 => default 4.0 during assimilation; forward rollouts use DefaultRolloutAutoBasalCapMult)
 	TargetBG             float64 // Omnipod 5 SmartAdjust target BG (mg/dL; <=0 defaults to 110.0)
 	OP5StateOverride     string  // Optional Glooko OP5 mode state: automated|automated_max|automated_suspend|limited|manual
 	EnableMITL           bool    // Meal-Induced Transport Limitation (K1 throttle during Ra > 0.5); default true
@@ -700,6 +701,11 @@ func MITLTransportLimit(ra, iobUnits float64) float64 {
 	return limit
 }
 
+// DefaultRolloutAutoBasalCapMult caps speculative upside AutoBasal surges
+// during forward rollouts at 2.0x adaptive basal while leaving hypo suspension
+// and gPred < target ramp-down untouched (validated in AB4b rollout audit).
+const DefaultRolloutAutoBasalCapMult = 2.0
+
 func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
 	return m.effectiveBasalRateFromState(m.State, G)
 }
@@ -723,6 +729,11 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 		maxCap = 6.0
 	}
 	ceiling := math.Min(4.0*adaptive, maxCap)
+	upsideCapMult := m.AutoBasalUpsideCapMult
+	if upsideCapMult <= 0 {
+		upsideCapMult = 4.0
+	}
+	upsideCeiling := math.Min(upsideCapMult*adaptive, maxCap)
 	iob := 0.0
 	if len(state) > StateId {
 		iob = m.computeIOBFromState(state)
@@ -733,8 +744,8 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 		return 0.0
 	case "automated_max":
 		rate := adaptive + (ceiling-adaptive)*iobDamp
-		if rate > ceiling {
-			rate = ceiling
+		if rate > upsideCeiling {
+			rate = upsideCeiling
 		}
 		return rate
 	}
@@ -779,8 +790,8 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 	}
 	effMult := 1.0 + (rawMult-1.0)*iobDamp
 	rate := adaptive * effMult
-	if rate > ceiling {
-		rate = ceiling
+	if rate > upsideCeiling {
+		rate = upsideCeiling
 	}
 	return rate
 }

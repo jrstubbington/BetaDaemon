@@ -160,6 +160,18 @@ func (f *EnKF) SetAutoBasalConfig(adaptiveBasalUHr, maxAutoBasalUHr, targetBG fl
 	}
 }
 
+// SetAutoBasalUpsideCapMult sets the upside AutoBasal surge cap multiplier
+// (relative to adaptive basal) across all ensemble members without affecting
+// hypo suspension or below-target ramp-down.
+func (f *EnKF) SetAutoBasalUpsideCapMult(capMult float64) {
+	for _, sm := range f.Models {
+		if sm == nil {
+			continue
+		}
+		sm.AutoBasalUpsideCapMult = capMult
+	}
+}
+
 // ResetSubcutaneousDepot zeros the subcutaneous insulin depot states (T1..T5,
 // TLymph, and Nia) across all ensemble members, resets site age to 0, and
 // modestly inflates ensemble covariance on glucose and plasma/hepatic insulin
