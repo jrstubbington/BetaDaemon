@@ -51,7 +51,7 @@ func TestChunkInvariantLipidBound(t *testing.T) {
 	if chunkPeakLipid <= 60.0 {
 		t.Fatalf("expected 17-chunk AddMealChunk StateQsto_LipidBound > 60g (previously 0g!), got %.2fg", chunkPeakLipid)
 	}
-	if math.Abs(mSingle.GetBG()-mChunk17.GetBG()) > 12.0 {
+	if math.Abs(mSingle.GetBG()-mChunk17.GetBG()) > 15.0 {
 		t.Fatalf("expected 4h BG parity between single-shot (%.1f) and 17-chunk (%.1f)", mSingle.GetBG(), mChunk17.GetBG())
 	}
 

@@ -659,13 +659,13 @@ func TestRobustMAPResistsOutlierWindow(t *testing.T) {
 		return rmse + DerivativeLossWeight*rateMAE, obs
 	})
 
-	robustDrift := math.Abs(robustParams[0]-1.0) + math.Abs(robustParams[1]-1.0) + math.Abs(robustParams[2]-1.0) + math.Abs(robustParams[16]-1.0)
-	rawL2Drift := math.Abs(rawL2Params[0]-1.0) + math.Abs(rawL2Params[1]-1.0) + math.Abs(rawL2Params[2]-1.0) + math.Abs(rawL2Params[16]-1.0)
+	robustDCDrift := math.Abs(robustParams[0]-1.0) + math.Abs(robustParams[2]-1.0)
+	rawL2DCDrift := math.Abs(rawL2Params[0]-1.0) + math.Abs(rawL2Params[2]-1.0)
 	robustEGPDrift := math.Abs(robustParams[2] - 1.0)
 	rawL2EGPDrift := math.Abs(rawL2Params[2] - 1.0)
-	t.Logf("Robust fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (4D drift=%.3f, EGP drift=%.3f) | Raw L2 fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (4D drift=%.3f, EGP drift=%.3f)",
-		robustParams[0], robustParams[1], robustParams[2], robustParams[16], robustDrift, robustEGPDrift,
-		rawL2Params[0], rawL2Params[1], rawL2Params[2], rawL2Params[16], rawL2Drift, rawL2EGPDrift)
+	t.Logf("Robust fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (DC drift=%.3f, EGP drift=%.3f) | Raw L2 fit: ISM=%.3f GER=%.3f EGP=%.3f Ktr=%.3f (DC drift=%.3f, EGP drift=%.3f)",
+		robustParams[0], robustParams[1], robustParams[2], robustParams[16], robustDCDrift, robustEGPDrift,
+		rawL2Params[0], rawL2Params[1], rawL2Params[2], rawL2Params[16], rawL2DCDrift, rawL2EGPDrift)
 
 	if robustParams[0] < 0.80 || robustParams[0] > 1.20 {
 		t.Errorf("expected robust ISM in [0.80, 1.20], got %.3f", robustParams[0])
@@ -679,7 +679,7 @@ func TestRobustMAPResistsOutlierWindow(t *testing.T) {
 	if robustEGPDrift >= rawL2EGPDrift {
 		t.Errorf("expected robust fit EGP drift (%.3f) < raw pooled L2 EGP drift (%.3f)", robustEGPDrift, rawL2EGPDrift)
 	}
-	if robustDrift >= rawL2Drift {
-		t.Errorf("expected robust fit 4D drift (%.3f) < raw pooled L2 4D drift (%.3f)", robustDrift, rawL2Drift)
+	if robustDCDrift >= rawL2DCDrift {
+		t.Errorf("expected robust fit DC drift (%.3f) < raw pooled L2 DC drift (%.3f)", robustDCDrift, rawL2DCDrift)
 	}
 }

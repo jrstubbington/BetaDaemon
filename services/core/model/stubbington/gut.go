@@ -164,8 +164,8 @@ func (g *GutSubsystem) fatBrakeScale() float64 {
 //
 // This replaces the UvaPadova AddMeal method for the gut subsystem. Each
 // macronutrient goes into its own stomach compartment:
-//   - Complex carbs → Qsto1_carb (solid stomach, needs grinding)
-//   - Simple sugars → Qsto2_carb (liquid, skips grinding)
+//   - Complex carbs and solid-meal sugars → Qsto1_carb (solid stomach, fundus→antrum)
+//   - Free-liquid sugars (solidG <= 5g && fat <= 2g) → Qsto2_carb (liquid, skips grinding)
 //   - Fat → Qsto_fat (separate slow emptying)
 //   - Protein → Qsto_prot (intermediate emptying)
 //
@@ -231,8 +231,9 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		g.LowFatCarbConstraintFloor = 0.0
 	}
 
+	isFreeLiquid := solidG <= 5.0 && mealFatG <= 2.0
 	entrainFrac := 0.0
-	if sugars > 0 && !(solidG <= 5.0 && mealFatG <= 2.0) {
+	if sugars > 0 && !isFreeLiquid {
 		entrainFrac = 0.65 * (solidG / (solidG + 25.0)) * (0.40 + 0.60*(effectiveFatG/(effectiveFatG+15.0)))
 		if entrainFrac < 0.0 {
 			entrainFrac = 0.0
@@ -241,7 +242,16 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		}
 	}
 	entrainedSugar := sugars * entrainFrac
-	liquidSugar := sugars - entrainedSugar
+	unentrainedSugar := sugars - entrainedSugar
+	liquidSugar := 0.0
+	solidFreeSugar := 0.0
+	if isFreeLiquid {
+		liquidSugar = unentrainedSugar
+	} else {
+		// Route unentrained solid/mixed-meal sugars through the fundus→antrum
+		// Erlang lag (StateQsto1Carb) instead of teleporting into StateQsto2Carb.
+		solidFreeSugar = unentrainedSugar
+	}
 	solidCarbs := complexCarbs + entrainedSugar
 
 	// Smooth Hill-type lipid trapping (no hard 20g cliff): ~7.7% at 18g fat, ~34.4% at 81g fat.
@@ -267,17 +277,16 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 		}
 	}
 
-	freeCarbs := solidCarbs * (1.0 - lipidBoundFraction)
+	freeCarbs := solidCarbs*(1.0-lipidBoundFraction) + solidFreeSugar
 	boundCarbs := solidCarbs * lipidBoundFraction
 
 	if isLowFatLowProtMeal {
 		if hasPriorMealFat {
-			// Smooth aqueous-phase (Magenstrasse) bypass for newly ingested low-fat carbs
-			// so prior-meal gastric fat cannot keep fast carbs trapped flat in the fundus.
+			// Bypass prior-meal gastric fat braking via LowFatCarbConstraintFloor (and
+			// effectiveFatG = mealFatG above for zero prior-fat LipidBound trapping) without
+			// teleporting solid carbs into StateQsto2Carb, guaranteeing post-fat rise stays
+			// bounded by the fasted response.
 			lowFatMargin := math.Sqrt((1.0 - mealFatG/LowFatBypassMaxFatG) * (1.0 - mealProtG/LowFatBypassMaxProteinG))
-			bypassCarbs := freeCarbs * (LowFatBypassMaxLiquidFrac * lowFatMargin)
-			freeCarbs -= bypassCarbs
-			liquidSugar += bypassCarbs
 			targetFloor := LowFatCarbConstraintFloorMax * lowFatMargin
 			if targetFloor > g.LowFatCarbConstraintFloor {
 				g.LowFatCarbConstraintFloor = targetFloor

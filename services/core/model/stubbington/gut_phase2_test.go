@@ -56,14 +56,15 @@ func TestFreeLiquidSievingVsSolidMatrixSugar(t *testing.T) {
 			mSoda.State[StateQsto1Carb], mSoda.State[StateQsto_LipidBound])
 	}
 
-	// 2. Fried corndogs (46C / 20S / 18F / 12P / 2Fi) entrain matrix sugar & trap modest LipidBound.
+	// 2. Fried corndogs (46C / 20S / 18F / 12P / 2Fi) route all solid-meal sugars into fundus
+	// (StateQsto2Carb == 0) while preserving smooth Hill LipidBound trapping on entrained carbs.
 	mCorndogs := NewStubbingtonModel(81.87, 110.0, 0.85, 720.0)
 	mCorndogs.AddMeal(46.0, 20.0, 18.0, 12.0, 2.0, 55.0)
-	if mCorndogs.State[StateQsto2Carb] >= 20000.0 {
-		t.Fatalf("expected matrix sugar entrainment on corndogs (Qsto2Carb < 20000 mg), got %.2f mg", mCorndogs.State[StateQsto2Carb])
+	if mCorndogs.State[StateQsto2Carb] != 0.0 {
+		t.Fatalf("expected solid-meal corndogs to put 0 mg in Qsto2Carb, got %.2f mg", mCorndogs.State[StateQsto2Carb])
 	}
 	if mCorndogs.State[StateQsto1Carb] <= 26000.0 {
-		t.Fatalf("expected entrained sugar added to fundus (Qsto1Carb > 26000 mg), got %.2f mg", mCorndogs.State[StateQsto1Carb])
+		t.Fatalf("expected unentrained & entrained sugar added to fundus (Qsto1Carb > 26000 mg), got %.2f mg", mCorndogs.State[StateQsto1Carb])
 	}
 	if mCorndogs.State[StateQsto_LipidBound] <= 1500.0 {
 		t.Fatalf("expected smooth Hill LipidBound trapping > 1500 mg on 18g fat, got %.2f mg", mCorndogs.State[StateQsto_LipidBound])
@@ -72,6 +73,96 @@ func TestFreeLiquidSievingVsSolidMatrixSugar(t *testing.T) {
 	if math.Abs(totalCarbMg-46000.0) > 1e-6 {
 		t.Fatalf("expected carb conservation (46000 mg), got %.2f mg", totalCarbMg)
 	}
+}
+
+func TestSolidMealSugarRoutesThroughFundus(t *testing.T) {
+	mSolid := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	mSolid.SetWallClockHour(12.0)
+	mSolid.AddMeal(60.0, 20.0, 10.0, 15.0, 3.0, 65.0)
+
+	if mSolid.State[StateQsto2Carb] != 0.0 {
+		t.Fatalf("expected solid meal to put 0 mg in Qsto2Carb, got %.2f mg", mSolid.State[StateQsto2Carb])
+	}
+	expectedFundus := 60000.0 - mSolid.State[StateQsto_LipidBound]
+	if math.Abs(mSolid.State[StateQsto1Carb]-expectedFundus) > 1e-6 {
+		t.Fatalf("expected all non-lipid-bound carbs in Qsto1Carb: got %.2f want %.2f (lipid=%.2f)",
+			mSolid.State[StateQsto1Carb], expectedFundus, mSolid.State[StateQsto_LipidBound])
+	}
+	if math.Abs(mSolid.State[StateQsto1Carb]+mSolid.State[StateQsto2Carb]+mSolid.State[StateQsto_LipidBound]-60000.0) > 1e-6 {
+		t.Fatalf("carb mass conservation violated for solid meal")
+	}
+
+	// Compare early 0-15m Ra against a free-liquid sugar drink of the same 20g sugar load.
+	mLiquid := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	mLiquid.SetWallClockHour(12.0)
+	mLiquid.AddMeal(20.0, 20.0, 0.0, 0.0, 0.0, 70.0)
+
+	getRa := func(m *StubbingtonModel, minute int) float64 {
+		ctx := &StepContext{
+			T:                0,
+			TimeSinceMeal:    float64(minute),
+			WallClockHour:    m.WallClockHour,
+			BW:               m.Params.BW,
+			BasalInsulinRate: m.BasalRateUHr * 100.0,
+		}
+		gutOut, _ := m.Gut.ComputeDerivatives(m.State, ctx, m.State[StateId], m.State[StateGp]/m.Params.VG)
+		return gutOut.Ra
+	}
+
+	var solidRaAt5, liquidRaAt5, solidPeakRa15, liquidPeakRa15 float64
+	for min := 1; min <= 15; min++ {
+		mSolid.State = solver.Integrate(float64((min-1)%5), mSolid.State, 1.0, mSolid.Equations)
+		mSolid.AdvanceWallClock(1.0)
+		mLiquid.State = solver.Integrate(float64((min-1)%5), mLiquid.State, 1.0, mLiquid.Equations)
+		mLiquid.AdvanceWallClock(1.0)
+		sr := getRa(mSolid, min)
+		lr := getRa(mLiquid, min)
+		if min == 5 {
+			solidRaAt5 = sr
+			liquidRaAt5 = lr
+		}
+		if sr > solidPeakRa15 {
+			solidPeakRa15 = sr
+		}
+		if lr > liquidPeakRa15 {
+			liquidPeakRa15 = lr
+		}
+	}
+	if solidRaAt5 >= liquidRaAt5*0.5 {
+		t.Fatalf("expected solid-meal sugar to avoid premature 5m Ra spike: solidRaAt5=%.3f vs liquidRaAt5=%.3f",
+			solidRaAt5, liquidRaAt5)
+	}
+	if solidPeakRa15 >= liquidPeakRa15 {
+		t.Fatalf("expected solid-meal 0-15m peak Ra < liquid drink: solidPeakRa15=%.3f vs liquidPeakRa15=%.3f",
+			solidPeakRa15, liquidPeakRa15)
+	}
+	t.Logf("Ra solid(60C/20S/10F/15P) vs liquid(20C/20S): 5m=%.3f vs %.3f | 0-15m peak=%.3f vs %.3f mg/kg/min",
+		solidRaAt5, liquidRaAt5, solidPeakRa15, liquidPeakRa15)
+}
+
+func TestFreeLiquidRescueJuiceFastHypoRecovery(t *testing.T) {
+	m := NewStubbingtonModel(83.91, 65.0, 1.10, 360.0)
+	m.SetWallClockHour(14.0)
+	m.AddMeal(25.0, 25.0, 0.0, 0.0, 0.0, 70.0)
+
+	if math.Abs(m.State[StateQsto2Carb]-25000.0) > 1e-6 {
+		t.Fatalf("expected free-liquid rescue juice 100%% in Qsto2Carb (25000 mg), got %.2f mg", m.State[StateQsto2Carb])
+	}
+	if m.State[StateQsto1Carb] != 0 || m.State[StateQsto_LipidBound] != 0 {
+		t.Fatalf("expected zero solid/lipid carbs for rescue juice, got fundus=%.2f lipid=%.2f",
+			m.State[StateQsto1Carb], m.State[StateQsto_LipidBound])
+	}
+
+	var bg15 float64
+	for min := 1; min <= 15; min++ {
+		m.State = solver.Integrate(float64((min-1)%5), m.State, 1.0, m.Equations)
+		m.AdvanceWallClock(1.0)
+		bg15 = m.GetPlasmaBG()
+	}
+	if bg15-65.0 < 20.0 {
+		t.Fatalf("expected rescue juice to raise plasma BG by >= +20 mg/dL within 15m (start=65.0, 15m=%.1f)", bg15)
+	}
+	t.Logf("Rescue juice (25g liquid, start=65.0): plasma BG at +15m = %.1f (+%.1f mg/dL)", bg15, bg15-65.0)
 }
 
 func TestLipidBoundDelayedWaveAndConservation(t *testing.T) {
