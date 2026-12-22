@@ -71,19 +71,22 @@ func TestEffectiveBasalRateCurve(t *testing.T) {
 		}
 	}
 
-	// Rising velocity increases delivery via 60-min predicted glucose.
-	m.State[StateGcgm] = 132.0 // dGdt = (140-132)/tauCGM = +1.0 mg/dL/min -> gPred = 200
+	// Rising velocity increases delivery via 60-min predicted glucose from 15m CGM history.
+	m.State[StateGcgm] = 140.0
+	m.SeedCGMHistory(140.0, +1.0) // dGdt = +1.0 mg/dL/min -> gPred = 200
 	steady := func(g float64) float64 {
 		c := m.Clone().(*StubbingtonModel)
 		c.State[StateGcgm] = g
+		c.SeedCGMHistory(g, 0.0)
 		return c.effectiveBasalRate(g)
 	}
 	if rising := m.effectiveBasalRate(140.0); rising <= steady(140.0) {
-		t.Errorf("expected rising dG/dt to increase SmartAdjust delivery: rising=%.4f steady=%.4f", rising, steady(140.0))
+		t.Errorf("expected rising 15m G_cgm velocity to increase SmartAdjust delivery: rising=%.4f steady=%.4f", rising, steady(140.0))
 	}
 
 	// Active IOB dampens the surge above 1.0x adaptive.
 	m.State[StateGcgm] = 200.0
+	m.SeedCGMHistory(200.0, 0.0)
 	noIOB := m.effectiveBasalRate(200.0)
 	m.AddInsulin(4.0)
 	withIOB := m.effectiveBasalRate(200.0)
@@ -112,5 +115,81 @@ func TestAutoBasalFastingEquilibriumStaysFlat(t *testing.T) {
 	bg6h := m.GetBG()
 	if bg6h < 108.0 || bg6h > 112.0 {
 		t.Fatalf("6h fasting BG with init=1.10 and SetAutoBasalConfig(1.50) = %.2f mg/dL, want in [108.0, 112.0]", bg6h)
+	}
+}
+
+func TestEffectiveBasalSuspendsOnFalling15mCGMVelocity(t *testing.T) {
+	m := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	m.EnableAutoBasal = true
+	m.AutoBasalGain = 1.5
+	m.AdaptiveBasalRateUHr = 1.25
+	m.MaxAutoBasalRateUHr = 5.0
+	m.AutoBasalUpsideCapMult = DefaultRolloutAutoBasalCapMult
+	m.TargetBG = 110.0
+	m.State[StateGcgm] = 115.0
+
+	// Steady trajectory at BG=115 delivers above adaptive.
+	m.SeedCGMHistory(115.0, 0.0)
+	if steady := m.effectiveBasalRate(115.0); steady <= m.AdaptiveBasalRateUHr {
+		t.Fatalf("expected steady BG=115 to deliver > %.2f U/hr, got %.4f", m.AdaptiveBasalRateUHr, steady)
+	}
+
+	// Incomplete history (< 4 samples / < 15m) falls back gracefully to dGdt = 0.0.
+	m.CGMHistoryCount = 0
+	m.CGMHistoryAccumMn = 0
+	m.RecordCGMHistorySample(133.0)
+	m.RecordCGMHistorySample(127.0)
+	m.RecordCGMHistorySample(121.0)
+	if partial := m.CGMVelocity15m(115.0); partial != 0.0 {
+		t.Fatalf("expected 0.0 velocity with only 3 samples, got %.4f", partial)
+	}
+
+	// Completing the 4th 5-min sample (133, 127, 121, 115 => -1.2 mg/dL/min)
+	// gives gPred = 115 + 60*(-1.2) = 43 <= 65 -> exact 0.0 U/hr suspend.
+	m.RecordCGMHistorySample(115.0)
+	if v := m.CGMVelocity15m(115.0); math.Abs(v-(-1.2)) > 1e-9 {
+		t.Fatalf("expected 15m velocity -1.2, got %.6f", v)
+	}
+	if susp := m.effectiveBasalRate(115.0); susp != 0.0 {
+		t.Fatalf("expected 0.0 U/hr suspend on falling 15m G_cgm (BG=115, slope=-1.2), got %.4f", susp)
+	}
+
+	// SeedCGMHistory(115.0, -1.2) produces the exact same 0.0 U/hr suspend.
+	m.SeedCGMHistory(115.0, -1.2)
+	if susp := m.effectiveBasalRate(115.0); susp != 0.0 {
+		t.Fatalf("expected 0.0 U/hr suspend via SeedCGMHistory, got %.4f", susp)
+	}
+
+	// Even when G_plasma sits artificially +10 mg/dL above G_cgm (old EnKF bias),
+	// causal 15m G_cgm velocity ignores (G_plasma - G_cgm)/TauCGM and still suspends.
+	m.State[StateGcgm] = 115.0
+	if susp := m.effectiveBasalRate(125.0); susp != 0.0 {
+		t.Fatalf("expected 0.0 U/hr suspend even with +10 mg/dL G_plasma-G_cgm gap (gPred=53<=65), got %.4f", susp)
+	}
+}
+
+func TestCGMHistoryPreservedAcrossClone(t *testing.T) {
+	m := NewStubbingtonModel(83.91, 110.0, 1.10, 360.0)
+	m.CGMHistoryCount = 0
+	m.CGMHistoryAccumMn = 0
+	for _, bg := range []float64{160.0, 154.0, 148.0, 142.0} {
+		m.RecordCGMHistorySample(bg)
+	}
+	m.CGMHistoryAccumMn = 2.0
+
+	clone := m.Clone().(*StubbingtonModel)
+	if clone.CGMHistoryCount != m.CGMHistoryCount || clone.CGMHistory5m != m.CGMHistory5m || clone.CGMHistoryAccumMn != m.CGMHistoryAccumMn {
+		t.Fatalf("clone did not preserve CGM history: orig=%v/%d/%.1f clone=%v/%d/%.1f",
+			m.CGMHistory5m, m.CGMHistoryCount, m.CGMHistoryAccumMn,
+			clone.CGMHistory5m, clone.CGMHistoryCount, clone.CGMHistoryAccumMn)
+	}
+	if math.Abs(clone.CGMVelocity15m(140.0)-m.CGMVelocity15m(140.0)) > 1e-12 {
+		t.Fatalf("clone velocity diverged from original")
+	}
+
+	// Mutating the clone's history must not affect the original.
+	clone.SeedCGMHistory(250.0, +2.0)
+	if m.CGMHistory5m[0] != 160.0 || m.CGMHistory5m[3] != 142.0 || m.CGMHistoryAccumMn != 2.0 {
+		t.Fatalf("mutating clone corrupted original CGM history: %v accum=%.1f", m.CGMHistory5m, m.CGMHistoryAccumMn)
 	}
 }

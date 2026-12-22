@@ -27,6 +27,11 @@ type StubbingtonModel struct {
 	ActivityLevel          float64
 	CurrentTimeSinceMeal   float64
 	PrevBG                 float64
+	// Rolling 15-minute CGM history (4 x 5-min samples: [t-15m, t-10m, t-5m, t])
+	// used by SmartAdjust effectiveBasalRateFromState for causal 15-min velocity.
+	CGMHistory5m           [4]float64
+	CGMHistoryCount        int
+	CGMHistoryAccumMn      float64
 	EnableGlucagonResponse bool
 	SiteAgeHours           float64
 	SensorAgeHours         float64
@@ -706,6 +711,78 @@ func MITLTransportLimit(ra, iobUnits float64) float64 {
 // and gPred < target ramp-down untouched (validated in AB4b rollout audit).
 const DefaultRolloutAutoBasalCapMult = 2.0
 
+// RecordCGMHistorySample appends a 5-minute G_cgm sample to the rolling
+// 15-minute velocity buffer ([t-15m, t-10m, t-5m, t]) and resets the 5-min accumulator.
+func (m *StubbingtonModel) RecordCGMHistorySample(bgMgDl float64) {
+	if m == nil || bgMgDl <= 0 || math.IsNaN(bgMgDl) || math.IsInf(bgMgDl, 0) {
+		return
+	}
+	if m.CGMHistoryCount < len(m.CGMHistory5m) {
+		m.CGMHistory5m[m.CGMHistoryCount] = bgMgDl
+		m.CGMHistoryCount++
+	} else {
+		m.CGMHistory5m[0] = m.CGMHistory5m[1]
+		m.CGMHistory5m[1] = m.CGMHistory5m[2]
+		m.CGMHistory5m[2] = m.CGMHistory5m[3]
+		m.CGMHistory5m[3] = bgMgDl
+	}
+	m.CGMHistoryAccumMn = 0
+}
+
+// UpdateLatestCGMHistorySample updates the most recent buffered G_cgm sample
+// (e.g., after EnKF CGM assimilation) without advancing the 5-minute ring.
+func (m *StubbingtonModel) UpdateLatestCGMHistorySample(bgMgDl float64) {
+	if m == nil || bgMgDl <= 0 || math.IsNaN(bgMgDl) || math.IsInf(bgMgDl, 0) {
+		return
+	}
+	if m.CGMHistoryCount == 0 {
+		m.RecordCGMHistorySample(bgMgDl)
+		return
+	}
+	m.CGMHistory5m[m.CGMHistoryCount-1] = bgMgDl
+}
+
+// SeedCGMHistory fills the rolling 15-minute buffer from bgMgDl and rateMgDlMin
+// ([bg-15*rate, bg-10*rate, bg-5*rate, bg], clamped >= 30 mg/dL).
+func (m *StubbingtonModel) SeedCGMHistory(bgMgDl, rateMgDlMin float64) {
+	if m == nil || bgMgDl <= 0 || math.IsNaN(bgMgDl) || math.IsInf(bgMgDl, 0) {
+		return
+	}
+	if math.IsNaN(rateMgDlMin) || math.IsInf(rateMgDlMin, 0) {
+		rateMgDlMin = 0
+	}
+	for i := 0; i < len(m.CGMHistory5m); i++ {
+		dtBack := float64((len(m.CGMHistory5m) - 1 - i) * 5)
+		v := bgMgDl - dtBack*rateMgDlMin
+		if v < 30.0 {
+			v = 30.0
+		}
+		m.CGMHistory5m[i] = v
+	}
+	m.CGMHistoryCount = len(m.CGMHistory5m)
+	m.CGMHistoryAccumMn = 0
+}
+
+// CGMVelocity15m returns the causal 15-minute G_cgm velocity (mg/dL/min),
+// clamped to [-3.0, +3.0]. Returns 0.0 until a full 15-min history exists.
+func (m *StubbingtonModel) CGMVelocity15m(currentGcgm float64) float64 {
+	if m == nil || m.CGMHistoryCount < len(m.CGMHistory5m) || currentGcgm <= 0 || m.CGMHistory5m[0] <= 0 {
+		return 0.0
+	}
+	dt := 15.0 + m.CGMHistoryAccumMn
+	if dt <= 0 {
+		return 0.0
+	}
+	v := (currentGcgm - m.CGMHistory5m[0]) / dt
+	if v > 3.0 {
+		return 3.0
+	}
+	if v < -3.0 {
+		return -3.0
+	}
+	return v
+}
+
 func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
 	return m.effectiveBasalRateFromState(m.State, G)
 }
@@ -754,18 +831,9 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 	if target <= 0 {
 		target = 110.0
 	}
-	tauCGM := m.Params.TauCGM
-	if tauCGM <= 0 {
-		tauCGM = 10.0
-	}
 	dGdt := 0.0
 	if len(state) > StateGcgm && state[StateGcgm] > 0 {
-		dGdt = (G - state[StateGcgm]) / tauCGM
-		if dGdt > 3.0 {
-			dGdt = 3.0
-		} else if dGdt < -3.0 {
-			dGdt = -3.0
-		}
+		dGdt = m.CGMVelocity15m(state[StateGcgm])
 	}
 	gPred := G + 60.0*dGdt
 	if gPred < 40.0 {
@@ -964,6 +1032,9 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateGt] = m.steadyStateTissueGlucose(Gp0, 0)
 
 	m.State[StateGcgm] = p.Gpb
+	m.CGMHistoryCount = 0
+	m.CGMHistoryAccumMn = 0
+	m.RecordCGMHistorySample(p.Gpb)
 	m.State[StateRup] = 1.0
 	m.State[StateGlycogen] = p.GlycogenFasting
 	m.State[StateIpbAdapt] = effectiveIpb // Adaptive zero-point starts at peripheral basal I
@@ -1230,6 +1301,9 @@ func (m *StubbingtonModel) InjectBG(bgMgDl float64) {
 	m.State[StateGt] = m.steadyStateTissueGlucose(newGp, m.State[StateX])
 	m.State[StateGcgm] = bgMgDl
 	m.PrevBG = bgMgDl
+	m.CGMHistoryCount = 0
+	m.CGMHistoryAccumMn = 0
+	m.RecordCGMHistorySample(bgMgDl)
 }
 
 // InjectBGWithRate aligns simulation to CGM reading while preserving rate information.
@@ -1292,6 +1366,7 @@ func (m *StubbingtonModel) InjectBGWithRate(bgMgDl, rateMgDlMin float64) {
 	// Step 5: Set CGM sensor to the actual reading (NOT the deconvolved plasma)
 	m.State[StateGcgm] = bgMgDl
 	m.PrevBG = bgMgDl
+	m.SeedCGMHistory(bgMgDl, rateMgDlMin)
 }
 
 // AlignToSensor gently teleports the glucose state to match the sensor reading
@@ -1330,6 +1405,9 @@ func (m *StubbingtonModel) AlignToSensor(actualBG float64) {
 	// Snap sensor to actual
 	m.State[StateGcgm] = actualBG
 	m.PrevBG = actualBG
+	m.CGMHistoryCount = 0
+	m.CGMHistoryAccumMn = 0
+	m.RecordCGMHistorySample(actualBG)
 }
 
 // SetTimeSinceMeal updates the model's internal tracker for fasting kinetics.
@@ -1867,6 +1945,10 @@ func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 	}
 	if m.SiteAgeHours > 0 {
 		m.SiteAgeHours += dtMinutes / 60.0
+	}
+	m.CGMHistoryAccumMn += dtMinutes
+	if m.CGMHistoryAccumMn >= 5.0-1e-9 && len(m.State) > StateGcgm {
+		m.RecordCGMHistorySample(m.State[StateGcgm])
 	}
 	if len(m.CaffeineDoses) > 0 {
 		for i := range m.CaffeineDoses {

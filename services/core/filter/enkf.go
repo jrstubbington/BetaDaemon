@@ -1209,6 +1209,11 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			sm.State[stubbington.StateGcgm] = pbg
 		}
 	}
+	for _, sm := range f.Models {
+		if sm != nil {
+			sm.UpdateLatestCGMHistorySample(sm.State[stubbington.StateGcgm])
+		}
+	}
 	if !sparse {
 		// Dense update: keep the existing EnSRF arithmetic and operation
 		// ordering intact, including parameter learning, ISM limits, and
@@ -1633,6 +1638,36 @@ func (f *EnKF) PosteriorMeanModel() *stubbington.StubbingtonModel {
 	meanModel.SetEGPOffset(f.MeanEGPOffset())
 	meanModel.SetOnlineISM(f.MeanISM())
 	meanModel.PrevBG = meanModel.GetBG()
+	var histSum [4]float64
+	var histCnt [4]int
+	maxCount := 0
+	accumSum := 0.0
+	accumN := 0
+	for _, sm := range f.Models {
+		if sm == nil {
+			continue
+		}
+		if sm.CGMHistoryCount > maxCount {
+			maxCount = sm.CGMHistoryCount
+		}
+		for i := 0; i < sm.CGMHistoryCount && i < len(histSum); i++ {
+			histSum[i] += sm.CGMHistory5m[i]
+			histCnt[i]++
+		}
+		accumSum += sm.CGMHistoryAccumMn
+		accumN++
+	}
+	if maxCount > 0 {
+		meanModel.CGMHistoryCount = maxCount
+		for i := 0; i < maxCount; i++ {
+			if histCnt[i] > 0 {
+				meanModel.CGMHistory5m[i] = histSum[i] / float64(histCnt[i])
+			}
+		}
+		if accumN > 0 {
+			meanModel.CGMHistoryAccumMn = accumSum / float64(accumN)
+		}
+	}
 	return meanModel
 }
 

@@ -55,9 +55,9 @@ func TestAutoBasalUpsideCapMult(t *testing.T) {
 		t.Errorf("hypo BG=60 with upside cap = %.4f, want 0.0", got)
 	}
 
-	// Falling BG toward hypo (G=90, Gcgm=100 => dG/dt=-1.0 => gPred=30 <= 65 -> 0.0 U/hr).
+	// Falling BG toward hypo (G=90, 15m G_cgm slope=-1.0 => gPred=30 <= 65 -> 0.0 U/hr).
 	mCapped.InjectBG(90.0)
-	mCapped.State[StateGcgm] = 100.0
+	mCapped.SeedCGMHistory(100.0, -1.0)
 	if got := mCapped.effectiveBasalRate(90.0); got != 0.0 {
 		t.Errorf("falling BG=90 (gPred<65) with upside cap = %.4f, want 0.0", got)
 	}

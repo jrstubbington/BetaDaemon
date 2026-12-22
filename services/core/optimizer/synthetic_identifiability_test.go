@@ -109,6 +109,7 @@ func generateSyntheticTimeline(hours int, true4 []float64, sparseFingerstick boo
 		for sub := 0.0; sub < 5.0; sub += 1.0 {
 			next := solver.IntegrateFast(sub, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 		}
 	}
 
@@ -263,6 +264,7 @@ func generateSyntheticStimulantSpan(startTime time.Time, hours int, trueFull []f
 		for sub := 0.0; sub < 5.0; sub += 1.0 {
 			next := solver.IntegrateFast(sub, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 		}
 	}
 

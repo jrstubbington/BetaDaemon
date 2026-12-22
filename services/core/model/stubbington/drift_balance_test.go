@@ -17,6 +17,7 @@ func runFastCarbMealTrajectory(m *StubbingtonModel, carbs, sugars, fat, protein,
 	for min := 1; min <= 360; min++ {
 		next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scratch)
 		copy(m.State, next)
+		m.AdvanceForcingClocks(1.0)
 		m.CurrentTimeSinceMeal += 1.0
 		bg := m.GetBG()
 		if bg < minBG {
