@@ -416,7 +416,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
 	adiposeRup := 1.0 + 0.5*(Rup-1.0)
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}

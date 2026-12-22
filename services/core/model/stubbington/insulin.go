@@ -330,10 +330,6 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 
 	// ─── Plasma Kinetics ────────────────────────────────────────────────
-	HE := ins.M5 * Il
-	if HE > 0.9 {
-		HE = 0.9
-	}
 	m3 := ins.M6
 
 	// Receptor-mediated saturable insulin clearance.

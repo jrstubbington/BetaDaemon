@@ -81,3 +81,61 @@ func TestPodAgeEfficacyBolusDropAndNoSubQDoubleCount(t *testing.T) {
 		t.Errorf("StateT4 derivative varied with site age: day1=%.9f unk=%.9f day3=%.9f", t4Day1, t4Unknown, t4Day3)
 	}
 }
+
+func TestUidAdiposeModulatedByRandleAndPodAge(t *testing.T) {
+	evalAdipose := func(ffa, siteAge, xVal float64, miir bool) float64 {
+		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+		m.Disposal.EnableMIIR = miir
+		m.State[StateX] = xVal
+		m.State[StateXs] = 0
+		m.State[StateRup] = 1.0
+		ctx := &StepContext{
+			BW:            m.Params.BW,
+			WallClockHour: -1,
+			SiteAgeHours:  siteAge,
+		}
+		insOut := InsulinOutput{I: m.Params.Ipb, Id: m.Params.Ipb}
+		Gp := 110.0 * m.Params.VG
+		Gt := 150.0
+		out, _ := m.Disposal.ComputeDerivatives(m.State, ctx, insOut, Gp, Gt, m.Params.Gpb, m.Params.VG, m.DisposalIpb, 0, 0, ffa)
+		return out.UidAdipose
+	}
+
+	// Basal (X=0): FFA and pod age must leave basal VmAdipose uptake untouched.
+	basalRef := evalAdipose(450.0, 0.0, 0.0, true)
+	basalHighFFA := evalAdipose(900.0, 0.0, 0.0, true)
+	basalAged := evalAdipose(900.0, 72.0, 0.0, true)
+	if math.Abs(basalHighFFA-basalRef) > 1e-12 || math.Abs(basalAged-basalRef) > 1e-12 {
+		t.Fatalf("basal UidAdipose (X=0) should be invariant: ref=%.9f highFFA=%.9f aged=%.9f", basalRef, basalHighFFA, basalAged)
+	}
+
+	// Insulin-dependent adipose increment at elevated X=50.0:
+	const xVal = 50.0
+	incFasting := evalAdipose(450.0, 0.0, xVal, true) - basalRef
+	incHighFFA := evalAdipose(900.0, 0.0, xVal, true) - basalRef
+	incHighFFANoMIIR := evalAdipose(900.0, 0.0, xVal, false) - basalRef
+
+	// At FFA=900 (excess=450), randleBrake = 1 - 0.40*(450/900) = 0.80.
+	if math.Abs(incHighFFANoMIIR-incFasting) > 1e-12 {
+		t.Fatalf("MIIR disabled must match fasting adipose increment: got %.9f want %.9f", incHighFFANoMIIR, incFasting)
+	}
+	if math.Abs(incHighFFA-0.80*incFasting) > 1e-9 {
+		t.Fatalf("expected randleBrake=0.80 on UidAdipose at FFA=900: got %.9f want %.9f", incHighFFA, 0.80*incFasting)
+	}
+
+	// Pod-age efficacy on insulin-dependent UidAdipose: 24h=1.20x, 0h=1.00x, 72h=0.85x.
+	incFresh := evalAdipose(450.0, 24.0, xVal, true) - basalRef
+	incAged := evalAdipose(450.0, 72.0, xVal, true) - basalRef
+	if math.Abs(incFresh-1.20*incFasting) > 1e-9 {
+		t.Fatalf("expected fresh pod (24h) 1.20x on UidAdipose: got %.9f want %.9f", incFresh, 1.20*incFasting)
+	}
+	if math.Abs(incAged-0.85*incFasting) > 1e-9 {
+		t.Fatalf("expected aged pod (72h) 0.85x on UidAdipose: got %.9f want %.9f", incAged, 0.85*incFasting)
+	}
+
+	// Combined: FFA=900 (0.80x) * aged 72h (0.85x) = 0.68x.
+	incCombined := evalAdipose(900.0, 72.0, xVal, true) - basalRef
+	if math.Abs(incCombined-0.68*incFasting) > 1e-9 {
+		t.Fatalf("expected combined 0.80*0.85=0.68x on UidAdipose: got %.9f want %.9f", incCombined, 0.68*incFasting)
+	}
+}
