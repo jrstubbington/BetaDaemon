@@ -781,6 +781,7 @@ func evaluateSingleWindow(mConfig struct {
 	}
 	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+		sm.OP5StateOverride = ""
 	}
 
 	// 3. Run evaluation window — pure open-loop physics.
@@ -792,7 +793,9 @@ func evaluateSingleWindow(mConfig struct {
 	for _, step := range evalHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
-			sm.OP5StateOverride = step.OP5BasalState
+			// Blind forward evaluation runs free SmartAdjust rather than leaking
+			// future historical OP5 suspend/max states into the forecast.
+			sm.OP5StateOverride = ""
 		}
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
