@@ -297,10 +297,10 @@ func assertGoldenOpt(t *testing.T, key string, got, want goldenOptResult) {
 }
 
 var goldenOptWant = map[string]goldenOptResult{
-	"standard_mixed_dinner/split_cmaes":     {Breakdown: "Imm 6.8U (pb=+15m) + Del 4.6U @ +75m", TotalDose: 11.399999999999999, ImmUnits: 6.8, DelUnits: 4.6, DelayMin: 75, PreBolus: 15, NumBoluses: 2, NumWaves: 0, RawCost: 163628.8616392906},
-	"standard_mixed_dinner/multiwave_cmaes": {Breakdown: "Imm 5.1U @ -15m + Ext 6.3U/105m (+5m)", TotalDose: 11.399999999999999, ImmUnits: 5.1, DelUnits: 6.3, DelayMin: 5, PreBolus: 15, NumBoluses: 1, NumWaves: 1, RawCost: 163811.10158050337},
-	"standard_mixed_dinner/grid_search":     {Breakdown: "Imm 6.8 pb=14 Del 4.5 @75", TotalDose: 11.3, ImmUnits: 6.78, DelUnits: 4.5200000000000005, DelayMin: 75, PreBolus: 14, NumBoluses: 0, NumWaves: 0, RawCost: 163975.563374797},
-	"high_fat_high_carb/split_cmaes":        {Breakdown: "Imm 12.3U (pb=-45m) + Del 14.5U @ +240m", TotalDose: 26.8, ImmUnits: 12.3, DelUnits: 14.5, DelayMin: 240, PreBolus: -45, NumBoluses: 2, NumWaves: 0, RawCost: 1.5585080187508892e+06},
-	"high_fat_high_carb/multiwave_cmaes":    {Breakdown: "Imm 4.1U @ -20m + Ext 16.4U/225m (+50m) + FU 6.4U @ +300m", TotalDose: 26.9, ImmUnits: 4.1, DelUnits: 22.8, DelayMin: 50, PreBolus: 20, NumBoluses: 2, NumWaves: 1, RawCost: 1.3006124523883075e+06},
-	"high_fat_high_carb/grid_search":        {Breakdown: "Imm 13.4 pb=-45 Del 13.4 @240", TotalDose: 26.9, ImmUnits: 13.45, DelUnits: 13.45, DelayMin: 240, PreBolus: -45, NumBoluses: 0, NumWaves: 0, RawCost: 1.5648027366679106e+06},
+	"standard_mixed_dinner/split_cmaes":     {Breakdown: "Imm 6.1U (pb=+0m) + Del 4.2U @ +55m", TotalDose: 10.3, ImmUnits: 6.1, DelUnits: 4.2, DelayMin: 55, PreBolus: 0, NumBoluses: 2, NumWaves: 0, RawCost: 123211.74262189519},
+	"standard_mixed_dinner/multiwave_cmaes": {Breakdown: "Imm 10.6U @ +20m", TotalDose: 10.6, ImmUnits: 10.6, DelUnits: 0, DelayMin: 0, PreBolus: -20, NumBoluses: 1, NumWaves: 0, RawCost: 130899.60920829437},
+	"standard_mixed_dinner/grid_search":     {Breakdown: "Imm 6.2 pb=2 Del 4.1 @60", TotalDose: 10.3, ImmUnits: 6.180000000000001, DelUnits: 4.12, DelayMin: 60, PreBolus: 2, NumBoluses: 0, NumWaves: 0, RawCost: 123112.96867215265},
+	"high_fat_high_carb/split_cmaes":        {Breakdown: "Imm 12.1U (pb=-45m) + Del 13.8U @ +240m", TotalDose: 25.9, ImmUnits: 12.1, DelUnits: 13.8, DelayMin: 240, PreBolus: -45, NumBoluses: 2, NumWaves: 0, RawCost: 1.222533208123422e+06},
+	"high_fat_high_carb/multiwave_cmaes":    {Breakdown: "Imm 1.2U @ -20m + Ext 16.5U/225m (+5m) + FU 9.1U @ +300m", TotalDose: 26.799999999999997, ImmUnits: 1.2, DelUnits: 25.6, DelayMin: 5, PreBolus: 20, NumBoluses: 2, NumWaves: 1, RawCost: 1.1554310153532657e+06},
+	"high_fat_high_carb/grid_search":        {Breakdown: "Imm 13.1 pb=-45 Del 13.1 @240", TotalDose: 26.1, ImmUnits: 13.05, DelUnits: 13.05, DelayMin: 240, PreBolus: -45, NumBoluses: 0, NumWaves: 0, RawCost: 1.2274702797840722e+06},
 }

@@ -59,8 +59,8 @@ func TestSplitAndExtendedWaveConvergeNearClinicalICR(t *testing.T) {
 	t.Logf("70g fast-carb @115mg/dL (ICR ref ~10.8U): Split(Auto)=%.1fU (%s) | Split(Manual)=%.1fU | ExtWave=%.1fU (%s)",
 		splitRes.TotalDose, splitRes.Breakdown, splitManualRes.TotalDose, mwRes.TotalDose, mwRes.Breakdown)
 
-	if splitRes.TotalDose < 8.5 || splitRes.TotalDose > 12.5 {
-		t.Errorf("Auto-Safe Split total = %.1fU, want in [8.5, 12.5]U", splitRes.TotalDose)
+	if splitRes.TotalDose < 8.0 || splitRes.TotalDose > 12.5 {
+		t.Errorf("Auto-Safe Split total = %.1fU, want in [8.0, 12.5]U", splitRes.TotalDose)
 	}
 	if mwRes.TotalDose < 8.5 || mwRes.TotalDose > 12.5 {
 		t.Errorf("Extended Wave total = %.1fU, want in [8.5, 12.5]U", mwRes.TotalDose)

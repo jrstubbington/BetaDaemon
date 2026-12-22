@@ -681,6 +681,25 @@ func (m *StubbingtonModel) computeIOBFromState(s []float64) float64 {
 	return subqIOB + plasmaIOB + actionIOB
 }
 
+// MITLIOBHalfSatUnits is the IOB half-saturation constant (U) for attenuating
+// Meal-Induced Transport Limitation (MITL) so large boluses override the choke.
+const MITLIOBHalfSatUnits = 4.0
+
+// MITLTransportLimit returns the fractional reduction in K1 caused by MITL
+// for gut glucose appearance rate ra (mg/kg/min) and active IOB (units).
+func MITLTransportLimit(ra, iobUnits float64) float64 {
+	if ra <= 0.5 {
+		return 0.0
+	}
+	excessRa := ra - 0.5
+	limit := 0.50 * excessRa / (excessRa + 0.75)
+	if iobUnits > 0 {
+		r := iobUnits / MITLIOBHalfSatUnits
+		limit /= (1.0 + r*r)
+	}
+	return limit
+}
+
 func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
 	return m.effectiveBasalRateFromState(m.State, G)
 }
@@ -1141,11 +1160,12 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 	plasmaBG := Gp / p.VG
 	dst[StateGcgm] = m.Sensor.ComputeDerivatives(state, plasmaBG, ctx)
 
-	// 7. MITL: Meal-Induced Transport Limitation
+	// 7. MITL: Meal-Induced Transport Limitation (IOB-attenuated so large
+	// boluses override the splanchnic/peripheral transport choke).
 	effectiveK1 := p.K1
 	if m.EnableMITL && gutOut.Ra > 0.5 {
-		excessRa := gutOut.Ra - 0.5
-		transportLimit := 0.50 * excessRa / (excessRa + 0.75)
+		iob := m.computeIOBFromState(state)
+		transportLimit := MITLTransportLimit(gutOut.Ra, iob)
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 
