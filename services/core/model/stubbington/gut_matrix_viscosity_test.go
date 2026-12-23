@@ -173,3 +173,12 @@ func TestMatrixViscosityUntaggedDilutesActiveState(t *testing.T) {
 		t.Fatalf("untagged dilution of high-viscosity state: got %.6f want %.6f", mHigh.Gut.ActiveViscosity, wantHigh)
 	}
 }
+
+func TestGutFloorDefaultsMC3bMC2a(t *testing.T) {
+	if math.Abs(MatrixViscosityCarbFloorMax-0.80) > 1e-12 {
+		t.Fatalf("expected MatrixViscosityCarbFloorMax=0.80, got %.6f", MatrixViscosityCarbFloorMax)
+	}
+	if math.Abs(LowFatCarbConstraintFloorMax-0.65) > 1e-12 {
+		t.Fatalf("expected LowFatCarbConstraintFloorMax=0.65, got %.6f", LowFatCarbConstraintFloorMax)
+	}
+}

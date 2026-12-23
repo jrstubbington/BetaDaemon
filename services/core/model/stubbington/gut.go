@@ -65,7 +65,7 @@ const DefaultFFAClearanceTau = 75.0
 // High-viscosity meals (>= 0.55) and unset meals (matrix_source=="" or viscosity<=0)
 // receive zero relief (exact fallback to baseline brake).
 const (
-	MatrixViscosityCarbFloorMax = 0.50
+	MatrixViscosityCarbFloorMax = 0.80
 	MatrixViscosityNeutralRef   = 0.55
 	MatrixViscosityReliefSpan   = 0.40
 )
@@ -77,7 +77,7 @@ const (
 	LowFatBypassMaxFatG          = 15.0
 	LowFatBypassMaxProteinG      = 15.0
 	LowFatBypassMaxLiquidFrac    = 0.75
-	LowFatCarbConstraintFloorMax = 0.75
+	LowFatCarbConstraintFloorMax = 0.65
 	LowFatPriorFatThresholdG     = 10.0
 	LowFatFloorFadeHalfSatG      = 5.0
 )
