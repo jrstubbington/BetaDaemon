@@ -531,6 +531,10 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 		enkf = snap.EnKF.Clone()
 		physModel = snap.PosteriorModel.Clone()
+		if origISM, clampedISM, baseISM, didClamp := clampOptimizationISM(physModel, enkf); didClamp {
+			log.Printf("[MPC ISM-Clamp] Clamped live EnKF ISM %.3f -> %.3f (base %.3f, band [%.2fx, %.2fx])",
+				origISM, clampedISM, baseISM, optISMMinMult, optISMMaxMult)
+		}
 		history = snap.EvalHistory
 		lstmHistory = snap.LstmHistory
 		simulatedBGs = snap.SimulatedBGs
@@ -1302,9 +1306,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			gc := g
 			postHypoGuard = &gc
 			if bestSchedule.TotalUnits() > 0 {
-				scale := g.DoseScale
-				if g.DoseCapU > 0 && bestSchedule.TotalUnits()*scale > g.DoseCapU {
-					scale = g.DoseCapU / bestSchedule.TotalUnits()
+				var scale float64
+				if g.Held {
+					scale = 0
+				} else {
+					scale = g.DoseScale
+					if g.DoseCapU > 0 && bestSchedule.TotalUnits()*scale > g.DoseCapU {
+						scale = g.DoseCapU / bestSchedule.TotalUnits()
+					}
 				}
 				bestSchedule.Scale(scale)
 				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
@@ -1330,6 +1339,49 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 				}
 			}
 			log.Printf("[PostHypo] %s", g.Reason)
+		}
+
+		// Hard clinical ICR/CF dose sanity cap (safety ceiling on MPC recommendations).
+		if isCoherent && bestSchedule.TotalUnits() > 0 {
+			if ceilingU, hardCapU, ok := computeClinicalDoseHardCap(totalCarbs, latestBG, userSettings.TargetBG, userSettings.ICR, userSettings.CF, startIOB); ok && bestSchedule.TotalUnits() > hardCapU+1e-6 {
+				preCapU := bestSchedule.TotalUnits()
+				if hardCapU <= 0 {
+					bestSchedule.Scale(0)
+				} else {
+					bestSchedule.Scale(hardCapU / preCapU)
+					if step := pumpConstraints.BolusStepU(); step > 0 {
+						snapScheduleDownToStep(&bestSchedule, step)
+					}
+				}
+				bestPlan = summarizeScheduleToBolusPlan(bestSchedule, effectiveDeliveryMode)
+				cappedTotal := bestSchedule.TotalUnits()
+				scheduleBreakdown = fmt.Sprintf("Clinical-cap guarded %.1fU (was %.1fU; Imm %.1fU + Del/Ext %.1fU)", cappedTotal, preCapU, bestPlan.ImmediateUnits, bestPlan.DelayedUnits)
+				warnMsg := fmt.Sprintf("MPC dose clamped from %.1fU to %.1fU (clinical ICR/CF ceiling %.1fU)", preCapU, cappedTotal, ceilingU)
+				if coherenceSoftWarning != "" {
+					coherenceSoftWarning += " | " + warnMsg
+				} else {
+					coherenceSoftWarning = warnMsg
+				}
+				metrics.MaxTotalDose = math.Min(metrics.MaxTotalDose, cappedTotal)
+				metrics.MinTotalDose = math.Min(metrics.MinTotalDose, cappedTotal)
+				metrics.MaxImmediateDose = math.Min(metrics.MaxImmediateDose, bestPlan.ImmediateUnits)
+				metrics.MinImmediateDose = math.Min(metrics.MinImmediateDose, bestPlan.ImmediateUnits)
+				metrics.MaxDelayedDose = math.Min(metrics.MaxDelayedDose, bestPlan.DelayedUnits)
+				metrics.MinDelayedDose = math.Min(metrics.MinDelayedDose, bestPlan.DelayedUnits)
+				physTraj := predictOptimizeTrajectory(physModel.Clone(), bestSchedule)
+				if req.EnableLSTM {
+					odeBaselineMgdl = physTraj
+					lstmCtx := lstmHistory
+					if len(lstmCtx) > 24 {
+						lstmCtx = lstmCtx[len(lstmCtx)-24:]
+					}
+					trajectory = mpc.MergePredictions(physTraj, mpc.FetchResiduals(lstmCtx, horizonMin/5))
+					lstmMaxAbsDelta = mpc.MaxAbsDelta(trajectory, odeBaselineMgdl)
+				} else {
+					trajectory = physTraj
+				}
+				log.Printf("[ClinicalCap] %s", warnMsg)
+			}
 		}
 
 		if totalCarbs <= 0 && startCOB+bgSched.TotalScheduledCarbsG() <= mpc.FastingCOBThresholdG {
@@ -3348,6 +3400,91 @@ func handleGetLatestSensorChange(w http.ResponseWriter, r *http.Request) {
 
 // evaluatePostHypoForOptimize loads the last 180 min of bg_readings and runs the
 // pure mpc.EvaluatePostHypo guard. Returns an inactive guard on any DB problem.
+const (
+	optISMMinMult              = 0.90
+	optISMMaxMult              = 1.15
+	clinicalDoseHardCapMult    = 1.25
+	clinicalZeroCarbLockBandBG = 10.0
+	clinicalZeroCarbCapBandBG  = 30.0
+	clinicalZeroCarbSmallCapU  = 1.0
+)
+
+// clampOptimizationISM bounds the live EnKF ISM fed into dosing optimization
+// to [0.90, 1.15] * BaseISM so transient single-meal swings cannot inflate boluses.
+func clampOptimizationISM(physModel solver.Model, enkf *filter.EnKF) (origISM, clampedISM, baseISM float64, clamped bool) {
+	if enkf == nil || enkf.BaseISM <= 0 {
+		return 0, 0, 0, false
+	}
+	baseISM = enkf.BaseISM
+	minISM := baseISM * optISMMinMult
+	maxISM := baseISM * optISMMaxMult
+	origISM = enkf.MeanISM()
+	clampedISM = origISM
+	if origISM < minISM {
+		clampedISM = minISM
+		clamped = true
+	} else if origISM > maxISM {
+		clampedISM = maxISM
+		clamped = true
+	}
+	for _, m := range enkf.Models {
+		if m == nil {
+			continue
+		}
+		if m.Params.ISM < minISM {
+			m.SetOnlineISM(minISM)
+		} else if m.Params.ISM > maxISM {
+			m.SetOnlineISM(maxISM)
+		}
+	}
+	if clamped {
+		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+			sm.SetOnlineISM(clampedISM)
+		}
+	}
+	return origISM, clampedISM, baseISM, clamped
+}
+
+// snapScheduleDownToStep floors each discrete bolus and extended wave to the
+// device's bolus increment so safety scaling never produces undeliverable doses
+// or rounds upward past the hard cap.
+func snapScheduleDownToStep(sched *mpc.DoseSchedule, step float64) {
+	if sched == nil || step <= 0 {
+		return
+	}
+	for i := range sched.Boluses {
+		if sched.Boluses[i].Units > 0 {
+			sched.Boluses[i].Units = math.Floor((sched.Boluses[i].Units+1e-9)/step) * step
+		}
+	}
+	for i := range sched.ExtendedWaves {
+		if sched.ExtendedWaves[i].TotalUnits > 0 {
+			sched.ExtendedWaves[i].TotalUnits = math.Floor((sched.ExtendedWaves[i].TotalUnits+1e-9)/step) * step
+		}
+	}
+}
+
+// computeClinicalDoseHardCap returns the IOB-adjusted clinical ICR/CF reference
+// ceiling and a hard safety upper bound for MPC recommendations.
+func computeClinicalDoseHardCap(carbsG, currentBG, targetBG, icr, cf, iob float64) (ceilingU, hardCapU float64, ok bool) {
+	if icr <= 0 || cf <= 0 || math.IsNaN(currentBG) || math.IsInf(currentBG, 0) {
+		return 0, 0, false
+	}
+	if targetBG <= 0 {
+		targetBG = 110.0
+	}
+	ceilingU = math.Max(0, carbsG/icr+math.Max(0, (currentBG-targetBG)/cf)-math.Max(0, iob))
+	hardCapU = ceilingU * clinicalDoseHardCapMult
+	if carbsG <= 0 {
+		if currentBG <= targetBG+clinicalZeroCarbLockBandBG {
+			hardCapU = 0.0
+		} else if currentBG < targetBG+clinicalZeroCarbCapBandBG {
+			hardCapU = math.Min(hardCapU, clinicalZeroCarbSmallCapU)
+		}
+	}
+	return ceilingU, hardCapU, true
+}
+
 func evaluatePostHypoForOptimize(now time.Time, currentBG, carbsG float64, _ string, icr float64) mpc.PostHypoGuard {
 	inactive := mpc.PostHypoGuard{DoseScale: 1}
 	conn := getDB()
@@ -3362,6 +3499,7 @@ func evaluatePostHypoForOptimize(now time.Time, currentBG, carbsG float64, _ str
 	}
 	defer rows.Close()
 	var readings []mpc.HypoReading
+	var lastHypoTime time.Time
 	hasCGM := false
 	for rows.Next() {
 		var ts, src string
@@ -3374,11 +3512,26 @@ func evaluatePostHypoForOptimize(now time.Time, currentBG, carbsG float64, _ str
 			continue
 		}
 		readings = append(readings, mpc.HypoReading{Time: t, Value: v})
-		if isCGM(src) && now.Sub(t) <= 20*time.Minute {
+		age := now.Sub(t).Minutes()
+		if age >= 0 && age <= mpc.PostHypoWindowMin && v < mpc.PostHypoModerateBG && t.After(lastHypoTime) {
+			lastHypoTime = t
+		}
+		if isCGM(src) && age >= 0 && age <= 20.0 {
 			hasCGM = true
 		}
 	}
-	h := now.Local().Hour()
+	var recentLoggedCarbsG float64
+	if !lastHypoTime.IsZero() {
+		mealSince := lastHypoTime
+		minSince := now.Add(-time.Duration(mpc.PostHypoRecoveryLockoutMin) * time.Minute)
+		if mealSince.Before(minSince) {
+			mealSince = minSince
+		}
+		_ = conn.QueryRow(`SELECT COALESCE(SUM(carbs_g), 0) FROM meals WHERE carbs_g > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)`,
+			mealSince.UTC().Format("2006-01-02 15:04:05"),
+			now.UTC().Format("2006-01-02 15:04:05")).Scan(&recentLoggedCarbsG)
+	}
+	h := now.In(defaultResidualLocation()).Hour()
 	overnight := h >= 22 || h < 6
-	return mpc.EvaluatePostHypo(readings, now, currentBG, carbsG, icr, hasCGM, overnight)
+	return mpc.EvaluatePostHypoWithContext(readings, now, currentBG, carbsG, recentLoggedCarbsG, icr, hasCGM, overnight)
 }
