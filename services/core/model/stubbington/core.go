@@ -869,6 +869,72 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 	return rate
 }
 
+// ObservedBGAutoBasalRate computes the causal SmartAdjust basal rate (U/hr)
+// that would be delivered given an observed CGM BG and observed rate of change
+// (mg/dL/min) plus an optional OP5 mode state override, using the model's
+// current IOB, AdaptiveBasalRateUHr, TargetBG, AutoBasalGain, and caps.
+func (m *StubbingtonModel) ObservedBGAutoBasalRate(obsBG, obsSlopeMgDlMin float64, op5State string) float64 {
+	if m.AutoBasalGain <= 0 {
+		return m.BasalRateUHr
+	}
+	if op5State == "manual" {
+		return m.BasalRateUHr
+	}
+	adaptive := m.AdaptiveBasalRateUHr
+	if adaptive <= 0 {
+		adaptive = m.BasalRateUHr
+	}
+	maxCap := m.MaxAutoBasalRateUHr
+	if maxCap <= 0 {
+		maxCap = 6.0
+	}
+	ceiling := math.Min(4.0*adaptive, maxCap)
+	upsideCapMult := m.AutoBasalUpsideCapMult
+	if upsideCapMult <= 0 {
+		upsideCapMult = 4.0
+	}
+	upsideCeiling := math.Min(upsideCapMult*adaptive, maxCap)
+	iob := m.ComputeIOB()
+	iobDamp := 1.0 / (1.0 + 0.35*math.Max(0.0, iob))
+	switch op5State {
+	case "automated_suspend":
+		return 0.0
+	case "automated_max":
+		rate := adaptive + (ceiling-adaptive)*iobDamp
+		if rate > upsideCeiling {
+			rate = upsideCeiling
+		}
+		return rate
+	}
+
+	target := m.TargetBG
+	if target <= 0 {
+		target = 110.0
+	}
+	gPred := obsBG + 60.0*obsSlopeMgDlMin
+	if gPred < 40.0 {
+		gPred = 40.0
+	} else if gPred > 450.0 {
+		gPred = 450.0
+	}
+	if gPred < target {
+		return 0.0
+	}
+	gainScale := m.AutoBasalGain / 1.5
+	rawMult := 1.0 + 3.0*gainScale*(gPred-target)/140.0
+	if rawMult < 1.0 {
+		rawMult = 1.0
+	} else if rawMult > 4.0 {
+		rawMult = 4.0
+	}
+	effMult := 1.0 + (rawMult-1.0)*iobDamp
+	rate := adaptive * effMult
+	if rate > upsideCeiling {
+		rate = upsideCeiling
+	}
+	return rate
+}
+
 func (m *StubbingtonModel) effectiveFastingBasalRate() float64 {
 	if m.EnableAutoBasal && m.AdaptiveBasalRateUHr > 0 {
 		return m.AdaptiveBasalRateUHr

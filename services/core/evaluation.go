@@ -496,6 +496,44 @@ func integrateStepWithExtendedWave(physModel solver.Model, step mpc.TimeStep) {
 	}
 }
 
+// observedBGAndSlope15m returns the observed CGM/BG reading at idx (falling back
+// to the most recent reading within 30 minutes) and its backward 15m slope
+// (mg/dL/min, scanning back 3..6 steps and falling back to 1..2 steps).
+func observedBGAndSlope15m(steps []mpc.TimeStep, idx int, hasFlags bool) (float64, float64) {
+	cur := stepObservedBG(steps[idx], hasFlags)
+	if cur <= 0 {
+		for j := idx - 1; j >= 0 && idx-j <= 6; j-- {
+			if o := stepObservedBG(steps[j], hasFlags); o > 0 {
+				cur = o
+				break
+			}
+		}
+	}
+	if cur <= 0 {
+		return 0, 0
+	}
+	slope := 0.0
+	for back := 3; back <= 6; back++ {
+		if idx-back < 0 {
+			break
+		}
+		if prev := stepObservedBG(steps[idx-back], hasFlags); prev > 0 {
+			slope = (cur - prev) / (float64(back) * 5.0)
+			return cur, slope
+		}
+	}
+	for back := 1; back <= 2; back++ {
+		if idx-back < 0 {
+			break
+		}
+		if prev := stepObservedBG(steps[idx-back], hasFlags); prev > 0 {
+			slope = (cur - prev) / (float64(back) * 5.0)
+			return cur, slope
+		}
+	}
+	return cur, 0
+}
+
 func evaluateSingleWindow(mConfig struct {
 	Name            string
 	ModelType       string
@@ -680,7 +718,25 @@ func evaluateSingleWindow(mConfig struct {
 	for idx, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
-			sm.OP5StateOverride = step.OP5BasalState
+			if mConfig.EnableAutoBasal {
+				obsBG, obsSlope := observedBGAndSlope15m(contextHistory, idx, hasCtxFlags)
+				if obsBG > 0 {
+					// W1 causal warmup: drive AutoBasal from observed CGM BG + 15m slope
+					// rather than drifted open-loop predicted BG so t=0 inherits realistic
+					// basal IOB momentum without future leakage.
+					sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+					rate := sm.ObservedBGAutoBasalRate(obsBG, obsSlope, step.OP5BasalState)
+					sm.EnableAutoBasal = false
+					sm.OP5StateOverride = ""
+					sm.SetBasalRate(rate)
+				} else {
+					sm.EnableAutoBasal = true
+					sm.OP5StateOverride = step.OP5BasalState
+				}
+			} else {
+				sm.EnableAutoBasal = false
+				sm.OP5StateOverride = step.OP5BasalState
+			}
 		}
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
@@ -784,6 +840,7 @@ func evaluateSingleWindow(mConfig struct {
 		mm.SetEGPOffset(0.0)
 	}
 	if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+		sm.EnableAutoBasal = mConfig.EnableAutoBasal
 		sm.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 		sm.OP5StateOverride = ""
 	}
