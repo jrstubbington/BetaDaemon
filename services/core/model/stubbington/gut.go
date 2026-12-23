@@ -88,6 +88,10 @@ const (
 	LowFatCarbConstraintFloorMax = 0.65
 	LowFatPriorFatThresholdG     = 10.0
 	LowFatFloorFadeHalfSatG      = 5.0
+	// LowFatPriorFatLiquidSugarFrac is the fraction of unentrained simple sugars
+	// from a low-fat/low-protein meal ingested over pre-existing gastric fat that
+	// channels along the Magenstrasse directly into StateQsto2Carb (liquid chyme).
+	LowFatPriorFatLiquidSugarFrac = 0.50
 )
 
 // LipidBoundReleaseScale multiplies the lipid-bound carb release rate back into
@@ -343,6 +347,13 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	solidFreeSugar := 0.0
 	if isFreeLiquid {
 		liquidSugar = unentrainedSugar
+	} else if isLowFatLowProtMeal && hasPriorMealFat {
+		// Gastric channeling (Magenstrasse): aqueous sugars from a low-fat/low-protein
+		// meal ingested over a pre-existing solid/fat bolus partially bypass the fundus
+		// into StateQsto2Carb instead of being fully entrapped behind prior-meal fat.
+		// Empty-stomach low-fat meals stay unchanged (0% bypass).
+		liquidSugar = unentrainedSugar * LowFatPriorFatLiquidSugarFrac
+		solidFreeSugar = unentrainedSugar - liquidSugar
 	} else {
 		// Route unentrained solid/mixed-meal sugars through the fundus→antrum
 		// Erlang lag (StateQsto1Carb) instead of teleporting into StateQsto2Carb.
@@ -379,9 +390,9 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	if isLowFatLowProtMeal {
 		if hasPriorMealFat {
 			// Bypass prior-meal gastric fat braking via LowFatCarbConstraintFloor (and
-			// effectiveFatG = mealFatG above for zero prior-fat LipidBound trapping) without
-			// teleporting solid carbs into StateQsto2Carb, guaranteeing post-fat rise stays
-			// bounded by the fasted response.
+			// effectiveFatG = mealFatG above for zero prior-fat LipidBound trapping).
+			// LowFatPriorFatLiquidSugarFrac (50%) channels unentrained simple sugars into
+			// StateQsto2Carb (Magenstrasse) while complex/entrained solids stay in StateQsto1Carb.
 			lowFatMargin := math.Sqrt((1.0 - mealFatG/LowFatBypassMaxFatG) * (1.0 - mealProtG/LowFatBypassMaxProteinG))
 			targetFloor := LowFatCarbConstraintFloorMax * lowFatMargin
 			if targetFloor > g.LowFatCarbConstraintFloor {
