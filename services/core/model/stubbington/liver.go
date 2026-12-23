@@ -174,6 +174,10 @@ type LiverSubsystem struct {
 	AFotf float64 // Feet-on-the-Floor EGP_glyc pulse amplitude [0.0, 0.45]
 }
 
+// NHGUScale scales postprandial net hepatic glucose uptake (G > 105 mg/dL) to
+// relieve high-BG peak clipping while leaving fasting equilibrium untouched.
+const NHGUScale = 0.50
+
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
 // glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
@@ -493,7 +497,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		systemicDrive = 0.2 * insAct * (G - 160.0) / ((G - 160.0) + 100.0)
 	}
 
-	nhguRate := l.VmaxNHGU * (nhguDrive*gkGate + systemicDrive) * nhguInsulinFactor * capacityFactor
+	nhguRate := l.VmaxNHGU * (nhguDrive*gkGate + systemicDrive) * nhguInsulinFactor * capacityFactor * NHGUScale
 	if l.SympNHGUInhib > 0 && endocrine.SympTone > 0 {
 		nhguRate /= (1.0 + l.SympNHGUInhib*endocrine.SympTone)
 	}

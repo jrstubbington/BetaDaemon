@@ -187,6 +187,15 @@ type DisposalSubsystem struct {
 	FastPathIpbAdaptMode int
 }
 
+const (
+	// HighXRecruitmentGain and HighXRecruitmentHalfSat implement a quadratic Hill
+	// GLUT4 recruitment boost at large bolus insulin action (X >> basal),
+	// leaving basal and low-X dynamics virtually unchanged while fixing
+	// high-dose disposal under-prediction.
+	HighXRecruitmentGain    = 0.35
+	HighXRecruitmentHalfSat = 150.0
+)
+
 // PodAgeEfficacyFactor returns the centered infusion-site insulin efficacy
 // multiplier (P3) as a function of cannula/pod age in hours:
 //   - <= 0 (unknown/untracked): 1.00 (neutral)
@@ -348,6 +357,10 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	saturatedX := effectiveX
 	if d.Kx > 0 && effectiveX > 0 {
 		saturatedX = d.Kx * effectiveX / (effectiveX + d.Kx)
+	}
+	if saturatedX > 0 {
+		r := saturatedX / HighXRecruitmentHalfSat
+		saturatedX *= 1.0 + HighXRecruitmentGain*(r*r/(1.0+r*r))
 	}
 
 	// ─── TISSUE MASS PERSONALIZATION ────────────────────────────────────

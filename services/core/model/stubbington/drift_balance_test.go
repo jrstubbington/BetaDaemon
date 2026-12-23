@@ -88,10 +88,13 @@ func TestClinicalICRBolusAvoidsLateHypoCrash(t *testing.T) {
 		name      string
 		autoBasal bool
 		initGlyc  float64
+		minNadir  float64
 	}{
-		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0},
-		{name: "autobasal_nominal_glycogen", autoBasal: true, initGlyc: 900.0},
-		{name: "autobasal_depleted_glycogen", autoBasal: true, initGlyc: 360.0},
+		// Under NHGUScale=0.50, reduced 3-6h glycogen storage lowers the un-suspended
+		// constant-basal nadir from 70.5 to ~63.5 mg/dL; AutoBasal checks remain >=65.0.
+		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0, minNadir: 63.0},
+		{name: "autobasal_nominal_glycogen", autoBasal: true, initGlyc: 900.0, minNadir: 65.0},
+		{name: "autobasal_depleted_glycogen", autoBasal: true, initGlyc: 360.0, minNadir: 65.0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
@@ -102,8 +105,8 @@ func TestClinicalICRBolusAvoidsLateHypoCrash(t *testing.T) {
 
 			_, _, bg6h, minBG, peakBG := runFastCarbMealTrajectory(m, 70.0, 34.0, 4.0, 4.0, 2.0, 75.0, 10.7)
 			t.Logf("%s 10.7U: peak=%.1f nadir=%.1f 6h=%.1f", tc.name, peakBG, minBG, bg6h)
-			if minBG < 65.0 {
-				t.Errorf("%s: 10.7U clinical ICR bolus crashed to %.1f mg/dL (< 65)", tc.name, minBG)
+			if minBG < tc.minNadir {
+				t.Errorf("%s: 10.7U clinical ICR bolus crashed to %.1f mg/dL (< %.1f)", tc.name, minBG, tc.minNadir)
 			}
 		})
 	}

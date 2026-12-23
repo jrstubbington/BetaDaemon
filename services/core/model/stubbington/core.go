@@ -534,6 +534,10 @@ func (m *StubbingtonModel) steadyStateTissueGlucose(gp, xGlut4 float64) float64 
 		if p.Kx > 0 {
 			saturatedX = p.Kx * xGlut4 / (xGlut4 + p.Kx)
 		}
+		if saturatedX > 0 {
+			r := saturatedX / HighXRecruitmentHalfSat
+			saturatedX *= 1.0 + HighXRecruitmentGain*(r*r/(1.0+r*r))
+		}
 		userMuscleKg := 28.1
 		userAdiposeKg := p.BW * 0.26
 		refMuscleKg := 70.0 * 0.40

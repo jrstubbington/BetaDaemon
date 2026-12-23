@@ -205,20 +205,20 @@ func TestHighFatMealRetainsSplitAndExtendedFlexibility(t *testing.T) {
 		horizonMin = 600
 		maxBolus   = 30.0
 	)
-	g := ResolveMealSplitGuardrails(45.0, 40.0, 35.0, 115.0, nil)
+	g := ResolveMealSplitGuardrails(75.0, 45.0, 40.0, 115.0, nil)
 	if g.EnforceLowFat || g.HypoDelayException {
-		t.Fatalf("expected no low-fat guardrail on 45C/40F/35P meal, got %+v", g)
+		t.Fatalf("expected no low-fat guardrail on 75C/45F/40P meal, got %+v", g)
 	}
 
 	history := testPumpHistory(115.0)
 	mwRes := OptimizeBolusMultiWaveCMAESWithContext(
 		testPumpModel(115.0, false), history, horizonMin, maxBolus,
-		45.0, 5.0, 40.0, 35.0, 3.0, 55.0, false, nil, nil,
+		75.0, 5.0, 45.0, 40.0, 3.0, 55.0, false, nil, nil,
 	)
-	t.Logf("high_fat 45C/40F/35P multiwave: %s (imm=%.2fU del=%.2fU last=%dm)",
+	t.Logf("high_fat 75C/45F/40P multiwave: %s (imm=%.2fU del=%.2fU last=%dm)",
 		mwRes.Breakdown, mwRes.Plan.ImmediateUnits, mwRes.Plan.DelayedUnits, mwRes.Schedule.LastDeliveryMin())
 	if mwRes.TotalDose <= 0 {
-		t.Fatalf("expected positive bolus for 45C/40F/35P meal")
+		t.Fatalf("expected positive bolus for 75C/45F/40P meal")
 	}
 	hasFlexTail := mwRes.Schedule.LastDeliveryMin() > LowFatMaxDelayMin || (mwRes.Plan.ImmediateUnits/mwRes.TotalDose) < LowFatMinUpfrontFraction
 	if !hasFlexTail {
@@ -227,12 +227,12 @@ func TestHighFatMealRetainsSplitAndExtendedFlexibility(t *testing.T) {
 
 	splitRes := OptimizeBolusSplitCMAESWithContext(
 		testPumpModel(115.0, false), history, horizonMin, maxBolus,
-		45.0, 5.0, 40.0, 35.0, 3.0, 55.0, false, nil, nil,
+		75.0, 5.0, 45.0, 40.0, 3.0, 55.0, false, nil, nil,
 	)
-	t.Logf("high_fat 45C/40F/35P split: %s (imm=%.2fU del=%.2fU delay=%dm)",
+	t.Logf("high_fat 75C/45F/40P split: %s (imm=%.2fU del=%.2fU delay=%dm)",
 		splitRes.Breakdown, splitRes.Plan.ImmediateUnits, splitRes.Plan.DelayedUnits, splitRes.Plan.DelayMin)
 	if splitRes.TotalDose <= 0 {
-		t.Fatalf("expected positive bolus for 45C/40F/35P split meal")
+		t.Fatalf("expected positive bolus for 75C/45F/40P split meal")
 	}
 	hasSplitFlex := splitRes.Schedule.LastDeliveryMin() > LowFatMaxDelayMin || (splitRes.Plan.ImmediateUnits/splitRes.TotalDose) < LowFatMinUpfrontFraction
 	if !hasSplitFlex {

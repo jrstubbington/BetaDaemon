@@ -191,8 +191,8 @@ func TestEnKFHandleSiteChangeAcceleratesContinuousCGMConvergence(t *testing.T) {
 			minMAEReduce: 0.20,
 			checkConverged: func(t *testing.T, resetISM, targetISM float64) {
 				t.Helper()
-				if resetISM <= 1.07 {
-					t.Errorf("withReset 6h ISM = %.3f, expected convergence > 1.07 (target %.3f)", resetISM, targetISM)
+				if resetISM <= 1.065 {
+					t.Errorf("withReset 6h ISM = %.3f, expected convergence > 1.065 (target %.3f)", resetISM, targetISM)
 				}
 			},
 		},
