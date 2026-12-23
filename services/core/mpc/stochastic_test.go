@@ -242,6 +242,9 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 		ens := make([]EnsembleMember, len(specs))
 		for i, sp := range specs {
 			m := tunedChampionModel(81.87, 1.05, 360.0, 135.0+sp.bgOffset)
+			// 2026-12-02T22:00:00Z is 16:00 CST; set explicitly so AdvanceWallClock
+			// does not wrap the unset -1 sentinel past 0.0 into the 01:30 AM sleep nadir.
+			m.SetWallClockHour(16.0)
 			m.SetOnlineISM(m.Params.ISM * sp.ismScale)
 			j := 0
 			if withJitter {
@@ -260,6 +263,7 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 	jitterEns := buildEnsemble(true)
 
 	nominal := tunedChampionModel(81.87, 1.05, 360.0, 135.0)
+	nominal.SetWallClockHour(16.0)
 	residuals := make([]float64, 121)
 
 	// SubQ-2b Fiasp timing (t_max(I) ≈ 31.4 min, t_max(Uid) ≈ 53.3 min):

@@ -109,7 +109,17 @@ const (
 	FatFracBrakeMinFatMg = 12000.0
 	FatFracBrakeStart    = 0.35
 	FatFracBrakeSpan     = 0.25
+	// FatFracMaxExtraBrake bounds the additional gastric emptying brake applied
+	// to high fat-to-carb density snacks.
 	FatFracMaxExtraBrake = 0.50
+)
+
+// Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):
+// gastric emptying slows 30% at the 01:30 AM nocturnal sleep nadir and runs at
+// full speed (1.00×) at the 13:30 PM daytime peak.
+const (
+	CircadianGastricAmp       = 0.30
+	CircadianGastricNadirHour = 1.5
 )
 
 // GutSubsystem holds parameters for multi-stream digestion.
@@ -578,9 +588,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Circadian Modulation ───────────────────────────────────────────
 	circadianSlowing := 1.0
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
-		// nadirHour = 20.0 (8 PM), amplitude = 0.20 (20% slower)
-		// Goo et al. 1987: Gastric emptying is slower in the evening.
-		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, 0.20, 20.0)
+		// nadirHour = 1.5 (01:30 AM), amplitude = 0.30 (30% slower during nocturnal sleep;
+		// 1.00x peak at 13:30 PM). Aligns with Goo et al. 1987 / Rao et al. 2004 nocturnal GI slowing.
+		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, CircadianGastricAmp, CircadianGastricNadirHour)
 	}
 
 	totalBrakeCap := 0.75
