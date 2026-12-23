@@ -220,7 +220,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KabsFat = 0.008 // Lymphatic chylomicron transit delay (crisper post-peak intestinal fat clearance)
 	p.KemptProt = 0.025
 	p.KabsProt = 0.010
-	p.ProteinGNGFraction = 0.30 // Recentered for T1 sigmoidal trituration gate (between Fromentin 2013 ~0.25 and Conn 1936 ~0.50)
+	p.ProteinGNGFraction = 0.35 // Calibrated with T1 trituration gate + 0.85x Fiasp SC timing + FracSlow=0.08
 	p.KProtGNG1 = 0.012         // Amino acid → hepatic GNG processing rate (~2.5-4.5h Ra_prot peak)
 	p.KProtGNG2 = 0.010         // Hepatic GNG → glucose release rate
 	p.CCKHalfSat = 9000.0
@@ -283,7 +283,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Physiological GLUT4 translocation kinetics
 	p.KGlut4 = 0.05
 	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
-	p.FracSlow = 0.15  // 15% slow pathway preserves insulin tail while recovering peak disposal velocity
+	p.FracSlow = 0.08  // 8% slow pathway preserves tail while reducing 4-8h over-suppression
 	p.Kx = 0.0         // Unclamped GLUT4 effector (avoids large-bolus CF compression)
 	// SG = 0.0: Bergman's lumped SG combines brain (Fcns), peripheral GLUT1
 	// (UidMuscleBasal/UidAdipose), and hepatic glucose effectiveness (Liver.kp2).
@@ -296,8 +296,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Insulin absorption (calibrated at neutral KtrMult = 1.00 to clinical Fiasp clamp:
 	// t_max(I) ≈ 40–45 min, t_max(Uid) ≈ 55–65 min; conventional aspart without
 	// niacinamide lands near t_max(I) ≈ 55–60 min, t_max(Uid) ≈ 75–85 min).
-	p.BaseKtr = 0.038
-	p.FiaspKtr = 0.045
+	p.BaseKtr = 0.0323
+	p.FiaspKtr = 0.03825
 	p.Kn = 0.05 // Niacinamide SC clearance rate (1/min), t½ = ln(2)/0.05 ≈ 13.9 min
 	p.KLymph = 0.012
 	p.Kdeg = 0.003

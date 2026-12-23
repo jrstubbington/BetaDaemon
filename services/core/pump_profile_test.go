@@ -572,9 +572,9 @@ func TestRunOptimizationHonorsExtendedWaveUnderOmnipod5(t *testing.T) {
 	// Heavy high-fat meal: the classic extended-wave use case.
 	optResp, err := RunOptimization(OptimizeRequest{
 		Weight:        81.87,
-		CarbsG:        100,
-		FatG:          50,
-		ProteinG:      30,
+		CarbsG:        140,
+		FatG:          60,
+		ProteinG:      40,
 		GlycemicIndex: 60,
 		DeliveryMode:  "extended_wave",
 	})

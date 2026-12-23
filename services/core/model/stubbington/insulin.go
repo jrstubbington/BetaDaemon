@@ -36,8 +36,8 @@ type InsulinSubsystem struct {
 	Ipb float64 // Basal plasma insulin concentration (pmol/L)
 
 	// Erlang chain parameters
-	BaseKtr  float64 // Conventional aspart transit rate (1/min), default 0.038
-	FiaspKtr float64 // Fiasp transit rate with niacinamide (1/min; > BaseKtr), default 0.045
+	BaseKtr  float64 // Conventional aspart transit rate (1/min), default 0.0323 (0.85x of legacy 0.038)
+	FiaspKtr float64 // Fiasp transit rate with niacinamide (1/min; > BaseKtr), default 0.03825 (0.85x of legacy 0.045)
 
 	// Niacinamide
 	Kn                float64 // Niacinamide clearance rate (1/min), default 0.05 (t½≈13.9 min)
@@ -105,7 +105,7 @@ type FormulationPreset struct {
 func PresetFiasp() FormulationPreset {
 	return FormulationPreset{
 		Name: "fiasp", EnableNiacinamide: true,
-		BaseKtr: 0.038, FiaspKtr: 0.045, MonomerFraction: DefaultMonomerFraction,
+		BaseKtr: 0.0323, FiaspKtr: 0.03825, MonomerFraction: DefaultMonomerFraction,
 	}
 }
 
@@ -113,13 +113,13 @@ func PresetFiasp() FormulationPreset {
 // niacinamide). Design default: the Fiasp BaseKtr, which the model comments
 // identify as conventional aspart.
 func PresetNovolog() FormulationPreset {
-	return FormulationPreset{Name: "novolog", BaseKtr: 0.038, FiaspKtr: 0.038}
+	return FormulationPreset{Name: "novolog", BaseKtr: 0.0323, FiaspKtr: 0.0323}
 }
 
 // PresetHumalog returns a conventional insulin lispro preset (no
 // niacinamide). Design default: marginally faster transit than aspart.
 func PresetHumalog() FormulationPreset {
-	return FormulationPreset{Name: "humalog", BaseKtr: 0.040, FiaspKtr: 0.040}
+	return FormulationPreset{Name: "humalog", BaseKtr: 0.034, FiaspKtr: 0.034}
 }
 
 // FormulationPresetByName resolves "fiasp", "novolog" or "humalog".

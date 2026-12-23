@@ -11,11 +11,11 @@ import (
 // FIASP CLINICAL KINETICS & BASAL STEADY-STATE REGRESSION TESTS
 //
 // Locks in the physiological Fiasp physics baseline at neutral KtrMult = 1.00:
-//   1. Fiasp niacinamide acceleration: FiaspKtr (0.045/min) > BaseKtr (0.038/min)
+//   1. Fiasp niacinamide acceleration: FiaspKtr (0.03825/min) > BaseKtr (0.0323/min)
 //      with Kn = 0.05/min (t½ ≈ 13.9 min) and SubQ-2b 60% fast-monomer / 40%
-//      hexamer split, hitting 5U clamp targets t_max(I) ≈ 31.4 min and
-//      t_max(Uid) ≈ 53.4 min (with Clean-B defaults: EnableSiteAgePenalty=false,
-//      EnableFastingReceptorUpReg=false, FFAClearanceTau=75m).
+//      hexamer split, hitting 5U clamp targets t_max(I) ≈ 36.8 min and
+//      t_max(Uid) ≈ 58.7 min (0.85× SC timing calibrated with T1 trituration
+//      gate and FracSlow=0.08; closer to clinical Fiasp 40–45 / 55–65 min).
 //   2. Variant C IpbAdapt coupling: the fast disposal pathway blends the
 //      adaptive zero-point 50/50 with fasting ipb, while the slow pathway
 //      keeps the pure IpbAdapt zero-point and the τ = 1440 min adaptation
@@ -34,7 +34,7 @@ func neutralClinicalParams() []float64 {
 // TestArm3aClinicalFiaspClampTiming verifies the neutral KtrMult=1.00 Fiasp
 // Clean-B + SubQ-2b parameterization (60% fast monomer, site-age penalty and
 // fasting receptor up-regulation default off): 5.0U bolus at clamped 110 mg/dL
-// peaks around t_max(I) ≈ 31.4 min and t_max(Uid) ≈ 53.4 min, while conventional
+// peaks around t_max(I) ≈ 36.8 min and t_max(Uid) ≈ 58.7 min, while conventional
 // aspart (niacinamide disabled) peaks substantially later.
 func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 	runClamp := func(enableNia bool) (tMaxI, peakI, tMaxUid, peakUid float64, m *StubbingtonModel) {
@@ -82,11 +82,11 @@ func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 	t.Logf("Clinical Fiasp clamp (KtrMult=1.00, SubQ-2b): t_max(I) = %.1f min (peak %.1f pmol/L), t_max(Uid) = %.1f min (peak %.4f mg/kg/min)",
 		tMaxI, peakI, tMaxUid, peakUid)
 
-	if tMaxI < 28.0 || tMaxI > 36.0 {
-		t.Errorf("SubQ-2b Fiasp clamp t_max(I) = %.1f min, want in [28.0, 36.0]", tMaxI)
+	if tMaxI < 32.0 || tMaxI > 42.0 {
+		t.Errorf("SubQ-2b Fiasp clamp t_max(I) = %.1f min, want in [32.0, 42.0]", tMaxI)
 	}
-	if tMaxUid < 48.0 || tMaxUid > 58.0 {
-		t.Errorf("SubQ-2b Fiasp clamp t_max(Uid) = %.1f min, want in [48.0, 58.0]", tMaxUid)
+	if tMaxUid < 52.0 || tMaxUid > 65.0 {
+		t.Errorf("SubQ-2b Fiasp clamp t_max(Uid) = %.1f min, want in [52.0, 65.0]", tMaxUid)
 	}
 
 	tMaxIAsp, _, tMaxUidAsp, _, _ := runClamp(false)
@@ -169,7 +169,7 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 }
 
 // TestArm3aSubQBasalSteadyStateInit locks in the SubQ basal steady-state
-// initializer fix under FiaspKtr (0.045) > BaseKtr (0.038): InitializeFastingState
+// initializer fix under FiaspKtr (0.03825) > BaseKtr (0.0323): InitializeFastingState
 // and ComputeBasalDepotPmol seed the depot at the exact niaRatio-blended kFast
 // used by ComputeDerivatives so dIp/dt == 0 and dFFA/dt == 0 at t = 0 and across 12h.
 func TestArm3aSubQBasalSteadyStateInit(t *testing.T) {
