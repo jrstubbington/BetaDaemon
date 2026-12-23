@@ -16,6 +16,7 @@ import {
   type CaseStudyWindow,
 } from '../../api';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
+import { CGM_SENSOR_CEILING_MG_DL, formatCgmCapBadge, splitPredictionOverflow } from './caseStudyCensoring';
 
 /** One row of a case-study trajectory chart (5-minute steps from chartOrigin). */
 interface CaseStudyChartRow {
@@ -24,6 +25,7 @@ interface CaseStudyChartRow {
   contextBG?: number;
   actualBG?: number;
   predictedBG?: number;
+  predictedOverflowBG?: number;
   heart_rate_bpm?: number | null;
 }
 
@@ -84,6 +86,7 @@ const tooltipFormatter = (value: unknown, name: unknown) => {
   const labelMap: Record<string, string> = {
     actualBG: 'Actual BG',
     predictedBG: 'Predicted BG',
+    predictedOverflowBG: 'Predicted BG (>400 cap)',
     contextBG: 'Warmup BG',
   };
   // Unit-aware: the observational heart-rate trace reports bpm, not mg/dL.
@@ -451,18 +454,20 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
       if (hrByStep.has(stepIndex)) row.heart_rate_bpm = hrByStep.get(stepIndex) ?? null;
       data.push(row);
     });
+    const { inRange, overflow, hasOverflow } = splitPredictionOverflow(win.predictions);
     const maxLen = Math.max(win.actualBGs.length, win.predictions.length);
     for (let i = 0; i < maxLen; i++) {
       const timeMin = i * 5;
       const row: CaseStudyChartRow = {
         time: timeMin, timeLabel: `+${timeMin}`,
         actualBG: win.actualBGs[i] > 0 ? win.actualBGs[i] : undefined,
-        predictedBG: win.predictions[i] > 0 ? win.predictions[i] : undefined,
+        predictedBG: inRange[i],
+        predictedOverflowBG: overflow[i],
       };
       if (hrByStep.has(i)) row.heart_rate_bpm = hrByStep.get(i) ?? null;
       data.push(row);
     }
-    return data;
+    return { data, hasOverflow };
   }, [win.contextBGs, win.actualBGs, win.predictions, win.heartRate]);
 
   const mealMarkers = useMemo(() => [
@@ -517,9 +522,11 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
     backdropFilter: 'blur(8px)', fontSize: '0.8rem',
   }), [theme]);
 
+  const showCeilingLine = chartData.hasOverflow || (win.clipped_pct ?? 0) > 0 || Boolean(win.clipped_start);
+
   return (
     <ResponsiveContainer width="100%" height={CHART_HEIGHT} minWidth={0}>
-      <ComposedChart data={chartData} margin={CHART_MARGIN}>
+      <ComposedChart data={chartData.data} margin={CHART_MARGIN}>
         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
         <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
           tickFormatter={formatAxisMin} minTickGap={30} />
@@ -536,6 +543,10 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
         <ReferenceArea y1={70} y2={180} fill={theme === 'dark' ? 'rgba(52,211,153,0.03)' : 'rgba(52,211,153,0.05)'} />
         <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
         <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
+        {showCeilingLine && (
+          <ReferenceLine y={CGM_SENSOR_CEILING_MG_DL} stroke="rgba(148,163,184,0.45)" strokeDasharray="4 4"
+            label={{ value: 'CGM 400 cap', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
+        )}
         <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
         {tailH > 6.05 && (
           <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
@@ -570,6 +581,11 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
           connectNulls isAnimationActive={false} name="actualBG" />
         <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
           dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
+        {chartData.hasOverflow && (
+          <Line type="monotone" dataKey="predictedOverflowBG" stroke="var(--accent-primary)" strokeWidth={2}
+            strokeDasharray="5 3" strokeOpacity={0.85} dot={false} connectNulls={false}
+            isAnimationActive={false} name="predictedOverflowBG" />
+        )}
 
         {eventMarkers.map((marker, i) => (
           <ReferenceLine
@@ -639,6 +655,7 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
   const tailH = win.tailHours ?? (Math.max(win.actualBGs.length, win.predictions.length) * 5) / 60;
   const fmtHours = (h: number) => `${h.toFixed(1).replace(/\.0$/, '')}h`;
   const isExtended = Boolean(win.dynamicBounds && (warmupH > 4.05 || tailH > 6.05));
+  const cgmCapBadge = formatCgmCapBadge(win.clipped_pct, win.clipped_start);
 
   return (
     <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined, opacity: win.excluded ? 0.72 : 1 }}>
@@ -733,6 +750,22 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
               }}
             >
               Incomplete Log
+            </span>
+          )}
+          {cgmCapBadge && (
+            <span
+              title="CGM saturates at [40, 401] mg/dL; scoring is censored in sensor space while dashed curve shows uncapped ODE trajectory"
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(148,163,184,0.12)',
+                border: '1px solid rgba(148,163,184,0.4)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {cgmCapBadge}
             </span>
           )}
           {win.hasMeal && (

@@ -81,6 +81,8 @@ type CaseStudyWindow struct {
 	ExclusionReason      string  `json:"exclusionReason,omitempty"`
 	Incoherent           bool    `json:"incoherent,omitempty"`
 	IncoherentReason     string  `json:"incoherentReason,omitempty"`
+	ClippedPct           float64 `json:"clipped_pct,omitempty"`
+	ClippedStart         bool    `json:"clipped_start,omitempty"`
 }
 
 type CaseStudyMealEvent struct {
@@ -247,6 +249,61 @@ func stepObservedBG(step mpc.TimeStep, hasExplicitFlags bool) float64 {
 	return step.BGError
 }
 
+const (
+	cgmSensorFloorMgDl   = 40.0
+	cgmSensorCeilingMgDl = 400.0
+	cgmSensorMaxDisplay  = 401.0
+)
+
+// sensorSpacePredictions projects model predictions into the CGM sensor's
+// observable range for censored scoring without mutating predictions.
+// Right-censored actuals (>= 400) cap scored predictions at actuals[i] so
+// predictions above the ceiling incur zero error while under-predictions remain
+// fully penalized; left-censored actuals (<= 40) apply the symmetric floor.
+func sensorSpacePredictions(predictions, actuals []float64) ([]float64, float64) {
+	if len(predictions) == 0 || len(predictions) != len(actuals) {
+		return predictions, 0.0
+	}
+	scored := make([]float64, len(predictions))
+	copy(scored, predictions)
+	obsCount := 0
+	clippedCount := 0
+	for i := range actuals {
+		a := actuals[i]
+		if a <= 0 {
+			continue
+		}
+		obsCount++
+		if a >= cgmSensorCeilingMgDl {
+			clippedCount++
+			if scored[i] > a {
+				scored[i] = a
+			}
+		} else if a <= cgmSensorFloorMgDl {
+			clippedCount++
+			if scored[i] < a {
+				scored[i] = a
+			}
+		}
+	}
+	if obsCount == 0 {
+		return scored, 0.0
+	}
+	return scored, 100.0 * float64(clippedCount) / float64(obsCount)
+}
+
+// contextStartIsClipped reports whether the latest observed BG in contextHistory
+// is saturated at the CGM sensor ceiling (>= 400) or floor (<= 40).
+func contextStartIsClipped(contextHistory []mpc.TimeStep) bool {
+	hasCtxFlags := hasExplicitBGFlags(contextHistory)
+	for i := len(contextHistory) - 1; i >= 0; i-- {
+		if obs := stepObservedBG(contextHistory[i], hasCtxFlags); obs > 0 {
+			return obs >= cgmSensorCeilingMgDl || obs <= cgmSensorFloorMgDl
+		}
+	}
+	return false
+}
+
 func calculateMetrics(predictions []float64, actuals []float64) (float64, float64, float64) {
 	if len(predictions) != len(actuals) || len(predictions) == 0 {
 		return 0.0, 0.0, 0.0
@@ -387,14 +444,15 @@ func RunModelCompetition(weight float64, evalHours int) ([]ModelScore, []*float6
 				finalScores[mIdx].Predictions = predictions
 			}
 
-			mae, rmse, correlation := calculateMetrics(predictions, actuals)
+			scoredPreds, _ := sensorSpacePredictions(predictions, actuals)
+			mae, rmse, correlation := calculateMetrics(scoredPreds, actuals)
 			if countObservedActuals(actuals) > 0 {
 				// Clarke Error Grid Analysis (P-EGA)
-				zoneAPercent, avgPenalty, _ := ClarkeEGA(predictions, actuals)
+				zoneAPercent, avgPenalty, _ := ClarkeEGA(scoredPreds, actuals)
 
 				// CG-EGA: Combined Point + Rate accuracy (Kovatchev 2004)
 				// Uses 5-minute intervals matching our CGM sampling rate
-				cgegaScores := CGEGA(predictions, actuals, 5.0)
+				cgegaScores := CGEGA(scoredPreds, actuals, 5.0)
 
 				// BlendedScore now uses CG-EGA Overall Accurate% (higher = better)
 				// This replaces the old -avgPenalty which was a Clarke-only metric.
@@ -816,20 +874,41 @@ func evaluateSingleWindow(mConfig struct {
 		}
 	}
 	if lastObsIdx >= 0 && latestContextBG > 0 {
-		bgRateMgDlMin := 0.0
-		for i := lastObsIdx - 1; i >= 0 && lastObsIdx-i <= 12; i-- {
-			if prevObs := stepObservedBG(contextHistory[i], hasCtxFlags); prevObs > 0 {
-				dtMin := float64(lastObsIdx-i) * 5.0
-				if dtMin > 0 {
-					bgRateMgDlMin = (latestContextBG - prevObs) / dtMin
+		// One-sided anchoring for CGM-saturated starts: never drag a higher
+		// warmup state down to 401 (or a lower state up to 40).
+		if latestContextBG >= cgmSensorCeilingMgDl {
+			target := math.Max(latestContextBG, cgmSensorMaxDisplay)
+			if physModel.GetBG() < target {
+				if mm, ok := physModel.(solver.MetabolicModel); ok {
+					mm.InjectBGWithRate(target, 0.0)
+				} else {
+					physModel.InjectBG(target)
 				}
-				break
 			}
-		}
-		if mm, ok := physModel.(solver.MetabolicModel); ok {
-			mm.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+		} else if latestContextBG <= cgmSensorFloorMgDl {
+			if physModel.GetBG() > cgmSensorFloorMgDl {
+				if mm, ok := physModel.(solver.MetabolicModel); ok {
+					mm.InjectBGWithRate(cgmSensorFloorMgDl, 0.0)
+				} else {
+					physModel.InjectBG(cgmSensorFloorMgDl)
+				}
+			}
 		} else {
-			physModel.InjectBG(latestContextBG)
+			bgRateMgDlMin := 0.0
+			for i := lastObsIdx - 1; i >= 0 && lastObsIdx-i <= 12; i-- {
+				if prevObs := stepObservedBG(contextHistory[i], hasCtxFlags); prevObs > 0 {
+					dtMin := float64(lastObsIdx-i) * 5.0
+					if dtMin > 0 {
+						bgRateMgDlMin = (latestContextBG - prevObs) / dtMin
+					}
+					break
+				}
+			}
+			if mm, ok := physModel.(solver.MetabolicModel); ok {
+				mm.InjectBGWithRate(latestContextBG, bgRateMgDlMin)
+			} else {
+				physModel.InjectBG(latestContextBG)
+			}
 		}
 	}
 
@@ -1075,13 +1154,15 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		heartRate := mapHeartRateToWindow(hrCache, chartOrigin, -len(contextHistory), len(evalHistory)-1)
 
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
-		_, rmse, _ := calculateMetrics(predictions, actuals)
+		scoredPreds, clippedPct := sensorSpacePredictions(predictions, actuals)
+		clippedStart := contextStartIsClipped(contextHistory)
+		_, rmse, _ := calculateMetrics(scoredPreds, actuals)
 
 		zoneA := 0.0
 		var cgega CGEGAScores
 		if countObservedActuals(actuals) > 0 {
-			zoneA, _, _ = ClarkeEGA(predictions, actuals)
-			cgega = CGEGA(predictions, actuals, 5.0)
+			zoneA, _, _ = ClarkeEGA(scoredPreds, actuals)
+			cgega = CGEGA(scoredPreds, actuals, 5.0)
 		}
 
 		// Extract context BGs and events for plotting
@@ -1151,6 +1232,8 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			ExclusionReason:      bounds.ExclusionReason,
 			Incoherent:           !coherent,
 			IncoherentReason:     incoherentReason,
+			ClippedPct:           clippedPct,
+			ClippedStart:         clippedStart,
 		})
 	}
 

@@ -910,6 +910,8 @@ export interface CaseStudyWindow extends CaseStudyHeartRateFields {
   exclusionReason?: string;
   incoherent?: boolean;
   incoherentReason?: string;
+  clipped_pct?: number;
+  clipped_start?: boolean;
 }
 
 /** GET /api/casestudies envelope. */
