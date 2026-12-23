@@ -284,7 +284,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Physiological GLUT4 translocation kinetics
 	p.KGlut4 = 0.05
 	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
-	p.FracSlow = 0.08  // 8% slow pathway preserves tail while reducing 4-8h over-suppression
+	p.FracSlow = 0.02  // 2% slow pathway avoids double-counting TLymph, saturable KmIp, and fractal SC depot slowing
 	p.Kx = 0.0         // Unclamped GLUT4 effector (avoids large-bolus CF compression)
 	// SG = 0.0: Bergman's lumped SG combines brain (Fcns), peripheral GLUT1
 	// (UidMuscleBasal/UidAdipose), and hepatic glucose effectiveness (Liver.kp2).
@@ -297,8 +297,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Insulin absorption (calibrated at neutral KtrMult = 1.00 to clinical Fiasp clamp:
 	// t_max(I) ≈ 40–45 min, t_max(Uid) ≈ 55–65 min; conventional aspart without
 	// niacinamide lands near t_max(I) ≈ 55–60 min, t_max(Uid) ≈ 75–85 min).
-	p.BaseKtr = 0.0323
-	p.FiaspKtr = 0.03825
+	p.BaseKtr = 0.034238
+	p.FiaspKtr = 0.040545
 	p.Kn = 0.05 // Niacinamide SC clearance rate (1/min), t½ = ln(2)/0.05 ≈ 13.9 min
 	p.KLymph = 0.012
 	p.Kdeg = 0.003

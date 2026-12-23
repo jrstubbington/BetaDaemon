@@ -1,5 +1,7 @@
 package stubbington
 
+import "math"
+
 // =============================================================================
 // Insulin Subsystem: SC Absorption + Plasma Kinetics
 // =============================================================================
@@ -36,8 +38,8 @@ type InsulinSubsystem struct {
 	Ipb float64 // Basal plasma insulin concentration (pmol/L)
 
 	// Erlang chain parameters
-	BaseKtr  float64 // Conventional aspart transit rate (1/min), default 0.0323 (0.85x of legacy 0.038)
-	FiaspKtr float64 // Fiasp transit rate with niacinamide (1/min; > BaseKtr), default 0.03825 (0.85x of legacy 0.045)
+	BaseKtr  float64 // Conventional aspart transit rate (1/min), default 0.034238 (1.06x of 0.0323)
+	FiaspKtr float64 // Fiasp transit rate with niacinamide (1/min; > BaseKtr), default 0.040545 (1.06x of 0.03825)
 
 	// Niacinamide
 	Kn                float64 // Niacinamide clearance rate (1/min), default 0.05 (t½≈13.9 min)
@@ -67,6 +69,15 @@ type InsulinSubsystem struct {
 // DefaultMonomerFraction is the fast-absorbing monomer fraction for Fiasp boluses
 // validated by the SubQ-2b benchmark (60% fast monomer / 40% hexamer).
 const DefaultMonomerFraction = 0.60
+
+// FractalDepotAlpha and FractalDepotRefPmol implement one-sided fractal
+// subcutaneous depot slowing (Binder 1984; Søeborg 2009): large/stacked depots
+// (>3.0U = 18,000 pmol) have lower surface-area-to-volume ratio and scale as
+// (totalDepot / FractalDepotRefPmol)^(FractalDepotAlpha - 1).
+const (
+	FractalDepotAlpha   = 0.88
+	FractalDepotRefPmol = 18000.0
+)
 
 func (ins *InsulinSubsystem) monomerFraction() float64 {
 	if !ins.EnableNiacinamide {
@@ -105,7 +116,7 @@ type FormulationPreset struct {
 func PresetFiasp() FormulationPreset {
 	return FormulationPreset{
 		Name: "fiasp", EnableNiacinamide: true,
-		BaseKtr: 0.0323, FiaspKtr: 0.03825, MonomerFraction: DefaultMonomerFraction,
+		BaseKtr: 0.034238, FiaspKtr: 0.040545, MonomerFraction: DefaultMonomerFraction,
 	}
 }
 
@@ -113,7 +124,7 @@ func PresetFiasp() FormulationPreset {
 // niacinamide). Design default: the Fiasp BaseKtr, which the model comments
 // identify as conventional aspart.
 func PresetNovolog() FormulationPreset {
-	return FormulationPreset{Name: "novolog", BaseKtr: 0.0323, FiaspKtr: 0.0323}
+	return FormulationPreset{Name: "novolog", BaseKtr: 0.034238, FiaspKtr: 0.034238}
 }
 
 // PresetHumalog returns a conventional insulin lispro preset (no
@@ -276,6 +287,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		if depotSpeedFactor < 0.55 {
 			depotSpeedFactor = 0.55
 		}
+	} else if totalDepot > FractalDepotRefPmol {
+		depotSpeedFactor = math.Pow(totalDepot/FractalDepotRefPmol, -(1.0 - FractalDepotAlpha))
 	}
 
 	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).

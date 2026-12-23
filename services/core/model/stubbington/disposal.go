@@ -189,10 +189,10 @@ type DisposalSubsystem struct {
 
 const (
 	// HighXRecruitmentGain and HighXRecruitmentHalfSat implement a quadratic Hill
-	// GLUT4 recruitment boost at large bolus insulin action (X >> basal),
-	// leaving basal and low-X dynamics virtually unchanged while fixing
-	// high-dose disposal under-prediction.
-	HighXRecruitmentGain    = 0.35
+	// GLUT4 recruitment boost at large bolus insulin action (X >> basal).
+	// Reduced from 0.35 to 0.25 with fractal SC depot slowing (α=0.88) carrying
+	// more of the nonlinear large-bolus kinetics.
+	HighXRecruitmentGain    = 0.25
 	HighXRecruitmentHalfSat = 150.0
 
 	// KmMuscleScale lowers muscle GLUT4 Michaelis-Menten half-saturation to steepen
