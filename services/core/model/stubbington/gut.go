@@ -68,6 +68,14 @@ const (
 	MatrixViscosityCarbFloorMax = 0.80
 	MatrixViscosityNeutralRef   = 0.55
 	MatrixViscosityReliefSpan   = 0.40
+
+	// Dense-meal onset lag (G3): gently slows initial fundus release and switches
+	// to sharper cubic antral trituration for dense, viscous, fatty meals.
+	DenseMealViscosityThreshold = 0.45
+	DenseMealFatThresholdMg     = 10000.0
+	DenseMealFundusMult         = 0.85
+	DenseMealTritK              = 0.40
+	DenseMealGrindMult          = 2.0
 )
 
 // LowFatBypassMaxFatG and LowFatBypassMaxProteinG bound when a newly ingested
@@ -681,7 +689,16 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	af2 := antralFrac * antralFrac
 	const tritK2 = 0.35 * 0.35
 	tritGate := af2 / (tritK2 + af2)
-	grindingRate := effectiveKGri * 1.8 * tritGate * activeGrindingMass
+	grindMult := 1.8
+	if g.ActiveViscosity >= DenseMealViscosityThreshold && QstoFat >= DenseMealFatThresholdMg {
+		fundusTransitRate *= DenseMealFundusMult
+		fundusToAntrum = fundusTransitRate * Qsto1_Fundus
+		af3 := af2 * antralFrac
+		const tritK3 = DenseMealTritK * DenseMealTritK * DenseMealTritK
+		tritGate = af3 / (tritK3 + af3)
+		grindMult = DenseMealGrindMult
+	}
+	grindingRate := effectiveKGri * grindMult * tritGate * activeGrindingMass
 
 	// ─── Shared Pyloric Gate for Fat & Protein Chyme ────────────────────
 	pyloricFactor := 0.20 + 0.80*actualPhysicalConstraint

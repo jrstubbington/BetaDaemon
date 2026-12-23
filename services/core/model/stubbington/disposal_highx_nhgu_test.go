@@ -34,8 +34,9 @@ func TestHighXQuadraticRecruitmentGate(t *testing.T) {
 		Gp := 150.0 * m.Params.VG
 		Gt := 150.0 * m.Params.VG * (m.Params.K1 / m.Params.K2)
 		muscleScale := (28.1 / m.Params.BW) / (28.0 / 70.0)
-		vmx := m.Disposal.VmxMuscle * muscleScale
-		return vmx * x * Gt / (m.Disposal.KmMuscle + Gt) * (Gp / Gp)
+		effKm := m.Disposal.KmMuscle * KmMuscleScale
+		vmxMatched := (m.Disposal.VmxMuscle * muscleScale) * (effKm + kmMuscleRefGt110) / (m.Disposal.KmMuscle + kmMuscleRefGt110)
+		return vmxMatched * x * Gt / (effKm + Gt) * (Gp / Gp)
 	}
 
 	lowRatio := computeUidInsulin(5.0) / baseAt(5.0)

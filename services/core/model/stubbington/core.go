@@ -548,9 +548,12 @@ func (m *StubbingtonModel) steadyStateTissueGlucose(gp, xGlut4 float64) float64 
 		vmxAdipose = p.VmxAdipose * p.ISM * adiposeScale * saturatedX
 	}
 
+	effKmMuscle := p.KmMuscle * KmMuscleScale
+	vmxMuscleMatched := vmxMuscle * (effKmMuscle + kmMuscleRefGt110) / (p.KmMuscle + kmMuscleRefGt110)
+
 	gt := p.K1 * gp / p.K2
 	for iter := 0; iter < 15; iter++ {
-		uidMuscle := p.VmMuscle*gt/(150.0+gt) + vmxMuscle*gt/(p.KmMuscle+gt)
+		uidMuscle := p.VmMuscle*gt/(150.0+gt) + vmxMuscleMatched*gt/(effKmMuscle+gt)
 		uidAdipose := (p.VmAdipose + vmxAdipose) * gt / (p.KmAdipose + gt)
 		nextGt := (p.K1*gp - (uidMuscle + uidAdipose)) / p.K2
 		if nextGt < 0 {

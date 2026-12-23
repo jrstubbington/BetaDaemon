@@ -194,6 +194,12 @@ const (
 	// high-dose disposal under-prediction.
 	HighXRecruitmentGain    = 0.35
 	HighXRecruitmentHalfSat = 150.0
+
+	// KmMuscleScale lowers muscle GLUT4 Michaelis-Menten half-saturation to steepen
+	// clearance below BG=110 (matched identically at BG=110) while mildly softening
+	// extreme hyperglycemic uptake.
+	KmMuscleScale    = 0.65
+	kmMuscleRefGt110 = 110.0 * 1.88 * (0.065 / 0.079)
 )
 
 // PodAgeEfficacyFactor returns the centered infusion-site insulin efficacy
@@ -413,8 +419,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	UidMuscleBasal := d.VmMuscle * Gt / (KmGlut1 + Gt)
 
 	// Insulin-dependent disposal: GLUT4 vesicles have much higher capacity.
-	// Uses the larger KmMuscle (225.59) — GLUT4 is less saturated.
-	UidMuscleInsulin := effectiveVmxMuscle * saturatedX * Gt / (d.KmMuscle + Gt)
+	// Uses KmMuscle scaled by KmMuscleScale (0.65x) with Vmx matched at BG=110
+	// so normoglycemic disposal is unchanged (stronger clearance <110, softer >110).
+	effKmMuscle := d.KmMuscle * KmMuscleScale
+	vmxMatched := effectiveVmxMuscle * (effKmMuscle + kmMuscleRefGt110) / (d.KmMuscle + kmMuscleRefGt110)
+	UidMuscleInsulin := vmxMatched * saturatedX * Gt / (effKmMuscle + Gt)
 
 	// Handle negative X (insulin below basal)
 	if saturatedX < 0 && effectiveVmxMuscle*saturatedX < 0 {
