@@ -82,6 +82,12 @@ const (
 	LowFatFloorFadeHalfSatG      = 5.0
 )
 
+// LipidBoundReleaseScale multiplies the lipid-bound carb release rate back into
+// StateQsto1Carb (fundus), lifting the effective drain rate from 0.0002/min to
+// 0.0006/min at full fat occlusion (~150 min half-life at 60g gastric fat
+// under FatBrakeScale=1.25) while keeping LipidBound entrapment untouched.
+const LipidBoundReleaseScale = 3.0
+
 // GutSubsystem holds parameters for multi-stream digestion.
 type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
@@ -684,8 +690,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// ─── Emergent Biphasic Emptying: Delayed Lipid-Bound Pool Release ───
 	// Cubic Hill fat occlusion keeps release suppressed while bulk gastric fat is high
-	// and accelerates emulsification/release after gastric fat clears, with a 0.005/min
-	// drain floor so trapped carbs never strand.
+	// and accelerates emulsification/release after gastric fat clears. With kLbBase floored
+	// at 0.010/min and scaled by LipidBoundReleaseScale (3.0x), the minimum effective
+	// drain floor at complete fat occlusion is 3.0 * 0.010 * 0.02 = 0.0006/min (so trapped
+	// carbs never strand), rising to ~0.0045/min (t½ ≈ 153 min) at 60g gastric fat under
+	// FatBrakeScale=1.25.
 	fatGramsSto := QstoFat / 1000.0
 	f3 := fatGramsSto * fatGramsSto * fatGramsSto
 	occHalf := 36.0
@@ -698,7 +707,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if kLbBase < 0.010 {
 		kLbBase = 0.010
 	}
-	kLbEff := kLbBase * (0.02 + 0.98*(1.0-fatOcclusion))
+	kLbEff := LipidBoundReleaseScale * kLbBase * (0.02 + 0.98*(1.0-fatOcclusion))
 	boundCarbRelease := kLbEff * Qsto_LipidBound
 
 	dQsto_LipidBound_dt := -boundCarbRelease
