@@ -648,11 +648,16 @@ func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 
 	sm, isStub := physModel.(*stubbington.StubbingtonModel)
 	baseBasalUHr := 0.0
+	origAutoBasal := isStub && sm.EnableAutoBasal
+	manualDuringWave := isStub && sm.ManualDuringExtendedWaves
 	useBasalRateWave := isStub && !sm.EnableAutoBasal
-	if useBasalRateWave {
+	if isStub && (useBasalRateWave || manualDuringWave) {
 		baseBasalUHr = sm.BasalRateUHr
 		if hasExtended {
-			defer sm.SetBasalRate(baseBasalUHr)
+			defer func() {
+				sm.SetBasalRate(baseBasalUHr)
+				sm.EnableAutoBasal = origAutoBasal
+			}()
 		}
 	}
 
@@ -704,7 +709,15 @@ func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 					extraWaveUHr += (w.TotalUnits / float64(w.DurationMin)) * 60.0
 				}
 			}
-			if useBasalRateWave {
+			if manualDuringWave {
+				if extraWaveUHr > 0 {
+					sm.EnableAutoBasal = false
+					sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
+				} else {
+					sm.EnableAutoBasal = origAutoBasal
+					sm.SetBasalRate(baseBasalUHr)
+				}
+			} else if useBasalRateWave {
 				sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
 			} else if extraWaveUHr > 0 {
 				physModel.AddInsulin(extraWaveUHr / 60.0)
@@ -774,11 +787,16 @@ func predictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 
 	sm, isStub := physModel.(*stubbington.StubbingtonModel)
 	baseBasalUHr := 0.0
+	origAutoBasal := isStub && sm.EnableAutoBasal
+	manualDuringWave := isStub && sm.ManualDuringExtendedWaves
 	useBasalRateWave := isStub && !sm.EnableAutoBasal
-	if useBasalRateWave {
+	if isStub && (useBasalRateWave || manualDuringWave) {
 		baseBasalUHr = sm.BasalRateUHr
 		if hasExtended {
-			defer sm.SetBasalRate(baseBasalUHr)
+			defer func() {
+				sm.SetBasalRate(baseBasalUHr)
+				sm.EnableAutoBasal = origAutoBasal
+			}()
 		}
 	}
 
@@ -831,7 +849,15 @@ func predictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 					extraWaveUHr += (w.TotalUnits / float64(w.DurationMin)) * 60.0
 				}
 			}
-			if useBasalRateWave {
+			if manualDuringWave {
+				if extraWaveUHr > 0 {
+					sm.EnableAutoBasal = false
+					sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
+				} else {
+					sm.EnableAutoBasal = origAutoBasal
+					sm.SetBasalRate(baseBasalUHr)
+				}
+			} else if useBasalRateWave {
 				sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
 			} else if extraWaveUHr > 0 {
 				physModel.AddInsulin(extraWaveUHr / 60.0)

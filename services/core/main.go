@@ -968,21 +968,20 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 	effectiveDeliveryMode := resolveDeliveryModeForProfile(req.DeliveryMode, startMode, activeProfile)
 
 	// An explicit extended-wave selection on a profile whose automated mode
-	// disables extended boluses (Omnipod 5) signals the user switched the
-	// pump to Manual Mode for this meal (e.g. a heavy dinner): run the
-	// manual-mode simulation — the reactive auto-basal approximation does
-	// not run in Manual Mode, and the pod can actually deliver the wave
-	// there. Without this the optimizer's ExtendedAllowed gate would still
-	// assume automated mode and silently collapse the wave dimensions.
+	// disables extended boluses (Omnipod 5) signals the user switches the
+	// pump to Manual Mode for the extended wave window and resumes Automated
+	// Mode once the wave completes. Setting ManualDuringExtendedWaves
+	// suspends AutoBasal only while an extended wave is actively delivering
+	// instead of disabling it for the entire 10-hour rollout.
 	manualModeOverride := effectiveDeliveryMode == "extended_wave" && activeProfile.AutoModeDisablesExtended
 	if manualModeOverride {
 		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
-			sm.EnableAutoBasal = false
+			sm.ManualDuringExtendedWaves = true
 		}
 		if enkf != nil {
 			for _, m := range enkf.Models {
 				if m != nil {
-					m.EnableAutoBasal = false
+					m.ManualDuringExtendedWaves = true
 				}
 			}
 		}

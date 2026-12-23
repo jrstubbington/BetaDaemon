@@ -68,7 +68,8 @@ type StubbingtonModel struct {
 	// Optimizer integration
 	EGPOffset            float64 // Kalman-like EGP correction from burn-in phase (mg/kg/min)
 	AutoBasalGain        float64 // Reactive basal scaling (Omnipod 5 virtual pump)
-	EnableAutoBasal      bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
+	EnableAutoBasal           bool    // Disabled by default (pure physics / manual basal); opt-in for Omnipod 5 approximation
+	ManualDuringExtendedWaves bool    // When true and EnableAutoBasal is true, temporarily suspend AutoBasal only during active extended waves
 	AdaptiveBasalRateUHr   float64 // Omnipod 5 SmartAdjust adaptive baseline (U/hr; <=0 falls back to BasalRateUHr)
 	MaxAutoBasalRateUHr    float64 // Omnipod 5 SmartAdjust ceiling (U/hr; <=0 defaults to 6.0)
 	AutoBasalUpsideCapMult float64 // Upside surge cap multiplier vs adaptive basal (0 => default 4.0 during assimilation; forward rollouts use DefaultRolloutAutoBasalCapMult)
