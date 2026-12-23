@@ -100,6 +100,18 @@ const (
 // under FatBrakeScale=1.25) while keeping LipidBound entrapment untouched.
 const LipidBoundReleaseScale = 3.0
 
+// Gastric fat-fraction (F:C density) emptying restraint constants (FC2_Empt50).
+// High fat-to-carb density snacks (e.g., 15C/18F truffles, 22C/24F nuggets) have
+// modest absolute fat grams yet strongly inhibit early gastric emptying.
+// Gating strictly on QstoFat >= 12g and fatFrac > 0.35 leaves low-fat meals
+// and carb-heavy meals like 132C/33F pizza (fatFrac = 0.20) untouched.
+const (
+	FatFracBrakeMinFatMg = 12000.0
+	FatFracBrakeStart    = 0.35
+	FatFracBrakeSpan     = 0.25
+	FatFracMaxExtraBrake = 0.50
+)
+
 // GutSubsystem holds parameters for multi-stream digestion.
 type GutSubsystem struct {
 	// ─── Carb Stream Parameters ─────────────────────────────────────────
@@ -610,6 +622,22 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 		fatFactor := fatGrams / (fatGrams + fatHalfMax)
 		gastricFatBrake = 1.0 - (maxFatPenalty * fatFactor)
+	}
+	// High fat-to-carb density snacks (e.g., 15C/18F truffles, 22C/24F nuggets) inhibit
+	// early gastric emptying more than absolute fat grams alone predict. Apply up to a
+	// 50% multiplicative restraint on gastricFatBrake over fatFrac in [0.35, 0.60] when
+	// QstoFat >= 12g, leaving low-fat meals and carb-heavy pizza (fatFrac = 0.20) untouched.
+	if QstoFat >= FatFracBrakeMinFatMg {
+		ffDenom := Qsto1_Fundus + Qsto1_Antrum + Qsto2 + QstoFat
+		if ffDenom > 0 {
+			if fatFrac := QstoFat / ffDenom; fatFrac > FatFracBrakeStart {
+				ffExcess := (fatFrac - FatFracBrakeStart) / FatFracBrakeSpan
+				if ffExcess > 1.0 {
+					ffExcess = 1.0
+				}
+				gastricFatBrake *= 1.0 - FatFracMaxExtraBrake*ffExcess
+			}
+		}
 	}
 
 	gastricProteinBrake := 1.0
