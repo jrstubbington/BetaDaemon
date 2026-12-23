@@ -42,6 +42,11 @@ func DefaultEnsembleSpecs() []MemberSpec {
 	}
 }
 
+const (
+	ismCOBGateHalfSatG    = 30.0 // grams COB where online ISM updates attenuate by 50%
+	siteChangeISMGraceLen = 72   // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
+)
+
 // EnKF implements a deterministic Whitaker-Hamill Square-Root Ensemble Kalman Filter
 // across 15 stratified StubbingtonModel members with separate BGM (plasma) and CGM
 // (interstitial) observation operators.
@@ -71,8 +76,9 @@ type EnKF struct {
 	lastGapKnown        bool
 	lastSparse          bool
 	lastSparseReason    string
-	recentCGM           []CGMReadingPoint
-	lastRecordedCGMTime time.Time
+	recentCGM               []CGMReadingPoint
+	lastRecordedCGMTime     time.Time
+	siteChangeISMGraceSteps int
 }
 
 // AutoBasalEnabled reports whether the EnKF ensemble should model closed-loop
@@ -329,6 +335,7 @@ func (f *EnKF) HandleSiteChange() {
 	}
 
 	f.RecentInnovations = nil
+	f.siteChangeISMGraceSteps = siteChangeISMGraceLen
 }
 
 // AddStimulantDose injects a sympathomimetic dose into all ensemble members.
@@ -477,6 +484,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 	// take precedence when callers supply them via ObservationContext.
 	f.simMinSinceObs += 5.0
 	f.simMinSinceCGM += 5.0
+	if f.siteChangeISMGraceSteps > 0 {
+		f.siteChangeISMGraceSteps--
+	}
 }
 
 // unitSymmetricTemplate returns a zero-mean, unit-std deterministic perturbation vector
@@ -1274,7 +1284,34 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 				maxISMShift = 0.45 * baseISM
 			}
 			postISMMean := f.MeanISM()
-			if delta := postISMMean - preISMMean; math.Abs(delta) > maxISMShift {
+			delta := postISMMean - preISMMean
+			// On established pods, attenuate online ISM shifts when significant active
+			// COB is present so transient meal/gut mismatches do not masquerade as
+			// insulin resistance shifts. Bypass during the 6h post-site-change grace
+			// window so fresh pods converge rapidly even across meals.
+			if f.siteChangeISMGraceSteps == 0 && ismCOBGateHalfSatG > 0 {
+				var sumCOB float64
+				for _, sm := range f.Models {
+					sumCOB += (sm.State[stubbington.StateQsto1Carb] + sm.State[stubbington.StateQsto1_Antrum] +
+						sm.State[stubbington.StateQsto2Carb] + sm.State[stubbington.StateQsto_LipidBound] +
+						sm.State[stubbington.StateQgutCarb]) / 1000.0
+				}
+				meanCOB := sumCOB / float64(n)
+				ratio := meanCOB / ismCOBGateHalfSatG
+				gate := 1.0 / (1.0 + ratio*ratio)
+				adj := delta*gate - delta
+				for _, sm := range f.Models {
+					v := sm.Params.ISM + adj
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
+				delta = f.MeanISM() - preISMMean
+			}
+			if math.Abs(delta) > maxISMShift {
 				clampedDelta := maxISMShift
 				if delta < 0 {
 					clampedDelta = -maxISMShift
@@ -1542,8 +1579,9 @@ func (f *EnKF) Clone() *EnKF {
 		lastGapKnown:        f.lastGapKnown,
 		lastSparse:          f.lastSparse,
 		lastSparseReason:    f.lastSparseReason,
-		recentCGM:           recentCGM,
-		lastRecordedCGMTime: f.lastRecordedCGMTime,
+		recentCGM:               recentCGM,
+		lastRecordedCGMTime:     f.lastRecordedCGMTime,
+		siteChangeISMGraceSteps: f.siteChangeISMGraceSteps,
 	}
 }
 
