@@ -115,12 +115,13 @@ func TestUidAdiposeModulatedByRandleAndPodAge(t *testing.T) {
 	incHighFFA := evalAdipose(900.0, 0.0, xVal, true) - basalRef
 	incHighFFANoMIIR := evalAdipose(900.0, 0.0, xVal, false) - basalRef
 
-	// At FFA=900 (excess=450), randleBrake = 1 - 0.40*(450/900) = 0.80.
+	// At FFA=900 (excess=450), Hill-2 RandleBrakeFactor = 1 - 0.50*(450^2/(450^2+360^2)).
+	wantRandle900 := RandleBrakeFactor(900.0)
 	if math.Abs(incHighFFANoMIIR-incFasting) > 1e-12 {
 		t.Fatalf("MIIR disabled must match fasting adipose increment: got %.9f want %.9f", incHighFFANoMIIR, incFasting)
 	}
-	if math.Abs(incHighFFA-0.80*incFasting) > 1e-9 {
-		t.Fatalf("expected randleBrake=0.80 on UidAdipose at FFA=900: got %.9f want %.9f", incHighFFA, 0.80*incFasting)
+	if math.Abs(incHighFFA-wantRandle900*incFasting) > 1e-9 {
+		t.Fatalf("expected randleBrake=%.6f on UidAdipose at FFA=900: got %.9f want %.9f", wantRandle900, incHighFFA, wantRandle900*incFasting)
 	}
 
 	// Pod-age efficacy on insulin-dependent UidAdipose: 24h=1.20x, 0h=1.00x, 72h=0.85x.
@@ -133,9 +134,46 @@ func TestUidAdiposeModulatedByRandleAndPodAge(t *testing.T) {
 		t.Fatalf("expected aged pod (72h) 0.85x on UidAdipose: got %.9f want %.9f", incAged, 0.85*incFasting)
 	}
 
-	// Combined: FFA=900 (0.80x) * aged 72h (0.85x) = 0.68x.
+	// Combined: FFA=900 * aged 72h (0.85x).
 	incCombined := evalAdipose(900.0, 72.0, xVal, true) - basalRef
-	if math.Abs(incCombined-0.68*incFasting) > 1e-9 {
-		t.Fatalf("expected combined 0.80*0.85=0.68x on UidAdipose: got %.9f want %.9f", incCombined, 0.68*incFasting)
+	if math.Abs(incCombined-(wantRandle900*0.85)*incFasting) > 1e-9 {
+		t.Fatalf("expected combined %.6f on UidAdipose: got %.9f want %.9f", wantRandle900*0.85, incCombined, (wantRandle900*0.85)*incFasting)
+	}
+}
+
+func TestRandleBrakeFactorCurve(t *testing.T) {
+	cases := []struct {
+		ffa  float64
+		want float64
+	}{
+		{300.0, 1.0},
+		{450.0, 1.0},
+		{600.0, 1.0 - 0.50*(150.0*150.0)/(150.0*150.0+360.0*360.0)},
+		{700.0, 1.0 - 0.50*(250.0*250.0)/(250.0*250.0+360.0*360.0)},
+		{800.0, 1.0 - 0.50*(350.0*350.0)/(350.0*350.0+360.0*360.0)},
+		{1000.0, 1.0 - 0.50*(550.0*550.0)/(550.0*550.0+360.0*360.0)},
+	}
+	prev := 1.0
+	for _, tc := range cases {
+		got := RandleBrakeFactor(tc.ffa)
+		if math.Abs(got-tc.want) > 1e-12 {
+			t.Errorf("RandleBrakeFactor(%.0f) = %.9f, want %.9f", tc.ffa, got, tc.want)
+		}
+		if got > prev+1e-12 {
+			t.Errorf("RandleBrakeFactor non-monotonic at %.0f: %.9f > %.9f", tc.ffa, got, prev)
+		}
+		prev = got
+	}
+	if got := RandleBrakeFactor(600.0); got < 0.92 || got > 0.93 {
+		t.Errorf("expected ~0.926 at FFA=600, got %.6f", got)
+	}
+	if got := RandleBrakeFactor(800.0); got < 0.75 || got > 0.76 {
+		t.Errorf("expected ~0.757 at FFA=800, got %.6f", got)
+	}
+	if got := RandleBrakeFactor(1000.0); got < 0.64 || got > 0.66 {
+		t.Errorf("expected ~0.650 at FFA=1000, got %.6f", got)
+	}
+	if got := RandleBrakeFactor(1e9); math.Abs(got-0.50) > 1e-6 {
+		t.Errorf("expected asymptote 0.50, got %.9f", got)
 	}
 }

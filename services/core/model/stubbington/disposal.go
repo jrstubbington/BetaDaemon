@@ -200,7 +200,24 @@ const (
 	// extreme hyperglycemic uptake.
 	KmMuscleScale    = 0.65
 	kmMuscleRefGt110 = 110.0 * 1.88 * (0.065 / 0.079)
+
+	// Hill-2 Randle cycle / MIIR constants (R1 SteepFFA): neutral below 450 mg/dL,
+	// steeper high-FFA insulin resistance (0.926@600, 0.837@700, 0.757@800, 0.650@1000).
+	RandleBaselineFFA      = 450.0
+	RandleMaxReduction     = 0.50
+	RandleHalfSatExcessFFA = 360.0
 )
+
+// RandleBrakeFactor returns the muscle/adipose insulin-sensitivity multiplier
+// from plasma FFA via a Hill-2 curve above RandleBaselineFFA (450 mg/dL).
+func RandleBrakeFactor(ffa float64) float64 {
+	if ffa <= RandleBaselineFFA {
+		return 1.0
+	}
+	ex := ffa - RandleBaselineFFA
+	ex2 := ex * ex
+	return 1.0 - RandleMaxReduction*(ex2/(ex2+RandleHalfSatExcessFFA*RandleHalfSatExcessFFA))
+}
 
 // PodAgeEfficacyFactor returns the centered infusion-site insulin efficacy
 // multiplier (P3) as a function of cannula/pod age in hours:
@@ -391,12 +408,10 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Also explicitly applying the Randle Cycle brake directly to Muscle capacity.
 	// Randle Cycle / MIIR: normalized to 1.0 at fasting baseline (FFA <= 450 mg/dL).
 	// Postprandial FFA surges from high-fat meals induce physiological insulin resistance
-	// up to -40% (half-sat 450 above fasting, Wolpert 2013) without affecting fasting equilibrium.
+	// via a Hill-2 curve up to -50% (R1 SteepFFA, Wolpert 2013) without affecting fasting.
 	randleBrake := 1.0
-	if d.EnableMIIR && ffa > 450.0 {
-		excessFFA := ffa - 450.0
-		reduction := 0.40 * (excessFFA / (excessFFA + 450.0))
-		randleBrake = 1.0 - reduction
+	if d.EnableMIIR {
+		randleBrake = RandleBrakeFactor(ffa)
 	}
 	caffISFactor := CaffeinePeripheralISFactor(ctx.CaffeineNorm)
 	fotfISFactor := 1.0

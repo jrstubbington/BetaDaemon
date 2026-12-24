@@ -8,11 +8,7 @@ import (
 )
 
 func muscleVmxDropPct(ffa float64) float64 {
-	if ffa <= 450.0 {
-		return 0.0
-	}
-	ex := ffa - 450.0
-	return 100.0 * 0.40 * (ex / (ex + 450.0))
+	return (1.0 - RandleBrakeFactor(ffa)) * 100.0
 }
 
 func TestFastedFFAEquilibriumZeroDrift(t *testing.T) {
@@ -95,8 +91,8 @@ func TestModerateFatCorndogsRandleResistance(t *testing.T) {
 			ffaTau, peakDrop, peakMin, peakFFA, dropAt120, dropAt240, dropAt360, ffaAt360)
 
 		if checkLegacy {
-			if peakDrop < 3.0 || peakDrop > 25.0 {
-				t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 25%%], got %.2f%%", peakDrop)
+			if peakDrop < 3.0 || peakDrop > 30.0 {
+				t.Fatalf("expected 18g F Corndogs peak muscle Vmx drop in [3%%, 30%%], got %.2f%%", peakDrop)
 			}
 			if dropAt240 <= 2.0 {
 				t.Fatalf("expected 18g F Corndogs resistance active at t=240m (>2%%), got %.2f%%", dropAt240)
@@ -178,8 +174,8 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 			fatBrakeScale, ffaTau, peakDrop, peakMin, peakFFA, dropAt120, dropAt240, dropAt300, ffaAt360, ffaAt360/peakFFA)
 
 		if checkLegacy {
-			if peakDrop < 20.0 || peakDrop > 38.0 {
-				t.Fatalf("scale=%.2f tau=%.0f: expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 38%%], got %.2f%% @ t=%dm",
+			if peakDrop < 20.0 || peakDrop > 50.0 {
+				t.Fatalf("scale=%.2f tau=%.0f: expected 81g F Taco Bell peak muscle Vmx drop in [20%%, 50%%], got %.2f%% @ t=%dm",
 					fatBrakeScale, ffaTau, peakDrop, peakMin)
 			}
 			if peakMin < 150 || peakMin > 360 {
@@ -195,8 +191,8 @@ func TestHeavyFatTacoBellRandleAndHepaticResistance(t *testing.T) {
 					fatBrakeScale, ffaTau, maxDecayRatioAt360, ffaAt360, peakFFA)
 			}
 		} else {
-			if peakDrop < 10.0 || peakDrop > 30.0 {
-				t.Fatalf("tau=75m: expected 81g F Taco Bell peak muscle Vmx drop in [10%%, 30%%], got %.2f%% @ t=%dm",
+			if peakDrop < 10.0 || peakDrop > 45.0 {
+				t.Fatalf("tau=75m: expected 81g F Taco Bell peak muscle Vmx drop in [10%%, 45%%], got %.2f%% @ t=%dm",
 					peakDrop, peakMin)
 			}
 			if peakMin < 45 || peakMin > 180 {
