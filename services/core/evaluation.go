@@ -934,8 +934,16 @@ func evaluateSingleWindow(mConfig struct {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 			// Blind forward evaluation runs free SmartAdjust rather than leaking
-			// future historical OP5 suspend/max states into the forecast.
+			// future historical OP5 suspend/max states, EXCEPT during verified
+			// interior Manual Mode windows (e.g. extended-bolus or user-selected
+			// Manual Mode) where AutoBasal was explicitly off. Unsynced tails past
+			// MAX(op5_basal_states.end_ts) stay "" and keep blind SmartAdjust.
 			sm.OP5StateOverride = ""
+			if step.OP5BasalState == "manual" {
+				sm.EnableAutoBasal = false
+			} else {
+				sm.EnableAutoBasal = mConfig.EnableAutoBasal
+			}
 		}
 		physModel.SetTimeSinceMeal(step.TimeSinceMeal)
 
