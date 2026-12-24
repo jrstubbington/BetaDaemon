@@ -2040,6 +2040,7 @@ type bolusRow struct {
 	units        float64
 	bolusType    string
 	deliveryMode string
+	decisionID   int64
 }
 
 func isGlookoBolusType(bolusType string) bool {
@@ -2049,6 +2050,14 @@ func isGlookoBolusType(bolusType string) bool {
 
 func isMDIBolusMode(mode string) bool {
 	return mode == string(delivery.ModalityMDI)
+}
+
+func isDecisionPatchPumpBolus(r bolusRow) bool {
+	return r.decisionID > 0 && r.deliveryMode == string(delivery.ModalityPatchPump)
+}
+
+func isBlankGlookoManualBolus(r bolusRow) bool {
+	return isGlookoBolusType(r.bolusType) && strings.TrimSpace(r.deliveryMode) == "" && r.decisionID == 0
 }
 
 // deduplicateBolusRows collapses sync-duplicate boluses while always preserving
@@ -2087,8 +2096,21 @@ func deduplicateBolusRows(rows []bolusRow) []bolusRow {
 			crossSource := candGlooko != prevGlooko
 			du := math.Abs(cand.units - prev.units)
 
-			// Rule 2 & Rule 3: cross-source reconciliation — Glooko wins.
+			// Rule 2 & Rule 3: cross-source reconciliation — Glooko wins, except
+			// do not let a blank-metadata Glooko/manual row overwrite a
+			// decision_id-backed patch_pump bolus within 2 min when |Δu| > 0.15U.
 			if crossSource && (dt <= 2*time.Minute || (dt <= 15*time.Minute && du <= 0.10)) {
+				if dt <= 2*time.Minute && du > 0.15 {
+					if isDecisionPatchPumpBolus(prev) && isBlankGlookoManualBolus(cand) {
+						skip = true
+						break
+					}
+					if isBlankGlookoManualBolus(prev) && isDecisionPatchPumpBolus(cand) {
+						kept[i] = cand
+						skip = true
+						break
+					}
+				}
 				if candGlooko {
 					// Replace earlier App row with Glooko ground-truth delivery.
 					kept[i] = cand
@@ -2116,10 +2138,18 @@ func queryBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow 
 	startStr := startUTC.UTC().Format("2006-01-02 15:04:05")
 	endStr := endUTC.UTC().Format("2006-01-02 15:04:05")
 	hasMode := true
+	hasDecision := true
 	insRows, insErr := conn.Query(
-		`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+		`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, ''), COALESCE(decision_id, 0) FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
 		startStr, endStr,
 	)
+	if insErr != nil && strings.Contains(insErr.Error(), "no such column") {
+		hasDecision = false
+		insRows, insErr = conn.Query(
+			`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, '') FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) = 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?) ORDER BY datetime(timestamp) ASC`,
+			startStr, endStr,
+		)
+	}
 	if insErr != nil && strings.Contains(insErr.Error(), "no such column") {
 		hasMode = false
 		insRows, insErr = conn.Query(
@@ -2136,8 +2166,11 @@ func queryBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow 
 	for insRows.Next() {
 		var tsStr, bolusType, deliveryMode string
 		var u float64
+		var decisionID int64
 		var scanErr error
-		if hasMode {
+		if hasDecision {
+			scanErr = insRows.Scan(&tsStr, &u, &bolusType, &deliveryMode, &decisionID)
+		} else if hasMode {
 			scanErr = insRows.Scan(&tsStr, &u, &bolusType, &deliveryMode)
 		} else {
 			scanErr = insRows.Scan(&tsStr, &u, &bolusType)
@@ -2154,6 +2187,7 @@ func queryBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow 
 			units:        u,
 			bolusType:    bolusType,
 			deliveryMode: deliveryMode,
+			decisionID:   decisionID,
 		})
 	}
 	return out

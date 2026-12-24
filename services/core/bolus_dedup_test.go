@@ -77,4 +77,45 @@ func TestCrossSourceBolusDeduplication(t *testing.T) {
 			t.Fatalf("got %+v, want both MDI boluses summing to 8.00U", got)
 		}
 	})
+
+	t.Run("Dec 20 blank Glooko manual does not overwrite decision-backed patch_pump bolus", func(t *testing.T) {
+		// Exact Dec 20 collision: id=3088 (14:14:54, 3.20U manual, blank) vs
+		// id=3077 (14:14:57, 2.70U rapid, patch_pump, decision_id=165).
+		rows := []bolusRow{
+			{ts: base.Add(54 * time.Second), units: 3.20, bolusType: "manual"},
+			{ts: base.Add(57 * time.Second), units: 2.70, bolusType: "rapid", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 165},
+		}
+		got := deduplicateBolusRows(rows)
+		if len(got) != 1 || math.Abs(got[0].units-2.70) > 1e-6 || got[0].decisionID != 165 {
+			t.Fatalf("blank-first got %+v, want single 2.70U decision-backed patch_pump row", got)
+		}
+
+		// Reverse timestamp order: decision-backed patch_pump row arrives first.
+		rowsRev := []bolusRow{
+			{ts: base.Add(54 * time.Second), units: 2.70, bolusType: "rapid", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 165},
+			{ts: base.Add(57 * time.Second), units: 3.20, bolusType: "manual"},
+		}
+		gotRev := deduplicateBolusRows(rowsRev)
+		if len(gotRev) != 1 || math.Abs(gotRev[0].units-2.70) > 1e-6 || gotRev[0].decisionID != 165 {
+			t.Fatalf("app-first got %+v, want single 2.70U decision-backed patch_pump row", gotRev)
+		}
+
+		// End-to-end via SQLite + FetchHistoryIntervals.
+		t0 := time.Date(2026, 12, 20, 20, 10, 0, 0, time.UTC)
+		if _, err := conn.Exec(
+			`INSERT INTO insulin_doses (timestamp, units, type, delivery_mode, decision_id) VALUES (?, 3.20, 'manual', '', NULL), (?, 2.70, 'rapid', 'patch_pump', 165)`,
+			t0.Add(4*time.Minute+54*time.Second).Format("2006-01-02 15:04:05"),
+			t0.Add(4*time.Minute+57*time.Second).Format("2006-01-02 15:04:05"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		hist := FetchHistoryIntervals(t0, 3)
+		var total float64
+		for _, s := range hist {
+			total += s.ActiveInsulin
+		}
+		if math.Abs(total-2.70) > 1e-6 {
+			t.Fatalf("FetchHistoryIntervals total insulin = %.2fU, want 2.70U (decision-backed patch_pump preserved)", total)
+		}
+	})
 }
