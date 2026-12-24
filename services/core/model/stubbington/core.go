@@ -284,7 +284,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Physiological GLUT4 translocation kinetics
 	p.KGlut4 = 0.05
 	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
-	p.FracSlow = 0.02  // 2% slow pathway avoids double-counting TLymph, saturable KmIp, and fractal SC depot slowing
+	p.FracSlow = 0.0   // TLymph, saturable KmIp, and Sub-Q capillary saturation (Km=10U) capture the tail
 	p.Kx = 0.0         // Unclamped GLUT4 effector (avoids large-bolus CF compression)
 	// SG = 0.0: Bergman's lumped SG combines brain (Fcns), peripheral GLUT1
 	// (UidMuscleBasal/UidAdipose), and hepatic glucose effectiveness (Liver.kp2).
@@ -566,6 +566,94 @@ func (m *StubbingtonModel) steadyStateTissueGlucose(gp, xGlut4 float64) float64 
 
 // ComputeBasalDepotPmol returns the steady-state SC insulin depot (pmol) and
 // steady-state plasma/hepatic insulin masses (Ip_ss, Il_ss) for m.BasalRateUHr.
+// solveSubQBasalSteadyState computes exact steady-state SC depot states accounting
+// for niacinamide-accelerated kFast and local Sub-Q capillary saturation.
+// Uses a single coupled fixed-point loop with tight early exit (typically 3-5
+// iterations) so ComputeBasalDepotPmol stays cheap inside RK4 EquationsInto.
+func (m *StubbingtonModel) solveSubQBasalSteadyState(hexamerRate, monomerRate, niaSS, fSlow, kLymph, kdeg float64) (T1, T2, T3, T4, T5, TLymph, kFast, capSat float64) {
+	p := &m.Params
+	kFast = p.BaseKtr
+	capSat = 1.0
+	if kFast <= 0 {
+		return
+	}
+	useNia := m.Insulin.EnableNiacinamide && p.FiaspKtr > 0
+	twoTank := m.Insulin.HexamerTwoTank
+	invKm := 1.0 / CapillarySatKmPmol
+	invKL := 1.0 / kLymph
+	const tol = 1e-12
+
+	for i := 0; i < 30; i++ {
+		kd := kFast + kdeg
+		invKd := 1.0 / kd
+		T1 = hexamerRate * invKd
+		T2 = (kFast * T1) * invKd
+		T3 = (kFast * T2) * invKd
+		hexIn := kFast * T2
+		if twoTank {
+			hexIn = kFast * T1
+		}
+		T4 = monomerRate / kFast
+		T5 = T4 / capSat
+		hexExit := hexIn / (kFast*capSat + kdeg)
+		newCS := 1.0 / (1.0 + (T5+hexExit)*invKm)
+		if twoTank {
+			T2 = hexExit
+			T3 = 0
+		} else {
+			T3 = hexExit
+		}
+		TLymph = (fSlow * kFast * newCS * hexExit) * invKL
+
+		newKF := kFast
+		if useNia {
+			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
+			niaRatio := 0.0
+			if totalDepot > 0 {
+				niaRatio = niaSS / totalDepot
+				if niaRatio > 1.0 {
+					niaRatio = 1.0
+				}
+			}
+			newKF = p.BaseKtr + niaRatio*(p.FiaspKtr-p.BaseKtr)
+		}
+		dCS := newCS - capSat
+		if dCS < 0 {
+			dCS = -dCS
+		}
+		dKF := newKF - kFast
+		if dKF < 0 {
+			dKF = -dKF
+		}
+		capSat = newCS
+		kFast = newKF
+		if dCS <= tol && dKF <= tol {
+			break
+		}
+	}
+	// Ensure T5/hexExit/TLymph match the final converged (kFast, capSat).
+	kd := kFast + kdeg
+	invKd := 1.0 / kd
+	T1 = hexamerRate * invKd
+	T2 = (kFast * T1) * invKd
+	T3 = (kFast * T2) * invKd
+	hexIn := kFast * T2
+	if twoTank {
+		hexIn = kFast * T1
+	}
+	T4 = monomerRate / kFast
+	T5 = T4 / capSat
+	hexExit := hexIn / (kFast*capSat + kdeg)
+	if twoTank {
+		T2 = hexExit
+		T3 = 0
+	} else {
+		T3 = hexExit
+	}
+	TLymph = (fSlow * kFast * capSat * hexExit) * invKL
+	return
+}
+
 func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float64) {
 	p := &m.Params
 	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
@@ -593,56 +681,19 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	// At fasted steady state (Ghrelin = 1.0), enzymaticClamp = 0.50 in insulin.go.
 	kdeg := p.Kdeg * 0.50
 
-	kFast := p.BaseKtr
 	monomerFraction := m.Insulin.monomerFraction()
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
-	// Fiasp niacinamide acceleration: FiaspKtr > BaseKtr so niacinamide speeds up
-	// SC transit toward FiaspKtr whenever NiaSc/totalDepot is elevated. Run the
-	// fixed-point iteration whenever niacinamide is enabled so ComputeBasalDepotPmol
-	// seeds the depot at the exact runtime niaRatio-blended kFast.
-	if m.Insulin.EnableNiacinamide && p.FiaspKtr > 0 && kFast > 0 {
-		for i := 0; i < 30; i++ {
-			T1 := hexamerRate / (kFast + kdeg)
-			T2 := (kFast * T1) / (kFast + kdeg)
-			T3 := (kFast * T2) / (kFast + kdeg)
-			TLymph := (fSlow * kFast * T3) / kLymph
-			if m.Insulin.HexamerTwoTank {
-				T3 = 0
-				TLymph = (fSlow * kFast * T2) / kLymph
-			}
-			T4 := monomerRate / kFast
-			T5 := T4
-
-			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
-			niaRatio := 0.0
-			if totalDepot > 0 {
-				niaRatio = niaSS / totalDepot
-			}
-			if niaRatio > 1.0 {
-				niaRatio = 1.0
-			}
-			kFast = p.BaseKtr + niaRatio*(p.FiaspKtr-p.BaseKtr)
-		}
-	}
-
 	var raIBasal float64
-	if kFast > 0 {
-		T1 := hexamerRate / (kFast + kdeg)
-		T2 := (kFast * T1) / (kFast + kdeg)
-		T3 := (kFast * T2) / (kFast + kdeg)
-		TLymph := (fSlow * kFast * T3) / kLymph
+	if p.BaseKtr > 0 {
+		T1, T2, T3, T4, T5, TLymph, kFast, capSat := m.solveSubQBasalSteadyState(hexamerRate, monomerRate, niaSS, fSlow, kLymph, kdeg)
 		hexExit := T3
 		if m.Insulin.HexamerTwoTank {
-			T3 = 0
-			TLymph = (fSlow * kFast * T2) / kLymph
 			hexExit = T2
 		}
-		T4 := monomerRate / kFast
-		T5 := T4
 		depotPmol = T1 + T2 + T3 + T4 + T5 + TLymph
-		raIBasal = (kFast*T5 + fFast*kFast*hexExit + kLymph*TLymph) / p.BW
+		raIBasal = (kFast*capSat*T5 + fFast*kFast*capSat*hexExit + kLymph*TLymph) / p.BW
 	} else {
 		raIBasal = basalPmolMin / p.BW
 	}
@@ -998,61 +1049,17 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	// At fasted steady state (Ghrelin = 1.0), enzymaticClamp = 0.50 in insulin.go.
 	kdeg := p.Kdeg * 0.50
 
-	// Calculate steady-state kFast (finds equilibrium with NiaSc)
-	kFast := p.BaseKtr
-
 	monomerFraction := m.Insulin.monomerFraction()
 	monomerRate := basalPmolMin * monomerFraction
 	hexamerRate := basalPmolMin * (1.0 - monomerFraction)
 
-	// Fiasp niacinamide acceleration: FiaspKtr > BaseKtr so niacinamide speeds up
-	// SC transit toward FiaspKtr whenever NiaSc/totalDepot is elevated. Run the
-	// fixed-point iteration whenever niacinamide is enabled so InitializeFastingState
-	// seeds the depot at the exact runtime niaRatio-blended kFast — matching
-	// ComputeDerivatives exactly, so dIp/dt == 0 and dFFA/dt == 0 at t = 0 and across a fast.
-	if m.Insulin.EnableNiacinamide && p.FiaspKtr > 0 && kFast > 0 {
-		NiaSc := m.State[StateNia]
-		// Iterate to find equilibrium kFast
-		for i := 0; i < 30; i++ {
-			// Calculate exact steady state depot for current kFast
-			T1 := hexamerRate / (kFast + kdeg)
-			T2 := (kFast * T1) / (kFast + kdeg)
-			T3 := (kFast * T2) / (kFast + kdeg)
-			TLymph := (fSlow * kFast * T3) / kLymph
-			if m.Insulin.HexamerTwoTank {
-				T3 = 0
-				TLymph = (fSlow * kFast * T2) / kLymph
-			}
-			T4 := monomerRate / kFast
-			T5 := T4
-
-			totalDepot := T1 + T2 + T3 + T4 + T5 + TLymph
-
-			niaRatio := 0.0
-			if totalDepot > 0 {
-				niaRatio = NiaSc / totalDepot
-			}
-			if niaRatio > 1.0 {
-				niaRatio = 1.0
-			}
-			kFast = p.BaseKtr + niaRatio*(p.FiaspKtr-p.BaseKtr)
-		}
-	}
-
 	var RaI_basal float64
-	if kFast > 0 {
-		T1 := hexamerRate / (kFast + kdeg)
-		T2 := (kFast * T1) / (kFast + kdeg)
-		T3 := (kFast * T2) / (kFast + kdeg)
-		TLymph := (fSlow * kFast * T3) / kLymph
+	if p.BaseKtr > 0 {
+		T1, T2, T3, T4, T5, TLymph, kFast, capSat := m.solveSubQBasalSteadyState(hexamerRate, monomerRate, m.State[StateNia], fSlow, kLymph, kdeg)
 		hexExit := T3
 		if m.Insulin.HexamerTwoTank {
-			T3 = 0
-			TLymph = (fSlow * kFast * T2) / kLymph
 			hexExit = T2
 		}
-		T4 := monomerRate / kFast
-		T5 := T4
 
 		m.State[StateT1] = T1
 		m.State[StateT2] = T2
@@ -1061,8 +1068,8 @@ func (m *StubbingtonModel) InitializeFastingState() {
 		m.State[StateT5] = T5
 		m.State[StateTLymph] = TLymph
 
-		// Exact delivery into plasma accounting for kdeg loss
-		RaI_basal = (kFast*T5 + fFast*kFast*hexExit + kLymph*TLymph) / p.BW
+		// Exact delivery into plasma accounting for kdeg loss and capillary saturation
+		RaI_basal = (kFast*capSat*T5 + fFast*kFast*capSat*hexExit + kLymph*TLymph) / p.BW
 	} else {
 		RaI_basal = basalPmolMin / p.BW
 	}

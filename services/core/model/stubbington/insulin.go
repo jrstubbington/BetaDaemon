@@ -1,7 +1,5 @@
 package stubbington
 
-import "math"
-
 // =============================================================================
 // Insulin Subsystem: SC Absorption + Plasma Kinetics
 // =============================================================================
@@ -70,13 +68,13 @@ type InsulinSubsystem struct {
 // validated by the SubQ-2b benchmark (60% fast monomer / 40% hexamer).
 const DefaultMonomerFraction = 0.60
 
-// FractalDepotAlpha and FractalDepotRefPmol implement one-sided fractal
-// subcutaneous depot slowing (Binder 1984; Søeborg 2009): large/stacked depots
-// (>3.0U = 18,000 pmol) have lower surface-area-to-volume ratio and scale as
-// (totalDepot / FractalDepotRefPmol)^(FractalDepotAlpha - 1).
+// CapillarySatKmU and CapillarySatKmPmol parameterize Michaelis-Menten
+// subcutaneous capillary transport saturation on the terminal exit pool
+// (T5 + T2 in 2-tank hexamer mode, T5 + T3 in 3-tank mode), replacing
+// the empirical fractal depot exponent with a local, mass-conserving law.
 const (
-	FractalDepotAlpha   = 0.88
-	FractalDepotRefPmol = 18000.0
+	CapillarySatKmU    = 10.0
+	CapillarySatKmPmol = CapillarySatKmU * 6000.0
 )
 
 func (ins *InsulinSubsystem) monomerFraction() float64 {
@@ -277,9 +275,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	deepRate := hexamerRate * deepFraction
 	normalHexamerRate := hexamerRate * (1.0 - deepFraction)
 
-	// Binder (1984) / Søeborg (2009) Large-Bolus Depot Slowing:
-	// Larger subcutaneous boluses (>3U) have a lower surface-area-to-volume ratio,
-	// slowing hexamer dilution/dissociation and shifting absorption into the 1–4h tail.
+	// Optional legacy depot penalty (disabled by default; capillary saturation below
+	// provides the local, mass-conserving large-bolus transport slowdown).
 	depotSpeedFactor := 1.0
 	if ins.EnableDepotPenalty && totalDepot > 18000.0 {
 		excessU := (totalDepot - 18000.0) / 6000.0
@@ -287,8 +284,6 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 		if depotSpeedFactor < 0.55 {
 			depotSpeedFactor = 0.55
 		}
-	} else if totalDepot > FractalDepotRefPmol {
-		depotSpeedFactor = math.Pow(totalDepot/FractalDepotRefPmol, -(1.0 - FractalDepotAlpha))
 	}
 
 	// kdeg applies only to T1-T3 (pre-capillary proteolysis in SC tissue).
@@ -325,21 +320,36 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 
 	kDiff := kFast * depotSpeedFactor
 
+	// Mass-conserving local capillary transport saturation on the terminal SC exit pool.
+	capPool := T5 + T3
+	if ins.HexamerTwoTank {
+		capPool = T5 + T2
+	}
+	capSat := 1.0
+	if capPool > 0 {
+		capSat = 1.0 / (1.0 + capPool/CapillarySatKmPmol)
+	}
+
+	exitT5 := kDiff * capSat * T5
 	derivs[StateT1] = normalHexamerRate - kDissoc*T1 - kdeg*T1
-	derivs[StateT2] = kDissoc*T1 - kDissoc*T2 - kdeg*T2
 	derivs[StateT4] = monomerRate - kDiff*T4 // Monomers only
-	derivs[StateT5] = kDiff*T4 - kDiff*T5
+	derivs[StateT5] = kDiff*T4 - exitT5
 
 	var RaI float64
 	if ins.HexamerTwoTank {
+		exitT2 := kDissoc * capSat * T2
+		exitT3 := kDissoc * capSat * T3
+		derivs[StateT2] = kDissoc*T1 - exitT2 - kdeg*T2
 		// 2-tank hexamer chain: T2 exits directly to plasma/lymph; drain any residual T3 safely.
-		derivs[StateT3] = -kDissoc*T3 - kdeg*T3
-		derivs[StateTLymph] = deepRate + fSlow*kDissoc*T2 - kLymph*TLymph
-		RaI = (kDiff*T5 + fFast*kDissoc*T2 + kDissoc*T3 + kLymph*TLymph) / ctx.BW
+		derivs[StateT3] = -exitT3 - kdeg*T3
+		derivs[StateTLymph] = deepRate + fSlow*exitT2 - kLymph*TLymph
+		RaI = (exitT5 + fFast*exitT2 + exitT3 + kLymph*TLymph) / ctx.BW
 	} else {
-		derivs[StateT3] = kDissoc*T2 - kDissoc*T3 - kdeg*T3
-		derivs[StateTLymph] = deepRate + fSlow*kDissoc*T3 - kLymph*TLymph
-		RaI = (kDiff*T5 + fFast*kDissoc*T3 + kLymph*TLymph) / ctx.BW
+		exitT3 := kDissoc * capSat * T3
+		derivs[StateT2] = kDissoc*T1 - kDissoc*T2 - kdeg*T2
+		derivs[StateT3] = kDissoc*T2 - exitT3 - kdeg*T3
+		derivs[StateTLymph] = deepRate + fSlow*exitT3 - kLymph*TLymph
+		RaI = (exitT5 + fFast*exitT3 + kLymph*TLymph) / ctx.BW
 	}
 
 	// ─── Plasma Kinetics ────────────────────────────────────────────────

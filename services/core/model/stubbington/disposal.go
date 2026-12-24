@@ -308,14 +308,14 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 		cascadeInput = 0
 	}
 
-	// 1-STEP CASCADE: collapse receptor + GLUT4 into a single X compartment.
-	// We use effectiveKReceptor (which carries AMPK, MIIR, and exercise modifiers)
-	// so that those dynamic signals actually reach the disposal ODE.
-	p2 := effectiveKReceptor
-	derivs[StateX] = -p2*XGlut4 + p2*cascadeInput
-
-	// We no longer use StateXReceptor, so zero its derivative
-	derivs[StateXReceptor] = 0
+	// 2-STAGE ERLANG CASCADE (P2a): StateXReceptor -> StateX with per-stage rate
+	// kStage = 2 * effectiveKReceptor (0.110/min at nominal KReceptor=0.055/min).
+	// Preserves exact mean transit time (2 / (2*p2) = 1/p2 ≈ 18.2 min) while giving
+	// a sharper 0-20m S-curve onset dead-time and shorter 3-6h decay tail.
+	kStage := 2.0 * effectiveKReceptor
+	XRec := state[StateXReceptor]
+	derivs[StateXReceptor] = kStage * (cascadeInput - XRec)
+	derivs[StateX] = kStage * (XRec - XGlut4)
 
 	// Slow pathway (glycogen synthase): also clamped at zero
 	if d.P2U_slow > 0 {

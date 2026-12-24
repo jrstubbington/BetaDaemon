@@ -136,16 +136,20 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 	_, dispDerivs := m.Disposal.ComputeDerivatives(state, ctx,
 		insOut, gp, gt, m.Params.Gpb, m.Params.VG, ipb, 0 /*Ra*/, 0 /*epiEffect*/, 450 /*FFA*/)
 
-	// Fast pathway (Variant C): zero-point = 0.5*IpbAdapt + 0.5*ipb = 1.25*ipb,
-	// so the cascade input is I - 1.25*ipb = 0.75*ipb (vs 0.5*ipb unblended).
+	// Fast pathway (Variant C) feeds the 2-stage Erlang cascade (kStage = 2*KReceptor):
+	// zero-point = 0.5*IpbAdapt + 0.5*ipb = 1.25*ipb, so the cascade input is I - 1.25*ipb = 0.75*ipb.
 	effIpb := 0.5*IpbAdapt + 0.5*ipb
-	expectedFast := m.Disposal.KReceptor * (I - effIpb)
-	if math.Abs(dispDerivs[StateX]-expectedFast) > 1e-9 {
-		t.Errorf("fast pathway dX/dt = %.9f, want %.9f (Variant C 50/50 blend: I - (0.5*IpbAdapt + 0.5*ipb))",
-			dispDerivs[StateX], expectedFast)
+	kStage := 2.0 * m.Disposal.KReceptor
+	expectedFast := kStage * (I - effIpb)
+	if math.Abs(dispDerivs[StateXReceptor]-expectedFast) > 1e-9 {
+		t.Errorf("fast pathway dXReceptor/dt = %.9f, want %.9f (Variant C 50/50 blend: I - (0.5*IpbAdapt + 0.5*ipb))",
+			dispDerivs[StateXReceptor], expectedFast)
 	}
-	unblendedFast := m.Disposal.KReceptor * (I - IpbAdapt)
-	if math.Abs(dispDerivs[StateX]-unblendedFast) < 1e-9 {
+	if math.Abs(dispDerivs[StateX]) > 1e-12 {
+		t.Errorf("2-stage Erlang cascade must have zero initial dX/dt, got %.12f", dispDerivs[StateX])
+	}
+	unblendedFast := kStage * (I - IpbAdapt)
+	if math.Abs(dispDerivs[StateXReceptor]-unblendedFast) < 1e-9 {
 		t.Errorf("fast pathway matches the unblended I - IpbAdapt input (%.9f); Variant C blend is not applied",
 			unblendedFast)
 	}

@@ -7,73 +7,56 @@ import (
 	"betadaemon/core/solver"
 )
 
-func TestFractalDepotSlowdownIsOneSidedAndExact(t *testing.T) {
+func TestCapillarySaturationFactorAndConservedMass(t *testing.T) {
 	ctx := &StepContext{BW: 81.87}
 
-	evalOutflowRate := func(units float64, enableLegacyDepot bool) (kDiffEff, kDissocEff float64) {
+	// Verify exact Michaelis-Menten saturation on the terminal SC exit pool (T5 + T3).
+	for _, tc := range []struct {
+		poolU    float64
+		wantMult float64
+	}{
+		{0.0, 1.0},
+		{5.0, 1.0 / 1.5},
+		{10.0, 0.50},
+		{20.0, 1.0 / 3.0},
+	} {
 		m := NewStubbingtonModel(ctx.BW, 110.0, 1.1, 360.0)
-		m.Insulin.EnableDepotPenalty = enableLegacyDepot
 		m.Insulin.Kdeg = 0.0
-		// Zero SC states so totalDepot equals the exact test payload with niaRatio=1.0.
 		for _, idx := range []int{StateT1, StateT2, StateT3, StateT4, StateT5, StateTLymph, StateNia} {
 			m.State[idx] = 0.0
 		}
-		m.AddInsulin(units)
-		_, derivs := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
-		kDiffEff = -derivs[StateT4] / m.State[StateT4]
-		kDissocEff = -derivs[StateT1] / m.State[StateT1]
-		return kDiffEff, kDissocEff
-	}
-
-	// Below or at 3.0U (18,000 pmol): exact 1.0x parity with FiaspKtr.
-	for _, u := range []float64{1.0, 1.5, 2.5, 3.0} {
-		kDiff, kDissoc := evalOutflowRate(u, false)
-		if math.Abs(kDiff-0.040545) > 1e-9 || math.Abs(kDissoc-0.040545) > 1e-9 {
-			t.Errorf("%.1fU: expected unpenalized k=0.040545, got kDiff=%.8f kDissoc=%.8f", u, kDiff, kDissoc)
+		if tc.poolU > 0 {
+			m.State[StateT5] = tc.poolU * 6000.0
+			_, derivs := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
+			gotRate := -derivs[StateT5] / m.State[StateT5]
+			wantRate := m.Insulin.BaseKtr * tc.wantMult
+			if math.Abs(gotRate-wantRate) > 1e-9 {
+				t.Errorf("pool=%.1fU: got T5 exit rate %.8f, want %.8f (mult=%.4f)",
+					tc.poolU, gotRate, wantRate, tc.wantMult)
+			}
+		} else {
+			m.State[StateT5] = 1.0 // tiny test payload for ~1.0x limit
+			_, derivs := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
+			gotRate := -derivs[StateT5] / m.State[StateT5]
+			if math.Abs(gotRate-m.Insulin.BaseKtr) > 1e-5 {
+				t.Errorf("pool~0U: expected rate ~%.8f, got %.8f", m.Insulin.BaseKtr, gotRate)
+			}
 		}
 	}
 
-	// Above 3.0U: exact power-law scaling (depot / 3.0)^(alpha - 1).
-	for _, tc := range []struct {
-		units float64
-		want  float64
-	}{
-		{5.0, math.Pow(5.0/3.0, -(1.0 - FractalDepotAlpha))},
-		{10.0, math.Pow(10.0/3.0, -(1.0 - FractalDepotAlpha))},
-	} {
-		kDiff, kDissoc := evalOutflowRate(tc.units, false)
-		wantRate := 0.040545 * tc.want
-		if math.Abs(kDiff-wantRate) > 1e-9 || math.Abs(kDissoc-wantRate) > 1e-9 {
-			t.Errorf("%.1fU: expected rate=%.8f (factor=%.4f), got kDiff=%.8f kDissoc=%.8f",
-				tc.units, wantRate, tc.want, kDiff, kDissoc)
-		}
-	}
-
-	// Legacy EnableDepotPenalty=true must NOT double-penalize with fractal scaling.
-	kDiffLeg, _ := evalOutflowRate(10.0, true)
-	excessU := (10.0*6000.0 - 18000.0) / 6000.0
-	wantLegacy := 0.040545 / (1.0 + 0.11*excessU)
-	if math.Abs(kDiffLeg-wantLegacy) > 1e-9 {
-		t.Errorf("EnableDepotPenalty=true at 10U: expected pure legacy rate=%.8f, got %.8f (double-penalized?)",
-			wantLegacy, kDiffLeg)
-	}
-}
-
-func TestFractalDepotConservesSCMassUnderLargeBolus(t *testing.T) {
-	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	// Verify 100% SC mass conservation under a large 12U bolus (Kdeg = 0).
+	m := NewStubbingtonModel(ctx.BW, 110.0, 1.1, 360.0)
 	m.Insulin.Kdeg = 0.0
-	// Zero SC compartments and basal so all delivered insulin must exit via RaI.
 	for _, idx := range []int{StateT1, StateT2, StateT3, StateT4, StateT5, StateTLymph, StateNia} {
 		m.State[idx] = 0.0
 	}
 	m.BasalRateUHr = 0.0
 	m.EnableAutoBasal = false
-	m.AddInsulin(10.0)
-	const initialPmol = 60000.0
+	m.AddInsulin(12.0)
+	const initialPmol = 72000.0
 
 	scr := solver.NewScratchBuffer(NumStates)
 	var absorbedPmol float64
-	ctx := &StepContext{BW: m.Params.BW}
 	for min := 0; min < 720; min++ {
 		out, _ := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
 		absorbedPmol += out.RaI * m.Params.BW
@@ -88,6 +71,42 @@ func TestFractalDepotConservesSCMassUnderLargeBolus(t *testing.T) {
 			absorbedPmol, remaining, total, initialPmol)
 	}
 	if remaining > 0.02*initialPmol {
-		t.Errorf("expected >98%% of 10U bolus absorbed within 12h, remaining=%.1f pmol", remaining)
+		t.Errorf("expected >98%% of 12U bolus absorbed within 12h, remaining=%.1f pmol", remaining)
+	}
+}
+
+func TestTwoStageErlangCascadeZeroInitialSlopeAndMeanTime(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0}
+	state := make([]float64, NumStates)
+	state[StateIpbAdapt] = m.Params.Ipb
+	state[StateXReceptor] = 0.0
+	state[StateX] = 0.0
+
+	const stepInput = 100.0 // pmol/L above basal
+	ins := InsulinOutput{I: m.Params.Ipb + stepInput}
+
+	// At t=0+, upstream StateXReceptor must rise immediately while downstream StateX
+	// has exact zero initial slope (S-curve onset dead-time).
+	_, d0 := m.Disposal.ComputeDerivatives(state, ctx, ins, m.Params.Gpb*m.Params.VG, 100.0, m.Params.Gpb, m.Params.VG, m.Params.Ipb, 0.0, 0.0, 450.0)
+	if d0[StateXReceptor] <= 0 {
+		t.Fatalf("expected positive initial dXReceptor/dt, got %.6f", d0[StateXReceptor])
+	}
+	if math.Abs(d0[StateX]) > 1e-12 {
+		t.Fatalf("expected zero initial dX/dt for 2-stage Erlang cascade, got %.12f", d0[StateX])
+	}
+
+	// Mean transit time of a step response = ∫_0^∞ (1 - X(t)/stepInput) dt = 1 / KReceptor ≈ 18.18 min.
+	const dt = 0.1
+	var meanTransit float64
+	for i := 0; i < 4000; i++ { // 400 min
+		_, d := m.Disposal.ComputeDerivatives(state, ctx, ins, m.Params.Gpb*m.Params.VG, 100.0, m.Params.Gpb, m.Params.VG, m.Params.Ipb, 0.0, 0.0, 450.0)
+		state[StateXReceptor] += d[StateXReceptor] * dt
+		state[StateX] += d[StateX] * dt
+		meanTransit += (1.0 - state[StateX]/stepInput) * dt
+	}
+	wantMean := 1.0 / m.Disposal.KReceptor
+	if math.Abs(meanTransit-wantMean) > 0.25 {
+		t.Errorf("Erlang-2 mean transit time = %.3f min, want %.3f min (1/KReceptor)", meanTransit, wantMean)
 	}
 }
