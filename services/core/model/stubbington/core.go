@@ -656,7 +656,14 @@ func (m *StubbingtonModel) solveSubQBasalSteadyState(hexamerRate, monomerRate, n
 
 func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float64) {
 	p := &m.Params
-	basalPmolMin := m.BasalRateUHr * 6000.0 / 60.0
+	// Anchor steady-state basal reference to nominal/adaptive basal when configured
+	// so instantaneous AutoBasal suspends (0 U/h) or upside surges (2.2+ U/h) never
+	// invert IOB or falsely choke MITL.
+	rateUHr := m.BasalRateUHr
+	if m.AdaptiveBasalRateUHr > 0 {
+		rateUHr = m.AdaptiveBasalRateUHr
+	}
+	basalPmolMin := rateUHr * 6000.0 / 60.0
 
 	niaSS := 0.0
 	if p.Kn > 0 {

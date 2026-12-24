@@ -454,23 +454,13 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			sm.AddInsulin(step.ActiveInsulin)
 		}
 
-		baseBasalUHr := sm.BasalRateUHr
-		useBasalWave := step.ExtendedInsulinUHr > 0 && !sm.EnableAutoBasal
-		if useBasalWave {
-			sm.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
-		}
-
 		for sub := 0.0; sub < 5.0; sub += 1.0 {
-			if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+			if step.ExtendedInsulinUHr > 0 {
 				sm.AddInsulin(step.ExtendedInsulinUHr / 60.0)
 			}
 			next := solver.IntegrateFast(sub, sm.GetStateVector(), 1.0, sm.EquationsInto, f.Scratches[idx])
 			sm.SetStateVector(next)
 			sm.AdvanceForcingClocks(1.0)
-		}
-
-		if useBasalWave {
-			sm.SetBasalRate(baseBasalUHr)
 		}
 	}
 
@@ -1458,20 +1448,13 @@ func stepModelWithSchedule(sm *stubbington.StubbingtonModel, scratch *solver.Scr
 	if sched != nil && !sched.IsEmpty() {
 		extraWaveUHr = sched.ApplyAtMinute(sm, minute, carbScale)
 	}
-	baseBasalUHr := sm.BasalRateUHr
-	useBasalWave := extraWaveUHr > 0 && !sm.EnableAutoBasal
-	if useBasalWave {
-		sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
-	} else if extraWaveUHr > 0 {
+	if extraWaveUHr > 0 {
 		sm.AddInsulin(extraWaveUHr / 60.0)
 	}
 	next := solver.IntegrateFast(0.0, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
 	sm.SetStateVector(next)
 	sm.AdvanceWallClock(1.0)
 	sm.DecayEGPOffset(1.0)
-	if useBasalWave {
-		sm.SetBasalRate(baseBasalUHr)
-	}
 }
 
 // ForecastStepWithSchedule integrates all ensemble members forward from simulation minute

@@ -467,24 +467,16 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 }
 
 // integrateStubbingtonStepFast advances sm by 5 minutes (5 × 1 min RK4), delivering any
-// active extended-wave bolus (step.ExtendedInsulinUHr) without letting EnableAutoBasal
-// suspend or scale the extended wave.
+// active extended-wave bolus (step.ExtendedInsulinUHr) via AddInsulin so extended
+// boluses never pollute BasalRateUHr, ComputeBasalDepotPmol, IOB, or MITL.
 func integrateStubbingtonStepFast(sm *stubbington.StubbingtonModel, step mpc.TimeStep, scratch *solver.ScratchBuffer) {
-	baseBasalUHr := sm.BasalRateUHr
-	useBasalWave := step.ExtendedInsulinUHr > 0 && !sm.EnableAutoBasal
-	if useBasalWave {
-		sm.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
-	}
 	for t := 0.0; t < 5.0; t += 1.0 {
-		if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+		if step.ExtendedInsulinUHr > 0 {
 			sm.AddInsulin(step.ExtendedInsulinUHr / 60.0)
 		}
 		next := solver.IntegrateFast(t, sm.GetStateVector(), 1.0, sm.EquationsInto, scratch)
 		sm.SetStateVector(next)
 		sm.AdvanceForcingClocks(1.0)
 		sm.DecayEGPOffset(1.0)
-	}
-	if useBasalWave {
-		sm.SetBasalRate(baseBasalUHr)
 	}
 }

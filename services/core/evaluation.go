@@ -528,19 +528,14 @@ func ageHoursAt(changes []time.Time, t time.Time, maxHours float64) float64 {
 }
 
 // integrateStepWithExtendedWave advances physModel by 5 minutes (5 × 1 min RK4),
-// delivering any active extended-wave bolus (step.ExtendedInsulinUHr) without
-// letting Stubbington EnableAutoBasal suspend or scale the extended wave.
+// delivering any active extended-wave bolus (step.ExtendedInsulinUHr) via
+// AddInsulin so extended boluses never pollute BasalRateUHr, ComputeBasalDepotPmol,
+// IOB, or MITL.
 func integrateStepWithExtendedWave(physModel solver.Model, step mpc.TimeStep) {
 	sm, isStub := physModel.(*stubbington.StubbingtonModel)
-	var baseBasalUHr float64
-	useBasalWave := step.ExtendedInsulinUHr > 0 && isStub && !sm.EnableAutoBasal
-	if useBasalWave {
-		baseBasalUHr = sm.BasalRateUHr
-		sm.SetBasalRate(baseBasalUHr + step.ExtendedInsulinUHr)
-	}
 	dt := 1.0
 	for t := 0.0; t < 5.0; t += dt {
-		if step.ExtendedInsulinUHr > 0 && !useBasalWave {
+		if step.ExtendedInsulinUHr > 0 {
 			physModel.AddInsulin(step.ExtendedInsulinUHr / 60.0)
 		}
 		newState := solver.Integrate(t, physModel.GetStateVector(), dt, physModel.Equations)
@@ -548,9 +543,6 @@ func integrateStepWithExtendedWave(physModel solver.Model, step mpc.TimeStep) {
 		if isStub {
 			sm.AdvanceForcingClocks(dt)
 		}
-	}
-	if useBasalWave {
-		sm.SetBasalRate(baseBasalUHr)
 	}
 }
 

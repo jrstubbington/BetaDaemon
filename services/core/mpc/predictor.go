@@ -650,8 +650,7 @@ func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 	baseBasalUHr := 0.0
 	origAutoBasal := isStub && sm.EnableAutoBasal
 	manualDuringWave := isStub && sm.ManualDuringExtendedWaves
-	useBasalRateWave := isStub && !sm.EnableAutoBasal
-	if isStub && (useBasalRateWave || manualDuringWave) {
+	if manualDuringWave {
 		baseBasalUHr = sm.BasalRateUHr
 		if hasExtended {
 			defer func() {
@@ -712,13 +711,12 @@ func predictScheduleFast(physModel solver.Model, schedule DoseSchedule, horizonM
 			if manualDuringWave {
 				if extraWaveUHr > 0 {
 					sm.EnableAutoBasal = false
-					sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
+					sm.SetBasalRate(baseBasalUHr)
+					physModel.AddInsulin(extraWaveUHr / 60.0)
 				} else {
 					sm.EnableAutoBasal = origAutoBasal
 					sm.SetBasalRate(baseBasalUHr)
 				}
-			} else if useBasalRateWave {
-				sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
 			} else if extraWaveUHr > 0 {
 				physModel.AddInsulin(extraWaveUHr / 60.0)
 			}
@@ -789,8 +787,7 @@ func predictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 	baseBasalUHr := 0.0
 	origAutoBasal := isStub && sm.EnableAutoBasal
 	manualDuringWave := isStub && sm.ManualDuringExtendedWaves
-	useBasalRateWave := isStub && !sm.EnableAutoBasal
-	if isStub && (useBasalRateWave || manualDuringWave) {
+	if manualDuringWave {
 		baseBasalUHr = sm.BasalRateUHr
 		if hasExtended {
 			defer func() {
@@ -852,13 +849,12 @@ func predictScheduleTrajectory(physModel solver.Model, schedule DoseSchedule, ho
 			if manualDuringWave {
 				if extraWaveUHr > 0 {
 					sm.EnableAutoBasal = false
-					sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
+					sm.SetBasalRate(baseBasalUHr)
+					physModel.AddInsulin(extraWaveUHr / 60.0)
 				} else {
 					sm.EnableAutoBasal = origAutoBasal
 					sm.SetBasalRate(baseBasalUHr)
 				}
-			} else if useBasalRateWave {
-				sm.SetBasalRate(baseBasalUHr + extraWaveUHr)
 			} else if extraWaveUHr > 0 {
 				physModel.AddInsulin(extraWaveUHr / 60.0)
 			}
