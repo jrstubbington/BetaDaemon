@@ -237,8 +237,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	fSlow := 0.0
 	if ins.EnableDualPathway {
 		if ins.EnableNiacinamide {
-			fFast = 0.90 // 90% fast capillary for Fiasp
-			fSlow = 0.10
+			fFast = 0.80 // 80% fast capillary / 20% slow lymphatic for Fiasp (H7)
+			fSlow = 0.20
 		} else {
 			fFast = 0.80 // 80% fast capillary for standard aspart
 			fSlow = 0.20
@@ -247,7 +247,7 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 
 	kLymph := ins.KLymph
 	if kLymph <= 0 {
-		kLymph = 0.012
+		kLymph = 0.010
 	}
 	kLymph *= atbfClamp
 

@@ -300,7 +300,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.BaseKtr = 0.034238
 	p.FiaspKtr = 0.040545
 	p.Kn = 0.05 // Niacinamide SC clearance rate (1/min), t½ = ln(2)/0.05 ≈ 13.9 min
-	p.KLymph = 0.012
+	p.KLymph = 0.010 // H7 biphasic tail: slightly slower lymphatic drainage (τ=100m)
 	p.Kdeg = 0.003
 
 	// Counter-regulatory (T1D Profile)
@@ -667,8 +667,8 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	fSlow := 0.0
 	if m.Insulin.EnableDualPathway {
 		if m.Insulin.EnableNiacinamide {
-			fFast = 0.90
-			fSlow = 0.10
+			fFast = 0.80
+			fSlow = 0.20
 		} else {
 			fFast = 0.80
 			fSlow = 0.20
@@ -676,7 +676,7 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	}
 	kLymph := p.KLymph
 	if kLymph <= 0 {
-		kLymph = 0.012
+		kLymph = 0.010
 	}
 	// At fasted steady state (Ghrelin = 1.0), enzymaticClamp = 0.50 in insulin.go.
 	kdeg := p.Kdeg * 0.50
@@ -1035,8 +1035,8 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	fSlow := 0.0
 	if m.Insulin.EnableDualPathway {
 		if m.Insulin.EnableNiacinamide {
-			fFast = 0.90
-			fSlow = 0.10
+			fFast = 0.80
+			fSlow = 0.20
 		} else {
 			fFast = 0.80
 			fSlow = 0.20
@@ -1044,7 +1044,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	}
 	kLymph := p.KLymph
 	if kLymph <= 0 {
-		kLymph = 0.012
+		kLymph = 0.010
 	}
 	// At fasted steady state (Ghrelin = 1.0), enzymaticClamp = 0.50 in insulin.go.
 	kdeg := p.Kdeg * 0.50

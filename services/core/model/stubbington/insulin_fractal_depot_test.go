@@ -110,3 +110,28 @@ func TestTwoStageErlangCascadeZeroInitialSlopeAndMeanTime(t *testing.T) {
 		t.Errorf("Erlang-2 mean transit time = %.3f min, want %.3f min (1/KReceptor)", meanTransit, wantMean)
 	}
 }
+
+func TestH7BiphasicTailSteadyState(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	if math.Abs(m.Params.KLymph-0.010) > 1e-12 {
+		t.Fatalf("expected default KLymph=0.010 (H7), got %.6f", m.Params.KLymph)
+	}
+	d := m.Equations(0, m.State)
+	for _, idx := range []int{StateT1, StateT2, StateT3, StateT4, StateT5, StateTLymph} {
+		if math.Abs(d[idx]) > 1e-6 {
+			t.Errorf("non-zero basal steady-state derivative at state[%d]: %.9f", idx, d[idx])
+		}
+	}
+	// Verify fSlow = 0.20 routing directly from T3 exit into TLymph.
+	m.Insulin.Kdeg = 0.0
+	for _, idx := range []int{StateT1, StateT2, StateT3, StateT4, StateT5, StateTLymph, StateNia} {
+		m.State[idx] = 0.0
+	}
+	m.State[StateT3] = 6000.0
+	ctx := &StepContext{BW: m.Params.BW}
+	_, dPulse := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
+	exitT3 := -dPulse[StateT3]
+	if exitT3 <= 0 || math.Abs(dPulse[StateTLymph]/exitT3-0.20) > 1e-9 {
+		t.Fatalf("expected fSlow=0.20 into StateTLymph, got %.9f (dTLymph=%.6f exitT3=%.6f)", dPulse[StateTLymph]/exitT3, dPulse[StateTLymph], exitT3)
+	}
+}

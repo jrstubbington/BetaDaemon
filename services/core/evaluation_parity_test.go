@@ -60,19 +60,26 @@ func TestEvaluateSingleWindowAppliesCaffeineAlcoholAndOP5States(t *testing.T) {
 	}
 
 	// FetchHistoryIntervals must populate OP5BasalState from op5_basal_states.
+	// Seed a later automated bar so hist[10] (start+50m) is a bounded interior
+	// gap rather than an unsynced tail past MAX(end_ts).
 	if _, err := db.Exec(
-		`INSERT INTO op5_basal_states (start_ts, end_ts, state, source) VALUES (?, ?, 'automated_max', 'glooko')`,
+		`INSERT INTO op5_basal_states (start_ts, end_ts, state, source) VALUES (?, ?, 'automated_max', 'glooko'), (?, ?, 'automated_max', 'glooko')`,
 		start.Format("2006-01-02 15:04:05"),
 		start.Add(30*time.Minute).Format("2006-01-02 15:04:05"),
+		start.Add(60*time.Minute).Format("2006-01-02 15:04:05"),
+		start.Add(90*time.Minute).Format("2006-01-02 15:04:05"),
 	); err != nil {
 		t.Fatalf("seed op5_basal_states: %v", err)
 	}
-	hist := FetchHistoryIntervals(start, 12)
+	hist := FetchHistoryIntervals(start, 20)
 	if hist[1].OP5BasalState != "automated_max" {
 		t.Errorf("FetchHistoryIntervals[1].OP5BasalState = %q, want automated_max", hist[1].OP5BasalState)
 	}
 	if hist[10].OP5BasalState != "manual" {
-		t.Errorf("FetchHistoryIntervals[10].OP5BasalState = %q, want manual (same-day gap)", hist[10].OP5BasalState)
+		t.Errorf("FetchHistoryIntervals[10].OP5BasalState = %q, want manual (bounded interior gap)", hist[10].OP5BasalState)
+	}
+	if hist[19].OP5BasalState != "" {
+		t.Errorf("FetchHistoryIntervals[19].OP5BasalState = %q, want empty (unsynced tail past MAX(end_ts))", hist[19].OP5BasalState)
 	}
 }
 

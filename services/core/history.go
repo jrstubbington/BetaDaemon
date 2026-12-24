@@ -2769,7 +2769,9 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 
 	// Also mark days where Glooko reports essentially pure Manual Mode (>=95% manual,
 	// <=5% auto) so days without basalBarAutomated* rows fall back to flat programmed
-	// basal. Mixed days without op5_basal_states bars stay "" for SmartAdjust estimation.
+	// basal. Mixed days only backfill interior gaps before MAX(end_ts) — unsynced
+	// tails past the last synced OP5 bar stay "" for SmartAdjust estimation.
+	pureManualDays := make(map[string]bool)
 	if dayRows, dErr := conn.Query(
 		`SELECT day_date FROM glooko_daily_insulin WHERE manual_mode_pct >= 95.0 AND auto_mode_pct <= 5.0 AND day_date >= ? AND day_date <= ?`,
 		startBucket.UTC().Format("2006-01-02"),
@@ -2778,19 +2780,33 @@ func applyOP5BasalStatesToHistory(conn *sql.DB, startBucket time.Time, history [
 		for dayRows.Next() {
 			var d string
 			if dayRows.Scan(&d) == nil && d != "" {
-				daysWithOP5Data[d] = true
+				pureManualDays[d] = true
 			}
 		}
 		dayRows.Close()
 	}
 
+	var maxSyncedOP5End time.Time
 	if len(daysWithOP5Data) > 0 {
+		var maxEndStr sql.NullString
+		if err := conn.QueryRow(`SELECT MAX(end_ts) FROM op5_basal_states`).Scan(&maxEndStr); err == nil && maxEndStr.Valid && maxEndStr.String != "" {
+			if t, perr := parseFlexibleTimestamp(maxEndStr.String); perr == nil {
+				maxSyncedOP5End = t.UTC()
+			}
+		}
+	}
+
+	if len(daysWithOP5Data) > 0 || len(pureManualDays) > 0 {
 		for i := range history {
-			if history[i].OP5BasalState == "" {
-				dayStr := startBucket.Add(time.Duration(i*5) * time.Minute).UTC().Format("2006-01-02")
-				if daysWithOP5Data[dayStr] {
-					history[i].OP5BasalState = "manual"
-				}
+			if history[i].OP5BasalState != "" {
+				continue
+			}
+			bStart := startBucket.Add(time.Duration(i*5) * time.Minute).UTC()
+			dayStr := bStart.Format("2006-01-02")
+			if pureManualDays[dayStr] {
+				history[i].OP5BasalState = "manual"
+			} else if daysWithOP5Data[dayStr] && !maxSyncedOP5End.IsZero() && bStart.Before(maxSyncedOP5End) {
+				history[i].OP5BasalState = "manual"
 			}
 		}
 	}
