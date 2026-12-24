@@ -87,7 +87,7 @@ func TestDenseMealOnsetLagThresholds(t *testing.T) {
 		t.Errorf("expected no-op below fat threshold: (%.4f,%.4f) vs (%.4f,%.4f)", fLowF, gLowF, fBaseLowF, gBaseLowF)
 	}
 
-	// Active when viscosity >= 0.45 AND fat >= 10g: fundus transit slows to exactly 0.85x.
+	// Active when viscosity >= 0.45 AND fat >= 10g: fundus transit slows to exactly 0.60x.
 	fActive, gActive := evalDerivs(0.55, 25.0)
 	if ratio := fActive / fZero; math.Abs(ratio-DenseMealFundusMult) > 1e-6 {
 		t.Errorf("dense meal fundus transit ratio = %.6f, want %.6f", ratio, DenseMealFundusMult)
@@ -95,5 +95,75 @@ func TestDenseMealOnsetLagThresholds(t *testing.T) {
 	// At antralFrac = 1/3, cubic (K=0.40, mult=2.0) slows early grinding vs quadratic (K=0.35, mult=1.8).
 	if gActive >= gZero {
 		t.Errorf("expected slower early grinding at antralFrac=1/3 under dense lag: active=%.4f base=%.4f", gActive, gZero)
+	}
+}
+
+func TestDenseStarchSmoothFatProteinBrake(t *testing.T) {
+	evalPyloricTarget := func(valid bool, visc, fatG, protG float64) float64 {
+		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+		m.Gut.ActiveMatrixValid = valid
+		m.Gut.ActiveViscosity = visc
+		// Large carb pool keeps fatFrac (~0.17 at 24g fat) well below FatFracBrakeStart (0.35)
+		// so only gastricFatBrake * DenseStarchBrake varies across inputs.
+		m.State[StateQsto1Carb] = 120000.0
+		m.State[StateQstoFat] = fatG * 1000.0
+		m.State[StateQstoProt] = protG * 1000.0
+		m.State[StateGhrelin] = 0.0
+		m.State[StatePyloricBrake] = 0.0
+		ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0}
+		_, d := m.Gut.ComputeDerivatives(m.State, ctx, m.Params.Ipb, 120.0)
+		// d[StatePyloricBrake] = (targetBrakeStrength - 0) / 12.0
+		return d[StatePyloricBrake] * 12.0
+	}
+
+	// Strict no-op when ActiveMatrixValid is false, or at/below any start threshold.
+	for _, tc := range []struct {
+		name              string
+		valid             bool
+		visc, fatG, protG float64
+	}{
+		{"invalid_matrix", false, 0.60, 24.0, 24.0},
+		{"visc_at_start", true, DenseStarchViscStart, 24.0, 24.0},
+		{"fat_at_start", true, 0.60, 12.0, 24.0},
+		{"prot_at_start", true, 0.60, 24.0, 12.0},
+	} {
+		got := evalPyloricTarget(tc.valid, tc.visc, tc.fatG, tc.protG)
+		want := evalPyloricTarget(false, tc.visc, tc.fatG, tc.protG)
+		if math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s: targetBrake=%.9f, want baseline=%.9f", tc.name, got, want)
+		}
+	}
+
+	// Strictly monotonic and smooth extra brake across visc in (0.45, 0.55), fat in (12, 24), prot in (12, 24).
+	prevDelta := 0.0
+	for i := 1; i <= 10; i++ {
+		f := float64(i) / 10.0
+		v, fat, prot := DenseStarchViscStart+f*DenseStarchViscSpan, 12.0+f*12.0, 12.0+f*12.0
+		curDelta := evalPyloricTarget(true, v, fat, prot) - evalPyloricTarget(false, v, fat, prot)
+		if curDelta < prevDelta-1e-9 {
+			t.Errorf("non-monotonic extra brake at step %d: cur=%.6f < prev=%.6f", i, curDelta, prevDelta)
+		}
+		if curDelta-prevDelta > 0.08 {
+			t.Errorf("unexpected jump at step %d: cur=%.6f prev=%.6f", i, curDelta, prevDelta)
+		}
+		prevDelta = curDelta
+	}
+
+	// Full saturation (0.75x gastricFatBrake) matches exact analytical reduction.
+	base := evalPyloricTarget(false, 0.55, 24.0, 24.0)
+	sat := evalPyloricTarget(true, 0.55, 24.0, 24.0)
+	if sat <= base+0.08 {
+		t.Errorf("expected substantial dense-starch brake increase at saturation: sat=%.6f base=%.6f", sat, base)
+	}
+	if math.Abs(evalPyloricTarget(true, 0.70, 24.0, 24.0)-sat) > 1e-9 {
+		t.Errorf("expected viscosity ramp to saturate flat above 0.55: got %.9f want %.9f",
+			evalPyloricTarget(true, 0.70, 24.0, 24.0), sat)
+	}
+	if got := smoothstep01(0.5); math.Abs(got-0.5) > 1e-12 {
+		t.Errorf("smoothstep01(0.5) = %.12f, want 0.5", got)
+	}
+	if math.Abs((1.0-sat)-0.75*(1.0-base)) > 1e-9 {
+		t.Errorf("saturated remaining constraint = %.9f, want exact 0.75x baseline (%.9f)",
+			1.0-sat, 0.75*(1.0-base))
 	}
 }

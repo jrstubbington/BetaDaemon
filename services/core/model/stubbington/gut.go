@@ -69,13 +69,26 @@ const (
 	MatrixViscosityNeutralRef   = 0.55
 	MatrixViscosityReliefSpan   = 0.40
 
-	// Dense-meal onset lag (G3): gently slows initial fundus release and switches
+	// Dense-meal onset lag (G3): slows initial fundus release (0.60x) and switches
 	// to sharper cubic antral trituration for dense, viscous, fatty meals.
 	DenseMealViscosityThreshold = 0.45
 	DenseMealFatThresholdMg     = 10000.0
-	DenseMealFundusMult         = 0.85
+	DenseMealFundusMult         = 0.60
 	DenseMealTritK              = 0.40
 	DenseMealGrindMult          = 2.0
+
+	// Dense-starch fat+protein gastric brake (G3c, C¹ smoothstep):
+	// Carb-heavy dense meals (e.g., 132C/33F/45P pizza, fatFrac=0.20) dilute fatFrac
+	// below FatFracBrakeStart yet form a cohesive bolus that empties slowly.
+	// Smoothly applies up to a 25% multiplicative restraint (0.75x) on gastricFatBrake
+	// across visc in [0.45, 0.55], QstoFat in [12, 24]g, and QstoProt in [12, 24]g.
+	DenseStarchViscStart     = 0.45
+	DenseStarchViscSpan      = 0.10
+	DenseStarchFatStartMg    = 12000.0
+	DenseStarchFatSpanMg     = 12000.0
+	DenseStarchProtStartMg   = 12000.0
+	DenseStarchProtSpanMg    = 12000.0
+	DenseStarchMaxExtraBrake = 0.25
 )
 
 // LowFatBypassMaxFatG and LowFatBypassMaxProteinG bound when a newly ingested
@@ -211,6 +224,16 @@ type GutSubsystem struct {
 
 	// Prior-meal fat-brake bypass floor for newly ingested low-fat carbs (0 = inactive).
 	LowFatCarbConstraintFloor float64
+}
+
+func smoothstep01(x float64) float64 {
+	if x <= 0 {
+		return 0
+	}
+	if x >= 1 {
+		return 1
+	}
+	return x * x * (3.0 - 2.0*x)
 }
 
 func (g *GutSubsystem) fatBrakeScale() float64 {
@@ -648,6 +671,13 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 				gastricFatBrake *= 1.0 - FatFracMaxExtraBrake*ffExcess
 			}
 		}
+	}
+	if g.ActiveMatrixValid && g.ActiveViscosity > DenseStarchViscStart &&
+		QstoFat > DenseStarchFatStartMg && QstoProt > DenseStarchProtStartMg {
+		vRamp := smoothstep01((g.ActiveViscosity - DenseStarchViscStart) / DenseStarchViscSpan)
+		fRamp := smoothstep01((QstoFat - DenseStarchFatStartMg) / DenseStarchFatSpanMg)
+		pRamp := smoothstep01((QstoProt - DenseStarchProtStartMg) / DenseStarchProtSpanMg)
+		gastricFatBrake *= 1.0 - DenseStarchMaxExtraBrake*vRamp*fRamp*pRamp
 	}
 
 	gastricProteinBrake := 1.0
