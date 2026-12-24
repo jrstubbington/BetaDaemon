@@ -532,6 +532,29 @@ func ComputeDerivativeMAE15m(preds, actuals []float64) (mae float64, pairs int) 
 	return sumAE / float64(pairs), pairs
 }
 
+const (
+	// DexcomSensorFloorMgDl is the lower Dexcom CGM saturation boundary (LOW).
+	DexcomSensorFloorMgDl = 40.0
+	// DexcomSensorCeilingMgDl is the upper Dexcom CGM saturation boundary (HIGH).
+	DexcomSensorCeilingMgDl = 400.0
+	// DexcomSensorMaxDisplay is the sentinel value stored for pegged HIGH readings.
+	DexcomSensorMaxDisplay = 401.0
+)
+
+// CensorDexcomPred projects a model prediction into Dexcom's [40, 400]
+// one-sided observable boundary: diff == 0 when (obs >= 400 && pred >= 400)
+// or (obs <= 40 && pred <= 40), while preserving full error when pred
+// crosses inside (40, 400).
+func CensorDexcomPred(pred, obs float64) float64 {
+	if obs >= DexcomSensorCeilingMgDl && pred >= DexcomSensorCeilingMgDl {
+		return obs
+	}
+	if obs <= DexcomSensorFloorMgDl && pred <= DexcomSensorFloorMgDl {
+		return obs
+	}
+	return pred
+}
+
 // ComputeMAPObjectiveLoss computes the robust composite data loss
 // sqrt(2 * meanHuber) + derivWeight * rateMAE15m + ampPen over observed points
 // (actuals[k] > 0), while returning raw L2 rmse for reporting and historical comparison.
@@ -541,16 +564,21 @@ func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (tot
 		n = len(actuals)
 	}
 	var sumSE, sumHuber float64
+	hasClipped := false
 	for k := 0; k < n; k++ {
 		if actuals[k] <= 0 {
 			continue
 		}
-		diff := preds[k] - actuals[k]
+		if actuals[k] >= DexcomSensorCeilingMgDl || actuals[k] <= DexcomSensorFloorMgDl {
+			hasClipped = true
+		}
+		scoredPred := CensorDexcomPred(preds[k], actuals[k])
+		diff := scoredPred - actuals[k]
 		if math.IsNaN(diff) || math.IsInf(diff, 0) {
 			return math.MaxFloat64, math.MaxFloat64, 0, 0
 		}
 		sumSE += diff * diff
-		sumHuber += huberLoss(preds[k], actuals[k], MAPHuberDelta)
+		sumHuber += huberLoss(scoredPred, actuals[k], MAPHuberDelta)
 		obsCount++
 	}
 	if obsCount == 0 {
@@ -560,10 +588,21 @@ func ComputeMAPObjectiveLoss(preds, actuals []float64, derivWeight float64) (tot
 	huberRMSE := math.Sqrt(2.0 * sumHuber / float64(obsCount))
 	var ampPen float64
 	if derivWeight > 0 {
+		derivPreds := preds[:n]
+		if hasClipped {
+			derivPreds = make([]float64, n)
+			for k := 0; k < n; k++ {
+				if actuals[k] > 0 {
+					derivPreds[k] = CensorDexcomPred(preds[k], actuals[k])
+				} else {
+					derivPreds[k] = preds[k]
+				}
+			}
+		}
 		var pairs int
-		rateMAE, pairs = ComputeDerivativeMAE15m(preds[:n], actuals[:n])
+		rateMAE, pairs = ComputeDerivativeMAE15m(derivPreds, actuals[:n])
 		if pairs > 0 {
-			ampPen = ComputeAmplitudeUnderPenalty(preds[:n], actuals[:n])
+			ampPen = ComputeAmplitudeUnderPenalty(derivPreds, actuals[:n])
 		}
 	}
 	return huberRMSE + derivWeight*rateMAE + ampPen, rmse, rateMAE, obsCount
@@ -739,22 +778,37 @@ func evaluateStubbingtonSpanMetricsRobust(weight float64, fullParams []float64, 
 					} else {
 						pred = m.GetBG()
 					}
-					diff := pred - step.BGError
+					scoredPred := pred
+					if step.BGSource != "fingerstick" {
+						scoredPred = CensorDexcomPred(pred, step.BGError)
+					}
+					diff := scoredPred - step.BGError
 					if outResiduals != nil {
 						*outResiduals = append(*outResiduals, diff)
 					}
 					sumSE += diff * diff
-					sumHuber += huberLoss(pred, step.BGError, MAPHuberDelta)
+					sumHuber += huberLoss(scoredPred, step.BGError, MAPHuberDelta)
 					obsCount++
 					if trackDeriv {
-						segPreds = append(segPreds, pred)
+						segPreds = append(segPreds, scoredPred)
 						segActs = append(segActs, step.BGError)
 					}
 
 					elapsedMin := stepsSinceAnchor * 5
 					if elapsedMin >= 360 || (step.BGSource == "fingerstick" && elapsedMin >= 120) {
 						flushDerivSegment()
-						m.InjectBG(step.BGError)
+						if step.BGSource != "fingerstick" && step.BGError >= DexcomSensorCeilingMgDl {
+							target := math.Max(step.BGError, DexcomSensorMaxDisplay)
+							if m.GetBG() < target {
+								m.InjectBGWithRate(target, 0.0)
+							}
+						} else if step.BGSource != "fingerstick" && step.BGError <= DexcomSensorFloorMgDl {
+							if m.GetBG() > DexcomSensorFloorMgDl {
+								m.InjectBGWithRate(DexcomSensorFloorMgDl, 0.0)
+							}
+						} else {
+							m.InjectBG(step.BGError)
+						}
 						stepsSinceAnchor = 0
 					}
 				}
@@ -950,16 +1004,29 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 			integrateReplayStep(m, step, scratch, true)
 		}
 
-		// Anchor at context->eval boundary with sensor-lag rate deconvolution.
+		// Anchor at context->eval boundary with one-sided Dexcom boundary handling
+		// (avoid dragging a higher warmup state down to 401 or a lower state up to 40)
+		// and sensor-lag rate deconvolution inside (40, 400).
 		if len(recentContextBGs) > 0 {
 			latestBG := recentContextBGs[len(recentContextBGs)-1]
-			rate := 0.0
-			if len(recentContextBGs) == 3 {
-				rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
-			} else if len(recentContextBGs) == 2 {
-				rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
+			if latestBG >= DexcomSensorCeilingMgDl {
+				target := math.Max(latestBG, DexcomSensorMaxDisplay)
+				if m.GetBG() < target {
+					m.InjectBGWithRate(target, 0.0)
+				}
+			} else if latestBG <= DexcomSensorFloorMgDl {
+				if m.GetBG() > DexcomSensorFloorMgDl {
+					m.InjectBGWithRate(DexcomSensorFloorMgDl, 0.0)
+				}
+			} else {
+				rate := 0.0
+				if len(recentContextBGs) == 3 {
+					rate = (recentContextBGs[2] - recentContextBGs[0]) / 10.0
+				} else if len(recentContextBGs) == 2 {
+					rate = (recentContextBGs[1] - recentContextBGs[0]) / 5.0
+				}
+				m.InjectBGWithRate(latestBG, rate)
 			}
-			m.InjectBGWithRate(latestBG, rate)
 		}
 		m.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 
@@ -989,12 +1056,14 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 					continue
 				}
 			}
+			scoredPred := CensorDexcomPred(pred, step.BGError)
 			if derivWeight > 0 {
+				preds[i] = scoredPred
 				acts[i] = step.BGError
 			}
-			diff := pred - step.BGError
+			diff := scoredPred - step.BGError
 			wSumSE += diff * diff
-			wSumHuber += huberLoss(pred, step.BGError, MAPHuberDelta)
+			wSumHuber += huberLoss(scoredPred, step.BGError, MAPHuberDelta)
 			wObs++
 		}
 		if wObs == 0 {
