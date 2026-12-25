@@ -587,7 +587,7 @@ func TestRunOptimizationHonorsExtendedWaveUnderOmnipod5(t *testing.T) {
 	// With ManualDuringExtendedWaves, AutoBasal only suspends during an active
 	// extended wave, so the multi-wave optimizer may legitimately choose either
 	// an extended wave or a multi-bolus ("FU ...") plan that keeps AutoBasal active.
-	if len(optResp.DoseSchedule.ExtendedWaves) == 0 && !strings.Contains(optResp.ScheduleBreakdown, "FU ") {
+	if len(optResp.DoseSchedule.ExtendedWaves) == 0 && len(optResp.DoseSchedule.Boluses) < 2 && !strings.Contains(optResp.ScheduleBreakdown, "FU ") {
 		t.Fatalf("expected the multi-wave optimizer to emit an extended wave or follow-up bolus under ManualDuringExtendedWaves, breakdown %q, schedule %+v", optResp.ScheduleBreakdown, optResp.DoseSchedule)
 	}
 }

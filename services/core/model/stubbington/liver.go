@@ -253,9 +253,15 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	if idDeviation < 0 {
 		idDeviation = 0
 	}
+	// Hepatic insulin sensitivity multiplier (mirrors peripheral ISM; safe fallback
+	// to 1.0 when zero-initialized structs omit ISM).
+	hepISM := l.ISM
+	if hepISM <= 0 {
+		hepISM = 1.0
+	}
 	// Changed to linear Michaelis-Menten curve instead of squared Hill equation
 	// to prevent binary "Bang-Bang" switching of liver glucose production.
-	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*hepaticFFAFactor*idDeviation)
+	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*hepISM*hepaticFFAFactor*idDeviation)
 
 	// Sympathetic drive modulation (medications, stress, biphasic withdrawal)
 	sympBoost := 1.0
@@ -297,7 +303,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// PEPCK/G6Pase gene expression responds slowly to insulin.
 	// Uses the slow insulin action Xs which has τ≈67 min.
 	// Much weaker than glycogenolysis suppression (0.5× the coefficient).
-	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*hepaticFFAFactor*math.Max(0, Xs))
+	insulinSuppGNG := 1.0 / (1.0 + l.KGNGInsulin*hepISM*hepaticFFAFactor*math.Max(0, Xs))
 
 	// Glucagon activation of GNG (cAMP→CREB→PEPCK transcription)
 	// Weaker than glycogenolysis activation (different pathway kinetics).
