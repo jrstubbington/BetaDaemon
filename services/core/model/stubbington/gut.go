@@ -127,6 +127,24 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
+// Pure-liquid gastric emptying constants (L2a, C¹ smoothstep):
+// Low-viscosity, near-zero-fat liquids (e.g., juice/smoothie with visc <= 0.20,
+// fat <= 2g) bypass solid fundus→antrum trituration into StateQsto2Carb (up to 90%)
+// and empty up to 1.50x faster with relaxed carbBrake and hyperglycemic slowing.
+// Smoothly tapers to zero over visc in [0.20, 0.26], mealFat in [2, 5]g, and
+// QstoFat in [3, 8]g; strictly gated on ActiveMatrixValid so untagged meals
+// and clinical guardrail fixtures are untouched.
+const (
+	PureLiquidViscFull      = 0.20
+	PureLiquidViscZero      = 0.26
+	PureLiquidMealFatFullG  = 2.0
+	PureLiquidMealFatZeroG  = 5.0
+	PureLiquidStoFatFullG   = 3.0
+	PureLiquidStoFatZeroG   = 8.0
+	PureLiquidQsto2FracMax  = 0.90
+	PureLiquidKemptBoostMax = 0.50
+)
+
 // Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):
 // gastric emptying slows 30% at the 01:30 AM nocturnal sleep nadir and runs at
 // full speed (1.00×) at the 13:30 PM daytime peak.
@@ -465,6 +483,17 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
+	if g.ActiveMatrixValid && g.ActiveViscosity < PureLiquidViscZero &&
+		mealFatG < PureLiquidMealFatZeroG && state[StateQstoFat]/1000.0 < PureLiquidStoFatZeroG && freeCarbs > 0 {
+		vGate := 1.0 - smoothstep01((g.ActiveViscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
+		mfGate := 1.0 - smoothstep01((mealFatG-PureLiquidMealFatFullG)/(PureLiquidMealFatZeroG-PureLiquidMealFatFullG))
+		sfGate := 1.0 - smoothstep01((state[StateQstoFat]/1000.0-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
+		if liqMealGate := vGate * mfGate * sfGate; liqMealGate > 0 {
+			shift := freeCarbs * PureLiquidQsto2FracMax * liqMealGate
+			freeCarbs -= shift
+			liquidSugar += shift
+		}
+	}
 	state[StateQsto1Carb] += freeCarbs * 1000.0
 	state[StateQsto2Carb] += liquidSugar * 1000.0
 
@@ -601,9 +630,17 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		fatBrake = cckMaxBrake * (QgutFat / (QgutFat + cckHalfSat))
 	}
 
+	stoFatG := QstoFat / 1000.0
+	liqGate := 0.0
+	if g.ActiveMatrixValid && g.ActiveViscosity < PureLiquidViscZero && stoFatG < PureLiquidStoFatZeroG {
+		vGate := 1.0 - smoothstep01((g.ActiveViscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
+		fGate := 1.0 - smoothstep01((stoFatG-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
+		liqGate = vGate * fGate
+	}
+
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0))
+		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0)) * (1.0 - liqGate)
 	}
 
 	totalBrake := fatBrake + carbBrake
@@ -634,6 +671,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		glycemicMotility = 0.60
 	} else if glycemicMotility > 1.35 {
 		glycemicMotility = 1.35
+	}
+	if liqGate > 0 && glycemicMotility < 1.0 {
+		glycemicMotility += (1.0 - glycemicMotility) * liqGate
 	}
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
@@ -876,6 +916,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Apply environmental modifiers (Glycemic/Circadian) to the TOTAL rate
 	kempt := (g.Kmin + activeEmptying) * glycemicMotility * circadianSlowing
+	if liqGate > 0 {
+		kempt *= 1.0 + PureLiquidKemptBoostMax*liqGate
+	}
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 
