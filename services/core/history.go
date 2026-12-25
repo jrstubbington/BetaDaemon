@@ -2068,6 +2068,7 @@ type bolusRow struct {
 	bolusType    string
 	deliveryMode string
 	decisionID   int64
+	durationMin  int
 }
 
 func isGlookoBolusType(bolusType string) bool {
@@ -2094,12 +2095,73 @@ func isBlankGlookoManualBolus(r bolusRow) bool {
 //     vs. App (rapid, etc.) with dt <= 2m -> keep Glooko ground-truth row.
 //   - Rule 3 (cross-source clock-skew): Glooko vs. App with dt <= 15m and
 //     |Δu| <= 0.10U -> keep Glooko ground-truth row.
+// suppressGlookoSplitExtendedBoluses drops blank-metadata Glooko manual/delivered
+// boluses (duration_min = 0, decision_id = 0, non-MDI) that fall inside an active
+// non-MDI extended bolus window [ext.ts - 2m, ext.ts + duration_min + 10m] when
+// units <= ext.units + 0.15 and cumulative matched units stay <= ext.units + 0.20.
+func suppressGlookoSplitExtendedBoluses(discrete, extended []bolusRow) []bolusRow {
+	if len(discrete) == 0 || len(extended) == 0 {
+		return discrete
+	}
+	discSorted := make([]bolusRow, len(discrete))
+	copy(discSorted, discrete)
+	sort.SliceStable(discSorted, func(i, j int) bool {
+		return discSorted[i].ts.Before(discSorted[j].ts)
+	})
+	extSorted := make([]bolusRow, 0, len(extended))
+	for _, e := range extended {
+		if e.durationMin > 0 && e.units > 0 && !isMDIBolusMode(e.deliveryMode) {
+			extSorted = append(extSorted, e)
+		}
+	}
+	if len(extSorted) == 0 {
+		return discSorted
+	}
+	sort.SliceStable(extSorted, func(i, j int) bool {
+		return extSorted[i].ts.Before(extSorted[j].ts)
+	})
+	matchedSum := make([]float64, len(extSorted))
+	kept := make([]bolusRow, 0, len(discSorted))
+	for _, cand := range discSorted {
+		suppressed := false
+		if isGlookoBolusType(cand.bolusType) && !isMDIBolusMode(cand.deliveryMode) && cand.decisionID == 0 {
+			for j, ext := range extSorted {
+				winStart := ext.ts.Add(-2 * time.Minute)
+				winEnd := ext.ts.Add(time.Duration(ext.durationMin)*time.Minute + 10*time.Minute)
+				if cand.ts.Before(winStart) || cand.ts.After(winEnd) {
+					continue
+				}
+				if cand.units <= ext.units+0.15 && matchedSum[j]+cand.units <= ext.units+0.20 {
+					matchedSum[j] += cand.units
+					suppressed = true
+					break
+				}
+			}
+		}
+		if !suppressed {
+			kept = append(kept, cand)
+		}
+	}
+	return kept
+}
+
 func deduplicateBolusRows(rows []bolusRow) []bolusRow {
 	if len(rows) == 0 {
 		return nil
 	}
-	sorted := make([]bolusRow, len(rows))
-	copy(sorted, rows)
+	var discrete, extended []bolusRow
+	for _, r := range rows {
+		if r.durationMin > 0 {
+			extended = append(extended, r)
+		} else {
+			discrete = append(discrete, r)
+		}
+	}
+	if len(extended) > 0 {
+		discrete = suppressGlookoSplitExtendedBoluses(discrete, extended)
+	}
+	sorted := make([]bolusRow, len(discrete))
+	copy(sorted, discrete)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].ts.Before(sorted[j].ts)
 	})
@@ -2220,11 +2282,78 @@ func queryBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow 
 	return out
 }
 
+func queryExtendedBolusRowsInRange(conn *sql.DB, startUTC, endUTC time.Time) []bolusRow {
+	if conn == nil {
+		return nil
+	}
+	// Look back 6h so an extended wave started prior to startUTC can still
+	// suppress split Glooko manual rows inside [startUTC, endUTC).
+	qStart := startUTC.UTC().Add(-6 * time.Hour).Format("2006-01-02 15:04:05")
+	qEnd := endUTC.UTC().Add(2 * time.Minute).Format("2006-01-02 15:04:05")
+	hasMode := true
+	hasDecision := true
+	rows, err := conn.Query(
+		`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, ''), COALESCE(decision_id, 0), COALESCE(duration_min, 0) FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+		qStart, qEnd,
+	)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		hasDecision = false
+		rows, err = conn.Query(
+			`SELECT timestamp, units, COALESCE(type, ''), COALESCE(delivery_mode, ''), COALESCE(duration_min, 0) FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+			qStart, qEnd,
+		)
+	}
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		hasMode = false
+		rows, err = conn.Query(
+			`SELECT timestamp, units, COALESCE(type, ''), COALESCE(duration_min, 0) FROM insulin_doses WHERE units > 0 AND COALESCE(duration_min, 0) > 0 AND LOWER(COALESCE(type,'')) != 'basal' AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?) ORDER BY datetime(timestamp) ASC`,
+			qStart, qEnd,
+		)
+	}
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []bolusRow
+	for rows.Next() {
+		var tsStr, bolusType, deliveryMode string
+		var u float64
+		var decisionID int64
+		var durMin int
+		var scanErr error
+		if hasDecision {
+			scanErr = rows.Scan(&tsStr, &u, &bolusType, &deliveryMode, &decisionID, &durMin)
+		} else if hasMode {
+			scanErr = rows.Scan(&tsStr, &u, &bolusType, &deliveryMode, &durMin)
+		} else {
+			scanErr = rows.Scan(&tsStr, &u, &bolusType, &durMin)
+		}
+		if scanErr != nil {
+			continue
+		}
+		ts, parseErr := parseFlexibleTimestamp(tsStr)
+		if parseErr != nil {
+			continue
+		}
+		out = append(out, bolusRow{
+			ts:           ts.UTC(),
+			units:        u,
+			bolusType:    bolusType,
+			deliveryMode: deliveryMode,
+			decisionID:   decisionID,
+			durationMin:  durMin,
+		})
+	}
+	return out
+}
+
 func queryDeduplicatedBolusSum(conn *sql.DB, startUTC, endUTC time.Time) float64 {
 	if conn == nil {
 		return 0
 	}
-	rows := deduplicateBolusRows(queryBolusRowsInRange(conn, startUTC, endUTC))
+	raw := queryBolusRowsInRange(conn, startUTC, endUTC)
+	ext := queryExtendedBolusRowsInRange(conn, startUTC, endUTC)
+	rows := deduplicateBolusRows(suppressGlookoSplitExtendedBoluses(raw, ext))
 	var total float64
 	for _, r := range rows {
 		total += r.units
@@ -2251,7 +2380,8 @@ func reconcileCrossSourceBolusesInHistory(conn *sql.DB, startBucket time.Time, h
 	// Query 15 minutes before startUTC so a bolus right before the window can
 	// suppress a duplicate just inside the window start without itself being added.
 	raw := queryBolusRowsInRange(conn, startUTC.Add(-15*time.Minute), endUTC)
-	deduped := deduplicateBolusRows(raw)
+	ext := queryExtendedBolusRowsInRange(conn, startUTC.Add(-15*time.Minute), endUTC)
+	deduped := deduplicateBolusRows(suppressGlookoSplitExtendedBoluses(raw, ext))
 
 	for i := range history {
 		history[i].ActiveInsulin = 0

@@ -522,6 +522,16 @@ func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, default
 		return bolusParseResult{Parsed: true}
 	}
 
+	if (bolusType == "manual" || bolusType == "deliveredBolus") && matchesActiveExtendedBolus(db, parsedTime, units) {
+		if diag != nil {
+			diag.Duplicates++
+		}
+		if markerErr := markGlookoBolusObserved(db, time.Now().UTC()); markerErr != nil && diag != nil {
+			diag.DBErrors++
+		}
+		return bolusParseResult{Parsed: true}
+	}
+
 	result, err := db.Exec(
 		"INSERT INTO insulin_doses (timestamp, units, type) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
 		parsedTime, units, bolusType,
@@ -553,4 +563,69 @@ func (c *GlookoClient) parseAndInsertBolus(db *sql.DB, bRaw interface{}, default
 		diag.Inserted++
 	}
 	return bolusParseResult{Parsed: true, Inserted: true}
+}
+
+// matchesActiveExtendedBolus reports whether an incoming Glooko manual/delivered
+// bolus (duration_min = 0) falls inside an active non-MDI extended bolus window
+// [ext.ts - 2m, ext.ts + duration_min + 10m] and fits within the extended wave's
+// remaining unduplicated unit budget (units <= ext.units + 0.15 and
+// existingMatchedSum + units <= ext.units + 0.20).
+func matchesActiveExtendedBolus(db *sql.DB, parsedTime time.Time, units float64) bool {
+	if db == nil || units <= 0 {
+		return false
+	}
+	tUnix := parsedTime.Unix()
+	extRows, err := db.Query(`
+		SELECT CAST(strftime('%s', timestamp) AS INTEGER), units, COALESCE(duration_min, 0)
+		FROM insulin_doses
+		WHERE COALESCE(duration_min, 0) > 0
+			AND COALESCE(delivery_mode, '') != 'mdi'
+			AND LOWER(COALESCE(type, '')) != 'basal'
+			AND CAST(strftime('%s', timestamp) AS INTEGER) <= ?
+			AND CAST(strftime('%s', timestamp) AS INTEGER) + COALESCE(duration_min, 0) * 60 + 600 >= ?
+	`, tUnix+120, tUnix)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such column") {
+			// Legacy schema without duration_min/delivery_mode cannot have extended waves.
+			return false
+		}
+		return false
+	}
+	defer extRows.Close()
+
+	type extWin struct {
+		startUnix int64
+		units     float64
+		durMin    int64
+	}
+	var matches []extWin
+	for extRows.Next() {
+		var w extWin
+		if scanErr := extRows.Scan(&w.startUnix, &w.units, &w.durMin); scanErr != nil {
+			continue
+		}
+		if w.durMin <= 0 || w.units <= 0 {
+			continue
+		}
+		if tUnix >= w.startUnix-120 && tUnix <= w.startUnix+w.durMin*60+600 && units <= w.units+0.15 {
+			matches = append(matches, w)
+		}
+	}
+	for _, w := range matches {
+		var existingSum float64
+		_ = db.QueryRow(`
+			SELECT COALESCE(SUM(units), 0)
+			FROM insulin_doses
+			WHERE COALESCE(duration_min, 0) = 0
+				AND COALESCE(delivery_mode, '') != 'mdi'
+				AND LOWER(COALESCE(type, '')) IN ('manual', 'deliveredbolus')
+				AND units <= ?
+				AND CAST(strftime('%s', timestamp) AS INTEGER) >= ?
+				AND CAST(strftime('%s', timestamp) AS INTEGER) <= ?
+		`, w.units+0.15, w.startUnix-120, w.startUnix+w.durMin*60+600).Scan(&existingSum)
+		if existingSum+units <= w.units+0.20 {
+			return true
+		}
+	}
+	return false
 }

@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -664,4 +665,95 @@ func TestGlookoBolusDBErrorsCounted(t *testing.T) {
 	if diag.Inserted != 0 {
 		t.Errorf("diag inserted = %d, want 0", diag.Inserted)
 	}
+}
+
+func TestGlookoSplitExtendedBolusSuppression(t *testing.T) {
+	newExtDB := func(t *testing.T) *sql.DB {
+		t.Helper()
+		db := newGlookoTestDB(t)
+		for _, stmt := range []string{
+			`ALTER TABLE insulin_doses ADD COLUMN duration_min INTEGER DEFAULT 0`,
+			`ALTER TABLE insulin_doses ADD COLUMN decision_id INTEGER`,
+		} {
+			_, _ = db.Exec(stmt)
+		}
+		return db
+	}
+
+	t.Run("dec20_pattern_suppresses_both_split_manual_rows", func(t *testing.T) {
+		db := newExtDB(t)
+		// 2026-12-20 20:00:55Z = 14:00:55 CST
+		if _, err := db.Exec(
+			`INSERT INTO insulin_doses (timestamp, units, type, duration_min, delivery_mode, decision_id) VALUES
+			 ('2026-12-20 20:00:55+00:00', 4.25, 'extended', 120, 'patch_pump', 164),
+			 ('2026-12-20 20:14:57+00:00', 2.70, 'rapid', 0, 'patch_pump', 165)`,
+		); err != nil {
+			t.Fatal(err)
+		}
+		c := NewGlookoClient()
+		diag := bolusDiagnostics{}
+		// 0.35U manual @ 14:02:04 CST (20:02:04Z)
+		r1 := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-20T14:02:04.000Z", "insulinDelivered": 0.35, "isManual": true,
+		}, "deliveredBolus", &diag)
+		// 3.20U manual @ 14:14:54 CST (20:14:54Z)
+		r2 := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-20T14:14:54.000Z", "insulinDelivered": 3.20, "isManual": true,
+		}, "deliveredBolus", &diag)
+		if r1.Inserted || r2.Inserted {
+			t.Fatalf("expected both Dec 20 split manual rows suppressed, got r1=%+v r2=%+v", r1, r2)
+		}
+		assertGlookoRowCount(t, db, "insulin_doses", 2)
+		if diag.Duplicates != 2 {
+			t.Fatalf("diag.Duplicates = %d, want 2", diag.Duplicates)
+		}
+	})
+
+	t.Run("dec22_pattern_suppresses_both_split_manual_rows", func(t *testing.T) {
+		db := newExtDB(t)
+		// 2026-12-23 01:45:13Z = 2026-12-22 19:45:13 CST
+		if _, err := db.Exec(
+			`INSERT INTO insulin_doses (timestamp, units, type, duration_min, delivery_mode, decision_id) VALUES
+			 ('2026-12-23 01:45:13+00:00', 4.40, 'extended', 150, 'patch_pump', 174)`,
+		); err != nil {
+			t.Fatal(err)
+		}
+		c := NewGlookoClient()
+		diag := bolusDiagnostics{}
+		r1 := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-22T19:45:59.000Z", "insulinDelivered": 2.45, "isManual": true,
+		}, "deliveredBolus", &diag)
+		r2 := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-22T21:17:08.000Z", "insulinDelivered": 2.00, "isManual": true,
+		}, "deliveredBolus", &diag)
+		if r1.Inserted || r2.Inserted {
+			t.Fatalf("expected both Dec 22 split manual rows suppressed, got r1=%+v r2=%+v", r1, r2)
+		}
+		assertGlookoRowCount(t, db, "insulin_doses", 1)
+	})
+
+	t.Run("large_correction_and_over_budget_manual_preserved", func(t *testing.T) {
+		db := newExtDB(t)
+		if _, err := db.Exec(
+			`INSERT INTO insulin_doses (timestamp, units, type, duration_min, delivery_mode, decision_id) VALUES
+			 ('2026-12-20 20:00:55+00:00', 4.25, 'extended', 120, 'patch_pump', 164),
+			 ('2026-12-20 20:02:04+00:00', 0.35, 'manual', 0, '', NULL),
+			 ('2026-12-20 20:14:54+00:00', 3.20, 'manual', 0, '', NULL)`,
+		); err != nil {
+			t.Fatal(err)
+		}
+		c := NewGlookoClient()
+		// 5.00U > 4.25 + 0.15 => preserved
+		rLarge := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-20T14:40:00.000Z", "insulinDelivered": 5.00, "isManual": true,
+		}, "deliveredBolus", nil)
+		// 2.50U <= 4.40, but 3.55 + 2.50 = 6.05 > 4.45 => preserved
+		rOver := c.parseAndInsertBolus(db, map[string]interface{}{
+			"timestamp": "2026-12-20T15:05:00.000Z", "insulinDelivered": 2.50, "isManual": true,
+		}, "deliveredBolus", nil)
+		if !rLarge.Inserted || !rOver.Inserted {
+			t.Fatalf("expected non-duplicate corrections preserved, got rLarge=%+v rOver=%+v", rLarge, rOver)
+		}
+		assertGlookoRowCount(t, db, "insulin_doses", 5)
+	})
 }

@@ -119,3 +119,69 @@ func TestCrossSourceBolusDeduplication(t *testing.T) {
 		}
 	})
 }
+
+func TestSuppressGlookoSplitExtendedBoluses(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 20, 0, 55, 0, time.UTC)
+
+	t.Run("dec20_pattern_suppresses_3087_and_3088_keeps_3077", func(t *testing.T) {
+		rows := []bolusRow{
+			{ts: t0, units: 4.25, bolusType: "extended", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 164, durationMin: 120},
+			{ts: t0.Add(69 * time.Second), units: 0.35, bolusType: "manual"},
+			{ts: t0.Add(13*time.Minute + 59*time.Second), units: 3.20, bolusType: "manual"},
+			{ts: t0.Add(14*time.Minute + 2*time.Second), units: 2.70, bolusType: "rapid", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 165},
+		}
+		got := deduplicateBolusRows(rows)
+		if len(got) != 1 || math.Abs(got[0].units-2.70) > 1e-6 || got[0].decisionID != 165 {
+			t.Fatalf("got %+v, want only 2.70U rapid decision_id=165", got)
+		}
+	})
+
+	t.Run("dec22_pattern_suppresses_3105_and_3106", func(t *testing.T) {
+		extTS := time.Date(2026, 12, 23, 1, 45, 13, 0, time.UTC)
+		rows := []bolusRow{
+			{ts: extTS, units: 4.40, bolusType: "extended", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 174, durationMin: 150},
+			{ts: extTS.Add(46 * time.Second), units: 2.45, bolusType: "manual"},
+			{ts: extTS.Add(91*time.Minute + 55*time.Second), units: 2.00, bolusType: "manual"},
+		}
+		got := deduplicateBolusRows(rows)
+		if len(got) != 0 {
+			t.Fatalf("got %+v, want empty (both split manual rows suppressed)", got)
+		}
+	})
+
+	t.Run("preserves_large_and_over_budget_corrections", func(t *testing.T) {
+		rows := []bolusRow{
+			{ts: t0, units: 4.25, bolusType: "extended", deliveryMode: string(delivery.ModalityPatchPump), decisionID: 164, durationMin: 120},
+			{ts: t0.Add(69 * time.Second), units: 0.35, bolusType: "manual"},
+			{ts: t0.Add(14 * time.Minute), units: 3.20, bolusType: "manual"},
+			{ts: t0.Add(40 * time.Minute), units: 5.00, bolusType: "manual"},
+			{ts: t0.Add(65 * time.Minute), units: 2.50, bolusType: "manual"},
+		}
+		got := deduplicateBolusRows(rows)
+		if len(got) != 2 || math.Abs(got[0].units-5.00) > 1e-6 || math.Abs(got[1].units-2.50) > 1e-6 {
+			t.Fatalf("got %+v, want 5.00U and 2.50U preserved", got)
+		}
+	})
+
+	t.Run("sqlite_reconcile_looks_back_across_window_start", func(t *testing.T) {
+		setupTestDB(t)
+		conn := getDB()
+		extTS := time.Date(2026, 12, 23, 1, 45, 13, 0, time.UTC)
+		winStart := extTS.Add(90 * time.Minute)
+		if _, err := conn.Exec(
+			`INSERT INTO insulin_doses (timestamp, units, type, duration_min, delivery_mode, decision_id) VALUES
+			 (?, 4.40, 'extended', 150, 'patch_pump', 174),
+			 (?, 2.00, 'manual', 0, '', NULL),
+			 (?, 5.50, 'manual', 0, '', NULL)`,
+			extTS.Format("2006-01-02 15:04:05"),
+			winStart.Add(2*time.Minute).Format("2006-01-02 15:04:05"),
+			winStart.Add(12*time.Minute).Format("2006-01-02 15:04:05"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		gotSum := queryDeduplicatedBolusSum(conn, winStart, winStart.Add(30*time.Minute))
+		if math.Abs(gotSum-5.50) > 1e-6 {
+			t.Fatalf("queryDeduplicatedBolusSum = %.2fU, want 5.50U (2.00U suppressed by prior extended wave)", gotSum)
+		}
+	})
+}
