@@ -41,6 +41,12 @@ func TestFetchSiteChangeTimesInRangeAndReplayWiring(t *testing.T) {
 		base.Add(-1*time.Hour).Format("2006-01-02 15:04:05")); err != nil {
 		t.Fatalf("insert basal_rate: %v", err)
 	}
+	// E3's low-IOB observability gate requires active bolus IOB for OnlineISM adaptation,
+	// so seed a meal bolus alongside the 60g meal at base+25m before the site change.
+	if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min) VALUES (?, 6.0, 'rapid', 0)`,
+		base.Add(25*time.Minute).Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatalf("insert meal bolus: %v", err)
+	}
 	if _, err := conn.Exec(`INSERT INTO insulin_doses (timestamp, units, type, duration_min) VALUES (?, 8.0, 'rapid', 0)`,
 		siteMid.Add(-20*time.Minute).Format("2006-01-02 15:04:05")); err != nil {
 		t.Fatalf("insert pre-change bolus: %v", err)

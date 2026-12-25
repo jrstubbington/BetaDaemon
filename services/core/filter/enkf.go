@@ -43,8 +43,13 @@ func DefaultEnsembleSpecs() []MemberSpec {
 }
 
 const (
-	ismCOBGateHalfSatG    = 30.0 // grams COB where online ISM updates attenuate by 50%
-	siteChangeISMGraceLen = 72   // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
+	dexcomSensorFloorMgDl   = 40.0
+	dexcomSensorCeilingMgDl = 400.0
+	ismCOBGateHalfSatG      = 30.0 // grams COB where online ISM updates attenuate by 50%
+	ismIOBGateHalfSatU      = 0.75 // active bolus IOB (U) where online ISM updates reach 50% gain
+	ismCOBRelaxIOBStartU    = 1.50 // active IOB (U) above which COB-gate half-sat relaxes smoothly
+	ismCOBRelaxSlopePerU    = 1.00 // +100% of ismCOBGateHalfSatG per U above ismCOBRelaxIOBStartU
+	siteChangeISMGraceLen   = 72   // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
 )
 
 // EnKF implements a deterministic Whitaker-Hamill Square-Root Ensemble Kalman Filter
@@ -1053,6 +1058,16 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	diag.BelowP10 = obsBG < priorP10
 	diag.AboveP90 = obsBG > priorP90
 
+	// One-sided Dexcom [40, 400] boundary censoring (parity with map_system_id.go):
+	// skip measurement innovations when the ensemble mean already satisfies the
+	// saturated ceiling/floor, while retaining full innovation inside (40, 400).
+	if !isFingerstick && ((obsBG >= dexcomSensorCeilingMgDl && hMean >= dexcomSensorCeilingMgDl) ||
+		(obsBG <= dexcomSensorFloorMgDl && hMean <= dexcomSensorFloorMgDl)) {
+		diag.Innovation = 0
+		diag.PostMean = hMean
+		diag.PostStd = diag.PriorStd
+		return diag
+	}
 	if S <= 1e-9 {
 		diag.PostMean = hMean
 		diag.PostStd = diag.PriorStd
@@ -1275,10 +1290,17 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			}
 			postISMMean := f.MeanISM()
 			delta := postISMMean - preISMMean
+			var sumIOB float64
+			for _, sm := range f.Models {
+				sumIOB += sm.ComputeIOB()
+			}
+			meanIOB := sumIOB / float64(n)
 			// On established pods, attenuate online ISM shifts when significant active
 			// COB is present so transient meal/gut mismatches do not masquerade as
-			// insulin resistance shifts. Bypass during the 6h post-site-change grace
-			// window so fresh pods converge rapidly even across meals.
+			// insulin resistance shifts. Relax smoothly when active bolus IOB is
+			// elevated (>1.50U) so ISM can recover and adapt upward during meal boluses.
+			// Bypass during the 6h post-site-change grace window so fresh pods converge
+			// rapidly even across meals.
 			if f.siteChangeISMGraceSteps == 0 && ismCOBGateHalfSatG > 0 {
 				var sumCOB float64
 				for _, sm := range f.Models {
@@ -1287,9 +1309,33 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 						sm.State[stubbington.StateQgutCarb]) / 1000.0
 				}
 				meanCOB := sumCOB / float64(n)
-				ratio := meanCOB / ismCOBGateHalfSatG
+				effCOBHalfSat := ismCOBGateHalfSatG
+				if meanIOB > ismCOBRelaxIOBStartU {
+					effCOBHalfSat = ismCOBGateHalfSatG * (1.0 + ismCOBRelaxSlopePerU*(meanIOB-ismCOBRelaxIOBStartU))
+				}
+				ratio := meanCOB / effCOBHalfSat
 				gate := 1.0 / (1.0 + ratio*ratio)
 				adj := delta*gate - delta
+				for _, sm := range f.Models {
+					v := sm.Params.ISM + adj
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
+				delta = f.MeanISM() - preISMMean
+			}
+			// Smooth low-IOB observability gate: taper online ISM updates toward zero
+			// when active bolus IOB is negligible so fasting/zero-insulin carb rises
+			// cannot collapse ISM (EGPOffset remains active to absorb low-IOB drift).
+			if ismIOBGateHalfSatU > 0 {
+				iob := math.Max(0.0, meanIOB)
+				iob2 := iob * iob
+				hs2 := ismIOBGateHalfSatU * ismIOBGateHalfSatU
+				iobGate := iob2 / (iob2 + hs2)
+				adj := delta*iobGate - delta
 				for _, sm := range f.Models {
 					v := sm.Params.ISM + adj
 					if v < minISM {

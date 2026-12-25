@@ -226,12 +226,14 @@ func assertGoldenSnapshot(t *testing.T, got, want goldenSnapshot) {
 // nadir 01:30 AM (amp=0.30), P2a+P3b (Erlang-2 signaling k=2*p2 +
 // mass-conserving Sub-Q capillary saturation Km=10U, FracSlow=0.0),
 // R1 SteepFFA (Hill-2 RandleBrakeFactor: max 0.50, half-sat excess 360 mg/dL),
-// H7 biphasic SC tail (FracSlow=0.20, KLymph=0.010, hexScale=1.00), and
-// Liver.ISM wired into KGlycInsulin / KGNGInsulin).
+// H7 biphasic SC tail (FracSlow=0.20, KLymph=0.010, hexScale=1.00),
+// Liver.ISM wired into KGlycInsulin / KGNGInsulin, and
+// E1+E3+E4 EnKF updates (Dexcom [40, 400] censoring, low-IOB gate 0.75U,
+// high-IOB COBGate relaxation)).
 var goldenProviderWant = map[string]goldenSnapshot{
-	"cgm_only_dense":                {Mode: "cgm", EstMean: 121.67010860208718, EstLow: 116.43704040520436, EstHigh: 130.4722789838399, UncertaintyPM: 7.0176192893177785, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 0.9339439517532399, MeanEGPOffset: 0.1110533769242751, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
+	"cgm_only_dense":                {Mode: "cgm", EstMean: 121.59771311378803, EstLow: 116.60627436681366, EstHigh: 130.43446694727078, UncertaintyPM: 6.9140962902285565, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 0.9980232611527033, MeanEGPOffset: 0.11316237939732857, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
 	"fingerstick_only_sparse":       {Mode: "fingerstick", EstMean: 135.69594437209318, EstLow: 129.50897595267776, EstHigh: 141.8861023043063, UncertaintyPM: 6.1885631758142665, LastUpdateSparse: true, LastUpdateGapKnown: true, LastUpdateGapMin: 100, MeanISMRatio: 0.9999999999999998, MeanEGPOffset: 0, LastAcceptedSource: "fingerstick", PrevAcceptedSource: "fingerstick"},
-	"cgm_then_fingerstick_last":     {Mode: "fingerstick", EstMean: 130.42460905840625, EstLow: 125.21251340357587, EstHigh: 135.63819276580327, UncertaintyPM: 5.212839681113699, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 20, MeanISMRatio: 0.9398476863977098, MeanEGPOffset: 0.13315358760763904, LastAcceptedSource: "fingerstick", PrevAcceptedSource: "cgm"},
-	"cgm_with_embedded_fingerstick": {Mode: "cgm", EstMean: 95.15473949184711, EstLow: 87.49325460253985, EstHigh: 100.60618103381046, UncertaintyPM: 6.556463215635304, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 1.083984281632642, MeanEGPOffset: -0.22361766302208377, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
-	"cgm_long_gap_then_resume":      {Mode: "cgm", EstMean: 135.93293971911461, EstLow: 127.68277414949739, EstHigh: 143.25059553643175, UncertaintyPM: 7.783910693467178, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 1.0782900494976932, MeanEGPOffset: 0.03413747626143735, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
+	"cgm_then_fingerstick_last":     {Mode: "fingerstick", EstMean: 130.42460905840625, EstLow: 125.21251340357583, EstHigh: 135.63819276580327, UncertaintyPM: 5.212839681113721, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 20, MeanISMRatio: 0.9999999999999996, MeanEGPOffset: 0.13315358760763943, LastAcceptedSource: "fingerstick", PrevAcceptedSource: "cgm"},
+	"cgm_with_embedded_fingerstick": {Mode: "cgm", EstMean: 95.1476128750904, EstLow: 87.53266854395818, EstHigh: 100.92511358329607, UncertaintyPM: 6.696222519668943, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 1.0123474372595593, MeanEGPOffset: -0.22639895068037985, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
+	"cgm_long_gap_then_resume":      {Mode: "cgm", EstMean: 136.00761555724432, EstLow: 127.70196745562288, EstHigh: 143.0428299727621, UncertaintyPM: 7.670431258569607, LastUpdateSparse: false, LastUpdateGapKnown: true, LastUpdateGapMin: 5, MeanISMRatio: 1.0064876886907512, MeanEGPOffset: 0.03331376387874097, LastAcceptedSource: "cgm", PrevAcceptedSource: "cgm"},
 }

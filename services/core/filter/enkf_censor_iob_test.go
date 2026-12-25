@@ -1,0 +1,149 @@
+package filter
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"betadaemon/core/model/stubbington"
+	"betadaemon/core/mpc"
+)
+
+func TestEnKFDexcomBoundaryCensoring(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	obsTime := t0.Add(5 * time.Minute)
+
+	makeFilter := func(bg float64) *EnKF {
+		params := make([]float64, len(sparseUpdateTestParams))
+		copy(params, sparseUpdateTestParams)
+		params[0] = 1.0
+		f := NewEnKF(75.0, 1.0, 240.0, bg, params, false)
+		step := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 240.0}
+		f.PredictStep(step, t0, 0.0)
+		f.AssimilateObservationWithContext(bg, "cgm", ObservationContext{ObsTime: t0})
+		for i, sm := range f.Models {
+			dev := f.Specs[i].ISMScale - 1.0
+			sm.InjectBG(bg + dev*15.0)
+		}
+		return f
+	}
+
+	t.Run("ceiling_skip_when_both_at_or_above_400", func(t *testing.T) {
+		f := makeFilter(420.0)
+		preBG := f.PosteriorMeanModel().GetBG()
+		preISM := f.MeanISM()
+		preEGP := f.MeanEGPOffset()
+		diag := f.AssimilateObservationWithContext(401.0, "cgm", ObservationContext{ObsTime: obsTime})
+		if diag.Innovation != 0 {
+			t.Fatalf("expected zero censored innovation, got %.4f", diag.Innovation)
+		}
+		if f.PosteriorMeanModel().GetBG() != preBG || f.MeanISM() != preISM || f.MeanEGPOffset() != preEGP {
+			t.Fatalf("expected state/ISM/EGP unchanged on right-censored ceiling reading")
+		}
+	})
+
+	t.Run("floor_skip_when_both_at_or_below_40", func(t *testing.T) {
+		f := makeFilter(35.0)
+		preBG := f.PosteriorMeanModel().GetBG()
+		preISM := f.MeanISM()
+		preEGP := f.MeanEGPOffset()
+		diag := f.AssimilateObservationWithContext(40.0, "cgm", ObservationContext{ObsTime: obsTime})
+		if diag.Innovation != 0 {
+			t.Fatalf("expected zero censored innovation, got %.4f", diag.Innovation)
+		}
+		if f.PosteriorMeanModel().GetBG() != preBG || f.MeanISM() != preISM || f.MeanEGPOffset() != preEGP {
+			t.Fatalf("expected state/ISM/EGP unchanged on left-censored floor reading")
+		}
+	})
+
+	t.Run("interior_predictions_retain_full_innovation", func(t *testing.T) {
+		fHi := makeFilter(360.0)
+		preHi := fHi.PosteriorMeanModel().GetBG()
+		dHi := fHi.AssimilateObservationWithContext(401.0, "cgm", ObservationContext{ObsTime: obsTime})
+		if dHi.Innovation <= 30.0 || fHi.PosteriorMeanModel().GetBG() <= preHi {
+			t.Fatalf("expected positive innovation and upward pull below ceiling, got innov=%.2f pre=%.2f post=%.2f",
+				dHi.Innovation, preHi, fHi.PosteriorMeanModel().GetBG())
+		}
+
+		fLo := makeFilter(75.0)
+		preLo := fLo.PosteriorMeanModel().GetBG()
+		dLo := fLo.AssimilateObservationWithContext(40.0, "cgm", ObservationContext{ObsTime: obsTime})
+		if dLo.Innovation >= -30.0 || fLo.PosteriorMeanModel().GetBG() >= preLo {
+			t.Fatalf("expected negative innovation and downward pull above floor, got innov=%.2f pre=%.2f post=%.2f",
+				dLo.Innovation, preLo, fLo.PosteriorMeanModel().GetBG())
+		}
+	})
+}
+
+func TestEnKFLowIOBGateSuppressesISMDriftWhilePreservingEGP(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 16, 0, 0, 0, time.UTC)
+	obsTime := t0.Add(5 * time.Minute)
+
+	makeWithIOB := func(bolusU float64) *EnKF {
+		params := make([]float64, len(sparseUpdateTestParams))
+		copy(params, sparseUpdateTestParams)
+		params[0] = 1.0
+		f := NewEnKF(75.0, 1.0, 240.0, 120.0, params, false)
+		step := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 240.0}
+		f.PredictStep(step, t0, 0.0)
+		obs0 := f.PosteriorMeanModel().GetBG()
+		f.AssimilateObservationWithContext(obs0, "cgm", ObservationContext{ObsTime: t0})
+		if bolusU > 0 {
+			for _, sm := range f.Models {
+				sm.AddInsulin(bolusU)
+			}
+		}
+		setConvergedOldPodISM(f, 1.0, 0.15)
+		return f
+	}
+
+	lowIOB := makeWithIOB(0.1)
+	highIOB := makeWithIOB(3.0)
+	preEGPLow := lowIOB.MeanEGPOffset()
+
+	dISMLow := applyTestInnovation(lowIOB, obsTime, -15.0)
+	dISMHigh := applyTestInnovation(highIOB, obsTime, -15.0)
+	dEGPLow := lowIOB.MeanEGPOffset() - preEGPLow
+
+	if math.Abs(dISMHigh) < 1e-4 {
+		t.Fatalf("expected non-zero ISM shift at IOB=3.0U, got %.6f", dISMHigh)
+	}
+	if math.Abs(dISMLow) >= 0.05*math.Abs(dISMHigh) {
+		t.Fatalf("expected low-IOB (0.1U) ISM shift <5%% of high-IOB shift: low=%.6f high=%.6f", dISMLow, dISMHigh)
+	}
+	if math.Abs(dEGPLow) < 1e-4 {
+		t.Fatalf("expected EGPOffset to remain active at low IOB, got dEGP=%.6f", dEGPLow)
+	}
+}
+
+func TestEnKFHighIOBRelaxesCOBGateForUpwardAdaptation(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+
+	runAtIOB := func(bolusU float64) float64 {
+		f := newCOBGateTestEnsemble(t, 60.0, t0)
+		if bolusU > 1.5 {
+			for _, sm := range f.Models {
+				sm.AddInsulin(bolusU - 1.5)
+			}
+		}
+		setConvergedOldPodISM(f, 0.85, 0.20)
+		pre := f.MeanISM()
+		// 3 persistent negative innovations with active BG-ISM cross-covariance.
+		for k := 1; k <= 3; k++ {
+			for i, sm := range f.Models {
+				dev := f.Specs[i].ISMScale - 1.0
+				sm.State[stubbington.StateGcgm] += -dev * 30.0
+				sm.State[stubbington.StateGp] += -dev * 30.0 * sm.Params.VG
+			}
+			obs := f.PosteriorMeanModel().GetBG() - 15.0
+			f.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: t0.Add(time.Duration(k*5) * time.Minute)})
+		}
+		return f.MeanISM() - pre
+	}
+
+	dMod := runAtIOB(1.5)
+	dHigh := runAtIOB(4.0)
+	if dHigh <= 0 || dHigh <= 1.8*dMod {
+		t.Fatalf("expected high-IOB (4.0U) COBGate relaxation to boost upward ISM shift vs 1.5U: dMod=%.5f dHigh=%.5f", dMod, dHigh)
+	}
+}
