@@ -91,9 +91,14 @@ type CaseStudyWindow struct {
 	OP5CoveragePct       float64 `json:"op5_coverage_pct,omitempty"`
 }
 
+const caseStudyContextCarryOverSteps = 36 // 3h of 5-min steps prior to eval start
+
 // classifyCaseStudyDataQuality assigns an explicit objective data-quality label
 // to an evaluated case study window without consulting RMSE or prediction accuracy.
+// In addition to evalHistory, trailing carry-over meals within [-3h, 0] of
+// contextHistory are checked for AI-estimated macros and active alcohol.
 func classifyCaseStudyDataQuality(
+	contextHistory []mpc.TimeStep,
 	evalHistory []mpc.TimeStep,
 	boundsExcluded bool,
 	exclusionReason string,
@@ -102,22 +107,37 @@ func classifyCaseStudyDataQuality(
 	userOverride string,
 	expectOP5Telemetry bool,
 ) (quality, reason string, op5CovPct float64) {
-	hasAIEstimate := false
-	totalAlcoholG := 0.0
+	evalHasAIEstimate := false
+	evalAlcoholG := 0.0
 	op5Count := 0
 	for _, step := range evalHistory {
 		if step.OP5BasalState != "" {
 			op5Count++
 		}
 		if strings.EqualFold(strings.TrimSpace(step.MealSourceConfidence), dbschema.MealSourceAIEstimate) {
-			hasAIEstimate = true
+			evalHasAIEstimate = true
 		}
 		if step.AlcoholGrams > 0 {
-			totalAlcoholG += step.AlcoholGrams
+			evalAlcoholG += step.AlcoholGrams
 		}
 	}
 	if len(evalHistory) > 0 {
 		op5CovPct = 100.0 * float64(op5Count) / float64(len(evalHistory))
+	}
+
+	ctxHasAIEstimate := false
+	ctxAlcoholG := 0.0
+	ctxStart := len(contextHistory) - caseStudyContextCarryOverSteps
+	if ctxStart < 0 {
+		ctxStart = 0
+	}
+	for _, step := range contextHistory[ctxStart:] {
+		if strings.EqualFold(strings.TrimSpace(step.MealSourceConfidence), dbschema.MealSourceAIEstimate) {
+			ctxHasAIEstimate = true
+		}
+		if step.AlcoholGrams > 0 {
+			ctxAlcoholG += step.AlcoholGrams
+		}
 	}
 
 	switch strings.ToLower(strings.TrimSpace(userOverride)) {
@@ -133,11 +153,17 @@ func classifyCaseStudyDataQuality(
 		}
 		return "data_anomaly", r, op5CovPct
 	}
-	if totalAlcoholG > stubbington.AlcoholActiveThresholdG {
-		return "ethanol", "Active alcohol (>1g) in evaluation window", op5CovPct
+	if evalAlcoholG+ctxAlcoholG > stubbington.AlcoholActiveThresholdG {
+		if evalAlcoholG > 0 {
+			return "ethanol", "Active alcohol (>1g) in evaluation window", op5CovPct
+		}
+		return "ethanol", "Active alcohol (>1g) in prior 3h window", op5CovPct
 	}
-	if hasAIEstimate {
-		return "ai_estimate", "Contains AI-estimated meal macros", op5CovPct
+	if evalHasAIEstimate || ctxHasAIEstimate {
+		if evalHasAIEstimate {
+			return "ai_estimate", "Contains AI-estimated meal macros", op5CovPct
+		}
+		return "ai_estimate", "Active AI-estimated meal in prior 3h window", op5CovPct
 	}
 	if incoherent {
 		r := strings.TrimSpace(incoherentReason)
@@ -1225,6 +1251,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		scoredPreds, clippedPct := sensorSpacePredictions(predictions, actuals)
 		clippedStart := contextStartIsClipped(contextHistory)
 		dataQuality, dataQualityReason, op5CoveragePct := classifyCaseStudyDataQuality(
+			contextHistory,
 			evalHistory,
 			bounds.Excluded,
 			bounds.ExclusionReason,

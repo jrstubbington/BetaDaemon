@@ -26,28 +26,28 @@ func TestClassifyCaseStudyDataQuality(t *testing.T) {
 	}
 
 	t.Run("verified_full_op5", func(t *testing.T) {
-		q, r, pct := classifyCaseStudyDataQuality(makeSteps(10, 10), false, "", false, "", "", true)
+		q, r, pct := classifyCaseStudyDataQuality(nil, makeSteps(10, 10), false, "", false, "", "", true)
 		if q != "verified" || r != "" || pct != 100.0 {
 			t.Fatalf("got (%q, %q, %.1f), want (verified, '', 100.0)", q, r, pct)
 		}
 	})
 
 	t.Run("verified_at_50pct_op5", func(t *testing.T) {
-		q, _, pct := classifyCaseStudyDataQuality(makeSteps(10, 5), false, "", false, "", "", true)
+		q, _, pct := classifyCaseStudyDataQuality(nil, makeSteps(10, 5), false, "", false, "", "", true)
 		if q != "verified" || pct != 50.0 {
 			t.Fatalf("got (%q, %.1f), want (verified, 50.0)", q, pct)
 		}
 	})
 
 	t.Run("no_op5_telemetry_below_50pct", func(t *testing.T) {
-		q, r, pct := classifyCaseStudyDataQuality(makeSteps(10, 4), false, "", false, "", "", true)
+		q, r, pct := classifyCaseStudyDataQuality(nil, makeSteps(10, 4), false, "", false, "", "", true)
 		if q != "no_op5_telemetry" || r == "" || pct != 40.0 {
 			t.Fatalf("got (%q, %q, %.1f), want (no_op5_telemetry, non-empty, 40.0)", q, r, pct)
 		}
 	})
 
 	t.Run("no_op5_not_flagged_when_not_expected", func(t *testing.T) {
-		q, _, pct := classifyCaseStudyDataQuality(makeSteps(10, 0), false, "", false, "", "", false)
+		q, _, pct := classifyCaseStudyDataQuality(nil, makeSteps(10, 0), false, "", false, "", "", false)
 		if q != "verified" || pct != 0.0 {
 			t.Fatalf("got (%q, %.1f), want (verified, 0.0)", q, pct)
 		}
@@ -56,30 +56,66 @@ func TestClassifyCaseStudyDataQuality(t *testing.T) {
 	t.Run("ai_estimate_flagged", func(t *testing.T) {
 		steps := makeSteps(10, 10)
 		steps[2].MealSourceConfidence = dbschema.MealSourceAIEstimate
-		q, _, _ := classifyCaseStudyDataQuality(steps, false, "", false, "", "", true)
+		q, _, _ := classifyCaseStudyDataQuality(nil, steps, false, "", false, "", "", true)
 		if q != "ai_estimate" {
 			t.Fatalf("got %q, want ai_estimate", q)
+		}
+	})
+
+	t.Run("ai_estimate_in_prior_3h_context_flagged", func(t *testing.T) {
+		ctx := makeSteps(48, 48)
+		ctx[len(ctx)-16].MealSourceConfidence = dbschema.MealSourceAIEstimate // 80 min prior
+		q, r, _ := classifyCaseStudyDataQuality(ctx, makeSteps(10, 10), false, "", false, "", "", true)
+		if q != "ai_estimate" || r != "Active AI-estimated meal in prior 3h window" {
+			t.Fatalf("got (%q, %q), want (ai_estimate, 'Active AI-estimated meal in prior 3h window')", q, r)
+		}
+	})
+
+	t.Run("ai_estimate_older_than_3h_context_ignored", func(t *testing.T) {
+		ctx := makeSteps(48, 48)
+		ctx[len(ctx)-37].MealSourceConfidence = dbschema.MealSourceAIEstimate // >3h prior
+		q, r, _ := classifyCaseStudyDataQuality(ctx, makeSteps(10, 10), false, "", false, "", "", true)
+		if q != "verified" || r != "" {
+			t.Fatalf("got (%q, %q), want (verified, '')", q, r)
 		}
 	})
 
 	t.Run("ethanol_flagged_above_threshold", func(t *testing.T) {
 		steps := makeSteps(10, 10)
 		steps[1].AlcoholGrams = 14.0
-		q, _, _ := classifyCaseStudyDataQuality(steps, false, "", false, "", "", true)
+		q, _, _ := classifyCaseStudyDataQuality(nil, steps, false, "", false, "", "", true)
 		if q != "ethanol" {
 			t.Fatalf("got %q, want ethanol", q)
 		}
 	})
 
+	t.Run("ethanol_in_prior_3h_context_flagged", func(t *testing.T) {
+		ctx := makeSteps(48, 48)
+		ctx[len(ctx)-20].AlcoholGrams = 14.0 // 100 min prior
+		q, r, _ := classifyCaseStudyDataQuality(ctx, makeSteps(10, 10), false, "", false, "", "", true)
+		if q != "ethanol" || r != "Active alcohol (>1g) in prior 3h window" {
+			t.Fatalf("got (%q, %q), want (ethanol, 'Active alcohol (>1g) in prior 3h window')", q, r)
+		}
+	})
+
+	t.Run("ethanol_older_than_3h_context_ignored", func(t *testing.T) {
+		ctx := makeSteps(48, 48)
+		ctx[len(ctx)-37].AlcoholGrams = 14.0 // >3h prior
+		q, r, _ := classifyCaseStudyDataQuality(ctx, makeSteps(10, 10), false, "", false, "", "", true)
+		if q != "verified" || r != "" {
+			t.Fatalf("got (%q, %q), want (verified, '')", q, r)
+		}
+	})
+
 	t.Run("incoherent_maps_to_incomplete_log", func(t *testing.T) {
-		q, r, _ := classifyCaseStudyDataQuality(makeSteps(10, 10), false, "", true, "missing bolus", "", true)
+		q, r, _ := classifyCaseStudyDataQuality(nil, makeSteps(10, 10), false, "", true, "missing bolus", "", true)
 		if q != "incomplete_log" || r != "missing bolus" {
 			t.Fatalf("got (%q, %q), want (incomplete_log, 'missing bolus')", q, r)
 		}
 	})
 
 	t.Run("bounds_excluded_maps_to_data_anomaly", func(t *testing.T) {
-		q, r, _ := classifyCaseStudyDataQuality(makeSteps(10, 10), true, "exclusion overlaps warmup", false, "", "", true)
+		q, r, _ := classifyCaseStudyDataQuality(nil, makeSteps(10, 10), true, "exclusion overlaps warmup", false, "", "", true)
 		if q != "data_anomaly" || r != "exclusion overlaps warmup" {
 			t.Fatalf("got (%q, %q), want (data_anomaly, 'exclusion overlaps warmup')", q, r)
 		}
@@ -88,11 +124,11 @@ func TestClassifyCaseStudyDataQuality(t *testing.T) {
 	t.Run("user_overrides_take_precedence", func(t *testing.T) {
 		steps := makeSteps(10, 10)
 		steps[0].AlcoholGrams = 14.0
-		q1, _, _ := classifyCaseStudyDataQuality(steps, false, "", false, "", "incomplete_log", true)
+		q1, _, _ := classifyCaseStudyDataQuality(nil, steps, false, "", false, "", "incomplete_log", true)
 		if q1 != "incomplete_log" {
 			t.Fatalf("incomplete_log override got %q", q1)
 		}
-		q2, _, _ := classifyCaseStudyDataQuality(makeSteps(10, 10), false, "", false, "", "data_anomaly", true)
+		q2, _, _ := classifyCaseStudyDataQuality(nil, makeSteps(10, 10), false, "", false, "", "data_anomaly", true)
 		if q2 != "data_anomaly" {
 			t.Fatalf("data_anomaly override got %q", q2)
 		}

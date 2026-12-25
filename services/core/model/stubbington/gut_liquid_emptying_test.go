@@ -6,7 +6,7 @@ import (
 )
 
 func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
-	t.Run("pure_liquid_routes_90pct_to_qsto2_and_conserves_mass", func(t *testing.T) {
+	t.Run("pure_liquid_enters_qsto1_without_instant_qsto2_jump", func(t *testing.T) {
 		m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 		m.AddMealWithViscosity(89.0, 69.0, 0.0, 8.0, 4.0, 75.0, 0.20, "llm_off")
 
@@ -15,29 +15,56 @@ func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
 		if math.Abs((q1+q2)-89.0) > 1e-6 {
 			t.Fatalf("carb mass not conserved: q1=%.6f + q2=%.6f = %.6f != 89.0", q1, q2, q1+q2)
 		}
-		if q2 < 78.0 {
-			t.Fatalf("expected ~90%% of pure-liquid carbs in StateQsto2Carb, got q2=%.2fg (q1=%.2fg)", q2, q1)
+		if q2 != 0.0 {
+			t.Fatalf("expected zero instant Qsto2 jump for finite liquid transit, got q2=%.4fg (q1=%.2fg)", q2, q1)
 		}
 	})
 
-	t.Run("smooth_monotonic_across_viscosity_and_fat_ramps", func(t *testing.T) {
-		q2At := func(visc, fat float64) float64 {
+	t.Run("transit_boost_5x_and_monotonic_across_viscosity_and_fat_ramps", func(t *testing.T) {
+		transitFluxes := func(visc float64, src string, fatG float64) (fundusOut, grinding float64) {
 			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
-			m.AddMealWithViscosity(60.0, 30.0, fat, 2.0, 0.0, 75.0, visc, "llm_off")
-			return m.State[StateQsto2Carb] / 1000.0
+			m.Gut.EnableCircadianGastric = false
+			m.Gut.ActiveMatrixValid = src != ""
+			m.Gut.ActiveViscosity = visc
+			m.State[StateQsto1Carb] = 30000.0
+			m.State[StateQsto1_Antrum] = 20000.0
+			m.State[StateQsto2Carb] = 0.0
+			m.State[StateQstoFat] = fatG * 1000.0
+			m.InjectBG(100.0)
+			ctx := &StepContext{BW: m.Params.BW, WallClockHour: -1}
+			_, derivs := m.Gut.ComputeDerivatives(m.State, ctx, 0, 100.0)
+			return -derivs[StateQsto1Carb], derivs[StateQsto2Carb]
 		}
 
-		v20, v23, v26 := q2At(0.20, 0.0), q2At(0.23, 0.0), q2At(0.26, 0.0)
-		if !(v20 > v23 && v23 > v26) {
-			t.Errorf("viscosity ramp not strictly monotonic: v20=%.2f v23=%.2f v26=%.2f", v20, v23, v26)
+		baseF, baseG := transitFluxes(0.0, "", 0.0)
+		liqF, liqG := transitFluxes(0.20, "llm_off", 0.0)
+		if math.Abs(liqF/baseF-5.0) > 1e-6 {
+			t.Errorf("expected 5.0x fundus transit boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqF/baseF, liqF, baseF)
 		}
-		f2, f35, f5 := q2At(0.20, 2.0), q2At(0.20, 3.5), q2At(0.20, 5.0)
-		if !(f2 > f35 && f35 > f5) {
-			t.Errorf("meal-fat ramp not strictly monotonic: f2=%.2f f3.5=%.2f f5=%.2f", f2, f35, f5)
+		if math.Abs(liqG/baseG-5.0) > 1e-6 {
+			t.Errorf("expected 5.0x grinding boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqG/baseG, liqG, baseG)
 		}
-		// Midpoint of smoothstep(0.5) equals 0.5x full shift (within fat-entrainment baseline diff).
-		if v26 != 0.0 {
-			t.Errorf("at visc=0.26 expected zero bypass, got q2=%.4f", v26)
+
+		// Strictly monotonic smoothstep across visc in [0.20, 0.26]
+		_, g20 := transitFluxes(0.20, "llm_off", 0.0)
+		_, g23 := transitFluxes(0.23, "llm_off", 0.0)
+		_, g26 := transitFluxes(0.26, "llm_off", 0.0)
+		if !(g20 > g23 && g23 > g26) {
+			t.Errorf("viscosity ramp not strictly monotonic: g20=%.2f g23=%.2f g26=%.2f", g20, g23, g26)
+		}
+		if math.Abs(g26-baseG) > 1e-6 {
+			t.Errorf("expected zero boost at visc=0.26, got %.4f vs base %.4f", g26, baseG)
+		}
+
+		// Strictly monotonic smoothstep across QstoFat in [3, 8]g
+		f3, g3 := transitFluxes(0.20, "llm_off", 3.0)
+		f55, g55 := transitFluxes(0.20, "llm_off", 5.5)
+		f8, g8 := transitFluxes(0.20, "llm_off", 8.0)
+		if !(f3 > f55 && f55 > f8 && g3 > g55 && g55 > g8) {
+			t.Errorf("fat ramp not strictly monotonic: f=[%.2f,%.2f,%.2f] g=[%.2f,%.2f,%.2f]", f3, f55, f8, g3, g55, g8)
+		}
+		if math.Abs(f8-baseF) > 1e-6 || math.Abs(g8-baseG) > 1e-6 {
+			t.Errorf("expected zero boost at QstoFat=8g, got f=%.4f/%.4f g=%.4f/%.4f", f8, baseF, g8, baseG)
 		}
 	})
 

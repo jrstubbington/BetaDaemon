@@ -127,22 +127,21 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
-// Pure-liquid gastric emptying constants (L2a, C¹ smoothstep):
+// Pure-liquid gastric emptying constants (C¹ smoothstep):
 // Low-viscosity, near-zero-fat liquids (e.g., juice/smoothie with visc <= 0.20,
-// fat <= 2g) bypass solid fundus→antrum trituration into StateQsto2Carb (up to 90%)
-// and empty up to 1.50x faster with relaxed carbBrake and hyperglycemic slowing.
-// Smoothly tapers to zero over visc in [0.20, 0.26], mealFat in [2, 5]g, and
-// QstoFat in [3, 8]g; strictly gated on ActiveMatrixValid so untagged meals
-// and clinical guardrail fixtures are untouched.
+// QstoFat <= 3g) undergo finite accelerated fundus→antrum→Qsto2 transit (up to
+// 5.0× via 1 + PureLiquidTransitBoostMax) instead of instant Qsto2 teleportation,
+// and empty up to 1.50× faster with relaxed carbBrake and hyperglycemic slowing.
+// Smoothly tapers to zero over visc in [0.20, 0.26] and QstoFat in [3, 8]g;
+// strictly gated on ActiveMatrixValid so untagged meals and clinical guardrail
+// fixtures are untouched.
 const (
-	PureLiquidViscFull      = 0.20
-	PureLiquidViscZero      = 0.26
-	PureLiquidMealFatFullG  = 2.0
-	PureLiquidMealFatZeroG  = 5.0
-	PureLiquidStoFatFullG   = 3.0
-	PureLiquidStoFatZeroG   = 8.0
-	PureLiquidQsto2FracMax  = 0.90
-	PureLiquidKemptBoostMax = 0.50
+	PureLiquidViscFull        = 0.20
+	PureLiquidViscZero        = 0.26
+	PureLiquidStoFatFullG     = 3.0
+	PureLiquidStoFatZeroG     = 8.0
+	PureLiquidTransitBoostMax = 4.0
+	PureLiquidKemptBoostMax   = 0.50
 )
 
 // Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):
@@ -483,17 +482,8 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
-	if g.ActiveMatrixValid && g.ActiveViscosity < PureLiquidViscZero &&
-		mealFatG < PureLiquidMealFatZeroG && state[StateQstoFat]/1000.0 < PureLiquidStoFatZeroG && freeCarbs > 0 {
-		vGate := 1.0 - smoothstep01((g.ActiveViscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
-		mfGate := 1.0 - smoothstep01((mealFatG-PureLiquidMealFatFullG)/(PureLiquidMealFatZeroG-PureLiquidMealFatFullG))
-		sfGate := 1.0 - smoothstep01((state[StateQstoFat]/1000.0-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
-		if liqMealGate := vGate * mfGate * sfGate; liqMealGate > 0 {
-			shift := freeCarbs * PureLiquidQsto2FracMax * liqMealGate
-			freeCarbs -= shift
-			liquidSugar += shift
-		}
-	}
+	// Pure liquids accelerate finite Qsto1→Qsto2 transit in ComputeDerivatives (liqGate)
+	// rather than teleporting instantaneously into StateQsto2Carb at t=0.
 	state[StateQsto1Carb] += freeCarbs * 1000.0
 	state[StateQsto2Carb] += liquidSugar * 1000.0
 
@@ -818,6 +808,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		grindMult = DenseMealGrindMult
 	}
 	grindingRate := effectiveKGri * grindMult * tritGate * activeGrindingMass
+	if liqGate > 0 {
+		fastMult := 1.0 + PureLiquidTransitBoostMax*liqGate
+		fundusTransitRate *= fastMult
+		fundusToAntrum = fundusTransitRate * Qsto1_Fundus
+		grindingRate *= fastMult
+	}
 
 	// ─── Shared Pyloric Gate for Fat & Protein Chyme ────────────────────
 	pyloricFactor := 0.20 + 0.80*actualPhysicalConstraint
