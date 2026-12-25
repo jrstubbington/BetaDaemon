@@ -873,6 +873,16 @@ export interface CaseStudyBolusEvent {
   units: number;
 }
 
+export type CaseStudyDataQuality =
+  | 'verified'
+  | 'no_op5_telemetry'
+  | 'ai_estimate'
+  | 'ethanol'
+  | 'incomplete_log'
+  | 'data_anomaly';
+
+export type CaseStudyQualityOverride = '' | 'incomplete_log' | 'data_anomaly';
+
 // chartOrigin / heartRate are additive, optional heart-rate contract fields:
 // older backend responses without them must not fail or render 0 bpm.
 export interface CaseStudyWindow extends CaseStudyHeartRateFields {
@@ -912,6 +922,10 @@ export interface CaseStudyWindow extends CaseStudyHeartRateFields {
   incoherentReason?: string;
   clipped_pct?: number;
   clipped_start?: boolean;
+  data_quality?: CaseStudyDataQuality;
+  data_quality_reason?: string;
+  data_quality_override?: CaseStudyQualityOverride;
+  op5_coverage_pct?: number;
 }
 
 /** GET /api/casestudies envelope. */
@@ -946,6 +960,9 @@ export const toggleCaseStudyStar = (id: number) =>
 
 export const updateCaseStudyNotes = (id: number, notes: string) =>
   put<StatusResponse>('/api/casestudies/notes', { id, notes });
+
+export const updateCaseStudyQuality = (id: number, data_quality_override: CaseStudyQualityOverride) =>
+  put<StatusResponse>('/api/casestudies/quality', { id, data_quality_override });
 
 // ── Endocrinologist Report ──────────────────────────────
 export const fetchEndoReport = (params?: { days?: number; start?: string; end?: string }) => {

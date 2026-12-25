@@ -2751,6 +2751,7 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/casestudies/autodetect", handleAutoDetectCaseStudies)
 	mux.HandleFunc("/api/casestudies/star", handleCaseStudyStar)
 	mux.HandleFunc("/api/casestudies/notes", handleCaseStudyNotes)
+	mux.HandleFunc("/api/casestudies/quality", handleCaseStudyQuality)
 	mux.HandleFunc("/api/sync/status", handleSyncStatus)
 	mux.HandleFunc("/api/settings", handleSettings)
 	foodStore := foodlib.NewStoreWithProvider(getDB)

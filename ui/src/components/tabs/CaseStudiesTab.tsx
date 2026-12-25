@@ -9,14 +9,23 @@ import {
   autoDetectCaseStudies,
   toggleCaseStudyStar,
   updateCaseStudyNotes,
+  updateCaseStudyQuality,
   deleteCaseStudy,
   errorMessage,
   isAbortError,
   type CaseStudiesResponse,
+  type CaseStudyQualityOverride,
   type CaseStudyWindow,
 } from '../../api';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 import { CGM_SENSOR_CEILING_MG_DL, formatCgmCapBadge, splitPredictionOverflow } from './caseStudyCensoring';
+import {
+  computeCaseStudyKPIs,
+  filterCaseStudiesByQuality,
+  formatDataQualityBadge,
+  isCaseStudyVerified,
+  type CaseStudyQualityView,
+} from './caseStudyQuality';
 
 /** One row of a case-study trajectory chart (5-minute steps from chartOrigin). */
 interface CaseStudyChartRow {
@@ -108,6 +117,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [error, setError] = useState<string | null>(null);
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [showStarredOnly, setShowStarredOnly] = useState(false);
+  const [qualityView, setQualityView] = useState<CaseStudyQualityView>('verified');
   const [autoBasalSim, setAutoBasalSim] = useState(true);
   const [windowMode, setWindowMode] = useState<'dynamic' | 'fixed'>('dynamic');
 
@@ -194,33 +204,27 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
     });
   }, []);
 
+  const handleQualityChange = useCallback(async (id: number, override: CaseStudyQualityOverride) => {
+    await updateCaseStudyQuality(id, override);
+    await loadData();
+  }, [loadData]);
+
   // Derived aggregates: memoized before the early returns below so hook order
   // is unconditional and reference churn does not revisit every card.
   const windows = data?.windows ?? EMPTY_WINDOWS;
-  const displayWindows = useMemo(
-    () => (showStarredOnly ? windows.filter(w => w.starred) : windows),
-    [windows, showStarredOnly]
-  );
+  const displayWindows = useMemo(() => {
+    const byQuality = filterCaseStudiesByQuality(windows, qualityView);
+    return showStarredOnly ? byQuality.filter(w => w.starred) : byQuality;
+  }, [windows, qualityView, showStarredOnly]);
   const starredCount = useMemo(
     () => windows.reduce((s, w) => s + (w.starred ? 1 : 0), 0),
     [windows]
   );
-  const statsPool = useMemo(() => {
-    const scored = windows.filter(w => !w.excluded && !w.incoherent);
-    return scored.length > 0 ? scored : windows;
-  }, [windows]);
-  const avgRMSE = useMemo(
-    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.rmse, 0) / statsPool.length : 0),
-    [statsPool]
+  const kpis = useMemo(
+    () => computeCaseStudyKPIs(windows, qualityView === 'all'),
+    [windows, qualityView]
   );
-  const avgClarke = useMemo(
-    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.clarkeZoneA, 0) / statsPool.length : 0),
-    [statsPool]
-  );
-  const avgCGEGA = useMemo(
-    () => (statsPool.length > 0 ? statsPool.reduce((s, w) => s + w.cgegaAccurate, 0) / statsPool.length : 0),
-    [statsPool]
-  );
+  const { avgRMSE, avgClarkeA: avgClarke, avgCGEGA, scoredCount, verifiedCount, excludedCount } = kpis;
   // Shared bpm domain across ALL cards so heart-rate traces are directly
   // comparable between case studies (never normalized per card).
   const heartRateDomain = useMemo<[number, number]>(() => {
@@ -285,6 +289,34 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
           >
             <Search size={14} /> {isDetecting ? 'Scanning...' : 'Auto-Detect Cases'}
           </button>
+          <div style={{ display: 'inline-flex', borderRadius: '8px', border: '1px solid var(--border-color)', overflow: 'hidden' }} role="group" aria-label="Case study quality filter">
+            {([
+              { id: 'verified', label: `Verified (${verifiedCount})` },
+              { id: 'all', label: `All (${windows.length})` },
+              { id: 'excluded', label: `Excluded (${excludedCount})` },
+            ] as const).map((opt) => {
+              const active = qualityView === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setQualityView(opt.id)}
+                  style={{
+                    border: 'none',
+                    padding: '0.45rem 0.7rem',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    background: active ? 'rgba(20,184,166,0.18)' : 'transparent',
+                    color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
           <button
             className="quick-action-btn"
             onClick={() => setShowStarredOnly(!showStarredOnly)}
@@ -363,21 +395,23 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.75rem', flexShrink: 0 }}>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
             <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Avg RMSE</div>
-            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgRMSE < 20 ? 'var(--status-ok)' : avgRMSE < 35 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
-              {avgRMSE.toFixed(1)}
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: scoredCount === 0 ? 'var(--text-muted)' : avgRMSE < 20 ? 'var(--status-ok)' : avgRMSE < 35 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
+              {scoredCount > 0 ? avgRMSE.toFixed(1) : '—'}
             </div>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>mg/dL</div>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+              {qualityView === 'all' ? 'mg/dL · all cases' : 'mg/dL · verified only'}
+            </div>
           </div>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
             <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Clarke Zone A</div>
-            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgClarke > 85 ? 'var(--status-ok)' : avgClarke > 70 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
-              {avgClarke.toFixed(0)}%
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: scoredCount === 0 ? 'var(--text-muted)' : avgClarke > 85 ? 'var(--status-ok)' : avgClarke > 70 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
+              {scoredCount > 0 ? `${avgClarke.toFixed(0)}%` : '—'}
             </div>
           </div>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
             <div className="stat-label" style={{ marginBottom: '0.25rem' }}>CG-EGA Accurate</div>
-            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: avgCGEGA > 80 ? 'var(--status-ok)' : avgCGEGA > 60 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
-              {avgCGEGA.toFixed(0)}%
+            <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)', color: scoredCount === 0 ? 'var(--text-muted)' : avgCGEGA > 80 ? 'var(--status-ok)' : avgCGEGA > 60 ? 'var(--status-warn)' : 'var(--status-crit)' }}>
+              {scoredCount > 0 ? `${avgCGEGA.toFixed(0)}%` : '—'}
             </div>
           </div>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
@@ -385,11 +419,9 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
             <div className="tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, fontFamily: 'var(--font-title)' }}>
               {windows.length}
             </div>
-            {statsPool.length < windows.length && (
-              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
-                ({statsPool.length} scored)
-              </div>
-            )}
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+              ({verifiedCount} verified · {excludedCount} excluded)
+            </div>
           </div>
           <div className="stat-card" style={{ padding: '0.85rem', textAlign: 'center' }}>
             <div className="stat-label" style={{ marginBottom: '0.25rem' }}>Starred</div>
@@ -416,8 +448,21 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
       {/* Case Study Cards */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0 }}>
         {displayWindows.map((win) => (
-          <CaseStudyCard key={win.caseStudyId} window={win} theme={theme} heartRateDomain={heartRateDomain} onStar={handleStar} onDelete={handleDelete} />
+          <CaseStudyCard
+            key={win.caseStudyId}
+            window={win}
+            theme={theme}
+            heartRateDomain={heartRateDomain}
+            onStar={handleStar}
+            onDelete={handleDelete}
+            onQualityChange={handleQualityChange}
+          />
         ))}
+        {windows.length > 0 && displayWindows.length === 0 && (
+          <div className="glass-panel" style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+            No case studies match this filter. Switch to <strong>All ({windows.length})</strong> to inspect excluded cards.
+          </div>
+        )}
       </div>
     </div>
   );
@@ -607,15 +652,17 @@ interface CaseStudyCardProps {
   theme: string;
   onStar: (id: number) => void;
   onDelete: (id: number) => void;
+  onQualityChange: (id: number, override: CaseStudyQualityOverride) => Promise<void>;
   heartRateDomain?: [number, number];
 }
 
-const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, heartRateDomain, onStar, onDelete }) => {
+const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, heartRateDomain, onStar, onDelete, onQualityChange }) => {
   const [showNotes, setShowNotes] = useState(false);
   // Per-card, off-by-default heart-rate overlay toggle.
   const [showHeartRate, setShowHeartRate] = useState(false);
   const [notes, setNotes] = useState(win.notes || '');
   const [saving, setSaving] = useState(false);
+  const [savingQuality, setSavingQuality] = useState(false);
   // Environments without IntersectionObserver (e.g. old browsers/tests)
   // simply keep charts mounted.
   const [chartVisible, setChartVisible] = useState(() => typeof IntersectionObserver === 'undefined');
@@ -656,9 +703,16 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
   const fmtHours = (h: number) => `${h.toFixed(1).replace(/\.0$/, '')}h`;
   const isExtended = Boolean(win.dynamicBounds && (warmupH > 4.05 || tailH > 6.05));
   const cgmCapBadge = formatCgmCapBadge(win.clipped_pct, win.clipped_start);
+  const qualityBadge = formatDataQualityBadge(win);
+  const verified = isCaseStudyVerified(win);
+  const qualityBadgeStyle = qualityBadge?.tone === 'red'
+    ? { background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)', color: '#ef4444' }
+    : qualityBadge?.tone === 'amber'
+      ? { background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.4)', color: '#f59e0b' }
+      : { background: 'rgba(148,163,184,0.12)', border: '1px solid rgba(148,163,184,0.4)', color: 'var(--text-muted)' };
 
   return (
-    <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined, opacity: win.excluded ? 0.72 : 1 }}>
+    <div className="glass-panel" style={{ padding: '1.25rem', borderColor: win.starred ? 'rgba(250,204,21,0.3)' : undefined, opacity: verified ? 1 : 0.78 }}>
       {/* Header row */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
@@ -720,36 +774,18 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
               Exclusion Cap
             </span>
           )}
-          {win.excluded && (
+          {qualityBadge && (
             <span
-              title={win.exclusionReason || 'Excluded from SystemID'}
+              title={qualityBadge.title}
               style={{
                 padding: '0.15rem 0.5rem',
                 borderRadius: '12px',
                 fontSize: '0.68rem',
                 fontWeight: 600,
-                background: 'rgba(239,68,68,0.12)',
-                border: '1px solid rgba(239,68,68,0.4)',
-                color: '#ef4444',
+                ...qualityBadgeStyle,
               }}
             >
-              Excluded
-            </span>
-          )}
-          {win.incoherent && (
-            <span
-              title={win.incoherentReason || 'Skipped by SystemID due to incomplete daily carb/bolus log'}
-              style={{
-                padding: '0.15rem 0.5rem',
-                borderRadius: '12px',
-                fontSize: '0.68rem',
-                fontWeight: 600,
-                background: 'rgba(245,158,11,0.12)',
-                border: '1px solid rgba(245,158,11,0.4)',
-                color: '#f59e0b',
-              }}
-            >
-              Incomplete Log
+              {qualityBadge.label}
             </span>
           )}
           {cgmCapBadge && (
@@ -823,26 +859,60 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
         </div>
       </div>
 
-      {/* Notes editor */}
+      {/* Notes & Quality Gate editor */}
       {showNotes && (
-        <div style={{ marginBottom: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-          <textarea
-            value={notes}
-            onChange={e => setNotes(e.target.value)}
-            placeholder="Add notes about this case study..."
-            style={{
-              flex: 1, padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.8rem',
-              border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)',
-              color: 'var(--text-main)', resize: 'vertical', minHeight: '2.5rem', fontFamily: 'inherit',
-            }}
-          />
-          <button onClick={handleSaveNotes} disabled={saving} style={{
-            padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid var(--accent-primary)',
-            background: 'rgba(20,184,166,0.1)', color: 'var(--accent-primary)', fontSize: '0.8rem',
-            fontWeight: 600, cursor: 'pointer',
-          }}>
-            {saving ? '...' : 'Save'}
-          </button>
+        <div style={{ marginBottom: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+            <label htmlFor={`quality-${win.caseStudyId}`} style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+              Quality Gate:
+            </label>
+            <select
+              id={`quality-${win.caseStudyId}`}
+              value={win.data_quality_override || ''}
+              disabled={savingQuality}
+              onChange={async (e) => {
+                setSavingQuality(true);
+                try {
+                  await onQualityChange(win.caseStudyId, e.target.value as CaseStudyQualityOverride);
+                } finally {
+                  setSavingQuality(false);
+                }
+              }}
+              style={{
+                padding: '0.3rem 0.5rem', borderRadius: '6px', fontSize: '0.78rem',
+                border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.2)',
+                color: 'var(--text-main)', fontFamily: 'inherit',
+              }}
+            >
+              <option value="">Auto (OP5 / AI / Ethanol)</option>
+              <option value="incomplete_log">Incomplete Log</option>
+              <option value="data_anomaly">Data Anomaly</option>
+            </select>
+            {win.data_quality_reason && (
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>
+                {win.data_quality_reason}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+            <textarea
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Add notes about this case study..."
+              style={{
+                flex: 1, padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.8rem',
+                border: '1px solid var(--border-color)', background: 'rgba(0,0,0,0.15)',
+                color: 'var(--text-main)', resize: 'vertical', minHeight: '2.5rem', fontFamily: 'inherit',
+              }}
+            />
+            <button onClick={handleSaveNotes} disabled={saving} style={{
+              padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid var(--accent-primary)',
+              background: 'rgba(20,184,166,0.1)', color: 'var(--accent-primary)', fontSize: '0.8rem',
+              fontWeight: 600, cursor: 'pointer',
+            }}>
+              {saving ? '...' : 'Save'}
+            </button>
+          </div>
         </div>
       )}
 

@@ -322,6 +322,7 @@ func configureDB(conn *sql.DB) {
 	if err != nil {
 		log.Printf("Failed to create case_studies table: %v", err)
 	}
+	_, _ = conn.Exec(`ALTER TABLE case_studies ADD COLUMN data_quality_override TEXT DEFAULT ''`)
 
 	// User clinical settings — known ICR, correction factor, target BG from lived experience
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS user_settings (
@@ -1375,16 +1376,17 @@ func DeleteMedicationDose(id int) error {
 
 // PinnedCaseStudy represents a saved, event-anchored case study.
 type PinnedCaseStudy struct {
-	ID             int     `json:"id"`
-	CreatedAt      string  `json:"created_at"`
-	EventTimestamp string  `json:"event_timestamp"`
-	EventType      string  `json:"event_type"`
-	Label          string  `json:"label"`
-	Starred        bool    `json:"starred"`
-	Notes          string  `json:"notes"`
-	CarbsG         float64 `json:"carbs_g"`
-	InsulinU       float64 `json:"insulin_u"`
-	StartingBG     float64 `json:"starting_bg"`
+	ID                  int     `json:"id"`
+	CreatedAt           string  `json:"created_at"`
+	EventTimestamp      string  `json:"event_timestamp"`
+	EventType           string  `json:"event_type"`
+	Label               string  `json:"label"`
+	Starred             bool    `json:"starred"`
+	Notes               string  `json:"notes"`
+	CarbsG              float64 `json:"carbs_g"`
+	InsulinU            float64 `json:"insulin_u"`
+	StartingBG          float64 `json:"starting_bg"`
+	DataQualityOverride string  `json:"data_quality_override,omitempty"`
 }
 
 // SaveCaseStudy inserts a new pinned case study.
@@ -1411,7 +1413,7 @@ func FetchCaseStudies() []PinnedCaseStudy {
 		return nil
 	}
 	rows, err := db.Query(
-		`SELECT id, created_at, event_timestamp, event_type, label, starred, COALESCE(notes, ''), carbs_g, insulin_u, starting_bg
+		`SELECT id, created_at, event_timestamp, event_type, label, starred, COALESCE(notes, ''), carbs_g, insulin_u, starting_bg, COALESCE(data_quality_override, '')
 		 FROM case_studies ORDER BY event_timestamp DESC`)
 	if err != nil {
 		log.Printf("[CaseStudy] Fetch failed: %v", err)
@@ -1423,13 +1425,38 @@ func FetchCaseStudies() []PinnedCaseStudy {
 	for rows.Next() {
 		var cs PinnedCaseStudy
 		var starred int
-		if err := rows.Scan(&cs.ID, &cs.CreatedAt, &cs.EventTimestamp, &cs.EventType, &cs.Label, &starred, &cs.Notes, &cs.CarbsG, &cs.InsulinU, &cs.StartingBG); err != nil {
+		if err := rows.Scan(&cs.ID, &cs.CreatedAt, &cs.EventTimestamp, &cs.EventType, &cs.Label, &starred, &cs.Notes, &cs.CarbsG, &cs.InsulinU, &cs.StartingBG, &cs.DataQualityOverride); err != nil {
 			continue
 		}
 		cs.Starred = starred == 1
 		studies = append(studies, cs)
 	}
 	return studies
+}
+
+// NormalizeCaseStudyQualityOverride validates a user-supplied case-study data-quality
+// override. Allowed values are "" (auto), "incomplete_log", and "data_anomaly".
+func NormalizeCaseStudyQualityOverride(raw string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "", "incomplete_log", "data_anomaly":
+		return norm, nil
+	default:
+		return "", fmt.Errorf("invalid data_quality_override %q: must be empty, incomplete_log, or data_anomaly", raw)
+	}
+}
+
+// UpdateCaseStudyQuality persists a user-supplied data-quality override for a pinned case study.
+func UpdateCaseStudyQuality(id int, override string) error {
+	if db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	norm, err := NormalizeCaseStudyQualityOverride(override)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE case_studies SET data_quality_override = ? WHERE id = ?`, norm, id)
+	return err
 }
 
 // ToggleCaseStudyStar toggles the starred state.

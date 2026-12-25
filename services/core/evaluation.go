@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
+	"betadaemon/pkg/dbschema"
 )
 
 // ModelScore represents the evaluation of a specific model configuration
@@ -83,6 +85,71 @@ type CaseStudyWindow struct {
 	IncoherentReason     string  `json:"incoherentReason,omitempty"`
 	ClippedPct           float64 `json:"clipped_pct,omitempty"`
 	ClippedStart         bool    `json:"clipped_start,omitempty"`
+	DataQuality          string  `json:"data_quality,omitempty"`
+	DataQualityReason    string  `json:"data_quality_reason,omitempty"`
+	DataQualityOverride  string  `json:"data_quality_override,omitempty"`
+	OP5CoveragePct       float64 `json:"op5_coverage_pct,omitempty"`
+}
+
+// classifyCaseStudyDataQuality assigns an explicit objective data-quality label
+// to an evaluated case study window without consulting RMSE or prediction accuracy.
+func classifyCaseStudyDataQuality(
+	evalHistory []mpc.TimeStep,
+	boundsExcluded bool,
+	exclusionReason string,
+	incoherent bool,
+	incoherentReason string,
+	userOverride string,
+	expectOP5Telemetry bool,
+) (quality, reason string, op5CovPct float64) {
+	hasAIEstimate := false
+	totalAlcoholG := 0.0
+	op5Count := 0
+	for _, step := range evalHistory {
+		if step.OP5BasalState != "" {
+			op5Count++
+		}
+		if strings.EqualFold(strings.TrimSpace(step.MealSourceConfidence), dbschema.MealSourceAIEstimate) {
+			hasAIEstimate = true
+		}
+		if step.AlcoholGrams > 0 {
+			totalAlcoholG += step.AlcoholGrams
+		}
+	}
+	if len(evalHistory) > 0 {
+		op5CovPct = 100.0 * float64(op5Count) / float64(len(evalHistory))
+	}
+
+	switch strings.ToLower(strings.TrimSpace(userOverride)) {
+	case "incomplete_log":
+		return "incomplete_log", "Marked incomplete log", op5CovPct
+	case "data_anomaly":
+		return "data_anomaly", "Marked data anomaly", op5CovPct
+	}
+	if boundsExcluded {
+		r := strings.TrimSpace(exclusionReason)
+		if r == "" {
+			r = "Excluded by window bounds"
+		}
+		return "data_anomaly", r, op5CovPct
+	}
+	if totalAlcoholG > stubbington.AlcoholActiveThresholdG {
+		return "ethanol", "Active alcohol (>1g) in evaluation window", op5CovPct
+	}
+	if hasAIEstimate {
+		return "ai_estimate", "Contains AI-estimated meal macros", op5CovPct
+	}
+	if incoherent {
+		r := strings.TrimSpace(incoherentReason)
+		if r == "" {
+			r = "Incomplete daily carb/bolus log"
+		}
+		return "incomplete_log", r, op5CovPct
+	}
+	if expectOP5Telemetry && op5CovPct < 50.0 {
+		return "no_op5_telemetry", fmt.Sprintf("OP5 basal telemetry %.0f%% (<50%%)", op5CovPct), op5CovPct
+	}
+	return "verified", "", op5CovPct
 }
 
 type CaseStudyMealEvent struct {
@@ -1090,6 +1157,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 
 	nowUTC := time.Now().UTC()
 	nowCap := nowUTC.Truncate(5 * time.Minute)
+	expectOP5Telemetry := getActivePumpProfile().SupportsAutoBasal
 	// Observational heart-rate cache: one shared bounded query across all
 	// pinned windows (avoids per-card query growth). Strictly enrichment —
 	// never used as model input, for scoring, or for champion selection.
@@ -1156,6 +1224,15 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
 		scoredPreds, clippedPct := sensorSpacePredictions(predictions, actuals)
 		clippedStart := contextStartIsClipped(contextHistory)
+		dataQuality, dataQualityReason, op5CoveragePct := classifyCaseStudyDataQuality(
+			evalHistory,
+			bounds.Excluded,
+			bounds.ExclusionReason,
+			!coherent,
+			incoherentReason,
+			cs.DataQualityOverride,
+			expectOP5Telemetry,
+		)
 		_, rmse, _ := calculateMetrics(scoredPreds, actuals)
 
 		zoneA := 0.0
@@ -1234,6 +1311,10 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			IncoherentReason:     incoherentReason,
 			ClippedPct:           clippedPct,
 			ClippedStart:         clippedStart,
+			DataQuality:          dataQuality,
+			DataQualityReason:    dataQualityReason,
+			DataQualityOverride:  cs.DataQualityOverride,
+			OP5CoveragePct:       op5CoveragePct,
 		})
 	}
 
@@ -1339,4 +1420,34 @@ func handleCaseStudyNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func handleCaseStudyQuality(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID                  int    `json:"id"`
+		DataQualityOverride string `json:"data_quality_override"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	norm, err := NormalizeCaseStudyQualityOverride(req.DataQualityOverride)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := UpdateCaseStudyQuality(req.ID, norm); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"status":                "ok",
+		"id":                    req.ID,
+		"data_quality_override": norm,
+	})
 }
