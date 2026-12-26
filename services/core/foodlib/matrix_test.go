@@ -225,9 +225,17 @@ func TestEnrichFoodMatrixAndExtractIngredients(t *testing.T) {
 		t.Fatalf("EnrichFoodMatrix: %v", err)
 	}
 	if !strings.Contains(capturedTextSystemPrompt, "Calibration anchors") ||
-		!strings.Contains(capturedTextSystemPrompt, "Crisp / puffed / extruded snack") ||
+		!strings.Contains(capturedTextSystemPrompt, "Crisp / extruded dry snack") ||
 		!strings.Contains(capturedTextSystemPrompt, "independent of portion size") {
 		t.Fatalf("expected calibration anchors and portion-size guardrail in system prompt, got:\n%s", capturedTextSystemPrompt)
+	}
+	for _, band := range []string{"0.05-0.20", "0.28-0.35", "0.30-0.38", "0.50-0.65", `physical_form="liquid"`, `physical_form="solid"`} {
+		if !strings.Contains(capturedTextSystemPrompt, band) {
+			t.Fatalf("expected tightened viscosity/form band %q in system prompt, got:\n%s", band, capturedTextSystemPrompt)
+		}
+	}
+	if strings.Contains(capturedTextSystemPrompt, "0.15-0.25") {
+		t.Fatalf("stale crisp-snack viscosity band 0.15-0.25 still present in system prompt:\n%s", capturedTextSystemPrompt)
 	}
 	if !strings.Contains(capturedTextUserPrompt, "Per-100g composition:") ||
 		!strings.Contains(capturedTextUserPrompt, "saturated=") ||
