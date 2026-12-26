@@ -533,7 +533,7 @@ func (f *EnKF) ObservedCGMVelocity(now time.Time, meta *glucose.SensorMetadata) 
 	return slope, ok
 }
 
-// revertOnlineISM applies Ornstein-Uhlenbeck mean reversion (tau = 360 min) on
+// revertOnlineISM applies Ornstein-Uhlenbeck mean reversion (tau = 720 min) on
 // the ensemble mean ISM toward BaseISM while preserving per-member spread.
 func (f *EnKF) revertOnlineISM(dtMin float64) {
 	if len(f.Models) == 0 || dtMin <= 0 {
@@ -545,7 +545,7 @@ func (f *EnKF) revertOnlineISM(dtMin float64) {
 	}
 	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
 	meanISM := f.MeanISM()
-	const tauISM = 360.0
+	const tauISM = 720.0
 	decay := math.Exp(-dtMin / tauISM)
 	targetMean := baseISM + (meanISM-baseISM)*decay
 	shift := targetMean - meanISM
@@ -1420,7 +1420,7 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 				ismVar += d * d
 			}
 			ismStd := math.Sqrt(ismVar / float64(n-1))
-			minISMStd := 0.12 * baseISM
+			minISMStd := 0.18 * baseISM
 			if ismStd < minISMStd {
 				if ismStd > 1e-9 {
 					scale := minISMStd / ismStd

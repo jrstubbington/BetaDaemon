@@ -131,7 +131,9 @@ func TestBuildResidualTrainingSamplesEnKFParity(t *testing.T) {
 	if len(manualSamples) != len(day1Samples) {
 		t.Fatalf("sample count mismatch: auto=%d manual=%d", len(day1Samples), len(manualSamples))
 	}
-	if math.Abs(day1Samples[0].TargetResiduals[35]-manualSamples[0].TargetResiduals[35]) < 3.0 {
+	// H4a (minISMStd=0.18, tauISM=720m) adapts OnlineISM slightly further during the 8h 220 mg/dL burn-in,
+	// absorbing ~0.45 mg/dL more of the AutoBasal-vs-Manual gap (observed diff ~2.55 mg/dL).
+	if math.Abs(day1Samples[0].TargetResiduals[35]-manualSamples[0].TargetResiduals[35]) < 2.0 {
 		t.Errorf("expected AutoBasal (%.2f) and Manual (%.2f) target residuals to diverge at 220 mg/dL",
 			day1Samples[0].TargetResiduals[35], manualSamples[0].TargetResiduals[35])
 	}

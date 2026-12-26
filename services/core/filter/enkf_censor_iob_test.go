@@ -147,3 +147,37 @@ func TestEnKFHighIOBRelaxesCOBGateForUpwardAdaptation(t *testing.T) {
 		t.Fatalf("expected high-IOB (4.0U) COBGate relaxation to boost upward ISM shift vs 1.5U: dMod=%.5f dHigh=%.5f", dMod, dHigh)
 	}
 }
+
+func TestEnKFH4aSpreadFloorAndSlowMeanReversion(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	params := make([]float64, len(sparseUpdateTestParams))
+	copy(params, sparseUpdateTestParams)
+	params[0] = 1.0
+	f := NewEnKF(75.0, 1.0, 240.0, 120.0, params, false)
+	step := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 240.0}
+	f.PredictStep(step, t0, 0.0)
+	obs0 := f.PosteriorMeanModel().GetBG()
+	f.AssimilateObservationWithContext(obs0, "cgm", ObservationContext{ObsTime: t0})
+
+	// Narrow ISM spread below 0.18*BaseISM and run a dense CGM update; floor must restore >= 0.18.
+	setConvergedOldPodISM(f, 1.0, 0.05)
+	f.AssimilateObservationWithContext(obs0+2.0, "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
+	mean := f.MeanISM()
+	var sumSq float64
+	for _, sm := range f.Models {
+		d := sm.Params.ISM - mean
+		sumSq += d * d
+	}
+	gotStd := math.Sqrt(sumSq / float64(len(f.Models)-1))
+	if gotStd < 0.18*f.BaseISM-1e-6 {
+		t.Fatalf("expected post-assimilation StdISM >= 0.18*BaseISM (%.4f), got %.4f", 0.18*f.BaseISM, gotStd)
+	}
+
+	// Verify OU mean reversion uses tau = 720.0 min.
+	setConvergedOldPodISM(f, 1.30, 0.18)
+	f.revertOnlineISM(60.0)
+	wantMean := 1.0 + 0.30*math.Exp(-60.0/720.0)
+	if math.Abs(f.MeanISM()-wantMean) > 1e-4 {
+		t.Fatalf("revertOnlineISM(60m) mean = %.6f, want %.6f (tau=720m)", f.MeanISM(), wantMean)
+	}
+}
