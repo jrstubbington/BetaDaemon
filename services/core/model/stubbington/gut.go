@@ -130,8 +130,8 @@ const (
 // Pure-liquid gastric emptying constants (C¹ smoothstep):
 // Low-viscosity, near-zero-fat liquids (e.g., juice/smoothie with visc <= 0.20,
 // QstoFat <= 3g) undergo finite accelerated fundus→antrum→Qsto2 transit (up to
-// 5.0× via 1 + PureLiquidTransitBoostMax) instead of instant Qsto2 teleportation,
-// and empty up to 1.50× faster with relaxed carbBrake and hyperglycemic slowing.
+// 2.5× via 1 + PureLiquidTransitBoostMax) instead of instant Qsto2 teleportation,
+// and empty up to 1.75× faster with relaxed carbBrake and hyperglycemic slowing.
 // Smoothly tapers to zero over visc in [0.20, 0.26] and QstoFat in [3, 8]g;
 // strictly gated on ActiveMatrixValid so untagged meals and clinical guardrail
 // fixtures are untouched.
@@ -140,8 +140,8 @@ const (
 	PureLiquidViscZero        = 0.26
 	PureLiquidStoFatFullG     = 3.0
 	PureLiquidStoFatZeroG     = 8.0
-	PureLiquidTransitBoostMax = 4.0
-	PureLiquidKemptBoostMax   = 0.50
+	PureLiquidTransitBoostMax = 1.5
+	PureLiquidKemptBoostMax   = 0.75
 )
 
 // Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):

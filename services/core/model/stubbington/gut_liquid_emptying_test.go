@@ -20,7 +20,7 @@ func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
 		}
 	})
 
-	t.Run("transit_boost_5x_and_monotonic_across_viscosity_and_fat_ramps", func(t *testing.T) {
+	t.Run("transit_boost_2_5x_and_monotonic_across_viscosity_and_fat_ramps", func(t *testing.T) {
 		transitFluxes := func(visc float64, src string, fatG float64) (fundusOut, grinding float64) {
 			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 			m.Gut.EnableCircadianGastric = false
@@ -38,11 +38,11 @@ func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
 
 		baseF, baseG := transitFluxes(0.0, "", 0.0)
 		liqF, liqG := transitFluxes(0.20, "llm_off", 0.0)
-		if math.Abs(liqF/baseF-5.0) > 1e-6 {
-			t.Errorf("expected 5.0x fundus transit boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqF/baseF, liqF, baseF)
+		if math.Abs(liqF/baseF-2.5) > 1e-6 {
+			t.Errorf("expected 2.5x fundus transit boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqF/baseF, liqF, baseF)
 		}
-		if math.Abs(liqG/baseG-5.0) > 1e-6 {
-			t.Errorf("expected 5.0x grinding boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqG/baseG, liqG, baseG)
+		if math.Abs(liqG/baseG-2.5) > 1e-6 {
+			t.Errorf("expected 2.5x grinding boost at visc=0.20, fat=0g; got %.6f (liq=%.2f base=%.2f)", liqG/baseG, liqG, baseG)
 		}
 
 		// Strictly monotonic smoothstep across visc in [0.20, 0.26]
@@ -68,7 +68,7 @@ func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
 		}
 	})
 
-	t.Run("kempt_boost_1_5x_only_for_tagged_low_fat_liquid", func(t *testing.T) {
+	t.Run("kempt_boost_1_75x_only_for_tagged_low_fat_liquid", func(t *testing.T) {
 		emptyingFlux := func(visc float64, src string, fatG float64, bg float64) float64 {
 			m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 			m.Gut.EnableCircadianGastric = false
@@ -85,11 +85,11 @@ func TestPureLiquidEmptyingSmoothRamps(t *testing.T) {
 			return -(derivs[StateQsto2Carb]) // -dQsto2/dt == kempt * Qsto2 when Qsto1_Antrum == 0
 		}
 
-		// At BG=110 with relaxed carbBrake + 1.50x kempt, liquid flux must be substantially higher than untagged.
+		// At BG=110 with relaxed carbBrake + 1.75x kempt, liquid flux must be substantially higher than untagged.
 		base := emptyingFlux(0.0, "", 0.0, 110.0)
 		liq := emptyingFlux(0.20, "llm_off", 0.0, 110.0)
-		if liq < base*1.50 {
-			t.Errorf("expected liquid emptying >= 1.50x untagged baseline, got liq=%.1f base=%.1f (ratio=%.3f)", liq, base, liq/base)
+		if liq < base*1.75 {
+			t.Errorf("expected liquid emptying >= 1.75x untagged baseline, got liq=%.1f base=%.1f (ratio=%.3f)", liq, base, liq/base)
 		}
 
 		// High viscosity (>=0.26) or high gastric fat (>=8g) must match untagged baseline (zero boost).
