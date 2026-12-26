@@ -141,6 +141,75 @@ func ClampFoodMatrixForMacros(lagMin, coupling, viscosity float64, in FoodMatrix
 	return lag, coup, visc
 }
 
+var staleLowViscDrinkHeadTokens = map[string]bool{
+	"coke": true, "pepsi": true, "sprite": true, "fanta": true, "shake": true,
+}
+
+var staleLowViscSolidSnackTokens = map[string]bool{
+	"cookie": true, "cracker": true, "chip": true, "pretzel": true, "taco": true,
+	"bun": true, "bread": true, "snack": true, "candy": true, "gummy": true,
+	"gummies": true, "chew": true, "chewy": true, "bar": true, "cereal": true,
+}
+
+var staleLowViscBakedTokens = map[string]bool{
+	"cookie": true, "bun": true, "bread": true, "pastry": true, "pastries": true,
+	"cake": true, "muffin": true, "brownie": true, "donut": true, "doughnut": true,
+	"croissant": true, "bagel": true, "scone": true, "biscuit": true, "roll": true,
+	"pie": true,
+}
+
+// ReclassifyStaleLowViscosity repairs legacy food-matrix entries tagged with
+// viscosity in (0, 0.25] before non-liquid viscosity bands were separated above
+// PureLiquidViscZero (0.26). Manual overrides and values outside (0, 0.25] are
+// left untouched.
+func ReclassifyStaleLowViscosity(name, category, physicalForm, servingDesc, ingredientsText, matrixSource string, viscosity float64) (newVisc float64, newForm string, changed bool) {
+	_ = servingDesc
+	if viscosity <= 0 || viscosity > 0.25 || strings.EqualFold(strings.TrimSpace(matrixSource), MatrixSourceManual) {
+		return viscosity, physicalForm, false
+	}
+
+	trimmedForm := strings.TrimSpace(physicalForm)
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	tokens := tokenizeFoodName(lowerName)
+
+	hasSolidSnack := false
+	hasBaked := false
+	for _, tok := range tokens {
+		sing := singularizeToken(tok)
+		if staleLowViscSolidSnackTokens[tok] || staleLowViscSolidSnackTokens[sing] {
+			hasSolidSnack = true
+		}
+		if staleLowViscBakedTokens[tok] || staleLowViscBakedTokens[sing] {
+			hasBaked = true
+		}
+	}
+
+	isDrinkHead := false
+	if len(tokens) > 0 {
+		head := tokens[len(tokens)-1]
+		isDrinkHead = staleLowViscDrinkHeadTokens[head] || staleLowViscDrinkHeadTokens[singularizeToken(head)]
+	}
+
+	lowerIng := strings.ToLower(ingredientsText)
+	hasLiquidIng := !hasSolidSnack && (strings.Contains(lowerIng, "carbonated water") ||
+		strings.Contains(lowerIng, "sparkling water") ||
+		strings.Contains(lowerIng, "juice from concentrate"))
+
+	isLiquid := strings.EqualFold(trimmedForm, PhysicalFormLiquid) ||
+		ClassifyPhysicalForm(name, category) == PhysicalFormLiquid ||
+		isDrinkHead ||
+		hasLiquidIng
+	if isLiquid {
+		return viscosity, PhysicalFormLiquid, !strings.EqualFold(trimmedForm, PhysicalFormLiquid)
+	}
+
+	targetVisc := 0.32
+	if hasBaked {
+		targetVisc = 0.55
+	}
+	return targetVisc, PhysicalFormSolid, viscosity != targetVisc || !strings.EqualFold(trimmedForm, PhysicalFormSolid)
+}
+
 // DefaultMatrixSourceForFood resolves default provenance from the underlying food
 // source and whether an ingredients list is present.
 func DefaultMatrixSourceForFood(foodSource, ingredientsText string) string {

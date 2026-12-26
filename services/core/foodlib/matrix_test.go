@@ -424,3 +424,40 @@ func TestHandlersAutoEnrichAndIngredientsScan(t *testing.T) {
 		t.Fatalf("expected manual matrix edit to stamp MatrixSourceManual, got %+v", afterManual)
 	}
 }
+
+func TestReclassifyStaleLowViscosity(t *testing.T) {
+	cases := []struct {
+		name      string
+		category  string
+		form      string
+		serving   string
+		ing       string
+		src       string
+		visc      float64
+		wantVisc  float64
+		wantForm  string
+		wantChgd  bool
+	}{
+		{"Coffee", "Uncategorized", "liquid", "1 cup", "", "llm_name_only", 0.15, 0.15, PhysicalFormLiquid, false},
+		{"Diet Coke", "Uncategorized", "solid", "1 can", "CARBONATED WATER, CARAMEL COLOR", "llm_off", 0.05, 0.05, PhysicalFormLiquid, true},
+		{"Mighty Mango Machine", "Uncategorized", "solid", "450 ml", "MANGO PUREE, APPLE JUICE FROM CONCENTRATE", "llm_off", 0.15, 0.15, PhysicalFormLiquid, true},
+		{"Blue Machine", "Uncategorized", "solid", "450 ml", "apple juice from concentrate, banana puree", "llm_off", 0.25, 0.25, PhysicalFormLiquid, true},
+		{"Vanilla Frosted Soft Sugar Cookies", "Uncategorized", "solid", "1 cookie", "Sugar, wheat flour", "llm_off", 0.25, 0.55, PhysicalFormSolid, true},
+		{"Hot Dog Buns", "Uncategorized", "solid", "1 bun", "", "llm_name_only", 0.25, 0.55, PhysicalFormSolid, true},
+		{"Fruit Snacks", "Uncategorized", "solid", "1 pouch", "WHOLE FRUIT PUREE, APPLE JUICE FROM CONCENTRATE", "llm_off", 0.15, 0.32, PhysicalFormSolid, true},
+		{"Blueberry Pomegranate Soft & Chewy", "Uncategorized", "solid", "3 pieces", "SUGAR, CORN SYRUP, FLOUR", "llm_scan", 0.15, 0.32, PhysicalFormSolid, true},
+		{"Cheerios", "Uncategorized", "solid", "37g", "", "llm_name_only", 0.25, 0.32, PhysicalFormSolid, true},
+		{"Mini Cheddar Cheese Sandwich Crackers", "Uncategorized", "solid", "13 crackers", "WHEAT FLOUR, OIL", "llm_scan", 0.20, 0.32, PhysicalFormSolid, true},
+		{"Cool Ranch Chips", "Uncategorized", "solid", "1 bag", "CORN, OIL", "llm_off", 0.20, 0.32, PhysicalFormSolid, true},
+		{"Fruit Snacks Manual", "Uncategorized", "solid", "1 pouch", "", MatrixSourceManual, 0.15, 0.15, "solid", false},
+		{"Already Above Band", "Uncategorized", "solid", "1 cookie", "", "llm_off", 0.30, 0.30, "solid", false},
+		{"Zero Viscosity", "Uncategorized", "solid", "1 serving", "", "llm_off", 0.0, 0.0, "solid", false},
+	}
+	for _, tc := range cases {
+		gotV, gotF, gotC := ReclassifyStaleLowViscosity(tc.name, tc.category, tc.form, tc.serving, tc.ing, tc.src, tc.visc)
+		if gotV != tc.wantVisc || gotF != tc.wantForm || gotC != tc.wantChgd {
+			t.Errorf("%q: got (%.2f, %q, %v), want (%.2f, %q, %v)",
+				tc.name, gotV, gotF, gotC, tc.wantVisc, tc.wantForm, tc.wantChgd)
+		}
+	}
+}

@@ -437,6 +437,7 @@ func configureDB(conn *sql.DB) {
 		log.Printf("Failed to initialize food matrix snapshot columns on meals/links: %v", err)
 	}
 	applyStaleLowGIBackfillMigration(conn)
+	applyStaleLowViscosityBackfillMigration(conn)
 
 	// Track A: additive, versioned, reversible basal telemetry schema (shadow
 	// collection). Unlike the legacy statements above, this migration is checked:
@@ -4703,6 +4704,163 @@ func applyStaleLowGIBackfillMigration(conn *sql.DB) {
 		return
 	}
 	log.Printf("[Migration] Backfilled stale low-GI rows: foods=%d meals=%d", len(foodUpds), len(mealUpds))
+}
+
+const staleLowViscosityBackfillMigrationID = "stale_low_viscosity_backfill_v1_2026_12_26"
+
+// applyStaleLowViscosityBackfillMigration runs once per SQLite DB to repair
+// legacy food-matrix entries tagged with viscosity in (0, 0.25] before
+// non-liquid viscosity bands were separated above PureLiquidViscZero (0.26).
+// Manual overrides are preserved, matching meal_food_links rows are synced, and
+// linked meals.viscosity snapshots are recomputed via macro-weighted aggregation.
+func applyStaleLowViscosityBackfillMigration(conn *sql.DB) {
+	if conn == nil {
+		return
+	}
+	if _, err := conn.Exec(`CREATE TABLE IF NOT EXISTS core_migrations (
+		name TEXT PRIMARY KEY,
+		applied_at DATETIME NOT NULL
+	)`); err != nil {
+		return
+	}
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM core_migrations WHERE name = ?`, staleLowViscosityBackfillMigrationID).Scan(&count); err != nil || count > 0 {
+		return
+	}
+
+	type foodUpd struct {
+		id          int
+		newVisc     float64
+		newForm     string
+		viscChanged bool
+	}
+
+	var foodUpds []foodUpd
+	fRows, err := conn.Query(`
+		SELECT id, name, COALESCE(category,''), COALESCE(physical_form,''),
+		       COALESCE(serving_desc,''), COALESCE(ingredients_text,''),
+		       COALESCE(matrix_source,''), viscosity
+		FROM foods
+		WHERE viscosity IS NOT NULL AND viscosity > 0 AND viscosity <= 0.25`)
+	if err != nil {
+		return
+	}
+	for fRows.Next() {
+		var id int
+		var name, cat, form, srv, ing, src string
+		var oldVisc float64
+		if fRows.Scan(&id, &name, &cat, &form, &srv, &ing, &src, &oldVisc) != nil {
+			continue
+		}
+		newVisc, newForm, changed := foodlib.ReclassifyStaleLowViscosity(name, cat, form, srv, ing, src, oldVisc)
+		if !changed {
+			continue
+		}
+		foodUpds = append(foodUpds, foodUpd{
+			id:          id,
+			newVisc:     newVisc,
+			newForm:     newForm,
+			viscChanged: newVisc != oldVisc,
+		})
+	}
+	fRows.Close()
+
+	tx, err := conn.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+
+	affectedMealIDs := make(map[int]struct{})
+	var linksUpdated int64
+	for _, u := range foodUpds {
+		if _, err := tx.Exec(`UPDATE foods SET viscosity = ?, physical_form = ? WHERE id = ?`, u.newVisc, u.newForm, u.id); err != nil {
+			log.Printf("[Migration] stale low-viscosity food update failed (id=%d): %v", u.id, err)
+			return
+		}
+		if !u.viscChanged {
+			continue
+		}
+		res, err := tx.Exec(`UPDATE meal_food_links SET viscosity = ? WHERE food_id = ? AND COALESCE(viscosity, -1) != ?`, u.newVisc, u.id, u.newVisc)
+		if err != nil {
+			log.Printf("[Migration] stale low-viscosity link update failed (food_id=%d): %v", u.id, err)
+			return
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			linksUpdated += n
+		}
+		mRows, err := tx.Query(`SELECT DISTINCT meal_id FROM meal_food_links WHERE food_id = ?`, u.id)
+		if err != nil {
+			log.Printf("[Migration] stale low-viscosity meal lookup failed (food_id=%d): %v", u.id, err)
+			return
+		}
+		for mRows.Next() {
+			var mid int
+			if mRows.Scan(&mid) == nil {
+				affectedMealIDs[mid] = struct{}{}
+			}
+		}
+		mRows.Close()
+	}
+
+	var mealsUpdated int64
+	for mealID := range affectedMealIDs {
+		cRows, err := tx.Query(`
+			SELECT l.servings, f.carbs_g, f.fat_g, f.protein_g,
+			       l.solid_lag_min, l.matrix_coupling, l.viscosity,
+			       COALESCE(l.ingredients_text,''), COALESCE(l.matrix_source,'')
+			FROM meal_food_links l
+			JOIN foods f ON f.id = l.food_id
+			WHERE l.meal_id = ?`, mealID)
+		if err != nil {
+			log.Printf("[Migration] stale low-viscosity component query failed (meal_id=%d): %v", mealID, err)
+			return
+		}
+		var comps []foodlib.MealMatrixComponent
+		for cRows.Next() {
+			var c foodlib.MealMatrixComponent
+			var lag, coup, visc sql.NullFloat64
+			if cRows.Scan(&c.Servings, &c.CarbsG, &c.FatG, &c.ProteinG, &lag, &coup, &visc, &c.IngredientsText, &c.MatrixSource) != nil {
+				continue
+			}
+			if lag.Valid {
+				v := lag.Float64
+				c.SolidLagMin = &v
+			}
+			if coup.Valid {
+				v := coup.Float64
+				c.MatrixCoupling = &v
+			}
+			if visc.Valid {
+				v := visc.Float64
+				c.Viscosity = &v
+			}
+			comps = append(comps, c)
+		}
+		cRows.Close()
+
+		snap := foodlib.ComputeWeightedMealMatrixSnapshot(comps)
+		if snap.Viscosity == nil {
+			continue
+		}
+		res, err := tx.Exec(`UPDATE meals SET viscosity = ? WHERE id = ? AND COALESCE(viscosity, -1) != ?`, *snap.Viscosity, mealID, *snap.Viscosity)
+		if err != nil {
+			log.Printf("[Migration] stale low-viscosity meal update failed (meal_id=%d): %v", mealID, err)
+			return
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			mealsUpdated += n
+		}
+	}
+
+	if _, err := tx.Exec(`INSERT INTO core_migrations (name, applied_at) VALUES (?, ?)`,
+		staleLowViscosityBackfillMigrationID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	log.Printf("[Migration] Backfilled stale low-viscosity rows: foods=%d links=%d meals=%d", len(foodUpds), linksUpdated, mealsUpdated)
 }
 
 // FetchChampionParameters fetches the current valid champion tuning parameters from the database.
