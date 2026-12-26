@@ -212,9 +212,13 @@ func ComputeStubbingtonCOBG(s []float64) float64 {
 	if len(s) <= stubbington.StateQsto_LipidBound {
 		return 0
 	}
-	cobG := (s[stubbington.StateQsto1Carb] + s[stubbington.StateQsto1_Antrum] +
+	cobMg := s[stubbington.StateQsto1Carb] + s[stubbington.StateQsto1_Antrum] +
 		s[stubbington.StateQsto_LipidBound] + s[stubbington.StateQsto2Carb] +
-		s[stubbington.StateQgutCarb]) / 1000.0
+		s[stubbington.StateQgutCarb]
+	if len(s) > stubbington.StateQstoLiq2Carb {
+		cobMg += s[stubbington.StateQstoLiqCarb] + s[stubbington.StateQstoLiq2Carb]
+	}
+	cobG := cobMg / 1000.0
 	if cobG < 0 {
 		return 0
 	}

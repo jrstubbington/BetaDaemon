@@ -119,8 +119,10 @@ const (
 	// ─── Stress Response ODEs (New) ─────────────────────────────────────
 	StateCortisol      // 45: Cortisol effect from prolonged insulin deficiency (dimensionless)
 	StateSympTolerance // 46: Slow sympathetic receptor desensitization / withdrawal state (dimensionless)
+	StateQstoLiqCarb   // 47: Liquid-phase stomach carb pool stage 1 (Magenstrasse, mg)
+	StateQstoLiq2Carb  // 48: Pre-pyloric liquid-phase stomach carb pool stage 2 (mg)
 
-	NumStates // 47: Total number of ODE state variables
+	NumStates // 49: Total number of ODE state variables
 )
 
 // =============================================================================

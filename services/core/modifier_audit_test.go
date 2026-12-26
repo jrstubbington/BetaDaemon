@@ -492,6 +492,7 @@ func snapshotModelDiagnostics(sm *stubbington.StubbingtonModel, cfg modifierAudi
 	}
 	cob := (sm.State[stubbington.StateQsto1Carb] + sm.State[stubbington.StateQsto1_Antrum] +
 		sm.State[stubbington.StateQsto_LipidBound] + sm.State[stubbington.StateQsto2Carb] +
+		sm.State[stubbington.StateQstoLiqCarb] + sm.State[stubbington.StateQstoLiq2Carb] +
 		sm.State[stubbington.StateQgutCarb]) / 1000.0
 	return dec8DiagSnap{
 		Set:            true,

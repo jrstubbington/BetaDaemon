@@ -49,11 +49,15 @@ func ModelCOBG(physModel solver.Model) float64 {
 		if len(s) <= stubbington.StateQsto_LipidBound {
 			return 0
 		}
-		cob := (s[stubbington.StateQsto1Carb] +
+		cobMg := s[stubbington.StateQsto1Carb] +
 			s[stubbington.StateQsto1_Antrum] +
 			s[stubbington.StateQsto_LipidBound] +
 			s[stubbington.StateQsto2Carb] +
-			s[stubbington.StateQgutCarb]) / 1000.0
+			s[stubbington.StateQgutCarb]
+		if len(s) > stubbington.StateQstoLiq2Carb {
+			cobMg += s[stubbington.StateQstoLiqCarb] + s[stubbington.StateQstoLiq2Carb]
+		}
+		cob := cobMg / 1000.0
 		if cob < 0 {
 			return 0
 		}

@@ -441,7 +441,7 @@ func mapStateToTrajectoryState(timeMin int, m solver.Model) TrajectoryState {
 			TimeMin:       timeMin,
 			IOB:           reportedIOB,
 			COB:           totalCOB,
-			GutStomach:    (state[stubbington.StateQsto1Carb] + state[stubbington.StateQsto1_Antrum] + state[stubbington.StateQsto_LipidBound] + state[stubbington.StateQsto2Carb]) / 1000.0,
+			GutStomach:    (state[stubbington.StateQsto1Carb] + state[stubbington.StateQsto1_Antrum] + state[stubbington.StateQsto_LipidBound] + state[stubbington.StateQsto2Carb] + state[stubbington.StateQstoLiqCarb] + state[stubbington.StateQstoLiq2Carb]) / 1000.0,
 			GutIntestine:  state[stubbington.StateQgutCarb] / 1000.0,
 			Subq1:         state[stubbington.StateT1] / 6000.0,
 			Subq2:         totalDepot / 6000.0,

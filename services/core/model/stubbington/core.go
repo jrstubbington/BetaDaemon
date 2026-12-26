@@ -1865,7 +1865,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		XReceptor:        s[StateXReceptor],
 		I:                insOut.I,
 		Rup:              s[StateRup],
-		Qsto:             s[StateQsto1Carb] + s[StateQsto2Carb],
+		Qsto:             s[StateQsto1Carb] + s[StateQsto2Carb] + s[StateQstoLiqCarb] + s[StateQstoLiq2Carb],
 		Qgut:             s[StateQgutCarb],
 		TotalDepot:       insOut.TotalDepot,
 		GPortal:          s[StateGPortal],
@@ -2078,7 +2078,7 @@ func (m *StubbingtonModel) GetActivityLevelValue() float64 { return m.ActivityLe
 // GetActiveFood returns total active gut mass (mg) for sensor guard threshold adjustment.
 func (m *StubbingtonModel) GetActiveFood() float64 {
 	s := m.State
-	return s[StateQsto1Carb] + s[StateQsto2Carb] + s[StateQgutCarb] +
+	return s[StateQsto1Carb] + s[StateQsto2Carb] + s[StateQstoLiqCarb] + s[StateQstoLiq2Carb] + s[StateQgutCarb] +
 		s[StateQstoFat] + s[StateQgutFat] +
 		s[StateQstoProt]
 }

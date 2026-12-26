@@ -187,6 +187,8 @@ func ComputeBioStats(in BioStatsInput) *BioStatSuite {
 		s[stubbington.StateQsto1_Antrum] +
 		s[stubbington.StateQsto_LipidBound] +
 		s[stubbington.StateQsto2Carb] +
+		s[stubbington.StateQstoLiqCarb] +
+		s[stubbington.StateQstoLiq2Carb] +
 		s[stubbington.StateQgutCarb] +
 		s[stubbington.StateQstoFat] +
 		s[stubbington.StateQgutFat] +

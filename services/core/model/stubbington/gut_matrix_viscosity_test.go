@@ -79,13 +79,13 @@ func TestMatrixViscosityDecoupledCarbEmptyingAndFatParity(t *testing.T) {
 			mHigh.GetBG(), mBase.GetBG())
 	}
 
-	// Low viscosity (0.20, e.g., Doritos/crackers) on a heavy-brake stomach
-	// (PyloricBrake=0.78, fat=60g) must accelerate carb emptying while leaving
-	// QstoFat/QstoProt derivatives and LipidBound capture untouched.
+	// Low viscosity (0.30, crisp/extruded solid snacks above PureLiquidViscZero=0.26)
+	// on a heavy-brake stomach (PyloricBrake=0.78, fat=60g) must accelerate carb emptying
+	// while leaving QstoFat/QstoProt derivatives and LipidBound capture untouched.
 	mLow := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 	mLow.Gut.FatBrakeScale = 1.25
 	mLow.State[StatePyloricBrake] = 0.78
-	mLow.AddMealWithViscosity(70.0, 10.0, 60.0, 12.0, 3.0, 55.0, 0.20, "llm_scan")
+	mLow.AddMealWithViscosity(70.0, 10.0, 60.0, 12.0, 3.0, 55.0, 0.30, "llm_scan")
 
 	lbBaseModel := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 	lbBaseModel.Gut.FatBrakeScale = 1.25
@@ -128,24 +128,24 @@ func TestMatrixViscosityStackedBlendingCloneAndPending(t *testing.T) {
 	if !m.Gut.ActiveMatrixValid || math.Abs(m.Gut.ActiveViscosity-0.60) > 1e-9 {
 		t.Fatalf("first meal active viscosity: got valid=%v visc=%.4f", m.Gut.ActiveMatrixValid, m.Gut.ActiveViscosity)
 	}
-	// Stack a 60g low-viscosity meal immediately -> exact carb-weighted mean = 0.40.
-	m.AddMealWithViscosity(60.0, 0.0, 20.0, 10.0, 0.0, 55.0, 0.20, "llm_scan")
-	if math.Abs(m.Gut.ActiveViscosity-0.40) > 1e-6 {
-		t.Fatalf("stacked carb-weighted viscosity: got %.6f want 0.400000", m.Gut.ActiveViscosity)
+	// Stack a 60g low-viscosity solid snack (0.30) immediately -> exact carb-weighted mean = 0.45.
+	m.AddMealWithViscosity(60.0, 0.0, 20.0, 10.0, 0.0, 55.0, 0.30, "llm_scan")
+	if math.Abs(m.Gut.ActiveViscosity-0.45) > 1e-6 {
+		t.Fatalf("stacked carb-weighted viscosity: got %.6f want 0.450000", m.Gut.ActiveViscosity)
 	}
 
 	// Clone must preserve ActiveMatrixValid / ActiveViscosity.
 	cl := m.Clone().(*StubbingtonModel)
-	if !cl.Gut.ActiveMatrixValid || math.Abs(cl.Gut.ActiveViscosity-0.40) > 1e-6 {
+	if !cl.Gut.ActiveMatrixValid || math.Abs(cl.Gut.ActiveViscosity-0.45) > 1e-6 {
 		t.Fatalf("Clone did not preserve active viscosity: valid=%v visc=%.6f", cl.Gut.ActiveMatrixValid, cl.Gut.ActiveViscosity)
 	}
 
 	// Pending planned-meal viscosity applies across AddMealChunk (Log & Optimize path).
 	mc := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
-	mc.SetPendingMealViscosity(0.20, "llm_scan")
+	mc.SetPendingMealViscosity(0.30, "llm_scan")
 	mc.AddMealChunk(30.0, 0.0, 15.0, 5.0, 0.0, 55.0, 30.0, 50.0)
 	mc.AddMealChunk(30.0, 0.0, 15.0, 5.0, 0.0, 55.0, 30.0, 50.0)
-	if !mc.Gut.ActiveMatrixValid || math.Abs(mc.Gut.ActiveViscosity-0.20) > 1e-6 {
+	if !mc.Gut.ActiveMatrixValid || math.Abs(mc.Gut.ActiveViscosity-0.30) > 1e-6 {
 		t.Fatalf("AddMealChunk did not apply pending viscosity: valid=%v visc=%.6f", mc.Gut.ActiveMatrixValid, mc.Gut.ActiveViscosity)
 	}
 	mc.SetPendingMealViscosity(0.0, "")
@@ -162,15 +162,15 @@ func TestMatrixViscosityUntaggedDilutesActiveState(t *testing.T) {
 		t.Fatalf("empty stomach untagged meal must stay inactive: valid=%v visc=%.4f", mEmpty.Gut.ActiveMatrixValid, mEmpty.Gut.ActiveViscosity)
 	}
 
-	// 2. Active low viscosity (0.20, 20g in stomach) + untagged 80g meal ->
-	//    carb-weighted blend toward MatrixViscosityNeutralRef (0.55): (0.20*20 + 0.55*80)/100 = 0.48.
+	// 2. Active low-viscosity solid snack (0.30, 20g in stomach) + untagged 80g meal ->
+	//    carb-weighted blend toward MatrixViscosityNeutralRef (0.55): (0.30*20 + 0.55*80)/100 = 0.50.
 	mLow := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
-	mLow.AddMealWithViscosity(20.0, 0.0, 5.0, 5.0, 0.0, 55.0, 0.20, "llm_scan")
+	mLow.AddMealWithViscosity(20.0, 0.0, 5.0, 5.0, 0.0, 55.0, 0.30, "llm_scan")
 	mLow.AddMealWithViscosity(80.0, 0.0, 5.0, 5.0, 0.0, 60.0, 0.0, "")
 	if !mLow.Gut.ActiveMatrixValid {
 		t.Fatalf("expected ActiveMatrixValid=true while stomach retains carbs")
 	}
-	wantLow := (0.20*20.0 + MatrixViscosityNeutralRef*80.0) / 100.0
+	wantLow := (0.30*20.0 + MatrixViscosityNeutralRef*80.0) / 100.0
 	if math.Abs(mLow.Gut.ActiveViscosity-wantLow) > 1e-6 {
 		t.Fatalf("untagged dilution of low-viscosity state: got %.6f want %.6f", mLow.Gut.ActiveViscosity, wantLow)
 	}

@@ -162,3 +162,30 @@ func TestEnKFCOBGateSiteChangeGraceWindowAndClone(t *testing.T) {
 		t.Fatalf("expected grace steps clamped at 0, got %d", f.siteChangeISMGraceSteps)
 	}
 }
+
+func TestEnKFCOBGateAndComputeCOBIncludeLiquidPools(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	obsTime := t0.Add(5 * time.Minute)
+
+	fasting := newCOBGateTestEnsemble(t, 0.0, t0)
+	liqCOB := newCOBGateTestEnsemble(t, 0.0, t0)
+	for _, sm := range liqCOB.Models {
+		sm.State[stubbington.StateQstoLiqCarb] = 35000.0
+		sm.State[stubbington.StateQstoLiq2Carb] = 25000.0
+		if got := ComputeStubbingtonCOB(sm.State); math.Abs(got-60.0) > 1e-6 {
+			t.Fatalf("ComputeStubbingtonCOB(liquid 35+25g) = %.4f, want 60.0", got)
+		}
+	}
+
+	deltaFasting := applyTestInnovation(fasting, obsTime, 25.0)
+	deltaLiq := applyTestInnovation(liqCOB, obsTime, 25.0)
+	if math.Abs(deltaFasting) < 1e-4 {
+		t.Fatalf("expected non-zero fasting ISM shift, got %.6f", deltaFasting)
+	}
+	expectedRatio := 1.0 / (1.0 + math.Pow(60.0/ismCOBGateHalfSatG, 2))
+	gotRatio := deltaLiq / deltaFasting
+	if math.Abs(gotRatio-expectedRatio) > 0.05 {
+		t.Fatalf("liquid high-COB attenuation ratio = %.3f, want ~%.3f (fasting=%.5f, liq=%.5f)",
+			gotRatio, expectedRatio, deltaFasting, deltaLiq)
+	}
+}

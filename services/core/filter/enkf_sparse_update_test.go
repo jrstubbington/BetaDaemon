@@ -17,19 +17,21 @@ var sparseUpdateTestParams = []float64{0.855, 1.134, 0.880, 1.0, 1.0, 0.0, 1.0, 
 // hiddenStateSnapshot captures every slow/structural hidden quantity that a
 // sparse observation must NOT rewrite: online ISM (Params.ISM plus the
 // disposal/hepatic copies SetOnlineISM propagates), EGP offset, insulin
-// action states X/Xs, and all five gut carbohydrate pools.
+// action states X/Xs, and all seven gut carbohydrate pools.
 type hiddenStateSnapshot struct {
-	ism       []float64
-	liverISM  []float64
-	vmxMuscle []float64
-	egpOffset []float64
-	x         []float64
-	xs        []float64
-	qgutCarb  []float64
-	qsto1Carb []float64
-	qsto1Antr []float64
-	qstoLipid []float64
-	qsto2Carb []float64
+	ism        []float64
+	liverISM   []float64
+	vmxMuscle  []float64
+	egpOffset  []float64
+	x          []float64
+	xs         []float64
+	qgutCarb   []float64
+	qsto1Carb  []float64
+	qsto1Antr  []float64
+	qstoLipid  []float64
+	qsto2Carb  []float64
+	qstoLiq1   []float64
+	qstoLiq2   []float64
 }
 
 func snapshotHiddenStates(f *EnKF) hiddenStateSnapshot {
@@ -46,6 +48,8 @@ func snapshotHiddenStates(f *EnKF) hiddenStateSnapshot {
 		qsto1Antr: make([]float64, n),
 		qstoLipid: make([]float64, n),
 		qsto2Carb: make([]float64, n),
+		qstoLiq1:  make([]float64, n),
+		qstoLiq2:  make([]float64, n),
 	}
 	for i, sm := range f.Models {
 		s.ism[i] = sm.Params.ISM
@@ -59,6 +63,8 @@ func snapshotHiddenStates(f *EnKF) hiddenStateSnapshot {
 		s.qsto1Antr[i] = sm.State[stubbington.StateQsto1_Antrum]
 		s.qstoLipid[i] = sm.State[stubbington.StateQsto_LipidBound]
 		s.qsto2Carb[i] = sm.State[stubbington.StateQsto2Carb]
+		s.qstoLiq1[i] = sm.State[stubbington.StateQstoLiqCarb]
+		s.qstoLiq2[i] = sm.State[stubbington.StateQstoLiq2Carb]
 	}
 	return s
 }
@@ -99,6 +105,12 @@ func (s hiddenStateSnapshot) assertUnchanged(t *testing.T, f *EnKF, label string
 		}
 		if now.qsto2Carb[i] != s.qsto2Carb[i] {
 			t.Errorf("%s: member %d StateQsto2Carb changed across sparse assimilation: %.6f -> %.6f", label, i, s.qsto2Carb[i], now.qsto2Carb[i])
+		}
+		if now.qstoLiq1[i] != s.qstoLiq1[i] {
+			t.Errorf("%s: member %d StateQstoLiqCarb changed across sparse assimilation: %.6f -> %.6f", label, i, s.qstoLiq1[i], now.qstoLiq1[i])
+		}
+		if now.qstoLiq2[i] != s.qstoLiq2[i] {
+			t.Errorf("%s: member %d StateQstoLiq2Carb changed across sparse assimilation: %.6f -> %.6f", label, i, s.qstoLiq2[i], now.qstoLiq2[i])
 		}
 	}
 }

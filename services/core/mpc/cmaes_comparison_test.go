@@ -29,6 +29,7 @@ func stubbingtonCOB(sm *stubbington.StubbingtonModel) float64 {
 	s := sm.State
 	return (s[stubbington.StateQsto1Carb] + s[stubbington.StateQsto1_Antrum] +
 		s[stubbington.StateQsto_LipidBound] + s[stubbington.StateQsto2Carb] +
+		s[stubbington.StateQstoLiqCarb] + s[stubbington.StateQstoLiq2Carb] +
 		s[stubbington.StateQgutCarb]) / 1000.0
 }
 

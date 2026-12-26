@@ -127,21 +127,22 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
-// Pure-liquid gastric emptying constants (C¹ smoothstep):
-// Low-viscosity, near-zero-fat liquids (e.g., juice/smoothie with visc <= 0.20,
-// QstoFat <= 3g) undergo finite accelerated fundus→antrum→Qsto2 transit (up to
-// 2.5× via 1 + PureLiquidTransitBoostMax) instead of instant Qsto2 teleportation,
-// and empty up to 1.75× faster with relaxed carbBrake and hyperglycemic slowing.
-// Smoothly tapers to zero over visc in [0.20, 0.26] and QstoFat in [3, 8]g;
-// strictly gated on ActiveMatrixValid so untagged meals and clinical guardrail
-// fixtures are untouched.
+// Two-stage liquid-phase stomach (Magenstrasse) constants (TP2_08_07):
+// Low-viscosity tagged liquids (visc <= 0.20, tapering smoothly to 0 at 0.26)
+// bypass solid antral grinding via an independent 2-stage liquid cascade
+// StateQstoLiqCarb → StateQstoLiq2Carb → StateQgutCarb, producing zero
+// instantaneous duodenal flux at t=0+, preserving solid ActiveViscosity
+// untouched, and applying smooth Hill-2 gastric fat braking (HS=12g, floor=0.20)
+// with un-damped low-fat glycemicMotility across QstoFat in [3, 8]g.
 const (
-	PureLiquidViscFull        = 0.20
-	PureLiquidViscZero        = 0.26
-	PureLiquidStoFatFullG     = 3.0
-	PureLiquidStoFatZeroG     = 8.0
-	PureLiquidTransitBoostMax = 1.5
-	PureLiquidKemptBoostMax   = 0.75
+	PureLiquidViscFull       = 0.20
+	PureLiquidViscZero       = 0.26
+	PureLiquidStoFatFullG    = 3.0
+	PureLiquidStoFatZeroG    = 8.0
+	LiquidPhaseTransitK      = 0.08
+	LiquidPhaseEmptyingK     = 0.07
+	LiquidPhaseFatHalfSatG   = 12.0
+	LiquidPhaseFatBrakeFloor = 0.20
 )
 
 // Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):
@@ -319,6 +320,71 @@ func (g *GutSubsystem) blendActiveViscosity(state []float64, newCarbsG, viscosit
 	g.ActiveViscosity = (g.ActiveViscosity*existingStoCarbG + viscosity*newCarbsG) / wTot
 }
 
+func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, viscosity float64, matrixSource string, totalMealFatG, totalMealSolidG float64) (float64, bool) {
+	if matrixSource == "" || viscosity <= 0 || viscosity >= PureLiquidViscZero || totalCarbs <= 0 {
+		return 0, false
+	}
+	liqFrac := 1.0 - smoothstep01((viscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
+	if liqFrac <= 0 {
+		return 0, false
+	}
+	preCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQstoLiqCarb] + state[StateQstoLiq2Carb] + state[StateQgutCarb]) / 1000.0
+	preGutG := state[StateQgutCarb] / 1000.0
+	liqCarbsG := totalCarbs * liqFrac
+	solidCarbsG := totalCarbs - liqCarbsG
+	state[StateQstoLiqCarb] += liqCarbsG * 1000.0
+
+	// Preserve dynamic GI (Kabs), FiberSlowing, and carb TEF across the full meal
+	// while keeping solid ActiveViscosity un-diluted by pure liquids.
+	g.updateCarbAbsorptionMods(preCarbG, preGutG, totalCarbs, fiber, glycemicIndex)
+	liqTEF := liqCarbsG * 4.0 * 0.075
+	if solidCarbsG <= 1e-6 {
+		return liqTEF + g.addMealWithMealContextOpts(state, 0, 0, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG, true), true
+	}
+	solidSugars := sugars * (solidCarbsG / totalCarbs)
+	g.blendActiveViscosity(state, solidCarbsG, viscosity, matrixSource)
+	return liqTEF + g.addMealWithMealContextOpts(state, solidCarbsG, solidSugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG, true), true
+}
+
+func (g *GutSubsystem) updateCarbAbsorptionMods(existingCarbG, existingGutG, totalCarbs, fiber, glycemicIndex float64) {
+	if totalCarbs <= 0 {
+		return
+	}
+	if g.EnableDynamicGI {
+		targetKabs := g.BaseKabs
+		if glycemicIndex > 0 {
+			targetKabs = g.BaseKabs * GIToKabsMultiplier(glycemicIndex)
+		}
+
+		if existingCarbG <= 1.0 {
+			g.Kabs = targetKabs
+		} else {
+			curKabs := g.Kabs
+			if curKabs <= 0 {
+				curKabs = g.BaseKabs
+			}
+			kabsWeight := existingGutG
+			if kabsWeight <= 1.0 {
+				kabsWeight = existingCarbG
+			}
+			g.Kabs = (curKabs*kabsWeight + targetKabs*totalCarbs) / (kabsWeight + totalCarbs)
+		}
+	}
+
+	// Fiber: modifies carb absorption rate (viscosity slowing)
+	targetFiberSlowing := 0.0
+	if fiber > 0 {
+		fiberRatio := fiber / totalCarbs
+		// Max 35% reduction at very high fiber (>0.5 g fiber per g carb)
+		targetFiberSlowing = 0.35 * fiberRatio / (fiberRatio + 0.3)
+	}
+	if existingCarbG <= 1.0 {
+		g.FiberSlowing = targetFiberSlowing
+	} else {
+		g.FiberSlowing = (g.FiberSlowing*existingCarbG + targetFiberSlowing*totalCarbs) / (existingCarbG + totalCarbs)
+	}
+}
+
 // AddMealWithViscosity blends optional stored food-matrix viscosity into the active
 // stomach state before calling AddMealWithMealContext. Strictly falls back to baseline
 // AddMeal behavior when matrixSource == "" or viscosity <= 0.
@@ -327,11 +393,16 @@ func (g *GutSubsystem) AddMealWithViscosity(state []float64, totalCarbs, sugars,
 	prevPendingVisc := g.PendingMealViscosity
 	g.PendingMealMatrixValid = false
 	g.PendingMealViscosity = 0
+	defer func() {
+		g.PendingMealMatrixValid = prevPendingValid
+		g.PendingMealViscosity = prevPendingVisc
+	}()
+
+	if tef, ok := g.routeLiquidMeal(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, viscosity, matrixSource, 0, 0); ok {
+		return tef
+	}
 	g.blendActiveViscosity(state, totalCarbs, viscosity, matrixSource)
-	tef := g.AddMealWithMealContext(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, 0, 0)
-	g.PendingMealMatrixValid = prevPendingValid
-	g.PendingMealViscosity = prevPendingVisc
-	return tef
+	return g.AddMealWithMealContext(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, 0, 0)
 }
 
 // AddMealWithMealContext partitions a meal chunk using meal-level fat and solid mass context
@@ -339,12 +410,28 @@ func (g *GutSubsystem) AddMealWithViscosity(state []float64, totalCarbs, sugars,
 // a single unchunked meal call. When totalMealFatG == 0 (legacy 6-arg callers), it falls back
 // to cumulative stomach fat (StateQstoFat/1000 + fat) and re-equilibrates existing fundus carbs.
 func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG float64) float64 {
-	if g.PendingMealMatrixValid && totalCarbs > 0 {
+	return g.addMealWithMealContextOpts(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG, false)
+}
+
+func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG float64, skipCarbMods bool) float64 {
+	if !skipCarbMods && g.PendingMealMatrixValid && totalCarbs > 0 {
+		prevPendingValid := g.PendingMealMatrixValid
+		prevPendingVisc := g.PendingMealViscosity
+		if prevPendingVisc > 0 && prevPendingVisc < PureLiquidViscZero {
+			g.PendingMealMatrixValid = false
+			g.PendingMealViscosity = 0
+			tef, ok := g.routeLiquidMeal(state, totalCarbs, sugars, fat, protein, fiber, glycemicIndex, prevPendingVisc, "pending", totalMealFatG, totalMealSolidG)
+			g.PendingMealMatrixValid = prevPendingValid
+			g.PendingMealViscosity = prevPendingVisc
+			if ok {
+				return tef
+			}
+		}
 		g.blendActiveViscosity(state, totalCarbs, g.PendingMealViscosity, "pending")
 	}
 	// Capture active remaining carb mass BEFORE adding the new chunk so modifier
 	// resets and cross-meal blending reflect true pre-meal gut/stomach state.
-	existingCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQgutCarb]) / 1000.0
+	existingCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQstoLiqCarb] + state[StateQstoLiq2Carb] + state[StateQgutCarb]) / 1000.0
 	existingGutG := state[StateQgutCarb] / 1000.0
 
 	// Partition carbs and apply bioavailability F (fraction that passes gut barrier)
@@ -482,8 +569,7 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
-	// Pure liquids accelerate finite Qsto1→Qsto2 transit in ComputeDerivatives (liqGate)
-	// rather than teleporting instantaneously into StateQsto2Carb at t=0.
+	// Low-viscosity tagged liquids enter the independent 2-stage cascade in routeLiquidMeal.
 	state[StateQsto1Carb] += freeCarbs * 1000.0
 	state[StateQsto2Carb] += liquidSugar * 1000.0
 
@@ -513,40 +599,8 @@ func (g *GutSubsystem) AddMealWithMealContext(state []float64, totalCarbs, sugar
 	}
 
 	// Apply GI and fiber modulation (GI governs intestinal Kabs only; zero-carb meals leave existing carb modifiers untouched)
-	if totalCarbs > 0 {
-		if g.EnableDynamicGI {
-			targetKabs := g.BaseKabs
-			if glycemicIndex > 0 {
-				targetKabs = g.BaseKabs * GIToKabsMultiplier(glycemicIndex)
-			}
-
-			if existingCarbG <= 1.0 {
-				g.Kabs = targetKabs
-			} else {
-				curKabs := g.Kabs
-				if curKabs <= 0 {
-					curKabs = g.BaseKabs
-				}
-				kabsWeight := existingGutG
-				if kabsWeight <= 1.0 {
-					kabsWeight = existingCarbG
-				}
-				g.Kabs = (curKabs*kabsWeight + targetKabs*totalCarbs) / (kabsWeight + totalCarbs)
-			}
-		}
-
-		// Fiber: modifies carb absorption rate (viscosity slowing)
-		targetFiberSlowing := 0.0
-		if fiber > 0 {
-			fiberRatio := fiber / totalCarbs
-			// Max 35% reduction at very high fiber (>0.5 g fiber per g carb)
-			targetFiberSlowing = 0.35 * fiberRatio / (fiberRatio + 0.3)
-		}
-		if existingCarbG <= 1.0 {
-			g.FiberSlowing = targetFiberSlowing
-		} else {
-			g.FiberSlowing = (g.FiberSlowing*existingCarbG + targetFiberSlowing*totalCarbs) / (existingCarbG + totalCarbs)
-		}
+	if totalCarbs > 0 && !skipCarbMods {
+		g.updateCarbAbsorptionMods(existingCarbG, existingGutG, totalCarbs, fiber, glycemicIndex)
 	}
 
 	// Gastric flush: liquid sugars wash down delayed solid chyme.
@@ -594,7 +648,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Read FFA state
 	FFA := state[StatePlasmaFFA]
 
-	Qsto := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2
+	// Read independent liquid-phase stomach carb pools (Magenstrasse)
+	QstoLiq1 := state[StateQstoLiqCarb]
+	QstoLiq2 := state[StateQstoLiq2Carb]
+	QstoLiq := QstoLiq1 + QstoLiq2
+
+	Qsto := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoLiq
 
 	// =====================================================================
 	// CARB STREAM: Solid → Liquid → Gut → Portal → Systemic
@@ -621,16 +680,10 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	stoFatG := QstoFat / 1000.0
-	liqGate := 0.0
-	if g.ActiveMatrixValid && g.ActiveViscosity < PureLiquidViscZero && stoFatG < PureLiquidStoFatZeroG {
-		vGate := 1.0 - smoothstep01((g.ActiveViscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
-		fGate := 1.0 - smoothstep01((stoFatG-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
-		liqGate = vGate * fGate
-	}
 
 	carbBrake := 0.0
 	if Qgut > 100.0 {
-		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0)) * (1.0 - liqGate)
+		carbBrake = 0.35 * (Qgut / (Qgut + 30000.0))
 	}
 
 	totalBrake := fatBrake + carbBrake
@@ -662,14 +715,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	} else if glycemicMotility > 1.35 {
 		glycemicMotility = 1.35
 	}
-	if liqGate > 0 && glycemicMotility < 1.0 {
-		glycemicMotility += (1.0 - glycemicMotility) * liqGate
-	}
 
 	// ─── Gastric Composition Brake (Immediate Lag Extension) ────────────
 	gastricFatBrake := 1.0
 	sSto := 1.0
-	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoFat + QstoProt
+	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoLiq + QstoFat + QstoProt
 	if QstoFat > 0 {
 		fatGrams := QstoFat / 1000.0
 		if s != 1.0 {
@@ -808,12 +858,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		grindMult = DenseMealGrindMult
 	}
 	grindingRate := effectiveKGri * grindMult * tritGate * activeGrindingMass
-	if liqGate > 0 {
-		fastMult := 1.0 + PureLiquidTransitBoostMax*liqGate
-		fundusTransitRate *= fastMult
-		fundusToAntrum = fundusTransitRate * Qsto1_Fundus
-		grindingRate *= fastMult
-	}
 
 	// ─── Shared Pyloric Gate for Fat & Protein Chyme ────────────────────
 	pyloricFactor := 0.20 + 0.80*actualPhysicalConstraint
@@ -912,9 +956,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Apply environmental modifiers (Glycemic/Circadian) to the TOTAL rate
 	kempt := (g.Kmin + activeEmptying) * glycemicMotility * circadianSlowing
-	if liqGate > 0 {
-		kempt *= 1.0 + PureLiquidKemptBoostMax*liqGate
-	}
 
 	dQsto2dt := grindingRate - kempt*Qsto2
 
@@ -935,8 +976,29 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Apply Michaelis-Menten saturation to the flux
 	actualAbsorptionFlux := maxFluxLimit * rawAbsorptionFlux / (rawAbsorptionFlux + maxFluxLimit)
 
+	// Independent 2-stage liquid-phase stomach cascade (Magenstrasse):
+	// skips solid grinding, yields zero duodenal flux at t=0+, scales with GER,
+	// and applies smooth Hill-2 gastric fat braking plus un-damped low-fat glycemia.
+	liqTr := 0.0
+	liqOut := 0.0
+	if QstoLiq > 0 {
+		gerScale := g.Kmax / 0.0558
+		if gerScale <= 0 {
+			gerScale = 1.0
+		}
+		fRatio := stoFatG / LiquidPhaseFatHalfSatG
+		liqFatBrake := LiquidPhaseFatBrakeFloor + (1.0-LiquidPhaseFatBrakeFloor)/(1.0+fRatio*fRatio)
+		liqGlycFactor := 0.5 + 0.5*glycemicMotility
+		if liqGlycFactor < 1.0 {
+			liqLowFatGate := 1.0 - smoothstep01((stoFatG-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
+			liqGlycFactor += (1.0 - liqGlycFactor) * liqLowFatGate
+		}
+		liqTr = LiquidPhaseTransitK * gerScale * circadianSlowing * QstoLiq1
+		liqOut = LiquidPhaseEmptyingK * gerScale * liqFatBrake * (1.0 - 0.5*fatBrake) * circadianSlowing * liqGlycFactor * QstoLiq2
+	}
+
 	// Update the ODE using the SATURATED flux to preserve Conservation of Mass
-	dQgutdt := kempt*Qsto2 - actualAbsorptionFlux
+	dQgutdt := kempt*Qsto2 + liqOut - actualAbsorptionFlux
 
 	// ─── Glucose Appearance Rate ────────────────────────────────────────
 	// Apply intestinal enterocyte bioavailability F (~0.90, Dalla Man 2007/2014)
@@ -995,6 +1057,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	derivs[StateQsto1_Antrum] = dQsto1_Antrum_dt
 	derivs[StateQsto_LipidBound] = dQsto_LipidBound_dt
 	derivs[StateQsto2Carb] = dQsto2dt
+	derivs[StateQstoLiqCarb] = -liqTr
+	derivs[StateQstoLiq2Carb] = liqTr - liqOut
 	derivs[StateQgutCarb] = dQgutdt
 	derivs[StateGPortal] = dGPortaldt
 	derivs[StateQstoFat] = dQstoFatdt
