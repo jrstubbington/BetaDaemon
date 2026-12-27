@@ -303,6 +303,203 @@ func TestTrackAOutOfRangeEventRejected(t *testing.T) {
 	_ = tx.Rollback()
 }
 
+// TestTrackABoundarySpilloverSkippedAndCursorAdvances verifies that small
+// boundary spillover points (ts == end, ts == end + 81s, ts == start - 90s)
+// are safely skipped rather than failing the batch and deadlocking the cursor.
+func TestTrackABoundarySpilloverSkippedAndCursorAdvances(t *testing.T) {
+	cases := []struct {
+		name      string
+		offsetEnd time.Duration
+		fromStart bool
+	}{
+		{name: "exact end", offsetEnd: 0},
+		{name: "end plus 81s", offsetEnd: 81 * time.Second},
+		{name: "start minus 90s", offsetEnd: -90 * time.Second, fromStart: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTrackATestFileDB(t)
+			if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
+				t.Fatal(err)
+			}
+			sk := trackATestStream()
+			t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+			cfg := DefaultBasalSyncConfig()
+			cfg.BootstrapLookback = 6 * time.Hour
+			cfg.SafetyDelay = 0
+			cfg.MaxCatchupRanges = 1
+
+			rIn, rSpill := 1.0, 1.5
+			inTs := t0.Add(-1 * time.Hour)
+			spillTs := t0.Add(tc.offsetEnd)
+			if tc.fromStart {
+				spillTs = t0.Add(-cfg.BootstrapLookback).Add(tc.offsetEnd)
+			}
+
+			fetcher := staticFetcher([]BasalTelemetryEvent{
+				{
+					Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+					EventType: "basal_rate_change", Timestamp: inTs,
+					RawTimestamp: "in", TimezoneName: "UTC", RateUHr: &rIn,
+				},
+				{
+					Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+					EventType: "basal_rate_change", Timestamp: spillTs,
+					RawTimestamp: "spill", TimezoneName: "UTC", RateUHr: &rSpill,
+				},
+			}, nil, 1)
+
+			results := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, fetcher, cfg, func() time.Time { return t0 }, sk, "acct")
+			if len(results) != 1 || results[0].Err != nil {
+				t.Fatalf("expected clean commit, got %+v", results)
+			}
+			st := results[0].Stats
+			if st.RawRows != 2 || st.ParsedRows != 1 || st.BoundarySkippedRows != 1 {
+				t.Fatalf("stats=%+v, want raw=2 parsed=1 boundary_skipped=1", st)
+			}
+
+			state := loadState(t, db, sk, "live")
+			if state == nil || state.CommittedNs != t0.UnixNano() {
+				t.Fatalf("cursor=%v, want %v", state, t0)
+			}
+			if state.PendingStartNs != 0 || state.PendingEndNs != 0 {
+				t.Fatalf("expected pending cleared, got [%d, %d)", state.PendingStartNs, state.PendingEndNs)
+			}
+
+			var count int
+			var storedTs int64
+			if err := db.QueryRow(`SELECT COUNT(*), MIN(ts_utc_ns) FROM basal_telemetry WHERE record_type='event'`).Scan(&count, &storedTs); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 || storedTs != inTs.UnixNano() {
+				t.Fatalf("stored count=%d ts=%d, want count=1 ts=%d", count, storedTs, inTs.UnixNano())
+			}
+		})
+	}
+}
+
+// TestTrackABoundarySpilloverPickedUpByNextOverlappingWindow confirms that
+// events skipped at the end boundary of window 1 are ingested exactly once by
+// the next overlapping window without duplication or loss, and predecessor
+// valid_until_utc_ns is tightened.
+func TestTrackABoundarySpilloverPickedUpByNextOverlappingWindow(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	t0 := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	w1End := t0.Add(6 * time.Hour)
+	w2End := t0.Add(10 * time.Hour)
+
+	cfg := DefaultBasalSyncConfig()
+	cfg.BootstrapLookback = 6 * time.Hour
+	cfg.SafetyDelay = 0
+	cfg.MaxCatchupRanges = 1
+
+	e1Ts := t0.Add(5*time.Hour + 50*time.Minute)
+	e2Ts := w1End
+	e3Ts := w1End.Add(81 * time.Second)
+	r1, r2, r3 := 1.0, 1.2, 1.4
+	allEvents := []BasalTelemetryEvent{
+		{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+			EventType: "basal_rate_change", Timestamp: e1Ts, RawTimestamp: "e1", TimezoneName: "UTC", RateUHr: &r1},
+		{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+			EventType: "basal_rate_change", Timestamp: e2Ts, RawTimestamp: "e2", TimezoneName: "UTC", RateUHr: &r2},
+		{Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+			EventType: "basal_rate_change", Timestamp: e3Ts, RawTimestamp: "e3", TimezoneName: "UTC", RateUHr: &r3},
+	}
+	fetcher := staticFetcher(allEvents, nil, 1)
+
+	res1 := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, fetcher, cfg, func() time.Time { return w1End }, sk, "acct")
+	if len(res1) != 1 || res1[0].Err != nil {
+		t.Fatalf("window 1 failed: %+v", res1)
+	}
+	if res1[0].Stats.BoundarySkippedRows != 2 || res1[0].Stats.ParsedRows != 1 {
+		t.Fatalf("window 1 stats=%+v, want parsed=1 boundary_skipped=2", res1[0].Stats)
+	}
+	st1 := loadState(t, db, sk, "live")
+	if st1 == nil || st1.CommittedNs != w1End.UnixNano() || st1.PendingStartNs != 0 {
+		t.Fatalf("window 1 state=%+v, want committed=%d pending=0", st1, w1End.UnixNano())
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM basal_telemetry WHERE record_type='event'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("after window 1 event count=%d, want 1", count)
+	}
+
+	res2 := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, fetcher, cfg, func() time.Time { return w2End }, sk, "acct")
+	if len(res2) != 1 || res2[0].Err != nil {
+		t.Fatalf("window 2 failed: %+v", res2)
+	}
+	wantW2Start := w1End.Add(-cfg.Overlap)
+	if !res2[0].Start.Equal(wantW2Start) || !res2[0].End.Equal(w2End) {
+		t.Fatalf("window 2 range=[%s,%s), want [%s,%s)", res2[0].Start, res2[0].End, wantW2Start, w2End)
+	}
+	st2 := loadState(t, db, sk, "live")
+	if st2 == nil || st2.CommittedNs != w2End.UnixNano() {
+		t.Fatalf("window 2 committed=%+v, want %d", st2, w2End.UnixNano())
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM basal_telemetry WHERE record_type='event'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("after window 2 event count=%d, want 3 (no dupes, no drops)", count)
+	}
+	var e1ValidUntil int64
+	if err := db.QueryRow(`SELECT valid_until_utc_ns FROM basal_telemetry WHERE record_type='event' AND ts_utc_ns = ?`, e1Ts.UnixNano()).Scan(&e1ValidUntil); err != nil {
+		t.Fatal(err)
+	}
+	if e1ValidUntil != e2Ts.UnixNano() {
+		t.Fatalf("e1 valid_until_utc_ns=%d, want %d (tightened to e2)", e1ValidUntil, e2Ts.UnixNano())
+	}
+}
+
+// TestTrackAWildlyOutOfRangeStillFailsAndRetainsPending ensures timestamps far
+// outside the requested window (e.g., 3h past end) still fail the range loudly,
+// keep the cursor unchanged, and retain pending bounds.
+func TestTrackAWildlyOutOfRangeStillFailsAndRetainsPending(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultBasalSyncConfig()
+	cfg.BootstrapLookback = 6 * time.Hour
+	cfg.SafetyDelay = 0
+	cfg.MaxCatchupRanges = 1
+
+	r := 1.0
+	fetcher := staticFetcher([]BasalTelemetryEvent{{
+		Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey, Stream: sk.Stream,
+		EventType: "basal_rate_change", Timestamp: t0.Add(3 * time.Hour),
+		RawTimestamp: "corrupt", TimezoneName: "UTC", RateUHr: &r,
+	}}, nil, 1)
+
+	results := RunBasalTelemetryCycle(context.Background(), db, &GlookoClient{}, fetcher, cfg, func() time.Time { return t0 }, sk, "acct")
+	if len(results) != 1 || results[0].Err == nil {
+		t.Fatalf("expected wildly out-of-range event to fail, got %+v", results)
+	}
+	state := loadState(t, db, sk, "live")
+	wantFloor := t0.Add(-cfg.BootstrapLookback).UnixNano()
+	if state == nil || state.CommittedNs != wantFloor {
+		t.Fatalf("cursor advanced on corrupt range: state=%+v want committed=%d", state, wantFloor)
+	}
+	if state.PendingStartNs != wantFloor || state.PendingEndNs != t0.UnixNano() {
+		t.Fatalf("pending bounds not retained: state=%+v", state)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM basal_telemetry WHERE record_type='event'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 persisted events on corrupt range, got %d", count)
+	}
+}
+
 // TestTrackAUnknownRateIsNotZero: an event with a NULL (unknown) rate is a
 // rejected range, never a silent zero.
 func TestTrackAUnknownRateIsNotZero(t *testing.T) {

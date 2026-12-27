@@ -384,9 +384,9 @@ func runOneBasalRange(ctx context.Context, db *sql.DB, c *GlookoClient, fetcher 
 		return res
 	}
 
-	log.Printf("[GlookoBasal] stream=%s mode=%s range=[%s,%s) committed: raw=%d parsed=%d invalid=%d inserted=%d updated=%d unchanged=%d explicit_zero=%d known_buckets=%d missing_buckets=%d newest_event=%s pages=%d",
+	log.Printf("[GlookoBasal] stream=%s mode=%s range=[%s,%s) committed: raw=%d parsed=%d invalid=%d boundary_skipped=%d inserted=%d updated=%d unchanged=%d explicit_zero=%d known_buckets=%d missing_buckets=%d newest_event=%s pages=%d",
 		sk.Stream, mode, start.UTC(), end.UTC(),
-		stats.RawRows, stats.ParsedRows, stats.InvalidRows, stats.InsertedRows, stats.UpdatedRows,
+		stats.RawRows, stats.ParsedRows, stats.InvalidRows, stats.BoundarySkippedRows, stats.InsertedRows, stats.UpdatedRows,
 		stats.UnchangedRows, stats.ExplicitZeroRows, stats.KnownBuckets, stats.MissingBuckets,
 		nsTime(stats.NewestEventNs).UTC().Format(time.RFC3339), pageInfoPageCount(pageInfo))
 	return res

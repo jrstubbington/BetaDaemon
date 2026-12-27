@@ -673,6 +673,12 @@ func TestRecoveryMetricsProbeIsReadOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	loc, err := chicagoLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEndDate := dayChunks(time.Now(), 7, loc)[6].Start.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
+
 	c := newGoogleHealthTestClient(db, srv)
 	c.RunRecoveryMetricsProbe() // must not panic on populated, empty, or non-200 responses.
 
@@ -687,6 +693,19 @@ func TestRecoveryMetricsProbeIsReadOnly(t *testing.T) {
 	for _, p := range wantPaths {
 		if seenFilters[p] == "" {
 			t.Errorf("probe path %s sent empty filter", p)
+		}
+	}
+	wantExclusive := fmt.Sprintf(`< "%s"`, wantEndDate)
+	for _, p := range []string{
+		"/users/me/dataTypes/daily-heart-rate-variability/dataPoints",
+		"/users/me/dataTypes/daily-resting-heart-rate/dataPoints",
+	} {
+		f := seenFilters[p]
+		if strings.Contains(f, "<=") {
+			t.Errorf("probe path %s filter %q uses unsupported <= comparator", p, f)
+		}
+		if !strings.Contains(f, `>= "`) || !strings.Contains(f, wantExclusive) {
+			t.Errorf("probe path %s filter %q missing >= / exclusive %s", p, f, wantExclusive)
 		}
 	}
 

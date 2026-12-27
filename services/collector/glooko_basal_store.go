@@ -50,16 +50,17 @@ type BasalTelemetryEvent struct {
 
 // TelemetryStats differentiates inserted/updated/unchanged/explicit-zero rows (A4).
 type TelemetryStats struct {
-	RawRows          int
-	ParsedRows       int
-	InvalidRows      int
-	InsertedRows     int
-	UpdatedRows      int
-	UnchangedRows    int
-	ExplicitZeroRows int
-	KnownBuckets     int
-	MissingBuckets   int
-	NewestEventNs    int64 // 0 => none
+	RawRows             int
+	ParsedRows          int
+	InvalidRows         int
+	BoundarySkippedRows int
+	InsertedRows        int
+	UpdatedRows         int
+	UnchangedRows       int
+	ExplicitZeroRows    int
+	KnownBuckets        int
+	MissingBuckets      int
+	NewestEventNs       int64 // 0 => none
 }
 
 // Event identity: provider ID when verified, else canonical ns + subtype.
@@ -244,6 +245,14 @@ func (c *GlookoClient) PersistBasalRange(ctx context.Context, tx *sql.Tx,
 	return c.persistBasalRange(ctx, tx, stream, start, end, events, now, defaultBasalMaxCarry)
 }
 
+// basalBoundarySpilloverTolerance bounds small boundary spillover outside
+// [start, end) (e.g., inclusive ts == end, ts == end + 81s, or a leading
+// anchor just before start) that Glooko's graph API may return. Spillover
+// points within this margin are skipped so the adjacent overlapping window
+// (cfg.Overlap = 2h) ingests them cleanly without deadlocking the cursor;
+// points beyond this margin still fail the range loudly as corrupt/misaligned.
+const basalBoundarySpilloverTolerance = 15 * time.Minute
+
 // persistBasalRange validates and persists one fully fetched bounded range inside a
 // single transaction: source events upserted by identity, derived buckets
 // recomputed from supported intervals, then state/cursor advanced by the caller.
@@ -257,11 +266,27 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 	stats.RawRows = len(events)
 	nowNs := now.UTC().UnixNano()
 
-	// Events must be inside the requested range after UTC normalization.
-	sort.Slice(events, func(i, j int) bool { return events[i].Timestamp.Before(events[j].Timestamp) })
+	hardMin := start.Add(-basalBoundarySpilloverTolerance)
+	hardMax := end.Add(basalBoundarySpilloverTolerance)
+	inRange := make([]BasalTelemetryEvent, 0, len(events))
+	for _, e := range events {
+		if e.Timestamp.Before(hardMin) || e.Timestamp.After(hardMax) {
+			stats.InvalidRows++
+			return stats, fmt.Errorf("stream=%s: event at %s outside requested range [%s,%s) (beyond %s boundary tolerance)",
+				e.Stream, e.Timestamp.UTC(), start.UTC(), end.UTC(), basalBoundarySpilloverTolerance)
+		}
+		if e.Timestamp.Before(start) || !e.Timestamp.Before(end) {
+			stats.BoundarySkippedRows++
+			continue
+		}
+		inRange = append(inRange, e)
+	}
 
-	for i := range events {
-		e := events[i]
+	// Events must be sorted after UTC normalization.
+	sort.Slice(inRange, func(i, j int) bool { return inRange[i].Timestamp.Before(inRange[j].Timestamp) })
+
+	for i := range inRange {
+		e := inRange[i]
 		if e.RateUHr == nil {
 			stats.InvalidRows++
 			return stats, fmt.Errorf("stream=%s: event at %s has unknown rate; refusing to invent one", e.Stream, e.Timestamp.UTC())
@@ -270,11 +295,6 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			stats.InvalidRows++
 			return stats, fmt.Errorf("stream=%s: invalid rate %v at %s", e.Stream, *e.RateUHr, e.Timestamp.UTC())
 		}
-		if e.Timestamp.Before(start) || !e.Timestamp.Before(end) {
-			stats.InvalidRows++
-			return stats, fmt.Errorf("stream=%s: event at %s outside requested range [%s,%s)",
-				e.Stream, e.Timestamp.UTC(), start.UTC(), end.UTC())
-		}
 		if *e.RateUHr == 0.0 {
 			stats.ExplicitZeroRows++
 		}
@@ -282,10 +302,10 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 		// Valid support ends at the next same-stream transition, or the configured
 		// max carry for an otherwise unbounded point (A3). Never days of carry.
 		var validUntil time.Time
-		if i+1 < len(events) {
-			validUntil = events[i+1].Timestamp
+		if i+1 < len(inRange) {
+			validUntil = inRange[i+1].Timestamp
 		} else {
-			validUntil = events[i].Timestamp.Add(maxCarry)
+			validUntil = inRange[i].Timestamp.Add(maxCarry)
 			if validUntil.After(end) {
 				validUntil = end
 			}
@@ -343,9 +363,9 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			stats.NewestEventNs = tsNs
 		}
 	}
-	stats.ParsedRows = len(events)
+	stats.ParsedRows = len(inRange)
 
-	buckets, err := c.deriveBuckets(stream, start, end, events, tx, maxCarry)
+	buckets, err := c.deriveBuckets(stream, start, end, inRange, tx, maxCarry)
 	if err != nil {
 		return stats, err
 	}

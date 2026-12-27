@@ -471,7 +471,7 @@ func (c *GoogleHealthClient) RunRecoveryMetricsProbe() {
 	first, last := chunks[0], chunks[len(chunks)-1]
 	sinceUTC, untilUTC := first.Start.UTC(), last.End.UTC()
 	startDate := first.Start.In(loc).Format("2006-01-02")
-	endDate := last.Start.In(loc).Format("2006-01-02")
+	endDateExclusive := last.Start.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
 
 	probes := []struct {
 		dataType string
@@ -484,11 +484,11 @@ func (c *GoogleHealthClient) RunRecoveryMetricsProbe() {
 		},
 		{
 			dataType: "daily-heart-rate-variability",
-			filter:   fmt.Sprintf(`daily_heart_rate_variability.date >= "%s" AND daily_heart_rate_variability.date <= "%s"`, startDate, endDate),
+			filter:   fmt.Sprintf(`daily_heart_rate_variability.date >= "%s" AND daily_heart_rate_variability.date < "%s"`, startDate, endDateExclusive),
 		},
 		{
 			dataType: "daily-resting-heart-rate",
-			filter:   fmt.Sprintf(`daily_resting_heart_rate.date >= "%s" AND daily_resting_heart_rate.date <= "%s"`, startDate, endDate),
+			filter:   fmt.Sprintf(`daily_resting_heart_rate.date >= "%s" AND daily_resting_heart_rate.date < "%s"`, startDate, endDateExclusive),
 		},
 	}
 
