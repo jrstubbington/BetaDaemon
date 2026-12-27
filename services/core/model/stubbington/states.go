@@ -121,8 +121,9 @@ const (
 	StateSympTolerance // 46: Slow sympathetic receptor desensitization / withdrawal state (dimensionless)
 	StateQstoLiqCarb   // 47: Liquid-phase stomach carb pool stage 1 (Magenstrasse, mg)
 	StateQstoLiq2Carb  // 48: Pre-pyloric liquid-phase stomach carb pool stage 2 (mg)
+	StateHepaticGKAct  // 49: Catalytic fructose-driven hepatic GK/GKRP cytosolic translocation [0, 1]
 
-	NumStates // 49: Total number of ODE state variables
+	NumStates // 50: Total number of ODE state variables
 )
 
 // =============================================================================
@@ -160,8 +161,9 @@ type GutOutput struct {
 	EffectiveRa      float64 // Total glucose appearance in systemic plasma (mg/kg/min)
 	QgutFat          float64 // Fat in duodenum (for external diagnostics)
 	TotalStomachMass float64 // Total mass in stomach (carbs+fat+protein) in mg (for Vagal stretch signal)
-	QgutCarb         float64 // Carbs in small intestine in mg (for Incretin/GLP-1 signal)
-	FFA              float64 // Plasma Free Fatty Acids (for Randle Cycle MIIR signal)
+	QgutCarb             float64 // Carbs in small intestine in mg (for Incretin/GLP-1 signal)
+	FFA                  float64 // Plasma Free Fatty Acids (for Randle Cycle MIIR signal)
+	PortalFructoseFluxGh float64 // Portal fructose appearance rate driving catalytic hepatic GK/GKRP translocation (g/hr)
 }
 
 // InsulinOutput carries values from the insulin subsystem to disposal and liver.

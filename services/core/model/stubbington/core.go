@@ -1125,6 +1125,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateIpbAdapt] = effectiveIpb // Adaptive zero-point starts at peripheral basal I
 	m.State[StateGhrelin] = 1.0           // Assume starting in fully fasted/hungry state
 	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting ((450/tau)*tau = 450, default tau=75)
+	m.State[StateHepaticGKAct] = 0.0
 	m.PrevBG = p.Gpb
 }
 
@@ -1170,6 +1171,11 @@ func clampPostStepState(s []float64) {
 	if s[StateSympXRTimer] < 0 {
 		s[StateSympXRTimer] = 0
 	}
+	if s[StateHepaticGKAct] < 0 {
+		s[StateHepaticGKAct] = 0
+	} else if s[StateHepaticGKAct] > 1.0 {
+		s[StateHepaticGKAct] = 1.0
+	}
 }
 
 func (m *StubbingtonModel) NumODEStates() int { return NumStates }
@@ -1196,6 +1202,12 @@ func (m *StubbingtonModel) AddMealWithViscosity(totalCarbs, sugars, fat, protein
 // AddMealChunk calls during MPC forward rollouts (Log & Optimize).
 func (m *StubbingtonModel) SetPendingMealViscosity(viscosity float64, matrixSource string) {
 	m.Gut.SetPendingMealViscosity(viscosity, matrixSource)
+}
+
+// SetNextMealFructoseShare configures the fructose share of sugars_g (in [0, 1])
+// for the next carbohydrate meal added to this model.
+func (m *StubbingtonModel) SetNextMealFructoseShare(share float64) {
+	m.Gut.SetNextMealFructoseShare(share)
 }
 
 // AddMealChunk adds a 1-minute or multi-minute meal chunk while passing full-meal fat and solid

@@ -178,6 +178,19 @@ type LiverSubsystem struct {
 // relieve high-BG peak clipping while leaving fasting equilibrium untouched.
 const NHGUScale = 0.50
 
+// Catalytic fructose-driven hepatic GK/GKRP cytosolic translocation constants (B_125_60_f85).
+// Trace portal fructose dissociates glucokinase from GKRP, shifting the hepatic
+// glucose-uptake threshold smoothly from 105 -> 85 mg/dL and lifting NHGU up to
+// 2.25x at full activation (zero effect when fructose flux and GKAct are 0).
+const (
+	HepaticGKGain            = 1.25
+	HepaticGKTauOnMin        = 60.0
+	HepaticGKTauOffMin       = 105.0
+	HepaticGKHalfSatGh       = 4.0
+	HepaticGKBaseFloorMgDl   = 105.0
+	HepaticGKPrimedFloorMgDl = 85.0
+)
+
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
 // glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
@@ -473,10 +486,30 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	effectivePortalConc := portalGlucoseConc + (2.0 * sigma)
 	nhguDrive := effectivePortalConc / (effectivePortalConc + l.KmNHGUPortal)
 
-	// Glucokinase plasma-glucose threshold: net hepatic glucose uptake turns off at/below normoglycemia (105 mg/dL).
+	// Catalytic fructose-driven hepatic GK/GKRP cytosolic translocation state (B_125_60_f85).
+	gkAct := state[StateHepaticGKAct]
+	if gkAct < 0 {
+		gkAct = 0
+	} else if gkAct > 1.0 {
+		gkAct = 1.0
+	}
+	fFlux := gutOutput.PortalFructoseFluxGh
+	uGK := 0.0
+	if fFlux > 0 {
+		f2 := fFlux * fFlux
+		uGK = f2 / (f2 + HepaticGKHalfSatGh*HepaticGKHalfSatGh)
+	}
+	if uGK >= gkAct {
+		derivs[StateHepaticGKAct] = (uGK - gkAct) / HepaticGKTauOnMin
+	} else {
+		derivs[StateHepaticGKAct] = (uGK - gkAct) / HepaticGKTauOffMin
+	}
+
+	// Glucokinase plasma-glucose threshold: smoothly lowered from 105 -> 85 mg/dL by GKAct.
+	gkFloor := HepaticGKBaseFloorMgDl - (HepaticGKBaseFloorMgDl-HepaticGKPrimedFloorMgDl)*gkAct
 	gkGate := 0.0
-	if G > 105.0 {
-		gkGate = (G - 105.0) / ((G - 105.0) + 55.0)
+	if G > gkFloor {
+		gkGate = (G - gkFloor) / ((G - gkFloor) + 55.0)
 	}
 
 	// Insulin activation of glucokinase/glycogen synthase:
@@ -504,6 +537,9 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 
 	nhguRate := l.VmaxNHGU * (nhguDrive*gkGate + systemicDrive) * nhguInsulinFactor * capacityFactor * NHGUScale
+	if gkAct > 0 {
+		nhguRate *= 1.0 + HepaticGKGain*gkAct
+	}
 	if l.SympNHGUInhib > 0 && endocrine.SympTone > 0 {
 		nhguRate /= (1.0 + l.SympNHGUInhib*endocrine.SympTone)
 	}

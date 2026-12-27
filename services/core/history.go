@@ -2612,6 +2612,8 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 	viscWeightedSum := make([]float64, numSteps)
 	viscCarbWeight := make([]float64, numSteps)
 	viscMatrixSource := make([]string, numSteps)
+	fructWeightedSum := make([]float64, numSteps)
+	fructCarbWeight := make([]float64, numSteps)
 
 	for i := 0; i < numSteps; i++ {
 		historyWithSpread[i].CarbsG = 0.0
@@ -2622,6 +2624,8 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 		historyWithSpread[i].GlycemicIndex = 0.0
 		historyWithSpread[i].MealViscosity = 0.0
 		historyWithSpread[i].MealMatrixSource = ""
+		historyWithSpread[i].MealFructoseShare = 0.0
+		historyWithSpread[i].HasMealFructoseShare = false
 		historyWithSpread[i].MealSourceConfidence = ""
 	}
 
@@ -2662,6 +2666,10 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 						viscMatrixSource[i+j] = history[i].MealMatrixSource
 					}
 				}
+				if history[i].HasMealFructoseShare && carbPerStep > 0 {
+					fructWeightedSum[i+j] += history[i].MealFructoseShare * carbPerStep
+					fructCarbWeight[i+j] += carbPerStep
+				}
 				historyWithSpread[i+j].MealSourceConfidence = mergeMealSourceConfidence(
 					historyWithSpread[i+j].MealSourceConfidence,
 					history[i].MealSourceConfidence,
@@ -2678,8 +2686,110 @@ func spreadMealMacros(history []mpc.TimeStep) []mpc.TimeStep {
 			historyWithSpread[k].MealViscosity = viscWeightedSum[k] / viscCarbWeight[k]
 			historyWithSpread[k].MealMatrixSource = viscMatrixSource[k]
 		}
+		if fructCarbWeight[k] > 0 {
+			historyWithSpread[k].MealFructoseShare = fructWeightedSum[k] / fructCarbWeight[k]
+			historyWithSpread[k].HasMealFructoseShare = true
+		}
 	}
 	return historyWithSpread
+}
+
+// EstimateFoodFructoseShare estimates the fructose share of a meal's logged sugars_g
+// from its name and ingredients text for catalytic hepatic GK/GKRP activation:
+//   - 0.00 for dairy-only items (lactose = glucose + galactose, zero fructose)
+//   - 0.55 for fruit/honey/HFCS-heavy items
+//   - 0.50 default (sucrose / general sugars)
+func EstimateFoodFructoseShare(name, ingredients string) float64 {
+	txt := strings.ToLower(name + " " + ingredients)
+	isFructHeavy := strings.Contains(txt, "smoothie") ||
+		strings.Contains(txt, "powerade") ||
+		strings.Contains(txt, "high fructose") ||
+		strings.Contains(txt, "honey") ||
+		strings.Contains(txt, "fruit") ||
+		strings.Contains(txt, "juice") ||
+		strings.Contains(txt, "pineapple") ||
+		strings.Contains(txt, "berry") ||
+		strings.Contains(txt, "banana") ||
+		strings.Contains(txt, "apple") ||
+		strings.Contains(txt, "grape") ||
+		strings.Contains(txt, "soda") ||
+		strings.Contains(txt, "corn syrup")
+	isDairyOnly := (strings.Contains(txt, "milk") ||
+		strings.Contains(txt, "coffee") ||
+		strings.Contains(txt, "latte") ||
+		strings.Contains(txt, "cheese") ||
+		strings.Contains(txt, "yogurt") ||
+		strings.Contains(txt, "cream")) &&
+		!strings.Contains(txt, "sugar") &&
+		!strings.Contains(txt, "syrup") &&
+		!isFructHeavy
+	if isDairyOnly {
+		return 0.00
+	}
+	if isFructHeavy {
+		return 0.55
+	}
+	return stubbington.DefaultSugarFructoseShare
+}
+
+// applyMealFructoseSharesToHistory computes carb-weighted MealFructoseShare per
+// 5-minute bucket using a single bulk query over meals (+ optional linked foods).
+func applyMealFructoseSharesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	winEnd := startBucket.UTC().Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.UTC().Before(winEnd) {
+		winEnd = maxEnd.UTC()
+	}
+	wsStr := startBucket.UTC().Format(time.RFC3339)
+	weStr := winEnd.UTC().Format(time.RFC3339)
+
+	rows, err := conn.Query(`
+		SELECT m.timestamp, m.carbs_g, COALESCE(m.name,''), COALESCE(GROUP_CONCAT(COALESCE(f.ingredients_text,''), ' '), '')
+		FROM meals m
+		LEFT JOIN meal_food_links l ON l.meal_id = m.id
+		LEFT JOIN foods f ON f.id = l.food_id
+		WHERE julianday(m.timestamp) >= julianday(?) AND julianday(m.timestamp) < julianday(?)
+		GROUP BY m.id`, wsStr, weStr)
+	if err != nil {
+		// Fallback for minimal unit-test schemas lacking foods / meal_food_links tables.
+		rows, err = conn.Query(`
+			SELECT timestamp, carbs_g, COALESCE(name,''), ''
+			FROM meals
+			WHERE julianday(timestamp) >= julianday(?) AND julianday(timestamp) < julianday(?)`, wsStr, weStr)
+		if err != nil {
+			return
+		}
+	}
+	defer rows.Close()
+
+	type acc struct{ num, den float64 }
+	buckets := make([]acc, len(history))
+	for rows.Next() {
+		var tsStr, name, ingr string
+		var carbs float64
+		if rows.Scan(&tsStr, &carbs, &name, &ingr) != nil || carbs <= 0 {
+			continue
+		}
+		dt, err := parseFlexibleTimestamp(tsStr)
+		if err != nil {
+			continue
+		}
+		idx := int(math.Floor(dt.UTC().Sub(startBucket.UTC()).Minutes() / 5.0))
+		if idx < 0 || idx >= len(history) {
+			continue
+		}
+		sh := EstimateFoodFructoseShare(name, ingr)
+		buckets[idx].num += sh * carbs
+		buckets[idx].den += carbs
+	}
+	for i, a := range buckets {
+		if a.den > 0 {
+			history[i].MealFructoseShare = a.num / a.den
+			history[i].HasMealFructoseShare = true
+		}
+	}
 }
 
 // applyExtendedBolusesToHistory spreads logged extended-wave boluses (duration_min > 0)
@@ -2772,6 +2882,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 		history[i] = queryHistoryBucket(db, bucketTime, &lastMealTime)
 	}
 	reconcileCrossSourceBolusesInHistory(db, startBucket, history, time.Time{})
+	applyMealFructoseSharesToHistory(db, startBucket, history, time.Time{})
 	deduped := DeduplicateBolusesInHistory(history)
 	applyExtendedBolusesToHistory(db, startBucket, deduped)
 	applyOP5BasalStatesToHistory(db, startBucket, deduped, time.Time{})
@@ -2835,6 +2946,7 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 	// adjacent discrete sync-duplicate boluses, spread macros, then spread extended-wave
 	// boluses so equal 5-min wave buckets are preserved intact.
 	reconcileCrossSourceBolusesInHistory(db, startBucket, history, nowCutoff)
+	applyMealFructoseSharesToHistory(db, startBucket, history, nowCutoff)
 	out := spreadMealMacros(DeduplicateBolusesInHistory(history))
 	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
 	applyOP5BasalStatesToHistory(db, startBucket, out, nowCutoff)

@@ -714,6 +714,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+					if step.HasMealFructoseShare {
+						sm.SetNextMealFructoseShare(step.MealFructoseShare)
+					}
 					sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
 				} else {
 					physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
@@ -786,6 +789,9 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 
 			if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 				if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+					if step.HasMealFructoseShare {
+						sm.SetNextMealFructoseShare(step.MealFructoseShare)
+					}
 					sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
 				} else {
 					physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)

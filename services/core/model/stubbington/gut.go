@@ -127,6 +127,13 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
+// DefaultSugarFructoseShare and MaxMealFructoseFrac convert logged sugars_g into
+// an estimated meal fructose fraction for catalytic hepatic GK/GKRP activation.
+const (
+	DefaultSugarFructoseShare = 0.50
+	MaxMealFructoseFrac       = 0.65
+)
+
 // Two-stage liquid-phase stomach (Magenstrasse) constants (TP2_08_07):
 // Low-viscosity tagged liquids (visc <= 0.20, tapering smoothly to 0 at 0.26)
 // bypass solid antral grinding via an independent 2-stage liquid cascade
@@ -204,6 +211,12 @@ type GutSubsystem struct {
 	// during MPC forward rollouts (Log & Optimize) without changing mpc signatures.
 	PendingMealMatrixValid bool
 	PendingMealViscosity   float64
+
+	// Carb-weighted fructose fraction of active stomach+gut carbs for hepatic
+	// GK/GKRP cytosolic translocation (per-instance, race-free across Clone).
+	ActiveFructoseFrac      float64
+	PendingFructoseShare    float64
+	HasPendingFructoseShare bool
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
@@ -330,6 +343,7 @@ func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat,
 	}
 	preCarbG := (state[StateQsto1Carb] + state[StateQsto1_Antrum] + state[StateQsto_LipidBound] + state[StateQsto2Carb] + state[StateQstoLiqCarb] + state[StateQstoLiq2Carb] + state[StateQgutCarb]) / 1000.0
 	preGutG := state[StateQgutCarb] / 1000.0
+	g.updateActiveFructose(preCarbG, totalCarbs, sugars)
 	liqCarbsG := totalCarbs * liqFrac
 	solidCarbsG := totalCarbs - liqCarbsG
 	state[StateQstoLiqCarb] += liqCarbsG * 1000.0
@@ -344,6 +358,42 @@ func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat,
 	solidSugars := sugars * (solidCarbsG / totalCarbs)
 	g.blendActiveViscosity(state, solidCarbsG, viscosity, matrixSource)
 	return liqTEF + g.addMealWithMealContextOpts(state, solidCarbsG, solidSugars, fat, protein, fiber, glycemicIndex, totalMealFatG, totalMealSolidG, true), true
+}
+
+// SetNextMealFructoseShare configures the fructose share of sugars_g (in [0, 1])
+// for the next carbohydrate meal added to this GutSubsystem instance.
+func (g *GutSubsystem) SetNextMealFructoseShare(share float64) {
+	if share < 0 {
+		share = 0
+	} else if share > 1.0 {
+		share = 1.0
+	}
+	g.PendingFructoseShare = share
+	g.HasPendingFructoseShare = true
+}
+
+func (g *GutSubsystem) updateActiveFructose(existingCarbG, totalCarbs, sugars float64) {
+	if totalCarbs <= 0 {
+		return
+	}
+	fructShare := DefaultSugarFructoseShare
+	if g.HasPendingFructoseShare {
+		fructShare = g.PendingFructoseShare
+		g.PendingFructoseShare = 0
+		g.HasPendingFructoseShare = false
+	}
+	mealFructFrac := 0.0
+	if sugars > 0 && fructShare > 0 {
+		mealFructFrac = (sugars * fructShare) / totalCarbs
+		if mealFructFrac > MaxMealFructoseFrac {
+			mealFructFrac = MaxMealFructoseFrac
+		}
+	}
+	if existingCarbG <= 1.0 {
+		g.ActiveFructoseFrac = mealFructFrac
+	} else {
+		g.ActiveFructoseFrac = (g.ActiveFructoseFrac*existingCarbG + mealFructFrac*totalCarbs) / (existingCarbG + totalCarbs)
+	}
 }
 
 func (g *GutSubsystem) updateCarbAbsorptionMods(existingCarbG, existingGutG, totalCarbs, fiber, glycemicIndex float64) {
@@ -600,6 +650,7 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 
 	// Apply GI and fiber modulation (GI governs intestinal Kabs only; zero-carb meals leave existing carb modifiers untouched)
 	if totalCarbs > 0 && !skipCarbMods {
+		g.updateActiveFructose(existingCarbG, totalCarbs, sugars)
 		g.updateCarbAbsorptionMods(existingCarbG, existingGutG, totalCarbs, fiber, glycemicIndex)
 	}
 
@@ -1020,6 +1071,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Glucose arriving in systemic circulation after hepatic extraction
 	portalRa := (1.0 - fExtract) * g.KPortal * GPortal / g.BW
+	if g.ActiveFructoseFrac > 0 && portalRa > 0 {
+		output.PortalFructoseFluxGh = portalRa * g.ActiveFructoseFrac * g.BW * 60.0 / 1000.0
+	}
 
 	// =====================================================================
 	// FAT STREAM: Stomach → Duodenum → CCK signal → Eliminated

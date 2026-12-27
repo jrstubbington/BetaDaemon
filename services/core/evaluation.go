@@ -904,6 +904,9 @@ func evaluateSingleWindow(mConfig struct {
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				if step.HasMealFructoseShare {
+					sm.SetNextMealFructoseShare(step.MealFructoseShare)
+				}
 				sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
 			} else {
 				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)
@@ -1053,6 +1056,9 @@ func evaluateSingleWindow(mConfig struct {
 		// Apply actual inputs as they happened
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
+				if step.HasMealFructoseShare {
+					sm.SetNextMealFructoseShare(step.MealFructoseShare)
+				}
 				sm.AddMealWithViscosity(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex, step.MealViscosity, step.MealMatrixSource)
 			} else {
 				physModel.AddMeal(step.CarbsG, step.SugarsG, step.FatG, step.ProteinG, step.FiberG, step.GlycemicIndex)

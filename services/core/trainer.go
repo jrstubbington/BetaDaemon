@@ -430,6 +430,9 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 			}
 
 			if tStep.CarbsG > 0 || tStep.FatG > 0 || tStep.ProteinG > 0 {
+				if tStep.HasMealFructoseShare {
+					sm.SetNextMealFructoseShare(tStep.MealFructoseShare)
+				}
 				sm.AddMealWithViscosity(tStep.CarbsG, tStep.SugarsG, tStep.FatG, tStep.ProteinG, tStep.FiberG, tStep.GlycemicIndex, tStep.MealViscosity, tStep.MealMatrixSource)
 			}
 			if tStep.CaffeineMg > 0 {

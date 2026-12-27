@@ -437,6 +437,9 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 			// Preserve and damp ensemble EGPOffset anomalies across meals instead of
 			// wiping all 15 members to 0.0 simultaneously (AddMeal resets EGPOffset).
 			prevEGP := sm.EGPOffset
+			if step.HasMealFructoseShare {
+				sm.SetNextMealFructoseShare(step.MealFructoseShare)
+			}
 			sm.AddMealWithViscosity(
 				step.CarbsG*spec.CarbScale,
 				step.SugarsG*spec.CarbScale,
