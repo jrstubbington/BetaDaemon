@@ -267,13 +267,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=0.085 gives realistic ISM sensitivity without fasting crash.
 	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
 	// Grounded to Dalla Man 2007/2014 whole-body Vmx across muscle (~82%, DeFronzo 1985)
-	// and adipose (~18%) with ~82 kg adult muscle scaling (~0.858) and Randle brake normalized
-	// to 1.0 at fasting FFA=450 (0.110 * 0.5263 ≈ 0.058) so neutral ISM=1.00x gives CF~35 mg/dL/U.
-	p.VmxMuscle = 0.062
+	// and adipose (~18%), co-centered 0.90x with uncapped luminal microvascular
+	// capillary recruitment (StateCapillaryPerf, MI50_v90) so ISM=1.00x stays neutral.
+	p.VmxMuscle = 0.0558
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.08   // mg/kg/min basal
-	p.VmxAdipose = 0.014 // Adipose insulin scaling
+	p.VmAdipose = 0.08    // mg/kg/min basal
+	p.VmxAdipose = 0.0126 // Adipose insulin scaling (co-centered 0.90x with StateCapillaryPerf)
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
@@ -753,23 +753,41 @@ func (m *StubbingtonModel) computeIOBFromState(s []float64) float64 {
 	return subqIOB + plasmaIOB + actionIOB
 }
 
-// MITLIOBHalfSatUnits is the IOB half-saturation constant (U) for attenuating
-// Meal-Induced Transport Limitation (MITL) so large boluses override the choke.
-const MITLIOBHalfSatUnits = 4.0
+// Microvascular capillary recruitment constants (StateCapillaryPerf, MI50_v90):
+// luminal plasma insulin excess (I_ex = max(0, I - Ib)) opens muscle capillaries
+// rapidly (tauOn=8m, tauOff=15m hysteresis) unless blunted by elevated FFA (>450 uM).
+const (
+	CapillaryPerfIHalfPmolL  = 50.0
+	CapillaryPerfTauOnMin    = 8.0
+	CapillaryPerfTauOffMin   = 15.0
+	CapillaryPerfFFAThreshUM = 450.0
+	CapillaryPerfFFAHalfUM   = 350.0
+)
+
+// CapillaryPerfFFAFactor returns the FFA blunting factor on endothelial capillary
+// recruitment: 1.0 for FFA <= 450 uM, smoothly decaying above 450 uM.
+func CapillaryPerfFFAFactor(ffa float64) float64 {
+	if ffa <= CapillaryPerfFFAThreshUM {
+		return 1.0
+	}
+	ex := (ffa - CapillaryPerfFFAThreshUM) / CapillaryPerfFFAHalfUM
+	return 1.0 / (1.0 + ex*ex)
+}
 
 // MITLTransportLimit returns the fractional reduction in K1 caused by MITL
-// for gut glucose appearance rate ra (mg/kg/min) and active IOB (units).
-func MITLTransportLimit(ra, iobUnits float64) float64 {
+// for gut glucose appearance rate ra (mg/kg/min) and capillary recruitment
+// fraction mPerf in [0, 1].
+func MITLTransportLimit(ra, mPerf float64) float64 {
 	if ra <= 0.5 {
 		return 0.0
 	}
-	excessRa := ra - 0.5
-	limit := 0.50 * excessRa / (excessRa + 0.75)
-	if iobUnits > 0 {
-		r := iobUnits / MITLIOBHalfSatUnits
-		limit /= (1.0 + r*r)
+	if mPerf < 0 {
+		mPerf = 0
+	} else if mPerf > 1.0 {
+		mPerf = 1.0
 	}
-	return limit
+	excessRa := ra - 0.5
+	return 0.50 * (excessRa / (excessRa + 0.75)) * (1.0 - mPerf)
 }
 
 // DefaultRolloutAutoBasalCapMult caps speculative upside AutoBasal surges
@@ -1126,6 +1144,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateGhrelin] = 1.0           // Assume starting in fully fasted/hungry state
 	m.State[StatePlasmaFFA] = 450.0       // Steady state for fasting ((450/tau)*tau = 450, default tau=75)
 	m.State[StateHepaticGKAct] = 0.0
+	m.State[StateCapillaryPerf] = 0.0
 	m.PrevBG = p.Gpb
 }
 
@@ -1175,6 +1194,11 @@ func clampPostStepState(s []float64) {
 		s[StateHepaticGKAct] = 0
 	} else if s[StateHepaticGKAct] > 1.0 {
 		s[StateHepaticGKAct] = 1.0
+	}
+	if s[StateCapillaryPerf] < 0 {
+		s[StateCapillaryPerf] = 0
+	} else if s[StateCapillaryPerf] > 1.0 {
+		s[StateCapillaryPerf] = 1.0
 	}
 }
 
@@ -1353,12 +1377,38 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 	plasmaBG := Gp / p.VG
 	dst[StateGcgm] = m.Sensor.ComputeDerivatives(state, plasmaBG, ctx)
 
-	// 7. MITL: Meal-Induced Transport Limitation (IOB-attenuated so large
-	// boluses override the splanchnic/peripheral transport choke).
+	// 7. Microvascular capillary recruitment (StateCapillaryPerf) + MITL.
+	// Luminal plasma insulin excess (I_ex = max(0, I - Ib)) opens muscle capillaries
+	// rapidly (tauOn=8m, tauOff=15m) unless blunted by elevated plasma FFA (>450 uM).
+	mPerf := state[StateCapillaryPerf]
+	if mPerf < 0 {
+		mPerf = 0
+	} else if mPerf > 1.0 {
+		mPerf = 1.0
+	}
+	ibRef := m.DisposalIpb
+	if ibRef <= 0 {
+		ibRef = p.Ipb
+	}
+	iEx := insOut.I - ibRef
+	if iEx < 0 {
+		iEx = 0
+	}
+	targetPerf := 0.0
+	if iEx > 0 {
+		i2 := iEx * iEx
+		ih2 := CapillaryPerfIHalfPmolL * CapillaryPerfIHalfPmolL
+		targetPerf = (i2 / (i2 + ih2)) * CapillaryPerfFFAFactor(gutOut.FFA)
+	}
+	if targetPerf >= mPerf {
+		dst[StateCapillaryPerf] = (targetPerf - mPerf) / CapillaryPerfTauOnMin
+	} else {
+		dst[StateCapillaryPerf] = (targetPerf - mPerf) / CapillaryPerfTauOffMin
+	}
+
 	effectiveK1 := p.K1
 	if m.EnableMITL && gutOut.Ra > 0.5 {
-		iob := m.computeIOBFromState(state)
-		transportLimit := MITLTransportLimit(gutOut.Ra, iob)
+		transportLimit := MITLTransportLimit(gutOut.Ra, mPerf)
 		effectiveK1 *= (1.0 - transportLimit)
 	}
 

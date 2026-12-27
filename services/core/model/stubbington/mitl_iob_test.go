@@ -8,11 +8,11 @@ import (
 )
 
 func TestMITLTransportLimit(t *testing.T) {
-	// Ra <= 0.5 always yields zero transport limitation regardless of IOB.
+	// Ra <= 0.5 always yields zero transport limitation regardless of M_perf.
 	for _, ra := range []float64{-1.0, 0.0, 0.49, 0.5} {
-		for _, iob := range []float64{0.0, 1.0, 4.0, 10.0} {
-			if got := MITLTransportLimit(ra, iob); got != 0.0 {
-				t.Errorf("MITLTransportLimit(%.2f, %.2f) = %.6f, want 0.0", ra, iob, got)
+		for _, mPerf := range []float64{-0.5, 0.0, 0.5, 1.0, 1.5} {
+			if got := MITLTransportLimit(ra, mPerf); got != 0.0 {
+				t.Errorf("MITLTransportLimit(%.2f, %.2f) = %.6f, want 0.0", ra, mPerf, got)
 			}
 		}
 	}
@@ -22,36 +22,133 @@ func TestMITLTransportLimit(t *testing.T) {
 	if base <= 0 {
 		t.Fatalf("expected positive MITL limit at Ra=%.1f, got %.6f", ra, base)
 	}
-
-	// Negative IOB behaves like 0U (no amplification beyond full limit).
-	if got := MITLTransportLimit(ra, -2.0); math.Abs(got-base) > 1e-12 {
-		t.Errorf("negative IOB changed limit: got %.9f, want %.9f", got, base)
+	if got := MITLTransportLimit(ra, -0.5); math.Abs(got-base) > 1e-12 {
+		t.Errorf("negative mPerf changed limit: got %.9f, want %.9f", got, base)
 	}
-
-	// Low IOB (0U, 1U) retains >= 88% of full limit.
-	lim1 := MITLTransportLimit(ra, 1.0)
-	if frac := lim1 / base; frac < 0.88 {
-		t.Errorf("at IOB=1U, retained %.3f of full limit, want >= 0.88", frac)
+	if got := MITLTransportLimit(ra, 0.5); math.Abs(got-0.5*base) > 1e-12 {
+		t.Errorf("mPerf=0.5 limit = %.9f, want %.9f", got, 0.5*base)
 	}
-
-	// Half-saturation point (4.0U) yields exactly 50% of the IOB=0 limit.
-	limHalf := MITLTransportLimit(ra, MITLIOBHalfSatUnits)
-	if math.Abs(limHalf/base-0.5) > 1e-12 {
-		t.Errorf("at IOB=%.1fU, ratio = %.9f, want 0.5", MITLIOBHalfSatUnits, limHalf/base)
+	if got := MITLTransportLimit(ra, 1.0); got != 0.0 {
+		t.Errorf("mPerf=1.0 limit = %.9f, want 0.0", got)
 	}
-
-	// Large boluses attenuate strongly (<= 14% at 10U, <= 7% at 15U).
-	lim10 := MITLTransportLimit(ra, 10.0)
-	if frac := lim10 / base; frac > 0.14 {
-		t.Errorf("at IOB=10U, retained %.3f of full limit, want <= 0.14", frac)
-	}
-	lim15 := MITLTransportLimit(ra, 15.0)
-	if frac := lim15 / base; frac > 0.07 {
-		t.Errorf("at IOB=15U, retained %.3f of full limit, want <= 0.07", frac)
+	if got := MITLTransportLimit(ra, 1.5); got != 0.0 {
+		t.Errorf("mPerf>1.0 limit = %.9f, want 0.0", got)
 	}
 }
 
-func TestMITLIOBAttenuationIntegration(t *testing.T) {
+func TestCapillaryPerfZeroCarbCFInvariance(t *testing.T) {
+	run := func(enableMITL bool) float64 {
+		m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+		m.EnableMITL = enableMITL
+		m.EnableAutoBasal = false
+		m.InjectBG(220.0)
+		m.AddInsulin(2.0)
+		stepModel(m, 240)
+		return m.GetBG()
+	}
+	on := run(true)
+	off := run(false)
+	if on != off {
+		t.Fatalf("zero-carb correction BG differed with MITL on/off: on=%.12f off=%.12f", on, off)
+	}
+}
+
+func TestCapillaryPerfOpeningAndDecayHysteresis(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	m.EnableAutoBasal = false
+	m.InjectBG(160.0)
+	m.AddInsulin(6.0)
+
+	// Fast luminal opening (tauOn = 8m): should recruit strongly within 20 min.
+	stepModel(m, 20)
+	mOpen20 := m.State[StateCapillaryPerf]
+	if mOpen20 < 0.65 {
+		t.Fatalf("expected rapid luminal opening (tauOn=8m) by t=20m, got M_perf=%.4f", mOpen20)
+	}
+
+	// Verify exact tauOff = 15m decay derivative once plasma insulin returns to Ib.
+	s := append([]float64(nil), m.GetStateVector()...)
+	s[StateCapillaryPerf] = 0.80
+	s[StateIp] = m.DisposalIpb * m.Params.VI
+	s[StateIl] = s[StateIp] * m.Params.M2 / (m.Params.M1 + m.Params.M6)
+	d := m.Equations(0, s)
+	wantDecay := -0.80 / CapillaryPerfTauOffMin
+	if math.Abs(d[StateCapillaryPerf]-wantDecay) > 1e-9 {
+		t.Fatalf("decay derivative mismatch: got %.9f, want %.9f (tauOff=%.1fm)", d[StateCapillaryPerf], wantDecay, CapillaryPerfTauOffMin)
+	}
+
+	// Check asymmetric hysteresis: opening rate from 0->target exceeds decay rate from target->0.
+	sUp := append([]float64(nil), s...)
+	sUp[StateCapillaryPerf] = 0.0
+	sUp[StateIp] = (m.DisposalIpb + 50.0) * m.Params.VI // target = 0.5 at FFA=450
+	dUp := m.Equations(0, sUp)
+	sDn := append([]float64(nil), s...)
+	sDn[StateCapillaryPerf] = 0.5
+	sDn[StateIp] = m.DisposalIpb * m.Params.VI
+	dDn := m.Equations(0, sDn)
+	if math.Abs(dUp[StateCapillaryPerf]) <= math.Abs(dDn[StateCapillaryPerf]) {
+		t.Fatalf("expected faster opening (tauOn=%.1f) than decay (tauOff=%.1f): dUp=%.6f dDn=%.6f",
+			CapillaryPerfTauOnMin, CapillaryPerfTauOffMin, dUp[StateCapillaryPerf], dDn[StateCapillaryPerf])
+	}
+}
+
+func TestCapillaryPerfHighFFABlunting(t *testing.T) {
+	if got := CapillaryPerfFFAFactor(450.0); got != 1.0 {
+		t.Fatalf("CapillaryPerfFFAFactor(450) = %.6f, want 1.0", got)
+	}
+	ffa1000 := CapillaryPerfFFAFactor(1000.0)
+	if ffa1000 >= 0.35 {
+		t.Fatalf("expected strong FFA blunting at 1000 uM (<0.35), got %.4f", ffa1000)
+	}
+
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	m.EnableAutoBasal = false
+	m.InjectBG(160.0)
+	m.State[StatePlasmaFFA] = 1000.0
+	m.State[StateIp] = (m.DisposalIpb + 300.0) * m.Params.VI // I_ex = 300 pmol/L
+	m.State[StateCapillaryPerf] = 0.0
+
+	// Evaluate derivative at fixed high FFA=1000 uM and high I_ex=300 pmol/L.
+	d := m.Equations(0, m.GetStateVector())
+	targetExpected := (300.0 * 300.0 / (300.0*300.0 + CapillaryPerfIHalfPmolL*CapillaryPerfIHalfPmolL)) * ffa1000
+	gotTarget := d[StateCapillaryPerf] * CapillaryPerfTauOnMin
+	if math.Abs(gotTarget-targetExpected) > 1e-4 {
+		t.Fatalf("high-FFA targetPerf mismatch: got %.4f, want %.4f", gotTarget, targetExpected)
+	}
+	if gotTarget >= 0.35 {
+		t.Fatalf("expected FFA=1000 uM to retain microvascular resistance (targetPerf < 0.35), got %.4f", gotTarget)
+	}
+}
+
+func TestCapillaryPerfStaysOpenWhenIOBLowButIExElevated(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	m.EnableAutoBasal = false
+	m.InjectBG(140.0)
+	m.AddMeal(60.0, 20.0, 4.0, 4.0, 2.0, 65.0)
+	m.AddInsulin(3.5)
+
+	stepModel(m, 25)
+	iob := m.ComputeIOB()
+	if iob >= 4.0 {
+		t.Fatalf("expected IOB < 4.0U for moderate stacked bolus test, got %.2fU", iob)
+	}
+	s := m.GetStateVector()
+	ib := m.DisposalIpb
+	iEx := s[StateIp]/m.Params.VI - ib
+	if iEx <= 80.0 {
+		t.Fatalf("expected elevated luminal I_ex > 80 pmol/L, got %.1f", iEx)
+	}
+	mPerf := s[StateCapillaryPerf]
+	if mPerf <= 0.65 {
+		t.Fatalf("expected StateCapillaryPerf > 0.65 while I_ex=%.1f (IOB=%.2fU), got %.4f", iEx, iob, mPerf)
+	}
+	k1Mult := 1.0 - MITLTransportLimit(4.0, mPerf)
+	if k1Mult <= 0.80 {
+		t.Fatalf("expected k1/K1 > 0.80 while capillaries recruited (M_perf=%.3f), got %.3f", mPerf, k1Mult)
+	}
+}
+
+func TestMITLIntegrationAttenuatesWithRecruitment(t *testing.T) {
 	setupMealModel := func(bolusU float64) *StubbingtonModel {
 		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 		m.EnableMITL = true
@@ -64,13 +161,11 @@ func TestMITLIOBAttenuationIntegration(t *testing.T) {
 		return m
 	}
 
-	// Step forward to reach an active mixed-meal appearance rate (Ra > 2.0).
-	measureMITLAtPeak := func(m *StubbingtonModel) (ra, iob, effLimit, fullLimit float64) {
+	measureMITL := func(m *StubbingtonModel) (ra, mPerf, effLimit, fullLimit float64) {
 		for step := 0; step < 60; step++ {
 			next := solver.Integrate(float64(step), m.GetStateVector(), 1.0, m.Equations)
 			m.SetStateVector(next)
 			m.CurrentTimeSinceMeal += 1.0
-
 			s := m.GetStateVector()
 			G := s[StateGp] / m.Params.VG
 			ctx := &StepContext{
@@ -80,14 +175,12 @@ func TestMITLIOBAttenuationIntegration(t *testing.T) {
 				ActivityLevel:    clampActivityLevel(m.ActivityLevel),
 				BW:               m.Params.BW,
 				BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
-				SiteAgeHours:     m.SiteAgeHours,
-				SensorAgeHours:   m.SensorAgeHours,
 			}
 			insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
 			gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id, G)
 			if gutOut.Ra > 2.0 {
 				ra = gutOut.Ra
-				iob = m.computeIOBFromState(s)
+				mPerf = s[StateCapillaryPerf]
 				m.EnableMITL = true
 				dOn := m.Equations(0, s)
 				m.EnableMITL = false
@@ -95,88 +188,23 @@ func TestMITLIOBAttenuationIntegration(t *testing.T) {
 				m.EnableMITL = true
 				effLimit = (dOff[StateGt] - dOn[StateGt]) / (m.Params.K1 * s[StateGp])
 				fullLimit = MITLTransportLimit(ra, 0.0)
-				return ra, iob, effLimit, fullLimit
+				return ra, mPerf, effLimit, fullLimit
 			}
 		}
 		t.Fatalf("failed to reach Ra > 2.0 within 60 minutes")
 		return 0, 0, 0, 0
 	}
 
-	// Unbolused meal (IOB ~ 0) retains full MITL behavior.
-	mUnbolused := setupMealModel(0.0)
-	ra0, iob0, eff0, full0 := measureMITLAtPeak(mUnbolused)
-	if iob0 > 0.1 {
-		t.Fatalf("expected near-zero IOB on unbolused meal, got %.3f", iob0)
+	_, mPerf0, eff0, full0 := measureMITL(setupMealModel(0.0))
+	if mPerf0 > 0.05 || math.Abs(eff0-full0) > 0.05 {
+		t.Errorf("unbolused meal should retain near-full MITL limit: mPerf=%.4f eff=%.5f full=%.5f", mPerf0, eff0, full0)
 	}
-	if math.Abs(eff0-full0) > 1e-4 {
-		t.Errorf("unbolused meal (Ra=%.2f, IOB=%.2f) effLimit=%.5f, want full=%.5f", ra0, iob0, eff0, full0)
-	}
-
-	// Large bolus (10U) strongly attenuates MITL compared to IOB=0 reference.
-	mBolused := setupMealModel(10.0)
-	ra10, iob10, eff10, full10 := measureMITLAtPeak(mBolused)
-	want10 := MITLTransportLimit(ra10, iob10)
+	ra10, mPerf10, eff10, full10 := measureMITL(setupMealModel(10.0))
+	want10 := MITLTransportLimit(ra10, mPerf10)
 	if math.Abs(eff10-want10) > 1e-5 {
-		t.Errorf("bolused meal (Ra=%.2f, IOB=%.2f) effLimit=%.5f, want %.5f", ra10, iob10, eff10, want10)
+		t.Errorf("bolused meal effLimit=%.5f, want %.5f", eff10, want10)
 	}
 	if eff10 >= 0.25*full10 {
-		t.Errorf("expected 10U bolus to strongly attenuate MITL (eff=%.5f, full=%.5f)", eff10, full10)
-	}
-
-	// Dynamic rollout comparison: IOB-attenuated MITL vs. unattenuated (IOB=0-clamped) MITL.
-	runRollout := func(attenuate bool) (minBG, gtGpAt60 float64) {
-		m := setupMealModel(10.0)
-		minBG = m.GetBG()
-		eq := func(t float64, s []float64) []float64 {
-			if attenuate {
-				m.EnableMITL = true
-				return m.Equations(t, s)
-			}
-			m.EnableMITL = false
-			d := m.Equations(t, s)
-			m.EnableMITL = true
-
-			G := s[StateGp] / m.Params.VG
-			ctx := &StepContext{
-				T:                t,
-				TimeSinceMeal:    m.CurrentTimeSinceMeal,
-				WallClockHour:    m.WallClockHour,
-				ActivityLevel:    clampActivityLevel(m.ActivityLevel),
-				BW:               m.Params.BW,
-				BasalInsulinRate: m.BasalRateUHr * 6000.0 / 60.0,
-				SiteAgeHours:     m.SiteAgeHours,
-				SensorAgeHours:   m.SensorAgeHours,
-			}
-			insOut, _ := m.Insulin.ComputeDerivatives(s, ctx, ctx.BasalInsulinRate)
-			gutOut, _ := m.Gut.ComputeDerivatives(s, ctx, insOut.Id, G)
-			limit := MITLTransportLimit(gutOut.Ra, 0.0)
-			delta := m.Params.K1 * limit * s[StateGp]
-			d[StateGp] += delta
-			d[StateGt] -= delta
-			return d
-		}
-		for step := 0; step < 300; step++ {
-			next := solver.Integrate(float64(step), m.GetStateVector(), 1.0, eq)
-			m.SetStateVector(next)
-			m.CurrentTimeSinceMeal += 1.0
-			if g := m.GetBG(); g < minBG {
-				minBG = g
-			}
-			if step == 60 {
-				s := m.GetStateVector()
-				gtGpAt60 = s[StateGt] / s[StateGp]
-			}
-		}
-		return minBG, gtGpAt60
-	}
-
-	minAtten, ratioAtten := runRollout(true)
-	minFixed, ratioFixed := runRollout(false)
-	t.Logf("rollout: minBG atten=%.2f fixed=%.2f | Gt/Gp@60m atten=%.4f fixed=%.4f", minAtten, minFixed, ratioAtten, ratioFixed)
-	if minAtten >= minFixed {
-		t.Errorf("expected IOB-attenuated MITL to reach deeper nadir: atten=%.2f, fixed=%.2f", minAtten, minFixed)
-	}
-	if ratioAtten <= ratioFixed {
-		t.Errorf("expected IOB-attenuated MITL to have higher Gt/Gp at 60m: atten=%.4f, fixed=%.4f", ratioAtten, ratioFixed)
+		t.Errorf("expected 10U bolus to strongly attenuate MITL: eff=%.5f full=%.5f mPerf=%.3f", eff10, full10, mPerf10)
 	}
 }

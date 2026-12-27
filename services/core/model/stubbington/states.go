@@ -122,8 +122,9 @@ const (
 	StateQstoLiqCarb   // 47: Liquid-phase stomach carb pool stage 1 (Magenstrasse, mg)
 	StateQstoLiq2Carb  // 48: Pre-pyloric liquid-phase stomach carb pool stage 2 (mg)
 	StateHepaticGKAct  // 49: Catalytic fructose-driven hepatic GK/GKRP cytosolic translocation [0, 1]
+	StateCapillaryPerf // 50: Microvascular capillary recruitment effector M_perf [0, 1]
 
-	NumStates // 50: Total number of ODE state variables
+	NumStates // 51: Total number of ODE state variables
 )
 
 // =============================================================================

@@ -224,7 +224,7 @@ func smoothChargeDecayRate(state, input, kCharge, tauDecay float64) float64 {
 //
 // Zero-state analytical forcing functions that modulate hepatic glycogenolysis
 // (EGP_glyc) and peripheral muscle insulin sensitivity (U_mus) without adding
-// ODE state variables (keeping NumStates = 50 unchanged).
+// ODE state variables (keeping NumStates = 51 unchanged).
 
 const (
 	// Dawn Phenomenon parameters: Gaussian EGP surge centered at 06:30 local.

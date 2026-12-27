@@ -32,7 +32,7 @@ func TestExtendedWaveManualModePreservesIOBAndAvoidsMITLCliff(t *testing.T) {
 		d := m.GetDiagnostics()
 		k1Mult := 1.0
 		if m.EnableMITL && d.Ra > 0.5 {
-			k1Mult = 1.0 - MITLTransportLimit(d.Ra, iob)
+			k1Mult = 1.0 - MITLTransportLimit(d.Ra, m.State[StateCapillaryPerf])
 		}
 		if min >= 15 && min < 120 {
 			if iob < minIOBDuring {

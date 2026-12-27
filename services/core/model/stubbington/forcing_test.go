@@ -8,8 +8,8 @@ import (
 )
 
 func TestNumStatesUnchanged(t *testing.T) {
-	if NumStates != 50 {
-		t.Fatalf("NumStates = %d, want 50 (two-stage liquid stomach + StateHepaticGKAct + zero-state forcing invariant)", NumStates)
+	if NumStates != 51 {
+		t.Fatalf("NumStates = %d, want 51 (two-stage liquid stomach + StateHepaticGKAct + StateCapillaryPerf + zero-state forcing invariant)", NumStates)
 	}
 	if DefaultADawn != 0.20 || DefaultAFotf != 0.40 || DefaultAFotfIR != 0.0 || DefaultSympGain != 0.30 {
 		t.Fatalf("unexpected validated defaults: ADawn=%.2f AFotf=%.2f AFotfIR=%.2f SympGain=%.2f",
@@ -256,8 +256,8 @@ func TestCaffeinePKPD(t *testing.T) {
 }
 
 func TestFOTFPeripheralIR(t *testing.T) {
-	if NumStates != 50 {
-		t.Fatalf("NumStates = %d, want 50", NumStates)
+	if NumStates != 51 {
+		t.Fatalf("NumStates = %d, want 51", NumStates)
 	}
 	if got := ClampAFotfIR(-0.1); got != MinAFotfIR {
 		t.Fatalf("ClampAFotfIR(-0.1) = %.3f, want %.3f", got, MinAFotfIR)
@@ -309,8 +309,8 @@ func TestFOTFPeripheralIR(t *testing.T) {
 }
 
 func TestAlcoholZeroGramsIdentity(t *testing.T) {
-	if NumStates != 50 {
-		t.Fatalf("NumStates = %d, want 50", NumStates)
+	if NumStates != 51 {
+		t.Fatalf("NumStates = %d, want 51", NumStates)
 	}
 	base := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
 	base.SetDawnAndFOTF(0, 0)
