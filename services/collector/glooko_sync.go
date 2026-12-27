@@ -616,9 +616,32 @@ func min64(a, b int64) int64 {
 // The current Glooko wire contract is single-response (no page tokens exist in any
 // observed payload); FetchPageInfo.PageCount is 1. A malformed/missing scheduledBasal
 // key is an error (never silently treated as a valid empty array).
+// glookoWallClockQueryBounds formats [start, end) as America/Chicago wall-clock
+// timestamps with the misleading 'Z' suffix expected by /api/v3/graph/data
+// (matching parseGlookoTimestamp).
+func glookoWallClockQueryBounds(start, end time.Time) (string, string, error) {
+	if glookoPumpLocationErr != nil || glookoPumpLocation == nil {
+		return "", "", fmt.Errorf("cannot format pump-local query bounds: %v", glookoPumpLocationErr)
+	}
+	sLoc := start.In(glookoPumpLocation)
+	eLoc := end.In(glookoPumpLocation)
+	sWall := time.Date(sLoc.Year(), sLoc.Month(), sLoc.Day(), sLoc.Hour(), sLoc.Minute(), sLoc.Second(), sLoc.Nanosecond(), time.UTC)
+	eWall := time.Date(eLoc.Year(), eLoc.Month(), eLoc.Day(), eLoc.Hour(), eLoc.Minute(), eLoc.Second(), eLoc.Nanosecond(), time.UTC)
+	if !eWall.After(sWall) {
+		// Guard against <1h spans straddling DST fall-back.
+		eWall = sWall.Add(end.Sub(start))
+	}
+	const layout = "2006-01-02T15:04:05.000Z"
+	return sWall.Format(layout), eWall.Format(layout), nil
+}
+
 func (c *GlookoClient) FetchBasalTelemetryRange(ctx context.Context, sk StreamKey, start, end time.Time) ([]BasalTelemetryEvent, *FetchPageInfo, error) {
 	if c.PatientID == "" {
 		return nil, nil, errors.New("not authenticated with Glooko")
+	}
+	startParam, endParam, err := glookoWallClockQueryBounds(start, end)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Delivered-basal verdict: request ONLY the scheduled basal series. A delivered
 	// basal series is NOT requested or claimed — it is unverified for this integration.
@@ -630,8 +653,8 @@ func (c *GlookoClient) FetchBasalTelemetryRange(ctx context.Context, sk StreamKe
 	// duplicated start/end parameters on the wire.
 	query := url.Values{}
 	query.Set("patient", c.PatientID)
-	query.Set("startDate", start.UTC().Format("2006-01-02T15:04:05.000Z"))
-	query.Set("endDate", end.UTC().Format("2006-01-02T15:04:05.000Z"))
+	query.Set("startDate", startParam)
+	query.Set("endDate", endParam)
 	query.Set("locale", "en-GB")
 	query.Set("insulinTooltips", "true")
 	query.Set("filterBgReadings", "true")

@@ -282,11 +282,9 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 		inRange = append(inRange, e)
 	}
 
-	// Events must be sorted after UTC normalization.
-	sort.Slice(inRange, func(i, j int) bool { return inRange[i].Timestamp.Before(inRange[j].Timestamp) })
-
-	for i := range inRange {
-		e := inRange[i]
+	// Validate every in-range rate BEFORE coalescing equal timestamps so a
+	// corrupt/negative rate on an earlier vertex can never be silently overwritten.
+	for _, e := range inRange {
 		if e.RateUHr == nil {
 			stats.InvalidRows++
 			return stats, fmt.Errorf("stream=%s: event at %s has unknown rate; refusing to invent one", e.Stream, e.Timestamp.UTC())
@@ -295,6 +293,26 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			stats.InvalidRows++
 			return stats, fmt.Errorf("stream=%s: invalid rate %v at %s", e.Stream, *e.RateUHr, e.Timestamp.UTC())
 		}
+	}
+
+	// Events must be sorted after UTC normalization; preserve wire order for
+	// equal timestamps so step-line coalescing keeps the final post-step rate.
+	sort.SliceStable(inRange, func(i, j int) bool { return inRange[i].Timestamp.Before(inRange[j].Timestamp) })
+
+	deduped := make([]BasalTelemetryEvent, 0, len(inRange))
+	for _, e := range inRange {
+		if n := len(deduped); n > 0 && deduped[n-1].Timestamp.Equal(e.Timestamp) {
+			// Glooko Highcharts step-lines emit closing + opening vertices at the
+			// same timestamp; keep the final wire-order rate active from ts onward
+			// so intervals remain strictly positive (valid_until_utc_ns > ts_utc_ns).
+			deduped[n-1] = e
+			continue
+		}
+		deduped = append(deduped, e)
+	}
+
+	for i := range deduped {
+		e := deduped[i]
 		if *e.RateUHr == 0.0 {
 			stats.ExplicitZeroRows++
 		}
@@ -302,10 +320,10 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 		// Valid support ends at the next same-stream transition, or the configured
 		// max carry for an otherwise unbounded point (A3). Never days of carry.
 		var validUntil time.Time
-		if i+1 < len(inRange) {
-			validUntil = inRange[i+1].Timestamp
+		if i+1 < len(deduped) {
+			validUntil = deduped[i+1].Timestamp
 		} else {
-			validUntil = inRange[i].Timestamp.Add(maxCarry)
+			validUntil = deduped[i].Timestamp.Add(maxCarry)
 			if validUntil.After(end) {
 				validUntil = end
 			}
@@ -363,9 +381,9 @@ func (c *GlookoClient) persistBasalRange(ctx context.Context, tx *sql.Tx,
 			stats.NewestEventNs = tsNs
 		}
 	}
-	stats.ParsedRows = len(inRange)
+	stats.ParsedRows = len(deduped)
 
-	buckets, err := c.deriveBuckets(stream, start, end, inRange, tx, maxCarry)
+	buckets, err := c.deriveBuckets(stream, start, end, deduped, tx, maxCarry)
 	if err != nil {
 		return stats, err
 	}

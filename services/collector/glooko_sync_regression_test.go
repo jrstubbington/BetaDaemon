@@ -216,6 +216,12 @@ func TestTrackAFetchURLHasSingleSeriesAndSingleRangeParams(t *testing.T) {
 	if got := gotQuery.Get("patient"); got != "p1" {
 		t.Errorf("patient = %q, want p1", got)
 	}
+	if got := gotQuery.Get("startDate"); got != "2026-12-03T12:00:00.000Z" {
+		t.Errorf("startDate = %q, want 2026-12-03T12:00:00.000Z (18:00 UTC in CST wall clock)", got)
+	}
+	if got := gotQuery.Get("endDate"); got != "2026-12-03T12:30:00.000Z" {
+		t.Errorf("endDate = %q, want 2026-12-03T12:30:00.000Z (18:30 UTC in CST wall clock)", got)
+	}
 }
 
 // TestTrackALegacyFetchURLHasNoDuplicatedParams asserts the LEGACY

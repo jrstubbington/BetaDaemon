@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -783,4 +784,211 @@ func TestTrackAFetchParsesScheduledSeriesAndPreservesZero(t *testing.T) {
 	if _, _, err := c.FetchBasalTelemetryRange(context.Background(), sk, start, end); err == nil {
 		t.Error("expected conflicting negative alias to fail the range")
 	}
+}
+
+// TestTrackAFetchUsesPumpWallClockQueryBounds verifies that FetchBasalTelemetryRange
+// converts UTC range bounds into America/Chicago wall-clock timestamps with the 'Z'
+// suffix expected by Glooko's /api/v3/graph/data filter (both CST and CDT).
+func TestTrackAFetchUsesPumpWallClockQueryBounds(t *testing.T) {
+	cases := []struct {
+		name           string
+		windowEndUTC   time.Time
+		wantStartParam string
+		wantEndParam   string
+		fixtureEvents  []struct {
+			wallTS string
+			rate   float64
+		}
+		wantStoredUTC time.Time
+	}{
+		{
+			name:           "CST_UTC_minus_6_dec20",
+			windowEndUTC:   time.Date(2026, 12, 20, 18, 40, 0, 0, time.UTC),
+			wantStartParam: "2026-12-20T06:40:00.000Z",
+			wantEndParam:   "2026-12-20T12:40:00.000Z",
+			fixtureEvents: []struct {
+				wallTS string
+				rate   float64
+			}{
+				{wallTS: "2026-12-20T08:01:22.000Z", rate: 1.05}, // 14:01:22 UTC (inside)
+				{wallTS: "2026-12-20T14:01:22.000Z", rate: 1.25}, // 20:01:22 UTC (outside — old bug)
+			},
+			wantStoredUTC: time.Date(2026, 12, 20, 14, 1, 22, 0, time.UTC),
+		},
+		{
+			name:           "CDT_UTC_minus_5_jul15",
+			windowEndUTC:   time.Date(2026, 7, 15, 18, 0, 0, 0, time.UTC),
+			wantStartParam: "2026-07-15T07:00:00.000Z",
+			wantEndParam:   "2026-07-15T13:00:00.000Z",
+			fixtureEvents: []struct {
+				wallTS string
+				rate   float64
+			}{
+				{wallTS: "2026-07-15T09:15:00.000Z", rate: 1.10}, // 14:15:00 UTC (inside)
+				{wallTS: "2026-07-15T14:15:00.000Z", rate: 1.30}, // 19:15:00 UTC (outside)
+			},
+			wantStoredUTC: time.Date(2026, 7, 15, 14, 15, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTrackATestFileDB(t)
+			if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
+				t.Fatal(err)
+			}
+			sk := trackATestStream()
+
+			var gotStart, gotEnd string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotStart = r.URL.Query().Get("startDate")
+				gotEnd = r.URL.Query().Get("endDate")
+				sWall, err1 := time.Parse("2006-01-02T15:04:05.000Z", gotStart)
+				eWall, err2 := time.Parse("2006-01-02T15:04:05.000Z", gotEnd)
+				if err1 != nil || err2 != nil {
+					t.Errorf("unparseable query bounds: start=%q (%v) end=%q (%v)", gotStart, err1, gotEnd, err2)
+				}
+				var matched []map[string]interface{}
+				for _, ev := range tc.fixtureEvents {
+					evWall, _ := time.Parse("2006-01-02T15:04:05.000Z", ev.wallTS)
+					if !evWall.Before(sWall) && evWall.Before(eWall) {
+						matched = append(matched, map[string]interface{}{
+							"timestamp": ev.wallTS,
+							"rate":      ev.rate,
+						})
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"series": map[string]interface{}{
+						"scheduledBasal": matched,
+					},
+				})
+			}))
+			defer srv.Close()
+
+			c := &GlookoClient{
+				PatientID:       "p1",
+				APIBase:         srv.URL,
+				DashboardOrigin: srv.URL,
+				Client:          srv.Client(),
+			}
+			cfg := DefaultBasalSyncConfig()
+			cfg.BootstrapLookback = 6 * time.Hour
+			cfg.SafetyDelay = 0
+			cfg.MaxCatchupRanges = 1
+
+			fetcher := BasalRangeFetcher(c.FetchBasalTelemetryRange)
+			results := RunBasalTelemetryCycle(context.Background(), db, c, fetcher, cfg, func() time.Time { return tc.windowEndUTC }, sk, "acct")
+			if gotStart != tc.wantStartParam || gotEnd != tc.wantEndParam {
+				t.Fatalf("query bounds = [%s, %s), want [%s, %s)", gotStart, gotEnd, tc.wantStartParam, tc.wantEndParam)
+			}
+			if len(results) != 1 || results[0].Err != nil {
+				t.Fatalf("cycle failed: %+v", results)
+			}
+			state := loadState(t, db, sk, "live")
+			if state == nil || state.CommittedNs != tc.windowEndUTC.UnixNano() {
+				t.Fatalf("cursor = %+v, want %d", state, tc.windowEndUTC.UnixNano())
+			}
+			var count int
+			var storedTs int64
+			if err := db.QueryRow(`SELECT COUNT(*), MIN(ts_utc_ns) FROM basal_telemetry WHERE record_type='event'`).Scan(&count, &storedTs); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 || storedTs != tc.wantStoredUTC.UnixNano() {
+				t.Fatalf("stored count=%d ts=%s, want count=1 ts=%s", count, time.Unix(0, storedTs).UTC(), tc.wantStoredUTC)
+			}
+		})
+	}
+}
+
+// TestTrackASameTimestampStepVerticesCoalescedToFinalRate verifies that Glooko
+// Highcharts step-line pairs sharing an exact timestamp are coalesced to the
+// final wire-order rate so valid_until_utc_ns > ts_utc_ns holds, while invalid
+// rates on earlier vertices still fail the range loudly.
+func TestTrackASameTimestampStepVerticesCoalescedToFinalRate(t *testing.T) {
+	db := newTrackATestFileDB(t)
+	if err := dbschema.ApplyBasalTelemetrySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	sk := trackATestStream()
+	start := time.Date(2026, 12, 20, 12, 40, 0, 0, time.UTC)
+	mid := start.Add(1*time.Minute + 21*time.Second)
+	end := start.Add(15 * time.Minute)
+
+	mk := func(ts time.Time, r float64) BasalTelemetryEvent {
+		return BasalTelemetryEvent{
+			Source: sk.Source, SubjectKey: sk.SubjectKey, DeviceKey: sk.DeviceKey,
+			Stream: sk.Stream, EventType: "basal_rate_change",
+			Timestamp: ts, RawTimestamp: "raw", TimezoneName: "America/Chicago", RateUHr: &r,
+		}
+	}
+
+	events := []BasalTelemetryEvent{
+		mk(start, 0.8),
+		mk(start, 1.0),
+		mk(mid, 1.0),
+		mk(mid, 1.25),
+	}
+	stats := mustTrackARange(t, db, sk, start, end, events, end)
+	if stats.RawRows != 4 || stats.ParsedRows != 2 {
+		t.Fatalf("stats=%+v, want raw=4 parsed=2", stats)
+	}
+
+	rows, err := db.Query(`SELECT ts_utc_ns, valid_until_utc_ns, rate_u_hr FROM basal_telemetry WHERE record_type='event' ORDER BY ts_utc_ns`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	type evRow struct {
+		ts, vu int64
+		rate   float64
+	}
+	var got []evRow
+	for rows.Next() {
+		var r evRow
+		if err := rows.Scan(&r.ts, &r.vu, &r.rate); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	if len(got) != 2 {
+		t.Fatalf("stored %d events, want 2: %+v", len(got), got)
+	}
+	if got[0].ts != start.UnixNano() || got[0].vu != mid.UnixNano() || got[0].rate != 1.0 {
+		t.Errorf("event[0]=%+v, want ts=%d vu=%d rate=1.0", got[0], start.UnixNano(), mid.UnixNano())
+	}
+	if got[1].ts != mid.UnixNano() || got[1].vu <= got[1].ts || got[1].rate != 1.25 {
+		t.Errorf("event[1]=%+v, want ts=%d vu>ts rate=1.25", got[1], mid.UnixNano())
+	}
+
+	// Verify the derived 5-minute bucket reflects the post-step rates:
+	// 81s @ 1.0 + 219s @ 1.25 over 300s.
+	var bucketRate float64
+	var quality string
+	if err := db.QueryRow(`SELECT rate_u_hr, quality FROM basal_telemetry
+		WHERE record_type='bucket' AND data_kind='derived_schedule' AND ts_utc_ns = ?`,
+		start.UnixNano()).Scan(&bucketRate, &quality); err != nil {
+		t.Fatalf("bucket read: %v", err)
+	}
+	wantBucket := (81.0*1.0 + 219.0*1.25) / 300.0
+	if quality != "known" || bucketRate < wantBucket-1e-9 || bucketRate > wantBucket+1e-9 {
+		t.Errorf("bucket rate=%v quality=%s, want %.6f known", bucketRate, quality, wantBucket)
+	}
+
+	// A corrupt/negative rate on the earlier same-timestamp vertex must still fail.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &GlookoClient{}
+	if _, err := c.PersistBasalRange(context.Background(), tx, sk, start, end, []BasalTelemetryEvent{
+		mk(start, -0.5),
+		mk(start, 1.0),
+	}, end); err == nil {
+		_ = tx.Rollback()
+		t.Fatal("expected negative rate on earlier step vertex to fail the range")
+	}
+	_ = tx.Rollback()
 }
