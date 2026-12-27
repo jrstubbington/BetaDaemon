@@ -47,6 +47,7 @@ const (
 	dexcomSensorCeilingMgDl = 400.0
 	ismCOBGateHalfSatG      = 90.0   // grams COB where p=0 online ISM updates attenuate by 50% (relaxed under UVA0_F180_COB)
 	ismIOBGateHalfSatU      = 0.75   // active bolus IOB (U) where online ISM updates reach 50% gain
+	ismXGateHalfSatPmolL    = 15.0   // active interstitial insulin action X (pmol/L) where online ISM updates reach 50% gain
 	ismCOBRelaxIOBStartU    = 1.50   // active IOB (U) above which COB-gate half-sat relaxes smoothly
 	ismCOBRelaxSlopePerU    = 1.00   // +100% of ismCOBGateHalfSatG per U above ismCOBRelaxIOBStartU
 	siteChangeISMGraceLen   = 72     // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
@@ -1394,18 +1395,39 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			}
 			minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 			preISMMean := f.MeanISM()
-			updateVarWithStats(
-				dhRaw, sRaw, innovRaw, alphaRaw,
-				func(i int) float64 { return f.Models[i].Params.ISM },
-				func(i int, v float64) {
+			// Sign-safe Kalman update: physically, higher ISM can only lower BG,
+			// so positive sample cov(ISM, h) is Monte-Carlo noise and must be
+			// clamped to 0 to keep K_ISM <= 0 always (prevents backward dISM < 0
+			// steps on negative CGM innovations).
+			{
+				vals := make([]float64, n)
+				var mean float64
+				for i := 0; i < n; i++ {
+					vals[i] = f.Models[i].Params.ISM
+					mean += vals[i]
+				}
+				mean /= float64(n)
+				var psy float64
+				for i := 0; i < n; i++ {
+					psy += (vals[i] - mean) * dhRaw[i]
+				}
+				psy /= float64(n - 1)
+				if psy > 0 {
+					psy = 0
+				}
+				kalman := psy / sRaw
+				postMean := mean + kalman*innovRaw
+				for i := 0; i < n; i++ {
+					anom := vals[i] - mean
+					v := postMean + anom - alphaRaw*kalman*dhRaw[i]
 					if v < minISM {
 						v = minISM
 					} else if v > maxISM {
 						v = maxISM
 					}
 					f.Models[i].SetOnlineISM(v)
-				},
-			)
+				}
+			}
 			// Observability-gated ISM shift cap: allow stronger adaptation when active bolus
 			// insulin action (StateX >= 30) makes ISM identifiable; tighter cap near basal.
 			maxISMShift := 0.20 * baseISM
@@ -1461,6 +1483,24 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 				hs2 := ismIOBGateHalfSatU * ismIOBGateHalfSatU
 				iobGate := iob2 / (iob2 + hs2)
 				adj := delta*iobGate - delta
+				for _, sm := range f.Models {
+					v := sm.Params.ISM + adj
+					if v < minISM {
+						v = minISM
+					} else if v > maxISM {
+						v = maxISM
+					}
+					sm.SetOnlineISM(v)
+				}
+				delta = f.MeanISM() - preISMMean
+			}
+			// Smooth active-X observability gate: taper online ISM updates toward
+			// zero when interstitial insulin action X is near 0 so freshly delivered
+			// boluses (IOB > 0, X ≈ 0) cannot fire noisy ISM updates before X rises.
+			if ismXGateHalfSatPmolL > 0 {
+				xPos := math.Max(0.0, preMeanX)
+				xGate := xPos / (xPos + ismXGateHalfSatPmolL)
+				adj := delta*xGate - delta
 				for _, sm := range f.Models {
 					v := sm.Params.ISM + adj
 					if v < minISM {

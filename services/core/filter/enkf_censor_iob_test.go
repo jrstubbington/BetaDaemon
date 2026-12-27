@@ -91,6 +91,7 @@ func TestEnKFLowIOBGateSuppressesISMDriftWhilePreservingEGP(t *testing.T) {
 		if bolusU > 0 {
 			for _, sm := range f.Models {
 				sm.AddInsulin(bolusU)
+				sm.State[stubbington.StateX] = 60.0
 			}
 		}
 		setConvergedOldPodISM(f, 1.0, 0.15)
@@ -180,4 +181,74 @@ func TestEnKFH4aSpreadFloorAndSlowMeanReversion(t *testing.T) {
 	if math.Abs(f.MeanISM()-wantMean) > 1e-4 {
 		t.Fatalf("revertOnlineISM(60m) mean = %.6f, want %.6f (tau=1080m)", f.MeanISM(), wantMean)
 	}
+}
+
+func TestEnKFSignSafeKISMAndActiveXGate(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	obsTime := t0.Add(5 * time.Minute)
+
+	makeEnsemble := func(bolusU, stateX float64, posSpuriousCov bool) *EnKF {
+		params := make([]float64, len(sparseUpdateTestParams))
+		copy(params, sparseUpdateTestParams)
+		params[0] = 1.0
+		f := NewEnKF(75.0, 1.0, 240.0, 150.0, params, false)
+		step := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 240.0}
+		f.PredictStep(step, t0, 0.0)
+		obs0 := f.PosteriorMeanModel().GetBG()
+		f.AssimilateObservationWithContext(obs0, "cgm", ObservationContext{ObsTime: t0})
+		for _, sm := range f.Models {
+			sm.AddInsulin(bolusU)
+			sm.State[stubbington.StateX] = stateX
+		}
+		setConvergedOldPodISM(f, 1.0, 0.22)
+		sign := -1.0 // physical: higher ISM -> lower BG
+		if posSpuriousCov {
+			sign = 1.0 // spurious positive cov(ISM, h)
+		}
+		for i, sm := range f.Models {
+			dev := f.Specs[i].ISMScale - 1.0
+			sm.State[stubbington.StateGcgm] = 150.0 + sign*dev*30.0
+			sm.State[stubbington.StateGp] = (150.0 + sign*dev*30.0) * sm.Params.VG
+		}
+		return f
+	}
+
+	t.Run("fresh_large_bolus_x_zero_blocks_backward_step", func(t *testing.T) {
+		f := makeEnsemble(5.0, 0.0, true)
+		pre := f.MeanISM()
+		obs := f.PosteriorMeanModel().GetBG() - 30.0
+		diag := f.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: obsTime})
+		if diag.PostISM != pre || f.MeanISM() != pre {
+			t.Fatalf("expected dISM == 0 when IOB>=5U and X==0 with spurious cov>0, got pre=%.6f post=%.6f", pre, f.MeanISM())
+		}
+	})
+
+	t.Run("active_x_with_spurious_positive_cov_clamps_kism_to_zero", func(t *testing.T) {
+		f := makeEnsemble(5.0, 60.0, true)
+		pre := f.MeanISM()
+		obs := f.PosteriorMeanModel().GetBG() - 30.0
+		diag := f.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: obsTime})
+		if diag.PostISM != pre || f.MeanISM() != pre {
+			t.Fatalf("expected K_ISM clamped to 0 on spurious positive cov(ISM,h), got pre=%.6f post=%.6f", pre, f.MeanISM())
+		}
+	})
+
+	t.Run("active_x_with_physical_negative_cov_adapts_monotonically", func(t *testing.T) {
+		fMid := makeEnsemble(5.0, 15.0, false)
+		fHi := makeEnsemble(5.0, 60.0, false)
+		preMid, preHi := fMid.MeanISM(), fHi.MeanISM()
+		dMid := fMid.AssimilateObservationWithContext(fMid.PosteriorMeanModel().GetBG()-20.0, "cgm", ObservationContext{ObsTime: obsTime}).PostISM - preMid
+		dHi := fHi.AssimilateObservationWithContext(fHi.PosteriorMeanModel().GetBG()-20.0, "cgm", ObservationContext{ObsTime: obsTime}).PostISM - preHi
+		if dMid <= 1e-4 || dHi <= 1e-4 {
+			t.Fatalf("expected positive upward ISM shifts on negative innovation with active X, got dMid=%.6f dHi=%.6f", dMid, dHi)
+		}
+		if dHi <= dMid {
+			t.Fatalf("expected X=60 gate (0.80) > X=15 gate (0.50): dHi=%.6f <= dMid=%.6f", dHi, dMid)
+		}
+		// Ratio should closely match (60/75) / (15/30) = 1.60.
+		gotRatio := dHi / dMid
+		if math.Abs(gotRatio-1.60) > 0.15 {
+			t.Fatalf("expected X=60 / X=15 shift ratio ~1.60, got %.3f (dHi=%.5f dMid=%.5f)", gotRatio, dHi, dMid)
+		}
+	})
 }

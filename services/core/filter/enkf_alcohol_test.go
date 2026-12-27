@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 )
 
@@ -20,6 +21,7 @@ func TestEnKFAlcoholFreezesOnlineISM(t *testing.T) {
 		// Give circulating bolus action so onlineISM is identifiable in the control run.
 		for _, sm := range enkf.Models {
 			sm.AddInsulin(2.0)
+			sm.State[stubbington.StateX] = 45.0
 		}
 		initialISMs := make([]float64, len(enkf.Models))
 		for i, sm := range enkf.Models {

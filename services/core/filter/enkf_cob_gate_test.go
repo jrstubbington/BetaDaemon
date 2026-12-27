@@ -27,9 +27,10 @@ func newCOBGateTestEnsemble(t *testing.T, cobGrams float64, t0 time.Time) *EnKF 
 	f.AssimilateObservationWithContext(obs0, "cgm", ObservationContext{ObsTime: t0})
 
 	// Supply observable bolus IOB (1.5U: well above ismIOBGateHalfSatU=0.75U,
-	// at/below ismCOBRelaxIOBStartU=1.50U) so COBGate is tested at full strength.
+	// at/below ismCOBRelaxIOBStartU=1.50U) and active X so COBGate is tested at full strength.
 	for _, sm := range f.Models {
 		sm.AddInsulin(1.5)
+		sm.State[stubbington.StateX] = 60.0
 	}
 	// Seed uniform carb load across stomach/gut compartments if requested.
 	if cobGrams > 0 {
