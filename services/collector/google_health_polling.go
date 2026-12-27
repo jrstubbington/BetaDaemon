@@ -41,6 +41,17 @@ func StartGoogleHealthPolling() {
 			}
 		}
 
+		// Opt-in read-only diagnostic: HRV & resting HR queries over the last 7
+		// Chicago days using the already-granted health_metrics scope. Never run
+		// by default and performs zero DB writes.
+		if probe := os.Getenv("GOOGLE_HEALTH_RECOVERY_PROBE"); probe == "1" {
+			if client, err := NewGoogleHealthClient(db); err == nil {
+				client.RunRecoveryMetricsProbe()
+			} else {
+				log.Printf("[GoogleHealth] Recovery probe skipped: %v", err)
+			}
+		}
+
 		loc, err := chicagoLocation()
 		if err != nil {
 			log.Printf("[GoogleHealth] Polling disabled — %v", err)
@@ -104,14 +115,19 @@ func StartGoogleHealthPolling() {
 			// (skipped when disabled or while waiting for sleep consent).
 			pollSleepWindowFetch(client, window)
 
-			// Every 6th tick (~30 min at the 5-min cadence), catch up on all of
-			// today (Chicago) so late-uploaded points from earlier today are recovered.
+			// Every 6th tick (~30 min at the 5-min cadence), recover delayed
+			// steps/HR uploads over a rolling 48h window (matching sleep's 48h
+			// expansion) so watch-to-phone syncs >1 day late arrive without a
+			// collector restart. Sleep keeps todayWindow because
+			// FetchAndStoreSleepSessions applies its own 48h lower-bound expansion.
 			if tick%6 == 0 {
-				catchUp := todayWindow(time.Now(), loc)
-				log.Printf("[GoogleHealth] Poll tick %d: querying today catch-up window %s → %s",
-					tick, catchUp.Start.Format(time.RFC3339), catchUp.End.Format(time.RFC3339))
-				pollWindowFetch(client, catchUp)
-				pollSleepWindowFetch(client, catchUp)
+				catchUpNow := time.Now()
+				activityCatchUp := activityCatchUpWindow(catchUpNow)
+				sleepCatchUp := todayWindow(catchUpNow, loc)
+				log.Printf("[GoogleHealth] Poll tick %d: querying 48h activity catch-up window %s → %s",
+					tick, activityCatchUp.Start.Format(time.RFC3339), activityCatchUp.End.Format(time.RFC3339))
+				pollWindowFetch(client, activityCatchUp)
+				pollSleepWindowFetch(client, sleepCatchUp)
 			}
 
 			// Poll every 5 minutes (matching the CGM poll interval)

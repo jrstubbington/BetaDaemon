@@ -584,3 +584,116 @@ func TestHeartRateParsesLegacyBpmKey(t *testing.T) {
 		t.Errorf("stored HR = %v, want 65", got)
 	}
 }
+
+func TestActivityCatchUpWindowCovers48Hours(t *testing.T) {
+	now := mustGlookoTestTime(t, "2026-12-24T21:00:00Z")
+	w := activityCatchUpWindow(now)
+	wantStart := mustGlookoTestTime(t, "2026-12-22T21:00:00Z")
+	if !w.Start.Equal(wantStart) {
+		t.Errorf("start = %s, want %s (now-48h)", w.Start.Format(time.RFC3339), wantStart.Format(time.RFC3339))
+	}
+	if !w.End.Equal(now) {
+		t.Errorf("end = %s, want %s (now)", w.End.Format(time.RFC3339), now.Format(time.RFC3339))
+	}
+	if got := w.End.Sub(w.Start); got != 48*time.Hour {
+		t.Errorf("window duration = %v, want 48h", got)
+	}
+}
+
+func TestPollWindowFetchRecoversDelayedMultiDayHRAndSteps(t *testing.T) {
+	db := newGlookoTestDB(t)
+	now := mustGlookoTestTime(t, "2026-12-24T21:00:00Z")
+	delayed := now.Add(-36 * time.Hour).Truncate(5 * time.Minute) // 2026-12-23T09:00:00Z
+	wantStart := now.Add(-48 * time.Hour).Format(time.RFC3339)
+	wantEnd := now.Format(time.RFC3339)
+
+	var seenStepsFilter, seenHRFilter string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		filter := r.URL.Query().Get("filter")
+		switch r.URL.Path {
+		case "/users/me/dataTypes/steps/dataPoints":
+			seenStepsFilter = filter
+			fmt.Fprintf(w, `{"dataPoints":[{"steps":{"interval":{"startTime":"%s","endTime":"%s"},"count":"120"}}]}`,
+				delayed.Add(time.Minute).Format(time.RFC3339), delayed.Add(4*time.Minute).Format(time.RFC3339))
+		case "/users/me/dataTypes/heart-rate/dataPoints":
+			seenHRFilter = filter
+			fmt.Fprintf(w, `{"dataPoints":[{"heartRate":{"sampleTime":{"physicalTime":"%s"},"beatsPerMinute":"74"}}]}`,
+				delayed.Add(2*time.Minute).Format(time.RFC3339))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := newGoogleHealthTestClient(db, srv)
+	pollWindowFetch(c, activityCatchUpWindow(now))
+
+	for name, filter := range map[string]string{"steps": seenStepsFilter, "heart-rate": seenHRFilter} {
+		if !strings.Contains(filter, wantStart) || !strings.Contains(filter, wantEnd) {
+			t.Errorf("%s filter %q missing 48h bounds [%s, %s)", name, filter, wantStart, wantEnd)
+		}
+	}
+
+	var gotSteps int
+	var gotHR float64
+	if err := db.QueryRow(`SELECT steps, heart_rate_bpm FROM activity_data WHERE timestamp = ?`,
+		delayed.Format(time.RFC3339)).Scan(&gotSteps, &gotHR); err != nil {
+		t.Fatalf("expected delayed 36h-old row at %s to be persisted: %v", delayed.Format(time.RFC3339), err)
+	}
+	if gotSteps != 120 || gotHR != 74 {
+		t.Errorf("got steps=%d hr=%v, want steps=120 hr=74", gotSteps, gotHR)
+	}
+}
+
+func TestRecoveryMetricsProbeIsReadOnly(t *testing.T) {
+	db := newGlookoTestDB(t)
+	var seenPaths []string
+	var seenFilters = map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("probe method = %s, want GET", r.Method)
+		}
+		seenPaths = append(seenPaths, r.URL.Path)
+		seenFilters[r.URL.Path] = r.URL.Query().Get("filter")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/me/dataTypes/heart-rate-variability/dataPoints":
+			fmt.Fprint(w, `{"dataPoints":[{"name":"p1"}]}`)
+		case "/users/me/dataTypes/daily-heart-rate-variability/dataPoints":
+			fmt.Fprint(w, `{"dataPoints":[]}`)
+		case "/users/me/dataTypes/daily-resting-heart-rate/dataPoints":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"not found"}`)
+		default:
+			t.Errorf("unexpected probe path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := newGoogleHealthTestClient(db, srv)
+	c.RunRecoveryMetricsProbe() // must not panic on populated, empty, or non-200 responses.
+
+	wantPaths := []string{
+		"/users/me/dataTypes/heart-rate-variability/dataPoints",
+		"/users/me/dataTypes/daily-heart-rate-variability/dataPoints",
+		"/users/me/dataTypes/daily-resting-heart-rate/dataPoints",
+	}
+	if len(seenPaths) != len(wantPaths) {
+		t.Fatalf("probed %d endpoints (%v), want %d (%v)", len(seenPaths), seenPaths, len(wantPaths), wantPaths)
+	}
+	for _, p := range wantPaths {
+		if seenFilters[p] == "" {
+			t.Errorf("probe path %s sent empty filter", p)
+		}
+	}
+
+	var actCount, sleepCount int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM activity_data`).Scan(&actCount)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM sleep_sessions`).Scan(&sleepCount)
+	if actCount != 0 || sleepCount != 0 {
+		t.Errorf("probe must perform zero DB writes: activity_data=%d sleep_sessions=%d", actCount, sleepCount)
+	}
+}

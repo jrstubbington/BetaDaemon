@@ -81,6 +81,16 @@ func todayWindow(now time.Time, loc *time.Location) TimeRange {
 	return TimeRange{Start: time.Date(y, m, d, 0, 0, 0, 0, loc), End: now}
 }
 
+// activityCatchUpLookback matches sleepQueryExpansion (48h) so delayed
+// watch-to-phone HR and step uploads >1 day late recover without a restart.
+const activityCatchUpLookback = 48 * time.Hour
+
+// activityCatchUpWindow returns the rolling 48-hour lookback [now-48h, now)
+// for periodic steps and heart-rate recovery.
+func activityCatchUpWindow(now time.Time) TimeRange {
+	return TimeRange{Start: now.Add(-activityCatchUpLookback), End: now}
+}
+
 // FetchStats describes the outcome of one fetch window: how many raw data
 // points came back from the API, how many parsed, how many were malformed,
 // how many were unchanged (already stored), and how many were written.
@@ -443,6 +453,79 @@ func (c *GoogleHealthClient) RunHeartRateProbe() {
 	}
 	log.Printf("[GoogleHealth] HR probe: filter [%s .. %s) status=%d body=%s",
 		since.Format(time.RFC3339), until.Format(time.RFC3339), resp.StatusCode, bodyStr)
+}
+
+// RunRecoveryMetricsProbe performs read-only GET queries over the last 7 Chicago
+// days for Google Health v4 heart-rate-variability, daily-heart-rate-variability,
+// and daily-resting-heart-rate using the already-granted
+// health_metrics_and_measurements.readonly scope (zero OAuth changes, zero DB
+// writes). Opt-in via GOOGLE_HEALTH_RECOVERY_PROBE=1; never run by default.
+func (c *GoogleHealthClient) RunRecoveryMetricsProbe() {
+	loc, err := chicagoLocation()
+	if err != nil {
+		log.Printf("[GoogleHealth] Recovery probe: %v", err)
+		return
+	}
+	now := time.Now()
+	chunks := dayChunks(now, 7, loc)
+	first, last := chunks[0], chunks[len(chunks)-1]
+	sinceUTC, untilUTC := first.Start.UTC(), last.End.UTC()
+	startDate := first.Start.In(loc).Format("2006-01-02")
+	endDate := last.Start.In(loc).Format("2006-01-02")
+
+	probes := []struct {
+		dataType string
+		filter   string
+	}{
+		{
+			dataType: "heart-rate-variability",
+			filter: fmt.Sprintf(`heart_rate_variability.sample_time.physical_time >= "%s" AND heart_rate_variability.sample_time.physical_time < "%s"`,
+				sinceUTC.Format(time.RFC3339), untilUTC.Format(time.RFC3339)),
+		},
+		{
+			dataType: "daily-heart-rate-variability",
+			filter:   fmt.Sprintf(`daily_heart_rate_variability.date >= "%s" AND daily_heart_rate_variability.date <= "%s"`, startDate, endDate),
+		},
+		{
+			dataType: "daily-resting-heart-rate",
+			filter:   fmt.Sprintf(`daily_resting_heart_rate.date >= "%s" AND daily_resting_heart_rate.date <= "%s"`, startDate, endDate),
+		},
+	}
+
+	const maxProbe = 2048
+	for _, p := range probes {
+		query := url.Values{}
+		query.Set("filter", p.filter)
+		query.Set("pageSize", "100")
+		endpoint := fmt.Sprintf("%s/users/me/dataTypes/%s/dataPoints?%s", c.apiBase(), p.dataType, query.Encode())
+
+		_ = c.limiter.Wait(context.Background())
+		resp, err := c.client.Get(endpoint)
+		if err != nil {
+			log.Printf("[GoogleHealth] Recovery probe (%s): request failed: %v", p.dataType, err)
+			continue
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			log.Printf("[GoogleHealth] Recovery probe (%s): status=%d body read error: %v", p.dataType, resp.StatusCode, readErr)
+			continue
+		}
+
+		countStr := "unparsed"
+		var env struct {
+			DataPoints []json.RawMessage `json:"dataPoints"`
+		}
+		if err := json.Unmarshal(body, &env); err == nil {
+			countStr = strconv.Itoa(len(env.DataPoints))
+		}
+		bodyStr := string(body)
+		if len(bodyStr) > maxProbe {
+			bodyStr = bodyStr[:maxProbe] + fmt.Sprintf("... (%d bytes truncated)", len(body)-maxProbe)
+		}
+		log.Printf("[GoogleHealth] Recovery probe (%s): filter [%s] status=%d dataPoints=%s body=%s",
+			p.dataType, p.filter, resp.StatusCode, countStr, bodyStr)
+	}
 }
 
 // Backfill fetches and stores historical activity data for the specified number
