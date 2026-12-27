@@ -1028,15 +1028,12 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	actualAbsorptionFlux := maxFluxLimit * rawAbsorptionFlux / (rawAbsorptionFlux + maxFluxLimit)
 
 	// Independent 2-stage liquid-phase stomach cascade (Magenstrasse):
-	// skips solid grinding, yields zero duodenal flux at t=0+, scales with GER,
-	// and applies smooth Hill-2 gastric fat braking plus un-damped low-fat glycemia.
+	// skips solid grinding, yields zero duodenal flux at t=0+, decouples from
+	// solid antral GER scaling (gerScale=1.0), and applies smooth Hill-2 gastric
+	// fat braking plus un-damped low-fat glycemia.
 	liqTr := 0.0
 	liqOut := 0.0
 	if QstoLiq > 0 {
-		gerScale := g.Kmax / 0.0558
-		if gerScale <= 0 {
-			gerScale = 1.0
-		}
 		fRatio := stoFatG / LiquidPhaseFatHalfSatG
 		liqFatBrake := LiquidPhaseFatBrakeFloor + (1.0-LiquidPhaseFatBrakeFloor)/(1.0+fRatio*fRatio)
 		liqGlycFactor := 0.5 + 0.5*glycemicMotility
@@ -1044,8 +1041,8 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 			liqLowFatGate := 1.0 - smoothstep01((stoFatG-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
 			liqGlycFactor += (1.0 - liqGlycFactor) * liqLowFatGate
 		}
-		liqTr = LiquidPhaseTransitK * gerScale * circadianSlowing * QstoLiq1
-		liqOut = LiquidPhaseEmptyingK * gerScale * liqFatBrake * (1.0 - 0.5*fatBrake) * circadianSlowing * liqGlycFactor * QstoLiq2
+		liqTr = LiquidPhaseTransitK * circadianSlowing * QstoLiq1
+		liqOut = LiquidPhaseEmptyingK * liqFatBrake * (1.0 - 0.5*fatBrake) * circadianSlowing * liqGlycFactor * QstoLiq2
 	}
 
 	// Update the ODE using the SATURATED flux to preserve Conservation of Mass

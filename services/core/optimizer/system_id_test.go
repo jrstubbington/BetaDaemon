@@ -531,6 +531,9 @@ func TestTightenedISMPriorPenalizesRunawayValues(t *testing.T) {
 	if MAPParamSpecs[0].Sigma > 0.20 {
 		t.Errorf("expected tightened ISM Sigma <= 0.20, got %.2f", MAPParamSpecs[0].Sigma)
 	}
+	if MAPParamSpecs[1].Sigma > 0.15 {
+		t.Errorf("expected tightened GER Sigma <= 0.15, got %.2f", MAPParamSpecs[1].Sigma)
+	}
 }
 
 func TestBuildRollingCalibrationWindows(t *testing.T) {

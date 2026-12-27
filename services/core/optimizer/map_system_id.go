@@ -40,7 +40,7 @@ type MAPParamSpec struct {
 //   - p[16] KtrMultiplier: subcutaneous insulin depot absorption speed
 var MAPParamSpecs = [4]MAPParamSpec{
 	{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.35, Max: 3.00},
-	{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.30, Min: 0.50, Max: 2.00},
+	{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.15, Min: 0.50, Max: 2.00},
 	{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.20, Min: 0.50, Max: 1.80},
 	{Index: 16, Name: "KtrMultiplier", Prior: 1.0, Sigma: 0.25, Min: 0.50, Max: 1.80},
 }

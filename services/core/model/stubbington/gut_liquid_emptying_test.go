@@ -139,3 +139,30 @@ func TestTwoStageLiquidGuardrailAndSolidMealsUntouched(t *testing.T) {
 			mSolid.State[StateQstoLiqCarb], mSolid.State[StateQstoLiq2Carb])
 	}
 }
+
+func TestTwoStageLiquidDecoupledFromSolidGER(t *testing.T) {
+	run := func(ger, visc float64) (bg60, ra60 float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+		m.ApplyTuning([]float64{1.0, ger, 1.0})
+		m.SetWallClockHour(13.5)
+		m.AddMealWithViscosity(60.0, 45.0, 0.0, 0.0, 0.0, 75.0, visc, "llm_off")
+		stepModel(m, 60)
+		ctx := &StepContext{WallClockHour: 13.5, BW: m.Params.BW}
+		goOut, _ := m.Gut.ComputeDerivatives(m.State, ctx, m.Params.Ipb, m.GetPlasmaBG())
+		return m.GetBG(), goOut.Ra
+	}
+
+	liqBG1, liqRa1 := run(1.00, 0.15)
+	liqBG72, liqRa72 := run(0.72, 0.15)
+	if liqBG1 != liqBG72 || liqRa1 != liqRa72 {
+		t.Fatalf("pure liquid meal must be decoupled from solid GER: GER=1.00 (BG=%.6f Ra=%.6f) vs GER=0.72 (BG=%.6f Ra=%.6f)",
+			liqBG1, liqRa1, liqBG72, liqRa72)
+	}
+
+	solBG1, _ := run(1.00, 0.55)
+	solBG72, _ := run(0.72, 0.55)
+	if solBG72 >= solBG1-2.0 {
+		t.Fatalf("solid meal (visc=0.55) must still slow down under GER=0.72: GER=1.00 BG=%.2f vs GER=0.72 BG=%.2f",
+			solBG1, solBG72)
+	}
+}
