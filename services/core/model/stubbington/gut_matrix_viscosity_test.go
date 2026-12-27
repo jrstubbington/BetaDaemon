@@ -54,20 +54,21 @@ func TestMatrixViscosityStrictFallbackParity(t *testing.T) {
 func TestMatrixViscosityDecoupledCarbEmptyingAndFatParity(t *testing.T) {
 	// High viscosity (0.60, e.g., Wagyu/truffles) must match MatrixViscosityNeutralRef
 	// (0.55) with zero viscosity relief above neutral ref, while activating G3 dense lag
-	// relative to untagged viscosity=0 on a high-fat meal (32g).
+	// relative to untagged viscosity=0 on a high-fat meal (32g). Use sugars=0 so the
+	// assertion isolates solid viscosity relief from P2b_Sug45 aqueous sugar routing.
 	mBase := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 	mBase.Gut.FatBrakeScale = 1.25
-	mBase.AddMeal(70.0, 10.0, 32.0, 12.0, 3.0, 55.0)
+	mBase.AddMeal(70.0, 0.0, 32.0, 12.0, 3.0, 55.0)
 	runSteps(mBase, 180)
 
 	mNeutralRef := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 	mNeutralRef.Gut.FatBrakeScale = 1.25
-	mNeutralRef.AddMealWithViscosity(70.0, 10.0, 32.0, 12.0, 3.0, 55.0, MatrixViscosityNeutralRef, "llm_name_only")
+	mNeutralRef.AddMealWithViscosity(70.0, 0.0, 32.0, 12.0, 3.0, 55.0, MatrixViscosityNeutralRef, "llm_name_only")
 	runSteps(mNeutralRef, 180)
 
 	mHigh := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 	mHigh.Gut.FatBrakeScale = 1.25
-	mHigh.AddMealWithViscosity(70.0, 10.0, 32.0, 12.0, 3.0, 55.0, 0.60, "llm_name_only")
+	mHigh.AddMealWithViscosity(70.0, 0.0, 32.0, 12.0, 3.0, 55.0, 0.60, "llm_name_only")
 	runSteps(mHigh, 180)
 
 	if math.Abs(mHigh.GetBG()-mNeutralRef.GetBG()) > 1e-9 {

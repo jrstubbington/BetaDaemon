@@ -92,7 +92,7 @@ func TestFatFracBrakeMonotonicRestraintAndMassConservation(t *testing.T) {
 		absorbedG += (d.Ra / fBio) * m.Params.BW / 1000.0
 		runSteps(m, 1)
 	}
-	remainG := (m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] + m.State[StateQsto_LipidBound] + m.State[StateQgutCarb] + m.State[StateGPortal]/fBio) / 1000.0
+	remainG := (m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] + m.State[StateQstoLiqCarb] + m.State[StateQstoLiq2Carb] + m.State[StateQsto_LipidBound] + m.State[StateQgutCarb] + m.State[StateGPortal]/fBio) / 1000.0
 	if math.Abs((remainG+absorbedG)-initCarbG) > 0.25 {
 		t.Fatalf("carb mass conservation violated over 60m: remain=%.3fg + absorbed=%.3fg = %.3fg (want %.3fg)",
 			remainG, absorbedG, remainG+absorbedG, initCarbG)

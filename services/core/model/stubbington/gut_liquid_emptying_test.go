@@ -119,24 +119,38 @@ func TestTwoStageLiquidFatBrakeAndViscosityRamp(t *testing.T) {
 		return m.State[StateQstoLiqCarb] / 1000.0
 	}
 	r20, r23, r26 := routed(0.20), routed(0.23), routed(0.26)
-	if !(math.Abs(r20-60.0) < 1e-6 && r20 > r23 && r23 > r26 && r26 == 0.0) {
+	if !(math.Abs(r20-60.0) < 1e-6 && r20 > r23 && r23 > r26) {
 		t.Fatalf("liquid routing ramp not smooth/monotonic: r20=%.2f r23=%.2f r26=%.2f", r20, r23, r26)
+	}
+	mZeroSug := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	mZeroSug.AddMealWithViscosity(60.0, 0.0, 0.0, 0.0, 0.0, 75.0, 0.26, "llm_off")
+	if mZeroSug.State[StateQstoLiqCarb] != 0.0 {
+		t.Fatalf("zero-sugar meal at visc=0.26 must stay out of StateQstoLiqCarb, got %.4f mg", mZeroSug.State[StateQstoLiqCarb])
 	}
 }
 
 func TestTwoStageLiquidGuardrailAndSolidMealsUntouched(t *testing.T) {
 	mUntagged := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mUntagged.AddMeal(70.0, 34.0, 4.0, 4.0, 2.0, 75.0)
-	if mUntagged.State[StateQstoLiqCarb] != 0.0 || mUntagged.State[StateQstoLiq2Carb] != 0.0 {
-		t.Fatalf("untagged guardrail meal must stay out of liquid pools: liq1=%.2f liq2=%.2f",
-			mUntagged.State[StateQstoLiqCarb], mUntagged.State[StateQstoLiq2Carb])
+	wantUntagged := expectedSolidSugarLiqMg(70.0, 34.0, 4.0, 4.0, 2.0, 0.0, false)
+	if math.Abs(mUntagged.State[StateQstoLiqCarb]-wantUntagged) > 1e-6 || mUntagged.State[StateQstoLiq2Carb] != 0.0 {
+		t.Fatalf("untagged guardrail meal unexpected liquid routing: liq1=%.2f (want %.2f) liq2=%.2f",
+			mUntagged.State[StateQstoLiqCarb], wantUntagged, mUntagged.State[StateQstoLiq2Carb])
+	}
+
+	mSolidZero := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	mSolidZero.AddMealWithViscosity(50.0, 0.0, 12.0, 2.0, 0.0, 55.0, 0.32, "llm_off")
+	if mSolidZero.State[StateQstoLiqCarb] != 0.0 || mSolidZero.State[StateQstoLiq2Carb] != 0.0 {
+		t.Fatalf("zero-sugar solid meal (visc=0.32) must stay out of liquid pools: liq1=%.2f liq2=%.2f",
+			mSolidZero.State[StateQstoLiqCarb], mSolidZero.State[StateQstoLiq2Carb])
 	}
 
 	mSolid := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mSolid.AddMealWithViscosity(50.0, 30.0, 12.0, 2.0, 0.0, 55.0, 0.32, "llm_off")
-	if mSolid.State[StateQstoLiqCarb] != 0.0 || mSolid.State[StateQstoLiq2Carb] != 0.0 {
-		t.Fatalf("solid meal (visc=0.32) must stay out of liquid pools: liq1=%.2f liq2=%.2f",
-			mSolid.State[StateQstoLiqCarb], mSolid.State[StateQstoLiq2Carb])
+	wantSolid := expectedSolidSugarLiqMg(50.0, 30.0, 12.0, 2.0, 0.0, 0.32, true)
+	if math.Abs(mSolid.State[StateQstoLiqCarb]-wantSolid) > 1e-6 || mSolid.State[StateQstoLiq2Carb] != 0.0 {
+		t.Fatalf("solid meal (visc=0.32) unexpected aqueous sugar routing: liq1=%.2f (want %.2f) liq2=%.2f",
+			mSolid.State[StateQstoLiqCarb], wantSolid, mSolid.State[StateQstoLiq2Carb])
 	}
 }
 

@@ -165,6 +165,20 @@ const (
 	LiquidPhaseFatBrakeFloor = 0.20
 )
 
+// Solid-meal aqueous free-sugar routing constants (P2b_Sug45):
+// A viscosity- and fat-attenuated fraction of unentrained simple sugars from
+// solid/mixed meals dissolves into the gastric aqueous phase and enters the
+// 2-stage Magenstrasse liquid cascade (StateQstoLiqCarb -> StateQstoLiq2Carb),
+// preserving zero t=0+ flux and 100% carb mass conservation while leaving
+// zero-sugar meals and pure-correction insulin kinetics bit-for-bit invariant.
+const (
+	SolidSugarLiquidBaseFrac    = 0.45
+	SolidSugarLiquidDefaultVisc = 0.45
+	SolidSugarLiquidViscSlope   = 0.60
+	SolidSugarLiquidViscFloor   = 0.20
+	SolidSugarLiquidFatHalfSatG = 25.0
+)
+
 // Circadian gastric motility parameters (M2b_20_22; Goo et al. 1987; Rao et al. 2004):
 // flat 1.00× daytime plateau (08:00–20:00), smoothstep 20:00→22:00 down to a
 // 0.65× nocturnal trough (22:00–03:30), and smoothstep 03:30→08:00 back to 1.00×.
@@ -574,6 +588,19 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 		// Route unentrained solid/mixed-meal sugars through the fundus→antrum
 		// Erlang lag (StateQsto1Carb) instead of teleporting into StateQsto2Carb.
 		solidFreeSugar = unentrainedSugar
+	}
+	if !isFreeLiquid && sugars > 0 && SolidSugarLiquidBaseFrac > 0 {
+		v := g.ActiveViscosity
+		if !g.ActiveMatrixValid || v <= 0 {
+			v = SolidSugarLiquidDefaultVisc
+		}
+		viscScale := math.Max(SolidSugarLiquidViscFloor, 1.0-SolidSugarLiquidViscSlope*v)
+		fatScale := 1.0 / (1.0 + mealFatG/SolidSugarLiquidFatHalfSatG)
+		aqSugar := unentrainedSugar * (SolidSugarLiquidBaseFrac * viscScale * fatScale)
+		if aqSugar > liquidSugar {
+			liquidSugar = aqSugar
+		}
+		solidFreeSugar = unentrainedSugar - liquidSugar
 	}
 	solidCarbs := complexCarbs + entrainedSugar
 

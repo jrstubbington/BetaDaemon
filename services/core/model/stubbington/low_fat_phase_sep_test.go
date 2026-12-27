@@ -15,8 +15,14 @@ func TestLowFatPhaseSepEmptyStomachUnchanged(t *testing.T) {
 	if got := m.State[StateQsto2Carb]; got != 0.0 {
 		t.Fatalf("empty-stomach low-fat solid meal routed %.2f mg into StateQsto2Carb, want 0.0", got)
 	}
-	if got := m.State[StateQstoLiqCarb]; got != 0.0 {
-		t.Fatalf("empty-stomach low-fat solid meal routed %.2f mg into StateQstoLiqCarb, want 0.0", got)
+	wantLiq := expectedSolidSugarLiqMg(68.0, 32.0, 4.0, 4.0, 2.0, 0.0, false)
+	if got := m.State[StateQstoLiqCarb]; math.Abs(got-wantLiq) > 1e-6 {
+		t.Fatalf("empty-stomach low-fat solid meal routed %.2f mg into StateQstoLiqCarb, want P2b_Sug45 %.2f mg", got, wantLiq)
+	}
+	mZero := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+	mZero.AddMeal(68.0, 0.0, 4.0, 4.0, 2.0, 75.0)
+	if got := mZero.State[StateQstoLiqCarb]; got != 0.0 {
+		t.Fatalf("empty-stomach zero-sugar solid meal routed %.2f mg into StateQstoLiqCarb, want 0.0", got)
 	}
 	totMg := m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] +
 		m.State[StateQstoLiqCarb] + m.State[StateQstoLiq2Carb] + m.State[StateQsto_LipidBound]
@@ -88,8 +94,30 @@ func TestHighFatMealOverPriorFatDoesNotChannel(t *testing.T) {
 	if got := m.State[StateQsto2Carb]; got != 0.0 {
 		t.Fatalf("high-fat mixed meal over prior fat routed %.2f mg into StateQsto2Carb, want 0.0", got)
 	}
-	if got := m.State[StateQstoLiqCarb]; got != 0.0 {
-		t.Fatalf("high-fat mixed meal over prior fat routed %.2f mg into StateQstoLiqCarb, want 0.0", got)
+	const (
+		carbs    = 68.0
+		sugars   = 32.0
+		fat      = 25.0
+		prot     = 20.0
+		fiber    = 2.0
+		priorFat = 50.0
+	)
+	complexCarbs := carbs - sugars
+	solidG := math.Max(0.0, complexCarbs+fat+prot+fiber)
+	effectiveFatG := priorFat + fat
+	entrainFrac := 0.65 * (solidG / (solidG + 25.0)) * (0.40 + 0.60*(effectiveFatG/(effectiveFatG+15.0)))
+	unentrained := sugars * (1.0 - entrainFrac)
+	viscScale := math.Max(SolidSugarLiquidViscFloor, 1.0-SolidSugarLiquidViscSlope*SolidSugarLiquidDefaultVisc)
+	fatScale := 1.0 / (1.0 + fat/SolidSugarLiquidFatHalfSatG)
+	wantLiq := unentrained * (SolidSugarLiquidBaseFrac * viscScale * fatScale) * 1000.0
+	if got := m.State[StateQstoLiqCarb]; math.Abs(got-wantLiq) > 1e-6 {
+		t.Fatalf("high-fat mixed meal over prior fat routed %.2f mg into StateQstoLiqCarb, want fat-attenuated P2b_Sug45 %.2f mg", got, wantLiq)
+	}
+	mZero := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+	mZero.State[StateQstoFat] = 50000.0
+	mZero.AddMeal(68.0, 0.0, 25.0, 20.0, 2.0, 55.0)
+	if got := mZero.State[StateQstoLiqCarb]; got != 0.0 {
+		t.Fatalf("zero-sugar high-fat mixed meal routed %.2f mg into StateQstoLiqCarb, want 0.0", got)
 	}
 }
 

@@ -69,7 +69,8 @@ func TestFreeLiquidSievingVsSolidMatrixSugar(t *testing.T) {
 	if mCorndogs.State[StateQsto_LipidBound] <= 1500.0 {
 		t.Fatalf("expected smooth Hill LipidBound trapping > 1500 mg on 18g fat, got %.2f mg", mCorndogs.State[StateQsto_LipidBound])
 	}
-	totalCarbMg := mCorndogs.State[StateQsto1Carb] + mCorndogs.State[StateQsto2Carb] + mCorndogs.State[StateQsto_LipidBound]
+	totalCarbMg := mCorndogs.State[StateQsto1Carb] + mCorndogs.State[StateQsto2Carb] +
+		mCorndogs.State[StateQstoLiqCarb] + mCorndogs.State[StateQstoLiq2Carb] + mCorndogs.State[StateQsto_LipidBound]
 	if math.Abs(totalCarbMg-46000.0) > 1e-6 {
 		t.Fatalf("expected carb conservation (46000 mg), got %.2f mg", totalCarbMg)
 	}
@@ -83,12 +84,16 @@ func TestSolidMealSugarRoutesThroughFundus(t *testing.T) {
 	if mSolid.State[StateQsto2Carb] != 0.0 {
 		t.Fatalf("expected solid meal to put 0 mg in Qsto2Carb, got %.2f mg", mSolid.State[StateQsto2Carb])
 	}
-	expectedFundus := 60000.0 - mSolid.State[StateQsto_LipidBound]
-	if math.Abs(mSolid.State[StateQsto1Carb]-expectedFundus) > 1e-6 {
-		t.Fatalf("expected all non-lipid-bound carbs in Qsto1Carb: got %.2f want %.2f (lipid=%.2f)",
-			mSolid.State[StateQsto1Carb], expectedFundus, mSolid.State[StateQsto_LipidBound])
+	wantLiq := expectedSolidSugarLiqMg(60.0, 20.0, 10.0, 15.0, 3.0, 0.0, false)
+	if math.Abs(mSolid.State[StateQstoLiqCarb]-wantLiq) > 1e-6 {
+		t.Fatalf("expected aqueous sugar in StateQstoLiqCarb: got %.2f want %.2f", mSolid.State[StateQstoLiqCarb], wantLiq)
 	}
-	if math.Abs(mSolid.State[StateQsto1Carb]+mSolid.State[StateQsto2Carb]+mSolid.State[StateQsto_LipidBound]-60000.0) > 1e-6 {
+	expectedFundus := 60000.0 - mSolid.State[StateQsto_LipidBound] - mSolid.State[StateQstoLiqCarb]
+	if math.Abs(mSolid.State[StateQsto1Carb]-expectedFundus) > 1e-6 {
+		t.Fatalf("expected all non-lipid-bound, non-aqueous carbs in Qsto1Carb: got %.2f want %.2f (lipid=%.2f liq=%.2f)",
+			mSolid.State[StateQsto1Carb], expectedFundus, mSolid.State[StateQsto_LipidBound], mSolid.State[StateQstoLiqCarb])
+	}
+	if math.Abs(mSolid.State[StateQsto1Carb]+mSolid.State[StateQsto2Carb]+mSolid.State[StateQstoLiqCarb]+mSolid.State[StateQstoLiq2Carb]+mSolid.State[StateQsto_LipidBound]-60000.0) > 1e-6 {
 		t.Fatalf("carb mass conservation violated for solid meal")
 	}
 
@@ -204,7 +209,8 @@ func TestLipidBoundDelayedWaveAndConservation(t *testing.T) {
 			// Verify strict gut-tract carb conservation instantaneously:
 			// sum of carb stomach/gut derivatives == -actualAbsorptionFlux (= -Ra * BW / F).
 			sumCarbStomachGutDeriv := derivs[StateQsto_LipidBound] + derivs[StateQsto1Carb] +
-				derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] + derivs[StateQgutCarb]
+				derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] +
+				derivs[StateQstoLiqCarb] + derivs[StateQstoLiq2Carb] + derivs[StateQgutCarb]
 			expectedOutflow := -gutOut.Ra * m.Params.BW / m.Gut.F
 			if math.Abs(sumCarbStomachGutDeriv-expectedOutflow) > 1e-6 {
 				t.Fatalf("scale=%.2f min %d: gut carb mass conservation violated: dSum=%.6f vs -flux=%.6f",
