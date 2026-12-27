@@ -127,14 +127,17 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
-// Fasted-stomach initial fat and grinding relief constants (P2a_Light).
-// Before duodenal fat arrives to trigger CCK/GLP-1 inhibition (QgutFat << 3g),
-// an empty fasted stomach (Ghrelin -> 1) does not apply full fed-state pre-CCK
-// fat, mixed-meal grinding, and dense-meal fundus braking simultaneously.
+// Fasted-stomach initial fat, dense-meal fundus, and trituration relief constants (P2a_Light + E2a_DenseFasted).
+// Before duodenal fat accumulates to trigger full CCK/GLP-1 inhibition (QgutFat << 8g),
+// an empty fasted stomach (Ghrelin -> 1) relieves pre-CCK fat/grinding braking, lifts
+// dense-meal fundus drag by 80%, and blends the dense cubic trituration gate smoothly back
+// toward quadratic so fasted dense meals open promptly without altering fed/stacked tails.
 const (
 	FastedGastricGrindRelief   = 0.50
 	FastedGastricFatRelief     = 0.40
-	FastedDuodenalFatHalfSatMg = 3000.0
+	FastedDenseFundusRelief    = 0.80
+	FastedDenseTritRelief      = 1.00
+	FastedDuodenalFatHalfSatMg = 8000.0
 )
 
 // DefaultSugarFructoseShare and MaxMealFructoseFrac convert logged sugars_g into
@@ -930,18 +933,22 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// progress into the antrum before exiting at full grinding speed (1.8x KGri).
 	af2 := antralFrac * antralFrac
 	const tritK2 = 0.35 * 0.35
-	tritGate := af2 / (tritK2 + af2)
+	quadTritGate := af2 / (tritK2 + af2)
+	tritGate := quadTritGate
 	grindMult := 1.8
 	if g.ActiveViscosity >= DenseMealViscosityThreshold && QstoFat >= DenseMealFatThresholdMg {
 		effDenseFundus := DenseMealFundusMult
 		if fastedGate > 0 {
-			effDenseFundus = DenseMealFundusMult + (1.0-DenseMealFundusMult)*FastedGastricGrindRelief*fastedGate
+			effDenseFundus = DenseMealFundusMult + (1.0-DenseMealFundusMult)*FastedDenseFundusRelief*fastedGate
 		}
 		fundusTransitRate *= effDenseFundus
 		fundusToAntrum = fundusTransitRate * Qsto1_Fundus
 		af3 := af2 * antralFrac
 		const tritK3 = DenseMealTritK * DenseMealTritK * DenseMealTritK
 		tritGate = af3 / (tritK3 + af3)
+		if fastedGate > 0 {
+			tritGate += (quadTritGate - tritGate) * FastedDenseTritRelief * fastedGate
+		}
 		grindMult = DenseMealGrindMult
 	}
 	grindingRate := effectiveKGri * grindMult * tritGate * activeGrindingMass

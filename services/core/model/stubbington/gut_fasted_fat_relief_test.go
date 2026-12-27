@@ -63,22 +63,85 @@ func TestFastedFatReliefGatedByGhrelinAndDuodenalFat(t *testing.T) {
 	}
 
 	// Fasted state with empty duodenum (QgutFat = 0): strictly lower brake derivative and faster fundus outflow
-	// than when duodenal fat is present (QgutFat = 15g >> 3g half-sat), and much faster than fed.
+	// than when duodenal fat is present (QgutFat = 8g half-sat or 30g >> 8g), and much faster than fed.
 	fastBrake0, fastFundus0 := eval(1.0, 0.0)
 	fastBrakeHalf, fastFundusHalf := eval(1.0, FastedDuodenalFatHalfSatMg)
 	fastBrakeFedQ, fastFundusFedQ := eval(1.0, 30000.0)
 
 	if !(fastBrake0 < fastBrakeHalf && fastBrakeHalf < fastBrakeFedQ) {
-		t.Fatalf("expected monotonic pyloric brake rise as duodenal fat closes fastedGate: 0g=%.6f 3g=%.6f 30g=%.6f",
+		t.Fatalf("expected monotonic pyloric brake rise as duodenal fat closes fastedGate: 0g=%.6f 8g=%.6f 30g=%.6f",
 			fastBrake0, fastBrakeHalf, fastBrakeFedQ)
 	}
 	if !(fastFundus0 > fastFundusHalf && fastFundusHalf > fastFundusFedQ) {
-		t.Fatalf("expected monotonic fundus transit drop as duodenal fat closes fastedGate: 0g=%.6f 3g=%.6f 30g=%.6f",
+		t.Fatalf("expected monotonic fundus transit drop as duodenal fat closes fastedGate: 0g=%.6f 8g=%.6f 30g=%.6f",
 			fastFundus0, fastFundusHalf, fastFundusFedQ)
 	}
-	// At QgutFat = 30g, fastedGate = 1 - 30/33 ≈ 0.091, so fundus transit is close to baseline 2x-ghrelin * DenseMealFundusMult.
+	// At QgutFat = 30g, fastedGate = 1 - 30/38 ≈ 0.211, still substantially slower than QgutFat = 0.
 	if !(fastFundus0 > 1.3*fastFundusFedQ) {
 		t.Fatalf("expected substantial fasted fundus relief at QgutFat=0 vs 30g: 0g=%.6f 30g=%.6f", fastFundus0, fastFundusFedQ)
+	}
+}
+
+func TestE2aDenseFastedTriturationAndHalfSat(t *testing.T) {
+	if FastedDuodenalFatHalfSatMg != 8000.0 || FastedDenseFundusRelief != 0.80 || FastedDenseTritRelief != 1.00 {
+		t.Fatalf("unexpected E2a_DenseFasted constants: halfSat=%.1f fundus=%.2f trit=%.2f",
+			FastedDuodenalFatHalfSatMg, FastedDenseFundusRelief, FastedDenseTritRelief)
+	}
+
+	evalDense := func(ghrelin, qgutFatMg float64) (fundusOut, grindRate float64) {
+		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+		m.Gut.FatBrakeScale = 1.0
+		m.Gut.ActiveViscosity = 0.55
+		m.Gut.ActiveMatrixValid = true
+		m.State[StateQsto1Carb] = 45000.0
+		m.State[StateQsto1_Antrum] = 15000.0 // antralFrac = 0.25
+		m.State[StateQstoFat] = 35000.0
+		m.State[StateQstoProt] = 35000.0
+		m.State[StateQgutFat] = qgutFatMg
+		m.State[StatePyloricBrake] = 0.0
+		m.State[StateGhrelin] = ghrelin
+		ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0, TimeSinceMeal: 10.0}
+		_, derivs := m.Gut.ComputeDerivatives(m.State, ctx, m.Params.Ipb, 110.0)
+		fundusOut = -derivs[StateQsto1Carb]
+		grindRate = fundusOut - derivs[StateQsto1_Antrum]
+		return fundusOut, grindRate
+	}
+
+	// Fed state (Ghrelin=0) stays invariant across QgutFat and uses the un-relieved cubic trituration gate.
+	fedFund0, fedGrind0 := evalDense(0.0, 0.0)
+	fedFund8, fedGrind8 := evalDense(0.0, 8000.0)
+	fedFund30, fedGrind30 := evalDense(0.0, 30000.0)
+	if fedFund0 != fedFund8 || fedFund8 != fedFund30 || fedGrind0 != fedGrind8 || fedGrind8 != fedGrind30 {
+		t.Fatalf("fed dense meal should be invariant to QgutFat: fund=%.4f/%.4f/%.4f grind=%.4f/%.4f/%.4f",
+			fedFund0, fedFund8, fedFund30, fedGrind0, fedGrind8, fedGrind30)
+	}
+
+	// Fasted state (Ghrelin=1) relieves both fundus transit and cubic trituration monotonically across QgutFat.
+	fastFund0, fastGrind0 := evalDense(1.0, 0.0)
+	fastFundHalf, fastGrindHalf := evalDense(1.0, FastedDuodenalFatHalfSatMg)
+	fastFund30, fastGrind30 := evalDense(1.0, 30000.0)
+
+	if !(fastFund0 > fastFundHalf && fastFundHalf > fastFund30) {
+		t.Fatalf("expected monotonic fasted dense fundus transit: 0g=%.4f 8g=%.4f 30g=%.4f",
+			fastFund0, fastFundHalf, fastFund30)
+	}
+	if !(fastGrind0 > fastGrindHalf && fastGrindHalf > fastGrind30) {
+		t.Fatalf("expected monotonic fasted dense grinding rate: 0g=%.4f 8g=%.4f 30g=%.4f",
+			fastGrind0, fastGrindHalf, fastGrind30)
+	}
+
+	// At Ghrelin=1, QgutFat=0, fastedGate=1 -> tritGate matches exact quadratic af2/(0.35^2+af2).
+	const af = 0.25
+	const af2 = af * af
+	const af3 = af2 * af
+	wantQuad := af2 / (0.35*0.35 + af2)
+	wantCubic := af3 / (DenseMealTritK*DenseMealTritK*DenseMealTritK + af3)
+	if !(wantQuad > wantCubic*1.5) {
+		t.Fatalf("sanity check failed: quad=%.4f cubic=%.4f", wantQuad, wantCubic)
+	}
+	if fastGrind0 <= fedGrind0*2.0 {
+		t.Fatalf("expected strong fasted dense opening lift at QgutFat=0: fastGrind0=%.4f vs fedGrind0=%.4f",
+			fastGrind0, fedGrind0)
 	}
 }
 
