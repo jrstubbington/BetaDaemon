@@ -103,7 +103,7 @@ const (
 	LowFatFloorFadeHalfSatG      = 5.0
 	// LowFatPriorFatLiquidSugarFrac is the fraction of unentrained simple sugars
 	// from a low-fat/low-protein meal ingested over pre-existing gastric fat that
-	// channels along the Magenstrasse directly into StateQsto2Carb (liquid chyme).
+	// channels along the Magenstrasse into the 2-stage liquid cascade (StateQstoLiqCarb).
 	LowFatPriorFatLiquidSugarFrac = 0.50
 )
 
@@ -413,7 +413,7 @@ func (g *GutSubsystem) updateCarbAbsorptionMods(existingCarbG, existingGutG, tot
 			if curKabs <= 0 {
 				curKabs = g.BaseKabs
 			}
-			kabsWeight := existingGutG
+			kabsWeight := existingCarbG
 			if kabsWeight <= 1.0 {
 				kabsWeight = existingCarbG
 			}
@@ -549,7 +549,8 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 	} else if isLowFatLowProtMeal && hasPriorMealFat {
 		// Gastric channeling (Magenstrasse): aqueous sugars from a low-fat/low-protein
 		// meal ingested over a pre-existing solid/fat bolus partially bypass the fundus
-		// into StateQsto2Carb instead of being fully entrapped behind prior-meal fat.
+		// into the 2-stage StateQstoLiqCarb cascade (zero instantaneous t=0+ flux)
+		// instead of teleporting into StateQsto2Carb or being entrapped behind prior fat.
 		// Empty-stomach low-fat meals stay unchanged (0% bypass).
 		liquidSugar = unentrainedSugar * LowFatPriorFatLiquidSugarFrac
 		solidFreeSugar = unentrainedSugar - liquidSugar
@@ -588,15 +589,11 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 
 	if isLowFatLowProtMeal {
 		if hasPriorMealFat {
-			// Bypass prior-meal gastric fat braking via LowFatCarbConstraintFloor (and
-			// effectiveFatG = mealFatG above for zero prior-fat LipidBound trapping).
-			// LowFatPriorFatLiquidSugarFrac (50%) channels unentrained simple sugars into
-			// StateQsto2Carb (Magenstrasse) while complex/entrained solids stay in StateQsto1Carb.
-			lowFatMargin := math.Sqrt((1.0 - mealFatG/LowFatBypassMaxFatG) * (1.0 - mealProtG/LowFatBypassMaxProteinG))
-			targetFloor := LowFatCarbConstraintFloorMax * lowFatMargin
-			if targetFloor > g.LowFatCarbConstraintFloor {
-				g.LowFatCarbConstraintFloor = targetFloor
-			}
+			// Do NOT raise LowFatCarbConstraintFloor on pre-existing fatty Q2 chyme:
+			// the new meal's own unentrained sugars bypass via the 2-stage
+			// StateQstoLiqCarb cascade and avoid prior-fat LipidBound trapping
+			// (effectiveFatG = mealFatG above) without retroactively un-braking
+			// earlier meals already sitting in StateQsto2Carb.
 		} else if existingCarbG <= 1.0 {
 			g.LowFatCarbConstraintFloor = 0.0
 		}
@@ -619,9 +616,14 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
-	// Low-viscosity tagged liquids enter the independent 2-stage cascade in routeLiquidMeal.
+	// Low-viscosity tagged liquids enter the independent 2-stage cascade in routeLiquidMeal,
+	// and non-liquid prior-fat channeled sugars enter StateQstoLiqCarb (zero flux at t=0+).
 	state[StateQsto1Carb] += freeCarbs * 1000.0
-	state[StateQsto2Carb] += liquidSugar * 1000.0
+	if !isFreeLiquid && liquidSugar > 0 {
+		state[StateQstoLiqCarb] += liquidSugar * 1000.0
+	} else {
+		state[StateQsto2Carb] += liquidSugar * 1000.0
+	}
 
 	// Route the trapped dough to a new Lipid-Bound state (Peak 2)
 	state[StateQsto_LipidBound] += boundCarbs * 1000.0

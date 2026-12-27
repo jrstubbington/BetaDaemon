@@ -64,8 +64,8 @@ func TestOverlappingMealMassWeighting(t *testing.T) {
 	}
 
 	existingCarbG := (m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] +
-		m.State[StateQsto_LipidBound] + m.State[StateQsto2Carb] + m.State[StateQgutCarb]) / 1000.0
-	existingGutG := m.State[StateQgutCarb] / 1000.0
+		m.State[StateQsto_LipidBound] + m.State[StateQsto2Carb] +
+		m.State[StateQstoLiqCarb] + m.State[StateQstoLiq2Carb] + m.State[StateQgutCarb]) / 1000.0
 	if existingCarbG <= 1.0 {
 		t.Fatalf("expected substantial active carb mass at t=20m, got %.2fg", existingCarbG)
 	}
@@ -79,11 +79,9 @@ func TestOverlappingMealMassWeighting(t *testing.T) {
 	m.AddMeal(newCarbs, 20.0, 2.0, 2.0, 0.0, newGI)
 
 	targetKabs := m.Gut.BaseKabs * GIToKabsMultiplier(newGI)
-	kabsWeight := existingGutG
-	if kabsWeight <= 1.0 {
-		kabsWeight = existingCarbG
-	}
-	wantKabs := (oldKabs*kabsWeight + targetKabs*newCarbs) / (kabsWeight + newCarbs)
+	// Weight Kabs against total active carb mass (existingCarbG) so a small
+	// snack cannot retroactively rewrite Kabs on pre-existing Qgut chyme.
+	wantKabs := (oldKabs*existingCarbG + targetKabs*newCarbs) / (existingCarbG + newCarbs)
 	if math.Abs(m.Gut.Kabs-wantKabs) > 1e-9 {
 		t.Fatalf("Kabs mismatch: got %.6f, want %.6f", m.Gut.Kabs, wantKabs)
 	}

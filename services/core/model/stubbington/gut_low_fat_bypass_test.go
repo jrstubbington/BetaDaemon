@@ -69,8 +69,8 @@ func TestLowFatMealAfterHighFatMealBypassesFatBrake(t *testing.T) {
 				}
 			}
 
-			if m.Gut.LowFatCarbConstraintFloor <= 0 && !tc.chunked {
-				t.Fatalf("expected positive LowFatCarbConstraintFloor after prior-fat meal, got %.4f", m.Gut.LowFatCarbConstraintFloor)
+			if m.Gut.LowFatCarbConstraintFloor != 0.0 {
+				t.Fatalf("expected LowFatCarbConstraintFloor == 0.0 (no retroactive rewrite of prior Q2), got %.4f", m.Gut.LowFatCarbConstraintFloor)
 			}
 
 			var bgAt30, bgAt45, bgAt60 float64
@@ -89,7 +89,8 @@ func TestLowFatMealAfterHighFatMealBypassesFatBrake(t *testing.T) {
 				}
 				gutOut, derivs := m.Gut.ComputeDerivatives(m.State, ctx, m.State[StateId], m.State[StateGp]/m.Params.VG)
 				sumCarbStomachGutDeriv := derivs[StateQsto_LipidBound] + derivs[StateQsto1Carb] +
-					derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] + derivs[StateQgutCarb]
+					derivs[StateQsto1_Antrum] + derivs[StateQsto2Carb] +
+					derivs[StateQstoLiqCarb] + derivs[StateQstoLiq2Carb] + derivs[StateQgutCarb]
 				expectedOutflow := -gutOut.Ra * m.Params.BW / m.Gut.F
 				if math.Abs(sumCarbStomachGutDeriv-expectedOutflow) > 1e-6 {
 					t.Fatalf("min %d: carb conservation violated: dSum=%.6f vs -flux=%.6f",
