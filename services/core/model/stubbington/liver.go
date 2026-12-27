@@ -191,6 +191,12 @@ const (
 	HepaticGKPrimedFloorMgDl = 85.0
 )
 
+// SubIpbEGPDisinhibitionAtHalf sets the fractional hepatic EGP disinhibition
+// when plasma insulin drops to 0.5 * Ipb (e.g. during automated pump suspend).
+// Smooth saturating curve: +0% for all I >= Ipb, +50% at I = 0.5*Ipb, bounded
+// +75% ceiling at I = 0 (T2d_I50).
+const SubIpbEGPDisinhibitionAtHalf = 0.50
+
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
 // glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
@@ -348,6 +354,21 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// TOTAL EGP
 	// =====================================================================
 	EGP := EGP_glycogenolysis + EGP_gng
+
+	// Sub-basal hepatic EGP disinhibition (T2d_I50):
+	// When plasma insulin drops below fasting basal equilibrium (I < Ipb),
+	// hepatic glucose output disinhibits promptly via fast plasma insulin I
+	// (rather than 253-min delayed Id) up to a smooth bounded ceiling.
+	// Strictly 1.000 for all I >= Ipb so fasting equilibrium and meal peaks
+	// remain bit-for-bit identical.
+	if l.Ipb > 0 && I < l.Ipb {
+		deficitFrac := (l.Ipb - I) / l.Ipb
+		if deficitFrac > 1.0 {
+			deficitFrac = 1.0
+		}
+		subIpbLift := 1.0 + (3.0*SubIpbEGPDisinhibitionAtHalf)*deficitFrac/(deficitFrac+1.0)
+		EGP *= subIpbLift
+	}
 
 	// Epinephrine EGP boost (β₂-adrenergic → cAMP → phosphorylase, separate
 	// from glucagon receptor pathway but converges on same effector).

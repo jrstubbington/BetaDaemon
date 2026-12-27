@@ -45,7 +45,7 @@ func TestForecastDecaysEGPOffsetOver6Hours(t *testing.T) {
 
 	// 2. Verify RolloutModelWithSchedule decays EGPOffset identically without
 	// mutating the caller's source model.
-	src := stubbington.NewStubbingtonModel(weightKg, basalUHr, 600.0, startBG)
+	src := stubbington.NewStubbingtonModel(weightKg, startBG, basalUHr, 600.0)
 	src.SetEGPOffset(initialOffset)
 	src.SetWallClockHour(14.0)
 	src.EnableAutoBasal = false
@@ -79,7 +79,7 @@ func TestForecastClearsStaleOP5StateOverride(t *testing.T) {
 	)
 
 	newTestModel := func(override string) *stubbington.StubbingtonModel {
-		m := stubbington.NewStubbingtonModel(weightKg, basalUHr, 600.0, highStartBG)
+		m := stubbington.NewStubbingtonModel(weightKg, highStartBG, basalUHr, 600.0)
 		m.EnableAutoBasal = true
 		m.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
 		m.AdaptiveBasalRateUHr = basalUHr

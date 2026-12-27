@@ -131,10 +131,10 @@ func TestBuildResidualTrainingSamplesEnKFParity(t *testing.T) {
 	if len(manualSamples) != len(day1Samples) {
 		t.Fatalf("sample count mismatch: auto=%d manual=%d", len(day1Samples), len(manualSamples))
 	}
-	// H4a (minISMStd=0.18, tauISM=720m) and FixKISM (cov<=0 + active-X gate) adapt
-	// OnlineISM more cleanly during the 8h 220 mg/dL burn-in, narrowing the
-	// AutoBasal-vs-Manual step-35 residual gap to ~0.80 mg/dL.
-	if math.Abs(day1Samples[0].TargetResiduals[35]-manualSamples[0].TargetResiduals[35]) < 0.5 {
+	// H4a (minISMStd=0.18, tauISM=720m), FixKISM (cov<=0 + active-X gate), and
+	// T2d_I50 (sub-Ib hepatic EGP disinhibition) narrow the step-35
+	// AutoBasal-vs-Manual residual gap to ~0.27 mg/dL.
+	if math.Abs(day1Samples[0].TargetResiduals[35]-manualSamples[0].TargetResiduals[35]) < 0.2 {
 		t.Errorf("expected AutoBasal (%.2f) and Manual (%.2f) target residuals to diverge at 220 mg/dL",
 			day1Samples[0].TargetResiduals[35], manualSamples[0].TargetResiduals[35])
 	}
