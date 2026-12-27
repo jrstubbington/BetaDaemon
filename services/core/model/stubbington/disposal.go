@@ -187,6 +187,15 @@ type DisposalSubsystem struct {
 	FastPathIpbAdaptMode int
 }
 
+// Slow low-intensity walking / NEAT insulin-sensitivity integrator constants (P3B_16_8h, Duvivier 2017).
+// Sustained non-exercise ambulation (~180 steps/hr = 3 steps/min -> ActivityLevel=0.025 half-sat)
+// slowly raises peripheral muscle/adipose insulin sensitivity (tau = 8h, capped at +16%).
+const (
+	NEATSensMaxLift         = 0.16
+	NEATSensTauMin          = 480.0
+	NEATSensActivityHalfSat = 0.025
+)
+
 const (
 	// HighXRecruitmentGain and HighXRecruitmentHalfSat implement a quadratic Hill
 	// GLUT4 recruitment boost at large bolus insulin action (X >> basal).
@@ -296,6 +305,25 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Now driven by the persistent AMPK state, not instantaneous ActivityLevel
 	if d.EnableExerciseInsulinSens && ampk > 0 {
 		effectiveKReceptor *= ExerciseP2UBoostFactor(ampk)
+	}
+
+	// Slow low-intensity walking / NEAT insulin-sensitivity integrator (P3B_16_8h).
+	neatMult := 1.0
+	if d.EnableExerciseInsulinSens {
+		neat := state[StateNEATSens]
+		if neat < 0 {
+			neat = 0
+		} else if neat > 1.0 {
+			neat = 1.0
+		}
+		drive := 0.0
+		if ctx.ActivityLevel > 0 {
+			drive = ctx.ActivityLevel / (ctx.ActivityLevel + NEATSensActivityHalfSat)
+		}
+		derivs[StateNEATSens] = (drive - neat) / NEATSensTauMin
+		if neat > 0 {
+			neatMult = 1.0 + NEATSensMaxLift*neat
+		}
 	}
 
 	// ─── MEAL-INDUCED INSULIN RESISTANCE (MIIR) / Randle Cycle ──────────────
@@ -424,7 +452,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableSiteAgeEfficacy {
 		podEffMult = PodAgeEfficacyFactor(ctx.SiteAgeHours)
 	}
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult
+	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult
 
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
@@ -453,7 +481,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
 	adiposeRup := 1.0 + 0.5*(Rup-1.0)
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult*neatMult
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}
