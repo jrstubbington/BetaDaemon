@@ -45,12 +45,68 @@ func DefaultEnsembleSpecs() []MemberSpec {
 const (
 	dexcomSensorFloorMgDl   = 40.0
 	dexcomSensorCeilingMgDl = 400.0
-	ismCOBGateHalfSatG      = 30.0 // grams COB where online ISM updates attenuate by 50%
-	ismIOBGateHalfSatU      = 0.75 // active bolus IOB (U) where online ISM updates reach 50% gain
-	ismCOBRelaxIOBStartU    = 1.50 // active IOB (U) above which COB-gate half-sat relaxes smoothly
-	ismCOBRelaxSlopePerU    = 1.00 // +100% of ismCOBGateHalfSatG per U above ismCOBRelaxIOBStartU
-	siteChangeISMGraceLen   = 72   // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
+	ismCOBGateHalfSatG      = 90.0   // grams COB where p=0 online ISM updates attenuate by 50% (relaxed under UVA0_F180_COB)
+	ismIOBGateHalfSatU      = 0.75   // active bolus IOB (U) where online ISM updates reach 50% gain
+	ismCOBRelaxIOBStartU    = 1.50   // active IOB (U) above which COB-gate half-sat relaxes smoothly
+	ismCOBRelaxSlopePerU    = 1.00   // +100% of ismCOBGateHalfSatG per U above ismCOBRelaxIOBStartU
+	siteChangeISMGraceLen   = 72     // 6h (72 × 5m) post-site-change window with unattenuated ISM learning
+	ismMinMult              = 0.50   // lower online ISM clamp relative to BaseISM
+	ismMaxMult              = 1.80   // upper online ISM clamp relative to BaseISM (UVA0_F180_COB)
+	ismMinStdFrac           = 0.22   // minimum online ISM spread relative to BaseISM (UVA0_F180_COB)
+	ismRevertTauMin         = 1080.0 // OU mean-reversion time constant toward BaseISM in min (UVA0_F180_COB)
+
+	// 60-minute retroactive pure-ISM-freeze smoother constants (UVA0_F180_COB).
+	// On dense CGM streams, trailing 30-min positive innovation + rising CGM inside
+	// an active meal window triggers retroactive p=1 freezing of online ISM over the
+	// preceding 60 minutes (12 × 5m ticks) with ZERO StateQgutCarb noise injection.
+	retroMaxBufferSteps   = 12
+	retroDetectorWindow   = 6
+	retroMinObsInWindow   = 3
+	retroInnovCenter      = 6.5
+	retroInnovScale       = 2.5
+	retroRiseCenter       = 8.0
+	retroRiseScale        = 6.0
+	retroEnterThreshold   = 0.50
+	retroExitMaxInnov     = 2.0
+	retroExitMaxRise      = 0.0
+	retroMealGateCOBGrams = 5.0
+	retroMealGateTSMMin   = 180.0
 )
+
+type retroStimDose struct {
+	doseMg float64
+	isXR   bool
+}
+
+type retroCheckpoint struct {
+	preSnap         *EnKF
+	step            mpc.TimeStep
+	stepTime        time.Time
+	activityLevel   float64
+	hasAgeOverride  bool
+	siteAge         float64
+	sensorAge       float64
+	hasWakeOverride bool
+	hasWake         bool
+	wakeMin         float64
+	stimulants      []retroStimDose
+	hasObs          bool
+	obsBG           float64
+	obsSource       string
+	obsCtx          ObservationContext
+	innov           float64
+	p               int
+}
+
+func retroSigmoid(x float64) float64 {
+	if x > 30 {
+		return 1.0
+	}
+	if x < -30 {
+		return 0.0
+	}
+	return 1.0 / (1.0 + math.Exp(-x))
+}
 
 // EnKF implements a deterministic Whitaker-Hamill Square-Root Ensemble Kalman Filter
 // across 15 stratified StubbingtonModel members with separate BGM (plasma) and CGM
@@ -84,6 +140,28 @@ type EnKF struct {
 	recentCGM               []CGMReadingPoint
 	lastRecordedCGMTime     time.Time
 	siteChangeISMGraceSteps int
+
+	// 60-min retroactive pure-ISM-freeze smoother state (UVA0_F180_COB).
+	// Left empty on Clone() so MPC rollouts and snapshots stay lightweight.
+	mealDisturbanceActive bool
+	inRetroReplay         bool
+	retroBuf              []retroCheckpoint
+	pendingStimulants     []retroStimDose
+	hasAgeOverride        bool
+	lastSiteAge           float64
+	lastSensorAge         float64
+	hasWakeOverride       bool
+	lastHasWake           bool
+	lastWakeMin           float64
+}
+
+// MealDisturbanceActive reports whether the filter is currently in meal-onset
+// disturbance mode (p=1), freezing online ISM updates without injecting gut noise.
+func (f *EnKF) MealDisturbanceActive() bool {
+	if f == nil {
+		return false
+	}
+	return f.mealDisturbanceActive
 }
 
 // AutoBasalEnabled reports whether the EnKF ensemble should model closed-loop
@@ -150,6 +228,9 @@ func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float
 
 // SetAges sets initial cannula site and CGM sensor ages across all members.
 func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
+	f.hasAgeOverride = true
+	f.lastSiteAge = siteAgeHours
+	f.lastSensorAge = sensorAgeHours
 	for _, sm := range f.Models {
 		if siteAgeHours > 0 {
 			sm.SiteAgeHours = siteAgeHours
@@ -295,7 +376,7 @@ func (f *EnKF) HandleSiteChange() {
 	if baseISM <= 0 {
 		baseISM = 1.0
 	}
-	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+	minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 	const siteChangeISMTargetStd = 0.25
 
 	n := len(f.Models)
@@ -341,10 +422,18 @@ func (f *EnKF) HandleSiteChange() {
 
 	f.RecentInnovations = nil
 	f.siteChangeISMGraceSteps = siteChangeISMGraceLen
+	// Never retroactively replay across a site-change ISM reset.
+	f.retroBuf = nil
+	f.mealDisturbanceActive = false
+	f.pendingStimulants = nil
+	f.hasAgeOverride = false
 }
 
 // AddStimulantDose injects a sympathomimetic dose into all ensemble members.
 func (f *EnKF) AddStimulantDose(doseMg float64, isXR bool) {
+	if !f.inRetroReplay {
+		f.pendingStimulants = append(f.pendingStimulants, retroStimDose{doseMg: doseMg, isXR: isXR})
+	}
 	for _, sm := range f.Models {
 		sm.AddStimulantDose(doseMg, isXR)
 	}
@@ -352,6 +441,9 @@ func (f *EnKF) AddStimulantDose(doseMg float64, isXR bool) {
 
 // SetWakeMinutes sets or clears the daily wake-relative FOTF clock across all members.
 func (f *EnKF) SetWakeMinutes(hasWake bool, minutesSinceWake float64) {
+	f.hasWakeOverride = true
+	f.lastHasWake = hasWake
+	f.lastWakeMin = minutesSinceWake
 	for _, sm := range f.Models {
 		if hasWake {
 			sm.SetMinutesSinceWake(minutesSinceWake)
@@ -407,6 +499,36 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		activityLevel = 0
 	} else if activityLevel > 1.0 {
 		activityLevel = 1.0
+	}
+	if !f.inRetroReplay {
+		p := 0
+		if f.mealDisturbanceActive {
+			p = 1
+		}
+		var stim []retroStimDose
+		if len(f.pendingStimulants) > 0 {
+			stim = make([]retroStimDose, len(f.pendingStimulants))
+			copy(stim, f.pendingStimulants)
+			f.pendingStimulants = f.pendingStimulants[:0]
+		}
+		f.retroBuf = append(f.retroBuf, retroCheckpoint{
+			preSnap:         f.Clone(),
+			step:            step,
+			stepTime:        stepTime,
+			activityLevel:   activityLevel,
+			hasAgeOverride:  f.hasAgeOverride,
+			siteAge:         f.lastSiteAge,
+			sensorAge:       f.lastSensorAge,
+			hasWakeOverride: f.hasWakeOverride,
+			hasWake:         f.lastHasWake,
+			wakeMin:         f.lastWakeMin,
+			stimulants:      stim,
+			p:               p,
+		})
+		if len(f.retroBuf) > retroMaxBufferSteps {
+			f.retroBuf[0].preSnap = nil
+			f.retroBuf = f.retroBuf[1:]
+		}
 	}
 	f.AlcoholContextActive = step.AlcoholContextActive
 
@@ -472,7 +594,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 		}
 	}
 
-	if !f.IsAlcoholISMProtected() {
+	if !f.IsAlcoholISMProtected() && !f.mealDisturbanceActive {
 		f.revertOnlineISM(5.0)
 	}
 	f.applyProcessNoiseAndInflation()
@@ -546,10 +668,9 @@ func (f *EnKF) revertOnlineISM(dtMin float64) {
 	if baseISM <= 0 {
 		baseISM = 1.0
 	}
-	minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+	minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 	meanISM := f.MeanISM()
-	const tauISM = 720.0
-	decay := math.Exp(-dtMin / tauISM)
+	decay := math.Exp(-dtMin / ismRevertTauMin)
 	targetMean := baseISM + (meanISM-baseISM)*decay
 	shift := targetMean - meanISM
 	if math.Abs(shift) < 1e-9 {
@@ -761,12 +882,12 @@ func (f *EnKF) applyProcessNoiseAndInflation() {
 		sm.EGPOffset = v
 	}
 
-	if !f.IsAlcoholISMProtected() {
+	if !f.IsAlcoholISMProtected() && !f.mealDisturbanceActive {
 		baseISM := f.BaseISM
 		if baseISM <= 0 {
 			baseISM = 1.0
 		}
-		minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+		minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 		meanISM := f.MeanISM()
 		for _, sm := range f.Models {
 			v := meanISM + inflate*(sm.Params.ISM-meanISM)
@@ -1266,12 +1387,12 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			},
 		)
 
-		if !alcoholISMProtected {
+		if !alcoholISMProtected && !f.mealDisturbanceActive {
 			baseISM := f.BaseISM
 			if baseISM <= 0 {
 				baseISM = 1.0
 			}
-			minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+			minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 			preISMMean := f.MeanISM()
 			updateVarWithStats(
 				dhRaw, sRaw, innovRaw, alphaRaw,
@@ -1411,12 +1532,12 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		}
 
 		// Maintain minimum online ISM spread so ensemble can continue adapting when insulin resistance shifts
-		if !alcoholISMProtected {
+		if !alcoholISMProtected && !f.mealDisturbanceActive {
 			baseISM := f.BaseISM
 			if baseISM <= 0 {
 				baseISM = 1.0
 			}
-			minISM, maxISM := 0.50*baseISM, 1.60*baseISM
+			minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
 			ismMean := f.MeanISM()
 			var ismVar float64
 			for _, sm := range f.Models {
@@ -1424,7 +1545,7 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 				ismVar += d * d
 			}
 			ismStd := math.Sqrt(ismVar / float64(n-1))
-			minISMStd := 0.18 * baseISM
+			minISMStd := ismMinStdFrac * baseISM
 			if ismStd < minISMStd {
 				if ismStd > 1e-9 {
 					scale := minISMStd / ismStd
@@ -1462,7 +1583,116 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	diag.PostStd = math.Sqrt(math.Max(0.0, postPyy))
 	diag.PostISM = f.MeanISM()
 	diag.PostEGPOffset = f.MeanEGPOffset()
+
+	// 60-min retroactive pure-ISM-freeze switching on dense CGM streams (UVA0_F180_COB).
+	if !f.inRetroReplay && len(f.retroBuf) > 0 {
+		tail := &f.retroBuf[len(f.retroBuf)-1]
+		tail.hasObs = true
+		tail.obsBG = obsBG
+		tail.obsSource = source
+		tail.obsCtx = ctx
+		tail.innov = diag.Innovation
+
+		if obsKind == glucose.KindCGM && !sparse && obsBG > 0 && obsBG < dexcomSensorCeilingMgDl {
+			startInn := len(f.retroBuf) - retroDetectorWindow
+			if startInn < 0 {
+				startInn = 0
+			}
+			var sumInn, obsOld float64
+			var cntInn int
+			for j := startInn; j < len(f.retroBuf); j++ {
+				cp := f.retroBuf[j]
+				if cp.hasObs && cp.obsBG > 0 && cp.obsBG < dexcomSensorCeilingMgDl {
+					if obsOld == 0 {
+						obsOld = cp.obsBG
+					}
+					sumInn += cp.innov
+					cntInn++
+				}
+			}
+			if cntInn >= retroMinObsInWindow && obsOld > 0 {
+				meanInn := sumInn / float64(cntInn)
+				dBG30 := obsBG - obsOld
+				piDist := retroSigmoid((meanInn-retroInnovCenter)/retroInnovScale) *
+					retroSigmoid((dBG30-retroRiseCenter)/retroRiseScale)
+				_, _, _, _, meanCOB := f.Summary("cgm")
+				inMealCtx := meanCOB > retroMealGateCOBGrams || tail.step.TimeSinceMeal <= retroMealGateTSMMin
+				if !f.mealDisturbanceActive && piDist >= retroEnterThreshold && inMealCtx {
+					return f.replayRetroactiveMealFreeze()
+				} else if f.mealDisturbanceActive && (meanInn <= retroExitMaxInnov || dBG30 <= retroExitMaxRise) {
+					f.mealDisturbanceActive = false
+				}
+			}
+		}
+	}
 	return diag
+}
+
+// replayRetroactiveMealFreeze retroactively sets p=1 across the rolling 60-minute
+// checkpoint buffer and deterministically replays from the oldest checkpoint with
+// online ISM frozen and zero StateQgutCarb noise injection.
+func (f *EnKF) replayRetroactiveMealFreeze() ObservationDiagnostics {
+	for j := range f.retroBuf {
+		f.retroBuf[j].p = 1
+	}
+	if f.retroBuf[0].preSnap == nil {
+		f.mealDisturbanceActive = true
+		return ObservationDiagnostics{}
+	}
+	f.restoreFromSnapshot(f.retroBuf[0].preSnap.Clone())
+	f.inRetroReplay = true
+	var lastDiag ObservationDiagnostics
+	for j := range f.retroBuf {
+		f.retroBuf[j].preSnap = f.Clone()
+		cp := &f.retroBuf[j]
+		if cp.hasAgeOverride {
+			f.SetAges(cp.siteAge, cp.sensorAge)
+		}
+		if cp.hasWakeOverride {
+			f.SetWakeMinutes(cp.hasWake, cp.wakeMin)
+		}
+		for _, sd := range cp.stimulants {
+			f.AddStimulantDose(sd.doseMg, sd.isXR)
+		}
+		f.mealDisturbanceActive = (cp.p == 1)
+		f.PredictStep(cp.step, cp.stepTime, cp.activityLevel)
+		if cp.hasObs {
+			lastDiag = f.AssimilateObservationWithContext(cp.obsBG, cp.obsSource, cp.obsCtx)
+			cp.innov = lastDiag.Innovation
+		}
+	}
+	f.inRetroReplay = false
+	f.mealDisturbanceActive = true
+	return lastDiag
+}
+
+func (f *EnKF) restoreFromSnapshot(snap *EnKF) {
+	f.Models = snap.Models
+	f.Scratches = snap.Scratches
+	f.Specs = snap.Specs
+	f.BaseISM = snap.BaseISM
+	f.RecentInnovations = snap.RecentInnovations
+	f.AlcoholContextActive = snap.AlcoholContextActive
+	f.lastObsTime = snap.lastObsTime
+	f.hasPriorObs = snap.hasPriorObs
+	f.simMinSinceObs = snap.simMinSinceObs
+	f.lastCGMObsTime = snap.lastCGMObsTime
+	f.hasCGM = snap.hasCGM
+	f.simMinSinceCGM = snap.simMinSinceCGM
+	f.lastGapMin = snap.lastGapMin
+	f.lastGapKnown = snap.lastGapKnown
+	f.lastSparse = snap.lastSparse
+	f.lastSparseReason = snap.lastSparseReason
+	f.recentCGM = snap.recentCGM
+	f.lastRecordedCGMTime = snap.lastRecordedCGMTime
+	f.siteChangeISMGraceSteps = snap.siteChangeISMGraceSteps
+	f.mealDisturbanceActive = snap.mealDisturbanceActive
+	f.hasAgeOverride = snap.hasAgeOverride
+	f.lastSiteAge = snap.lastSiteAge
+	f.lastSensorAge = snap.lastSensorAge
+	f.hasWakeOverride = snap.hasWakeOverride
+	f.lastHasWake = snap.lastHasWake
+	f.lastWakeMin = snap.lastWakeMin
 }
 
 // ClearOP5StateOverride clears any historical OP5 basal state override across
@@ -1619,6 +1849,13 @@ func (f *EnKF) Clone() *EnKF {
 		recentCGM:               recentCGM,
 		lastRecordedCGMTime:     f.lastRecordedCGMTime,
 		siteChangeISMGraceSteps: f.siteChangeISMGraceSteps,
+		mealDisturbanceActive:   f.mealDisturbanceActive,
+		hasAgeOverride:          f.hasAgeOverride,
+		lastSiteAge:             f.lastSiteAge,
+		lastSensorAge:           f.lastSensorAge,
+		hasWakeOverride:         f.hasWakeOverride,
+		lastHasWake:             f.lastHasWake,
+		lastWakeMin:             f.lastWakeMin,
 	}
 }
 

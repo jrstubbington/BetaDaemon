@@ -63,7 +63,7 @@ func TestEnKFCOBGateAttenuatesHighCOBUpdates(t *testing.T) {
 	obsTime := t0.Add(5 * time.Minute)
 
 	fasting := newCOBGateTestEnsemble(t, 0.0, t0)
-	highCOB := newCOBGateTestEnsemble(t, 60.0, t0)
+	highCOB := newCOBGateTestEnsemble(t, 180.0, t0)
 
 	deltaFasting := applyTestInnovation(fasting, obsTime, 25.0)
 	deltaHighCOB := applyTestInnovation(highCOB, obsTime, 25.0)
@@ -71,15 +71,15 @@ func TestEnKFCOBGateAttenuatesHighCOBUpdates(t *testing.T) {
 	if math.Abs(deltaFasting) < 1e-4 {
 		t.Fatalf("expected non-zero fasting ISM shift, got %.6f", deltaFasting)
 	}
-	// At COB=60g with half-saturation 30g: gate = 1 / (1 + 2^2) = 0.20.
-	expectedRatio := 1.0 / (1.0 + math.Pow(60.0/ismCOBGateHalfSatG, 2))
+	// At COB=180g with half-saturation 90g: gate = 1 / (1 + 2^2) = 0.20.
+	expectedRatio := 1.0 / (1.0 + math.Pow(180.0/ismCOBGateHalfSatG, 2))
 	gotRatio := deltaHighCOB / deltaFasting
 	if math.Abs(gotRatio-expectedRatio) > 0.05 {
 		t.Fatalf("high-COB attenuation ratio = %.3f, want ~%.3f (deltaFasting=%.5f, deltaHighCOB=%.5f)",
 			gotRatio, expectedRatio, deltaFasting, deltaHighCOB)
 	}
 	if math.Abs(deltaHighCOB) >= 0.30*math.Abs(deltaFasting) {
-		t.Fatalf("expected high COB (60g) to strongly attenuate ISM shift: highCOB=%.5f fasting=%.5f",
+		t.Fatalf("expected high COB (180g) to strongly attenuate ISM shift: highCOB=%.5f fasting=%.5f",
 			deltaHighCOB, deltaFasting)
 	}
 }
@@ -107,7 +107,7 @@ func TestEnKFCOBGateSiteChangeGraceWindowAndClone(t *testing.T) {
 	t0 := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
 	obsTime := t0.Add(5 * time.Minute)
 
-	f := newCOBGateTestEnsemble(t, 60.0, t0)
+	f := newCOBGateTestEnsemble(t, 180.0, t0)
 	f.HandleSiteChange()
 	if f.siteChangeISMGraceSteps != siteChangeISMGraceLen {
 		t.Fatalf("expected grace steps = %d after HandleSiteChange, got %d",
@@ -121,7 +121,7 @@ func TestEnKFCOBGateSiteChangeGraceWindowAndClone(t *testing.T) {
 			siteChangeISMGraceLen, cloned.siteChangeISMGraceSteps)
 	}
 
-	// During grace window, high COB (60g) update is unattenuated compared to
+	// During grace window, high COB (180g) update is unattenuated compared to
 	// an identical ensemble with grace expired (0).
 	graceActive := cloned.Clone()
 	graceExpired := cloned.Clone()
@@ -133,7 +133,7 @@ func TestEnKFCOBGateSiteChangeGraceWindowAndClone(t *testing.T) {
 	if math.Abs(dGrace) < 1e-4 {
 		t.Fatalf("expected non-zero grace-window ISM shift, got %.6f", dGrace)
 	}
-	expectedRatio := 1.0 / (1.0 + math.Pow(60.0/ismCOBGateHalfSatG, 2))
+	expectedRatio := 1.0 / (1.0 + math.Pow(180.0/ismCOBGateHalfSatG, 2))
 	gotRatio := dExpired / dGrace
 	if math.Abs(gotRatio-expectedRatio) > 0.05 {
 		t.Fatalf("expired grace ratio = %.3f, want ~%.3f (dGrace=%.5f, dExpired=%.5f)",
