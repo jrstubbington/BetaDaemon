@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"betadaemon/core/model/stubbington"
 )
 
 func TestBGRIRiskSmoothnessAndAsymmetry(t *testing.T) {
@@ -245,6 +247,9 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 			// 2026-12-02T22:00:00Z is 16:00 CST; set explicitly so AdvanceWallClock
 			// does not wrap the unset -1 sentinel past 0.0 into the 01:30 AM sleep nadir.
 			m.SetWallClockHour(16.0)
+			// 16:00 CST represents a nominal daytime-primed state (primingMult ≈ 0.96x)
+			// rather than a cold-start overnight fast.
+			m.State[stubbington.StateEndoFFA] = 0.5
 			m.SetOnlineISM(m.Params.ISM * sp.ismScale)
 			j := 0
 			if withJitter {
@@ -264,6 +269,7 @@ func TestMealDelayJitterPricesLateMealHypoRisk(t *testing.T) {
 
 	nominal := tunedChampionModel(81.87, 1.05, 360.0, 135.0)
 	nominal.SetWallClockHour(16.0)
+	nominal.State[stubbington.StateEndoFFA] = 0.5
 	residuals := make([]float64, 121)
 
 	// SubQ-2b Fiasp timing (t_max(I) ≈ 31.4 min, t_max(Uid) ≈ 53.3 min):

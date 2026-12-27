@@ -181,6 +181,13 @@ type DisposalSubsystem struct {
 
 	EnableMIIR bool
 
+	// ─── Endogenous Lipolysis / Second-Meal Priming (FFA_C28_120_H30) ───
+	// Tracks insulin-suppressed endogenous FFA tone (1.0 = unprimed fasting,
+	// 0.0 = fully suppressed/primed), scaling insulin-stimulated muscle and
+	// adipose disposal from 0.82x (cold-start) to 1.10x (primed) while
+	// leaving fasting basal uptake strictly invariant.
+	EnableEndoFFAPriming bool
+
 	// Opt-in IpbAdapt zero-point mode for A/B testing (0 = default Variant C:
 	// 50/50 blend on fast path & IpbAdapt on slow path; 1 = pre-Arm-3a pure
 	// IpbAdapt on both; 2 = no IpbAdapt / pure fasting ipb on both).
@@ -194,6 +201,15 @@ const (
 	NEATSensMaxLift         = 0.16
 	NEATSensTauMin          = 480.0
 	NEATSensActivityHalfSat = 0.025
+)
+
+// Endogenous insulin-suppressed lipolysis / second-meal priming constants (FFA_C28_120_H30).
+const (
+	EndoFFAColdPenalty = 0.18  // Unprimed fasting peripheral IS = 0.82x
+	EndoFFAPrimedLift  = 0.10  // Fully primed peripheral IS = 1.10x (1.34x span)
+	EndoFFATauDownMin  = 120.0 // Suppression time constant under I > Ipb (min)
+	EndoFFATauUpMin    = 240.0 // Recovery time constant back toward fasting 1.0 (min)
+	EndoFFAIHalfPmolL  = 30.0  // Hill-2 half-saturation on excess plasma insulin (pmol/L)
 )
 
 const (
@@ -454,6 +470,29 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	}
 	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult
 
+	// Endogenous insulin-suppressed lipolysis / second-meal priming (StateEndoFFA in [0, 1]).
+	primingMult := 1.0
+	if d.EnableEndoFFAPriming {
+		endoFFA := state[StateEndoFFA]
+		if endoFFA < 0 {
+			endoFFA = 0
+		} else if endoFFA > 1 {
+			endoFFA = 1
+		}
+		iEx := math.Max(0.0, I-ipb)
+		i2 := iEx * iEx
+		supp := i2 / (i2 + EndoFFAIHalfPmolL*EndoFFAIHalfPmolL)
+		target := 1.0 - supp
+		tau := EndoFFATauUpMin
+		if target < endoFFA {
+			tau = EndoFFATauDownMin
+		}
+		derivs[StateEndoFFA] = (target - endoFFA) / tau
+		priming := 1.0 - endoFFA
+		primingMult = (1.0 - EndoFFAColdPenalty) + (EndoFFAColdPenalty+EndoFFAPrimedLift)*priming
+		effectiveVmxMuscle *= primingMult
+	}
+
 	// Basal muscle disposal: GLUT1 transport saturates at high Gt.
 	// At Gt > KmGlut1 (≈150), additional glucose barely increases uptake.
 	// This prevents CS#14 crash (BG=302→105 with old model).
@@ -481,7 +520,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
 	adiposeRup := 1.0 + 0.5*(Rup-1.0)
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult*neatMult
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult*neatMult*primingMult
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}

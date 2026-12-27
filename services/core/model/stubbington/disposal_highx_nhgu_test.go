@@ -16,6 +16,7 @@ func TestHighXQuadraticRecruitmentGate(t *testing.T) {
 		m.ClearWakeTime()
 		m.SiteAgeHours = 0 // neutral PodAgeEfficacyFactor = 1.0
 		m.Disposal.EnableCircadianInsulinSens = false
+		m.Disposal.EnableEndoFFAPriming = false // isolate HighX recruitment gate from fasting priming multiplier
 		Gp := 150.0 * m.Params.VG
 		Gt := 150.0 * m.Params.VG * (m.Params.K1 / m.Params.K2)
 		ctx := &StepContext{

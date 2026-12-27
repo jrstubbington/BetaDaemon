@@ -124,8 +124,9 @@ const (
 	StateHepaticGKAct  // 49: Catalytic fructose-driven hepatic GK/GKRP cytosolic translocation [0, 1]
 	StateCapillaryPerf // 50: Microvascular capillary recruitment effector M_perf [0, 1]
 	StateNEATSens      // 51: Slow low-intensity walking/NEAT insulin sensitivity integrator [0, 1]
+	StateEndoFFA       // 52: Endogenous insulin-suppressed lipolysis / second-meal priming state [0=fully primed, 1=fasting/unprimed]
 
-	NumStates // 52: Total number of ODE state variables
+	NumStates // 53: Total number of ODE state variables
 )
 
 // =============================================================================

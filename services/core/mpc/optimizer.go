@@ -245,6 +245,9 @@ func OptimizeBolusWithConfig(
 	rStartIdx := 0
 	minPbCoarse := -45
 	maxCoarseDelay := 360
+	if maxDelayCap > 0 && maxDelayCap < maxCoarseDelay {
+		maxCoarseDelay = maxDelayCap
+	}
 	if guardrails.EnforceLowFat {
 		rStartIdx = 7
 		minPbCoarse = 0
@@ -352,6 +355,9 @@ func OptimizeBolusWithConfig(
 	maxDelay := coarseBestPlan.DelayMin + extStep
 	if maxDelay > maxDelayCap {
 		maxDelay = maxDelayCap
+	}
+	if minDelay > maxDelay {
+		minDelay = maxDelay
 	}
 
 	var fineCandidates []BolusPlan

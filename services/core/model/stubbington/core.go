@@ -458,6 +458,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		EnableFastingReceptorUpReg:      false,
 		EnableExerciseContractionUptake: true,
 		EnableExerciseInsulinSens:       true, // P3B_16_8h: slow NEAT sensitivity integrator (tau=8h, +16% cap) + AMPK receptor boost
+		EnableEndoFFAPriming:            true, // FFA_C28_120_H30: endogenous insulin-suppressed lipolysis / second-meal priming (0.82x->1.10x)
 		EnableCircadianInsulinSens:      true,
 		EnableGlucoseToxicity:           false, // Chronic glucotoxicity is captured by T1D kp2=0.0007 and RenalThreshold=200; acute feedback loop disabled per ablation findings
 		EnableSiteAgeEfficacy:           true,  // P3 centered pod-age efficacy (1.20x Day 1-2 -> 0.85x at 72h; neutral 1.0x when unknown)
@@ -1147,6 +1148,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateHepaticGKAct] = 0.0
 	m.State[StateCapillaryPerf] = 0.0
 	m.State[StateNEATSens] = 0.0
+	m.State[StateEndoFFA] = 1.0
 	m.PrevBG = p.Gpb
 }
 
@@ -1206,6 +1208,11 @@ func clampPostStepState(s []float64) {
 		s[StateNEATSens] = 0
 	} else if s[StateNEATSens] > 1.0 {
 		s[StateNEATSens] = 1.0
+	}
+	if s[StateEndoFFA] < 0 {
+		s[StateEndoFFA] = 0
+	} else if s[StateEndoFFA] > 1.0 {
+		s[StateEndoFFA] = 1.0
 	}
 }
 

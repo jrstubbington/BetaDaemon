@@ -18,6 +18,7 @@ func TestKmMuscleMatchedAtBG110AndSharpensHighBG(t *testing.T) {
 		m.State[StatePlasmaFFA] = 300.0
 		m.SiteAgeHours = 0
 		m.Disposal.EnableCircadianInsulinSens = false
+		m.Disposal.EnableEndoFFAPriming = false // isolate KmMuscle scaling from fasting priming multiplier
 		m.ClearWakeTime()
 
 		Gp := 110.0 * m.Params.VG
