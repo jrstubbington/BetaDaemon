@@ -1740,7 +1740,10 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	}
 
 	// p[9] = VG Multiplier — applied to the base value (idempotent)
-	vgRef := 1.88
+	vgRef := b.VG
+	if vgRef <= 0 {
+		vgRef = 1.88
+	}
 	if len(params) >= 10 {
 		p.VG = b.VG * params[9]
 		// K1 decoupling: same as UvaPadova — prevent flux inflation.
