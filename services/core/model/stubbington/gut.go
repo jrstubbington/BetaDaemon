@@ -152,12 +152,15 @@ const (
 	LiquidPhaseFatBrakeFloor = 0.20
 )
 
-// Circadian gastric motility parameters (Goo et al. 1987; Rao et al. 2004):
-// gastric emptying slows 30% at the 01:30 AM nocturnal sleep nadir and runs at
-// full speed (1.00×) at the 13:30 PM daytime peak.
+// Circadian gastric motility parameters (M2b_20_22; Goo et al. 1987; Rao et al. 2004):
+// flat 1.00× daytime plateau (08:00–20:00), smoothstep 20:00→22:00 down to a
+// 0.65× nocturnal trough (22:00–03:30), and smoothstep 03:30→08:00 back to 1.00×.
 const (
-	CircadianGastricAmp       = 0.30
-	CircadianGastricNadirHour = 1.5
+	CircadianGastricAmp           = 0.35
+	CircadianGastricEveStartHour  = 20.0
+	CircadianGastricEveEndHour    = 22.0
+	CircadianGastricMornStartHour = 3.5
+	CircadianGastricMornEndHour   = 8.0
 )
 
 // GutSubsystem holds parameters for multi-stream digestion.
@@ -744,9 +747,16 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// ─── Circadian Modulation ───────────────────────────────────────────
 	circadianSlowing := 1.0
 	if g.EnableCircadianGastric && ctx.WallClockHour >= 0 {
-		// nadirHour = 1.5 (01:30 AM), amplitude = 0.30 (30% slower during nocturnal sleep;
-		// 1.00x peak at 13:30 PM). Aligns with Goo et al. 1987 / Rao et al. 2004 nocturnal GI slowing.
-		circadianSlowing = CircadianGastricFactor(ctx.WallClockHour, CircadianGastricAmp, CircadianGastricNadirHour)
+		// M2b_20_22: 1.00× daytime (08:00–20:00), smoothstep 20:00→22:00 to 0.65×
+		// nocturnal trough (22:00–03:30), smoothstep 03:30→08:00 recovery.
+		circadianSlowing = CircadianGastricFactor(
+			ctx.WallClockHour,
+			CircadianGastricAmp,
+			CircadianGastricEveStartHour,
+			CircadianGastricEveEndHour,
+			CircadianGastricMornStartHour,
+			CircadianGastricMornEndHour,
+		)
 	}
 
 	totalBrakeCap := 0.75

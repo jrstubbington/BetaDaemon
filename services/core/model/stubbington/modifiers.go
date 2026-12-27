@@ -18,31 +18,40 @@ import (
 // their literature sources, so each organ file can call them without coupling.
 
 // CircadianGastricFactor returns a multiplier for gastric emptying rate based
-// on the circadian rhythm of GI motility.
-//
-// Gastric emptying slows 40-60% during sleep due to reduced contraction
-// frequency/amplitude and parasympathetic dominance. The cosine function
-// gives a smooth transition: full speed at ~3 PM, 50% reduction at 3 AM nadir.
+// on the circadian rhythm of GI motility using a daytime plateau with smooth
+// nocturnal slowing (M2b_20_22):
+//   - Flat 1.00× daytime plateau across [mornEndHour, eveStartHour] (08:00–20:00)
+//   - C¹ smoothstep ramp down across [eveStartHour, eveEndHour] (20:00–22:00)
+//   - Flat (1 - amplitude) nocturnal trough across [eveEndHour, mornStartHour]
+//     wrapping continuously across midnight (22:00–03:30 at 0.65×)
+//   - C¹ smoothstep recovery across [mornStartHour, mornEndHour] (03:30–08:00)
 //
 // References:
 //   - Goo et al. 1987: Gastric emptying significantly slower at night
 //   - Rao et al. 2004: Circadian variation in gastric motility indices
 //
-// Parameters:
-//   - wallClockHour: current hour (0.0–24.0)
-//   - amplitude: maximum fractional reduction (0.50 = 50% reduction at nadir)
-//   - nadirHour: hour of minimum motility (default 3.0 = 3 AM)
-//
-// Returns: multiplier in [1-amplitude, 1.0]
-func CircadianGastricFactor(wallClockHour, amplitude, nadirHour float64) float64 {
+// Returns: multiplier in [1-amplitude, 1.0] (1.0 when wallClockHour < 0 or amplitude <= 0).
+func CircadianGastricFactor(wallClockHour, amplitude, eveStartHour, eveEndHour, mornStartHour, mornEndHour float64) float64 {
 	if wallClockHour < 0 || amplitude <= 0 {
 		return 1.0
 	}
-	hourDiff := wallClockHour - nadirHour
-	// When hourDiff = 0 (nadir), math.Cos(0) = 1.0. We want the multiplier to be (1.0 - amplitude).
-	// When hourDiff = 12 (peak), math.Cos(Pi) = -1.0. We want the multiplier to be 1.0.
-	// So: 1.0 - amplitude * (1.0 + math.Cos(2.0*math.Pi*hourDiff/24.0)) / 2.0
-	return 1.0 - amplitude*(1.0+math.Cos(2.0*math.Pi*hourDiff/24.0))/2.0
+	if amplitude > 1.0 {
+		amplitude = 1.0
+	}
+	h := math.Mod(wallClockHour, 24.0)
+	if h < 0 {
+		h += 24.0
+	}
+	switch {
+	case h >= eveStartHour && h < eveEndHour && eveEndHour > eveStartHour:
+		return 1.0 - amplitude*smoothstep01((h-eveStartHour)/(eveEndHour-eveStartHour))
+	case h >= eveEndHour || h < mornStartHour:
+		return 1.0 - amplitude
+	case h >= mornStartHour && h < mornEndHour && mornEndHour > mornStartHour:
+		return (1.0 - amplitude) + amplitude*smoothstep01((h-mornStartHour)/(mornEndHour-mornStartHour))
+	default:
+		return 1.0
+	}
 }
 
 // CircadianInsulinSensFactor returns a multiplier for peripheral insulin
