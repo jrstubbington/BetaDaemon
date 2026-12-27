@@ -127,6 +127,16 @@ const (
 	FatFracMaxExtraBrake = 0.50
 )
 
+// Fasted-stomach initial fat and grinding relief constants (P2a_Light).
+// Before duodenal fat arrives to trigger CCK/GLP-1 inhibition (QgutFat << 3g),
+// an empty fasted stomach (Ghrelin -> 1) does not apply full fed-state pre-CCK
+// fat, mixed-meal grinding, and dense-meal fundus braking simultaneously.
+const (
+	FastedGastricGrindRelief   = 0.50
+	FastedGastricFatRelief     = 0.40
+	FastedDuodenalFatHalfSatMg = 3000.0
+)
+
 // DefaultSugarFructoseShare and MaxMealFructoseFrac convert logged sugars_g into
 // an estimated meal fructose fraction for catalytic hepatic GK/GKRP activation.
 const (
@@ -839,6 +849,13 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ghrelinGrindBoost := 1.0 + (0.3 * Ghrelin) // Up to 30% faster grinding when fully fasted (was 2x)
 	fastingBrakeOverride := Ghrelin * 0.20     // Ignore up to 20% of brakes when starving (was 80%)
 
+	// Relieve fasted fatty over-delay only on an empty fasted stomach before
+	// duodenal fat CCK inhibition arrives.
+	fastedGate := Ghrelin * (1.0 - QgutFat/(QgutFat+FastedDuodenalFatHalfSatMg))
+	if fastedGate > 0 && gastricFatBrake < 1.0 {
+		gastricFatBrake += (1.0 - gastricFatBrake) * FastedGastricFatRelief * fastedGate
+	}
+
 	// ─── LOW PASS FILTER (Stomach & Pyloric Brake Inertia) ──────────────
 	// Multiplicatively compound gastric composition brakes (fat + protein load) with
 	// duodenal CCK/GLP-1 feedback so gastric and intestinal brakes reinforce each other.
@@ -884,6 +901,9 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 			mixedMealGrindBrake = g.LowFatCarbConstraintFloor
 		}
 	}
+	if fastedGate > 0 && mixedMealGrindBrake < 1.0 {
+		mixedMealGrindBrake += (1.0 - mixedMealGrindBrake) * FastedGastricGrindRelief * fastedGate
+	}
 	envGrindModifier := ghrelinGrindBoost * glycemicMotility * mixedMealGrindBrake
 
 	effectiveKGri := g.KGri * envGrindModifier * circadianSlowing
@@ -913,7 +933,11 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	tritGate := af2 / (tritK2 + af2)
 	grindMult := 1.8
 	if g.ActiveViscosity >= DenseMealViscosityThreshold && QstoFat >= DenseMealFatThresholdMg {
-		fundusTransitRate *= DenseMealFundusMult
+		effDenseFundus := DenseMealFundusMult
+		if fastedGate > 0 {
+			effDenseFundus = DenseMealFundusMult + (1.0-DenseMealFundusMult)*FastedGastricGrindRelief*fastedGate
+		}
+		fundusTransitRate *= effDenseFundus
 		fundusToAntrum = fundusTransitRate * Qsto1_Fundus
 		af3 := af2 * antralFrac
 		const tritK3 = DenseMealTritK * DenseMealTritK * DenseMealTritK
