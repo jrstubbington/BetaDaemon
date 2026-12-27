@@ -122,7 +122,8 @@ func TestEndoFFASecondBolusPrimingLift(t *testing.T) {
 		t.Fatalf("expected higher peak Uid (>5%%) on primed bolus: cold=%.4f primed=%.4f", coldPeakUid, primedPeakUid)
 	}
 
-	// Realistic end-to-end 2-bolus sequence vs. cold-start starting at matched t=180m BG.
+	// Realistic end-to-end 2-bolus sequence vs. matched-history unprimed control
+	// (identical meal/Id carryover, StateEndoFFA reset to 1.0 before the 2nd bolus).
 	mSeq := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mSeq.SetDawnAndFOTF(0, 0)
 	mSeq.AddMeal(60.0, 20.0, 10.0, 15.0, 3.0, 65.0)
@@ -131,17 +132,25 @@ func TestEndoFFASecondBolusPrimingLift(t *testing.T) {
 	if mSeq.State[StateEndoFFA] >= 0.70 {
 		t.Fatalf("sequence StateEndoFFA(180m) = %.4f, want < 0.70", mSeq.State[StateEndoFFA])
 	}
-	mSeq.InjectBG(220.0)
-	bgBefore := mSeq.GetBG()
-	mSeq.AddInsulin(4.0)
-	minSeqBG := bgBefore
-	for min := 0; min < 180; min++ {
-		stepModel(mSeq, 1)
-		if g := mSeq.GetBG(); g < minSeqBG {
-			minSeqBG = g
+	mSeqCold := mSeq.Clone().(*StubbingtonModel)
+	mSeqCold.State[StateEndoFFA] = 1.0
+
+	runSeq := func(m *StubbingtonModel) float64 {
+		m.InjectBG(220.0)
+		bgBefore := m.GetBG()
+		m.AddInsulin(4.0)
+		minBG := bgBefore
+		for min := 0; min < 180; min++ {
+			stepModel(m, 1)
+			if g := m.GetBG(); g < minBG {
+				minBG = g
+			}
 		}
+		return bgBefore - minBG
 	}
-	if bgBefore-minSeqBG <= coldDrop {
-		t.Fatalf("expected 2-bolus sequence drop (%.2f) > cold-start drop (%.2f)", bgBefore-minSeqBG, coldDrop)
+	seqPrimedDrop := runSeq(mSeq)
+	seqUnprimedDrop := runSeq(mSeqCold)
+	if seqPrimedDrop <= seqUnprimedDrop+3.0 {
+		t.Fatalf("expected 2-bolus sequence primed drop (%.2f) > matched unprimed drop (%.2f) + 3.0", seqPrimedDrop, seqUnprimedDrop)
 	}
 }

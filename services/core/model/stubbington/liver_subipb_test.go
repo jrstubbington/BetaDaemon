@@ -30,10 +30,26 @@ func TestLiverSubIpbFastingEquilibriumInvariance(t *testing.T) {
 		out, _ := mc.Liver.ComputeDerivatives(mc.State, ctx, ins, endo, gut, mc.State[StateGp], mc.State[StateGt], 0, 0, 0)
 		return out.EGP
 	}
+	// Verify I > Ipb has zero sub-Ipb lift while engaging direct plasma-I
+	// glycogenolysis suppression (L3b_DirectI50) matching the analytical formula.
+	mc := NewStubbingtonModel(83.90, 110.0, 1.50, 360.0)
+	mc.InjectBG(110.0)
+	ipb := mc.Liver.Ipb
 	e10 := egpAt(1.0)
 	e15 := egpAt(1.5)
-	if e10 != e15 {
-		t.Fatalf("expected bit-for-bit identical EGP for I >= Ipb: EGP(1.0*Ipb)=%.15f != EGP(1.5*Ipb)=%.15f", e10, e15)
+	if !(e15 < e10) {
+		t.Fatalf("expected direct plasma-I suppression EGP(1.5*Ipb) < EGP(1.0*Ipb): %.15f vs %.15f", e15, e10)
+	}
+	hepISM := mc.Liver.ISM
+	if hepISM <= 0 {
+		hepISM = 1.0
+	}
+	glycFrac := mc.State[StateGlycogen] / (mc.State[StateGlycogen] + mc.Liver.KmGlycogen)
+	glyc10 := mc.Liver.VmaxGlycogenolysis * glycFrac * CircadianDawnEGPFactor(12.0, mc.Liver.ADawn)
+	expectedSupp := 1.0 / (1.0 + mc.Liver.KGlycInsulin*hepISM*HepaticDirectInsulinFrac*(0.5*ipb))
+	wantE15 := glyc10*expectedSupp + mc.Liver.VmaxGNG
+	if math.Abs(e15-wantE15) > 1e-9 {
+		t.Fatalf("expected EGP(1.5*Ipb)=%.12f (no sub-Ipb lift, direct-I suppression only), got %.12f", wantE15, e15)
 	}
 }
 

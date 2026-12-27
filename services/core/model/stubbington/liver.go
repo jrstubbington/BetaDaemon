@@ -197,6 +197,12 @@ const (
 // +75% ceiling at I = 0 (T2d_I50).
 const SubIpbEGPDisinhibitionAtHalf = 0.50
 
+// HepaticDirectInsulinFrac weights fast direct plasma insulin excess
+// max(0, I - Ipb) alongside delayed insulin excess max(0, Id - Ipb) in
+// hepatic glycogenolysis suppression (L3b_DirectI50). Preserves exact
+// fasting equilibrium at I == Id == Ipb (both excesses are 0).
+const HepaticDirectInsulinFrac = 0.50
+
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
 // glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
@@ -265,13 +271,19 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		}
 	}
 
-	// Fast insulin suppression: Akt→GSK3→phosphorylase pathway (minutes)
-	// Uses Id (delayed insulin) with a Hill (squared) function to ignore small
-	// basal fluctuations while providing massive suppression during meals.
+	// Fast insulin suppression: Akt→GSK3→phosphorylase pathway (minutes).
+	// Blends 50% direct plasma insulin excess with 50% delayed Id excess so
+	// bolus-driven glycogenolysis suppression engages promptly while keeping
+	// fasting equilibrium exact at I == Id == Ipb (L3b_DirectI50).
 	idDeviation := Id - l.Ipb
 	if idDeviation < 0 {
 		idDeviation = 0
 	}
+	iDeviation := I - l.Ipb
+	if iDeviation < 0 {
+		iDeviation = 0
+	}
+	effectiveHepaticInsDev := (1.0-HepaticDirectInsulinFrac)*idDeviation + HepaticDirectInsulinFrac*iDeviation
 	// Hepatic insulin sensitivity multiplier (mirrors peripheral ISM; safe fallback
 	// to 1.0 when zero-initialized structs omit ISM).
 	hepISM := l.ISM
@@ -280,7 +292,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	}
 	// Changed to linear Michaelis-Menten curve instead of squared Hill equation
 	// to prevent binary "Bang-Bang" switching of liver glucose production.
-	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*hepISM*hepaticFFAFactor*idDeviation)
+	insulinSuppGlyc := 1.0 / (1.0 + l.KGlycInsulin*hepISM*hepaticFFAFactor*effectiveHepaticInsDev)
 
 	// Sympathetic drive modulation (medications, stress, biphasic withdrawal)
 	sympBoost := 1.0
