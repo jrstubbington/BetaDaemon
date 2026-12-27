@@ -364,6 +364,12 @@ func configureDB(conn *sql.DB) {
 		manual_mode_pct REAL NOT NULL DEFAULT 0,
 		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS daily_resting_heart_rate (
+		date_local TEXT PRIMARY KEY,
+		resting_hr_bpm REAL NOT NULL,
+		data_source TEXT NOT NULL DEFAULT '',
+		updated_at_utc TEXT NOT NULL
+	)`)
 
 	// Ablation study results — stores per-config learned parameters and RMSE
 	// for leave-one-out feature ablation studies (paper defense)

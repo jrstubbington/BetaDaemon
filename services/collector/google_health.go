@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -409,6 +410,151 @@ func (c *GoogleHealthClient) FetchAndStoreHeartRate(since, until time.Time) (Fet
 	return stats, nil
 }
 
+type dailyRestingHeartRateDataPoint struct {
+	DataSource struct {
+		Platform    string `json:"platform"`
+		Application struct {
+			PackageName string `json:"packageName"`
+		} `json:"application"`
+	} `json:"dataSource"`
+	DailyRestingHeartRate struct {
+		Date struct {
+			Year  int `json:"year"`
+			Month int `json:"month"`
+			Day   int `json:"day"`
+		} `json:"date"`
+		BeatsPerMinute flexibleNumber `json:"beatsPerMinute"`
+		Bpm            flexibleNumber `json:"bpm"`
+	} `json:"dailyRestingHeartRate"`
+}
+
+type dailyRestingHeartRateListResponse struct {
+	DataPoints    []dailyRestingHeartRateDataPoint `json:"dataPoints"`
+	NextPageToken string                           `json:"nextPageToken"`
+}
+
+// FetchAndStoreDailyRestingHeartRate fetches Google Health v4
+// daily-resting-heart-rate records for local dates in [startDate, endDateExclusive)
+// (YYYY-MM-DD, using >= and < comparators) and upserts them idempotently into
+// daily_resting_heart_rate. Uses the already-granted health_metrics scope.
+func (c *GoogleHealthClient) FetchAndStoreDailyRestingHeartRate(startDate, endDateExclusive string) (FetchStats, error) {
+	var stats FetchStats
+	pageToken := ""
+	invalidLogged := 0
+
+	for {
+		filterStr := fmt.Sprintf(`daily_resting_heart_rate.date >= "%s" AND daily_resting_heart_rate.date < "%s"`,
+			startDate, endDateExclusive)
+		query := url.Values{}
+		query.Set("filter", filterStr)
+		query.Set("pageSize", "100")
+		if pageToken != "" {
+			query.Set("pageToken", pageToken)
+		}
+		endpoint := fmt.Sprintf("%s/users/me/dataTypes/daily-resting-heart-rate/dataPoints?%s", c.apiBase(), query.Encode())
+
+		_ = c.limiter.Wait(context.Background())
+		resp, err := c.client.Get(endpoint)
+		if err != nil {
+			return stats, fmt.Errorf("daily resting heart rate API request failed: %v", err)
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return stats, fmt.Errorf("daily resting heart rate API: failed reading response body (status %d): %v", resp.StatusCode, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return stats, fmt.Errorf("daily resting heart rate API returned %d: %s", resp.StatusCode, string(body))
+		}
+
+		var res dailyRestingHeartRateListResponse
+		if err := json.Unmarshal(body, &res); err != nil {
+			return stats, fmt.Errorf("failed to parse daily resting heart rate response: %v", err)
+		}
+
+		if len(res.DataPoints) == 0 {
+			log.Printf("[GoogleHealth] Daily RHR %s..%s: status=200 raw=0 parsed=0 invalid=0 unchanged=0 written=0 (empty response body: %q)",
+				startDate, endDateExclusive, strings.TrimSpace(string(body)))
+			break
+		}
+
+		stats.Raw += len(res.DataPoints)
+
+		for _, dp := range res.DataPoints {
+			y := dp.DailyRestingHeartRate.Date.Year
+			m := dp.DailyRestingHeartRate.Date.Month
+			d := dp.DailyRestingHeartRate.Date.Day
+			cal := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
+			if y < 1900 || m < 1 || m > 12 || d < 1 || d > 31 ||
+				cal.Year() != y || int(cal.Month()) != m || cal.Day() != d {
+				stats.Invalid++
+				if invalidLogged < 3 {
+					log.Printf("[GoogleHealth] Daily RHR invalid sample: bad date %04d-%02d-%02d", y, m, d)
+				}
+				invalidLogged++
+				continue
+			}
+			dateLocal := fmt.Sprintf("%04d-%02d-%02d", y, m, d)
+
+			bpmRaw := dp.DailyRestingHeartRate.BeatsPerMinute
+			if bpmRaw == "" {
+				bpmRaw = dp.DailyRestingHeartRate.Bpm
+			}
+			bpm, err := strconv.ParseFloat(string(bpmRaw), 64)
+			if err != nil || math.IsNaN(bpm) || math.IsInf(bpm, 0) || bpm <= 0 {
+				stats.Invalid++
+				if invalidLogged < 3 {
+					log.Printf("[GoogleHealth] Daily RHR invalid sample: bad bpm %q at %s", bpmRaw, dateLocal)
+				}
+				invalidLogged++
+				continue
+			}
+
+			dataSource := strings.TrimSpace(dp.DataSource.Application.PackageName)
+			if dataSource == "" {
+				dataSource = strings.TrimSpace(dp.DataSource.Platform)
+			}
+
+			stats.Parsed++
+
+			var existingBpm float64
+			var existingSource string
+			err = c.db.QueryRow(`SELECT resting_hr_bpm, data_source FROM daily_resting_heart_rate WHERE date_local = ?`, dateLocal).
+				Scan(&existingBpm, &existingSource)
+			if err == nil && existingBpm == bpm && existingSource == dataSource {
+				stats.Unchanged++
+				continue
+			}
+
+			updatedAt := time.Now().UTC().Format(time.RFC3339)
+			_, err = c.db.Exec(`INSERT INTO daily_resting_heart_rate (date_local, resting_hr_bpm, data_source, updated_at_utc)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT(date_local) DO UPDATE SET
+					resting_hr_bpm = excluded.resting_hr_bpm,
+					data_source = excluded.data_source,
+					updated_at_utc = excluded.updated_at_utc`,
+				dateLocal, bpm, dataSource, updatedAt)
+			if err != nil {
+				log.Printf("[GoogleHealth] Daily RHR DB upsert error for %s: %v", dateLocal, err)
+				continue
+			}
+			stats.Written++
+		}
+
+		if res.NextPageToken == "" {
+			break
+		}
+		pageToken = res.NextPageToken
+	}
+
+	log.Printf("[GoogleHealth] Daily RHR %s..%s: raw=%d parsed=%d invalid=%d unchanged=%d written=%d",
+		startDate, endDateExclusive,
+		stats.Raw, stats.Parsed, stats.Invalid, stats.Unchanged, stats.Written)
+
+	return stats, nil
+}
+
 // RunHeartRateProbe performs one read-only HR query over the last 7 days and
 // logs the raw HTTP status and response body (truncated to ~2KB). Opt-in via
 // GOOGLE_HEALTH_HR_PROBE=1; never run by default.
@@ -548,7 +694,7 @@ func (c *GoogleHealthClient) Backfill(days int) error {
 	}
 
 	startTime := time.Now()
-	var totalSteps, totalHR int
+	var totalSteps, totalHR, totalRHR int
 	var errs []error
 
 	for i, chunk := range chunks {
@@ -581,9 +727,21 @@ func (c *GoogleHealthClient) Backfill(days int) error {
 		time.Sleep(500 * time.Millisecond)
 	}
 
+	if len(chunks) > 0 {
+		startDate := chunks[0].Start.In(loc).Format("2006-01-02")
+		endDateExclusive := chunks[len(chunks)-1].Start.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
+		rhrStats, err := c.FetchAndStoreDailyRestingHeartRate(startDate, endDateExclusive)
+		if err != nil {
+			log.Printf("[GoogleHealth] Daily RHR backfill error for %s..%s: %v", startDate, endDateExclusive, err)
+			errs = append(errs, fmt.Errorf("daily resting heart rate %s..%s: %w", startDate, endDateExclusive, err))
+		} else {
+			totalRHR = rhrStats.Written
+		}
+	}
+
 	elapsed := time.Since(startTime).Round(time.Second)
-	log.Printf("[GoogleHealth] Backfill complete: %d step buckets, %d HR buckets across %d days in %s",
-		totalSteps, totalHR, len(chunks), elapsed)
+	log.Printf("[GoogleHealth] Backfill complete: %d step buckets, %d HR buckets, %d daily RHR rows across %d days in %s",
+		totalSteps, totalHR, totalRHR, len(chunks), elapsed)
 
 	return errors.Join(errs...)
 }

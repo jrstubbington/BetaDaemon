@@ -123,11 +123,9 @@ func StartGoogleHealthPolling() {
 			if tick%6 == 0 {
 				catchUpNow := time.Now()
 				activityCatchUp := activityCatchUpWindow(catchUpNow)
-				sleepCatchUp := todayWindow(catchUpNow, loc)
 				log.Printf("[GoogleHealth] Poll tick %d: querying 48h activity catch-up window %s → %s",
 					tick, activityCatchUp.Start.Format(time.RFC3339), activityCatchUp.End.Format(time.RFC3339))
-				pollWindowFetch(client, activityCatchUp)
-				pollSleepWindowFetch(client, sleepCatchUp)
+				pollCatchUpCycle(client, catchUpNow, loc)
 			}
 
 			// Poll every 5 minutes (matching the CGM poll interval)
@@ -154,5 +152,30 @@ func pollWindowFetch(client *GoogleHealthClient, window TimeRange) {
 	if stepsStats.Written > 0 || hrStats.Written > 0 {
 		log.Printf("[GoogleHealth] Poll: stored %d step buckets, %d HR buckets",
 			stepsStats.Written, hrStats.Written)
+	}
+}
+
+// pollCatchUpCycle runs the periodic 48h recovery pass for steps, HR, daily
+// resting heart rate, and sleep.
+func pollCatchUpCycle(client *GoogleHealthClient, catchUpNow time.Time, loc *time.Location) {
+	activityCatchUp := activityCatchUpWindow(catchUpNow)
+	pollWindowFetch(client, activityCatchUp)
+	pollDailyRestingHeartRateFetch(client, activityCatchUp, loc)
+	pollSleepWindowFetch(client, todayWindow(catchUpNow, loc))
+}
+
+// pollDailyRestingHeartRateFetch queries daily resting heart rate across the
+// local dates covered by window using an exclusive next-day upper bound.
+func pollDailyRestingHeartRateFetch(client *GoogleHealthClient, window TimeRange, loc *time.Location) {
+	startDate := window.Start.In(loc).Format("2006-01-02")
+	endDateExclusive := window.End.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
+
+	stats, err := client.FetchAndStoreDailyRestingHeartRate(startDate, endDateExclusive)
+	if err != nil {
+		log.Printf("[GoogleHealth] Daily RHR fetch error: %v", err)
+		return
+	}
+	if stats.Written > 0 {
+		log.Printf("[GoogleHealth] Poll: stored %d daily RHR rows", stats.Written)
 	}
 }

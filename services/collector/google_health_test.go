@@ -353,14 +353,14 @@ func TestHeartRateMalformedPointsCounted(t *testing.T) {
 func TestBackfillAggregatesErrors(t *testing.T) {
 	db := newGlookoTestDB(t)
 	var requests int
-	// Both endpoints fail for BOTH chunks, each with a distinct
-	// status/body pair, so the joined error must carry four distinct
-	// markers (proving errors.Join preserves every failure, not just
-	// the first): steps chunk 1, HR chunk 1, steps chunk 2, HR chunk 2.
+	// All endpoints fail across both chunks plus daily RHR, each with a distinct
+	// status/body pair, so the joined error must carry five distinct markers
+	// (proving errors.Join preserves every failure, not just the first).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.Header().Set("Content-Type", "application/json")
 		isHR := r.URL.Path == "/users/me/dataTypes/heart-rate/dataPoints"
+		isDailyRHR := r.URL.Path == "/users/me/dataTypes/daily-resting-heart-rate/dataPoints"
 		switch {
 		case requests == 1:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -371,9 +371,15 @@ func TestBackfillAggregatesErrors(t *testing.T) {
 		case requests == 3:
 			w.WriteHeader(http.StatusBadGateway)
 			fmt.Fprint(w, `{"failure": "STEPS_FAILURE_CHUNK_TWO"}`)
-		default:
+		case requests == 4 && isHR:
 			w.WriteHeader(http.StatusNotImplemented)
 			fmt.Fprint(w, `{"failure": "HEART_RATE_FAILURE_CHUNK_TWO"}`)
+		case requests == 5 && isDailyRHR:
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"failure": "DAILY_RHR_FAILURE"}`)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, `{"failure": "UNEXPECTED_REQUEST_%d_%s"}`, requests, r.URL.Path)
 		}
 	}))
 	defer srv.Close()
@@ -381,24 +387,25 @@ func TestBackfillAggregatesErrors(t *testing.T) {
 	c := newGoogleHealthTestClient(db, srv)
 
 	// Backfill(2) must return a non-nil aggregated error that carries
-	// all four distinct failures while still processing every chunk
-	// (2 days x steps+HR = 4 requests).
+	// all five distinct failures while still processing every chunk
+	// (2 days x steps+HR + 1 daily RHR = 5 requests).
 	err := c.Backfill(2)
 	if err == nil {
-		t.Fatal("Backfill returned nil despite failures from both endpoints on both chunks")
+		t.Fatal("Backfill returned nil despite failures from all endpoints")
 	}
 	for _, marker := range []string{
 		"STEPS_FAILURE_CHUNK_ONE",
 		"HEART_RATE_FAILURE_CHUNK_ONE",
 		"STEPS_FAILURE_CHUNK_TWO",
 		"HEART_RATE_FAILURE_CHUNK_TWO",
+		"DAILY_RHR_FAILURE",
 	} {
 		if !strings.Contains(err.Error(), marker) {
 			t.Errorf("aggregated error %q does not contain failure marker %q (errors.Join must preserve every failure)", err.Error(), marker)
 		}
 	}
-	if requests != 4 {
-		t.Errorf("requests = %d, want 4 (both days processed: steps+HR x 2 chunks)", requests)
+	if requests != 5 {
+		t.Errorf("requests = %d, want 5 (steps+HR x 2 chunks + 1 daily RHR)", requests)
 	}
 }
 
@@ -709,10 +716,235 @@ func TestRecoveryMetricsProbeIsReadOnly(t *testing.T) {
 		}
 	}
 
-	var actCount, sleepCount int
+	var actCount, sleepCount, rhrCount int
 	_ = db.QueryRow(`SELECT COUNT(*) FROM activity_data`).Scan(&actCount)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM sleep_sessions`).Scan(&sleepCount)
-	if actCount != 0 || sleepCount != 0 {
-		t.Errorf("probe must perform zero DB writes: activity_data=%d sleep_sessions=%d", actCount, sleepCount)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM daily_resting_heart_rate`).Scan(&rhrCount)
+	if actCount != 0 || sleepCount != 0 || rhrCount != 0 {
+		t.Errorf("probe must perform zero DB writes: activity_data=%d sleep_sessions=%d daily_resting_heart_rate=%d", actCount, sleepCount, rhrCount)
 	}
+}
+
+func TestDailyRestingHeartRateParsesVerifiedV4Payload(t *testing.T) {
+	db := newGlookoTestDB(t)
+	var seenFilter string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/me/dataTypes/daily-resting-heart-rate/dataPoints" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		seenFilter = r.URL.Query().Get("filter")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"dataPoints": [
+				{
+					"dataSource": {
+						"recordingMethod": "UNKNOWN",
+						"device": {},
+						"application": { "packageName": "com.google.android.apps.fitness" },
+						"platform": "HEALTH_CONNECT"
+					},
+					"dailyRestingHeartRate": {
+						"date": { "year": 2026, "month": 12, "day": 26 },
+						"beatsPerMinute": "69"
+					}
+				},
+				{
+					"dataSource": {
+						"recordingMethod": "UNKNOWN",
+						"device": {},
+						"application": { "packageName": "com.google.android.apps.fitness" },
+						"platform": "HEALTH_CONNECT"
+					},
+					"dailyRestingHeartRate": {
+						"date": { "year": 2026, "month": 12, "day": 25 },
+						"beatsPerMinute": "75"
+					}
+				},
+				{
+					"dataSource": { "platform": "HEALTH_CONNECT" },
+					"dailyRestingHeartRate": {
+						"date": { "year": 2026, "month": 2, "day": 30 },
+						"beatsPerMinute": "70"
+					}
+				}
+			]
+		}`)
+	}))
+	defer srv.Close()
+
+	c := newGoogleHealthTestClient(db, srv)
+	stats, err := c.FetchAndStoreDailyRestingHeartRate("2026-12-21", "2026-12-28")
+	if err != nil {
+		t.Fatalf("FetchAndStoreDailyRestingHeartRate error: %v", err)
+	}
+	if strings.Contains(seenFilter, "<=") || !strings.Contains(seenFilter, `>= "2026-12-21"`) || !strings.Contains(seenFilter, `< "2026-12-28"`) {
+		t.Errorf("filter %q did not use exclusive [2026-12-21, 2026-12-28) bounds", seenFilter)
+	}
+	if stats.Raw != 3 || stats.Parsed != 2 || stats.Invalid != 1 || stats.Written != 2 || stats.Unchanged != 0 {
+		t.Fatalf("stats = %+v, want raw=3 parsed=2 invalid=1 written=2 unchanged=0", stats)
+	}
+
+	type rhrRow struct {
+		bpm       float64
+		source    string
+		updatedAt string
+	}
+	got := map[string]rhrRow{}
+	rows, err := db.Query(`SELECT date_local, resting_hr_bpm, data_source, updated_at_utc FROM daily_resting_heart_rate`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		var r rhrRow
+		if err := rows.Scan(&d, &r.bpm, &r.source, &r.updatedAt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := time.Parse(time.RFC3339, r.updatedAt); err != nil {
+			t.Errorf("updated_at_utc %q for %s is not RFC3339: %v", r.updatedAt, d, err)
+		}
+		got[d] = r
+	}
+	if len(got) != 2 {
+		t.Fatalf("stored %d rows, want 2", len(got))
+	}
+	if got["2026-12-25"].bpm != 75 || got["2026-12-25"].source != "com.google.android.apps.fitness" {
+		t.Errorf("2026-12-25 = %+v, want bpm=75 source=com.google.android.apps.fitness", got["2026-12-25"])
+	}
+	if got["2026-12-26"].bpm != 69 || got["2026-12-26"].source != "com.google.android.apps.fitness" {
+		t.Errorf("2026-12-26 = %+v, want bpm=69 source=com.google.android.apps.fitness", got["2026-12-26"])
+	}
+}
+
+func TestDailyRestingHeartRateIdempotentUpsert(t *testing.T) {
+	db := newGlookoTestDB(t)
+	var payload string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, payload)
+	}))
+	defer srv.Close()
+
+	c := newGoogleHealthTestClient(db, srv)
+
+	payload = `{"dataPoints":[{"dataSource":{"application":{"packageName":"com.google.android.apps.fitness"}},"dailyRestingHeartRate":{"date":{"year":2026,"month":12,"day":25},"beatsPerMinute":"75"}}]}`
+	st1, err := c.FetchAndStoreDailyRestingHeartRate("2026-12-25", "2026-12-26")
+	if err != nil || st1.Written != 1 || st1.Unchanged != 0 {
+		t.Fatalf("call 1: stats=%+v err=%v, want written=1 unchanged=0", st1, err)
+	}
+
+	st2, err := c.FetchAndStoreDailyRestingHeartRate("2026-12-25", "2026-12-26")
+	if err != nil || st2.Written != 0 || st2.Unchanged != 1 {
+		t.Fatalf("call 2: stats=%+v err=%v, want written=0 unchanged=1", st2, err)
+	}
+
+	payload = `{"dataPoints":[{"dataSource":{"application":{"packageName":"com.google.android.apps.fitness"}},"dailyRestingHeartRate":{"date":{"year":2026,"month":12,"day":25},"beatsPerMinute":"72"}}]}`
+	st3, err := c.FetchAndStoreDailyRestingHeartRate("2026-12-25", "2026-12-26")
+	if err != nil || st3.Written != 1 || st3.Unchanged != 0 {
+		t.Fatalf("call 3: stats=%+v err=%v, want written=1 unchanged=0", st3, err)
+	}
+
+	var count int
+	var bpm float64
+	if err := db.QueryRow(`SELECT COUNT(*), MIN(resting_hr_bpm) FROM daily_resting_heart_rate WHERE date_local = '2026-12-25'`).Scan(&count, &bpm); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || bpm != 72 {
+		t.Fatalf("after update: count=%d bpm=%v, want count=1 bpm=72", count, bpm)
+	}
+}
+
+func TestDailyRestingHeartRateBackfillAndCatchUpPersistence(t *testing.T) {
+	loc, err := chicagoLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("Backfill", func(t *testing.T) {
+		db := newGlookoTestDB(t)
+		chunks := dayChunks(time.Now(), 2, loc)
+		wantStart := chunks[0].Start.In(loc).Format("2006-01-02")
+		wantEnd := chunks[1].Start.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
+		y, m, d := chunks[0].Start.In(loc).Date()
+
+		var seenRHRFilter string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/users/me/dataTypes/daily-resting-heart-rate/dataPoints":
+				seenRHRFilter = r.URL.Query().Get("filter")
+				fmt.Fprintf(w, `{"dataPoints":[{"dataSource":{"application":{"packageName":"com.google.android.apps.fitness"}},"dailyRestingHeartRate":{"date":{"year":%d,"month":%d,"day":%d},"beatsPerMinute":"68"}}]}`, y, int(m), d)
+			default:
+				fmt.Fprint(w, `{"dataPoints":[]}`)
+			}
+		}))
+		defer srv.Close()
+
+		c := newGoogleHealthTestClient(db, srv)
+		if err := c.Backfill(2); err != nil {
+			t.Fatalf("Backfill(2) error: %v", err)
+		}
+		if strings.Contains(seenRHRFilter, "<=") ||
+			!strings.Contains(seenRHRFilter, fmt.Sprintf(`>= "%s"`, wantStart)) ||
+			!strings.Contains(seenRHRFilter, fmt.Sprintf(`< "%s"`, wantEnd)) {
+			t.Errorf("Backfill RHR filter %q missing exclusive [%s, %s)", seenRHRFilter, wantStart, wantEnd)
+		}
+		var bpm float64
+		if err := db.QueryRow(`SELECT resting_hr_bpm FROM daily_resting_heart_rate WHERE date_local = ?`, wantStart).Scan(&bpm); err != nil {
+			t.Fatalf("expected backfilled RHR row for %s: %v", wantStart, err)
+		}
+		if bpm != 68 {
+			t.Errorf("bpm = %v, want 68", bpm)
+		}
+	})
+
+	t.Run("CatchUp48h", func(t *testing.T) {
+		db := newGlookoTestDB(t)
+		now := mustGlookoTestTime(t, "2026-12-27T18:00:00Z") // 2026-12-27 12:00 CST
+		wantStart := now.Add(-48 * time.Hour).In(loc).Format("2006-01-02")
+		wantEnd := now.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
+
+		var seenRHRFilter string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/users/me/dataTypes/steps/dataPoints":
+				fmt.Fprint(w, `{"dataPoints":[{"steps":{"interval":{"startTime":"2026-12-26T12:01:00Z","endTime":"2026-12-26T12:04:00Z"},"count":"95"}}]}`)
+			case "/users/me/dataTypes/heart-rate/dataPoints":
+				fmt.Fprint(w, `{"dataPoints":[{"heartRate":{"sampleTime":{"physicalTime":"2026-12-26T12:02:00Z"},"beatsPerMinute":"71"}}]}`)
+			case "/users/me/dataTypes/daily-resting-heart-rate/dataPoints":
+				seenRHRFilter = r.URL.Query().Get("filter")
+				fmt.Fprint(w, `{"dataPoints":[{"dataSource":{"application":{"packageName":"com.google.android.apps.fitness"}},"dailyRestingHeartRate":{"date":{"year":2026,"month":12,"day":26},"beatsPerMinute":"69"}}]}`)
+			default:
+				fmt.Fprint(w, `{"dataPoints":[]}`)
+			}
+		}))
+		defer srv.Close()
+
+		c := newGoogleHealthTestClient(db, srv)
+		pollCatchUpCycle(c, now, loc)
+
+		if strings.Contains(seenRHRFilter, "<=") ||
+			!strings.Contains(seenRHRFilter, fmt.Sprintf(`>= "%s"`, wantStart)) ||
+			!strings.Contains(seenRHRFilter, fmt.Sprintf(`< "%s"`, wantEnd)) {
+			t.Errorf("CatchUp RHR filter %q missing exclusive [%s, %s)", seenRHRFilter, wantStart, wantEnd)
+		}
+		var steps int
+		var hr, rhr float64
+		if err := db.QueryRow(`SELECT steps, heart_rate_bpm FROM activity_data WHERE timestamp = '2026-12-26T12:00:00Z'`).Scan(&steps, &hr); err != nil {
+			t.Fatalf("expected delayed activity row: %v", err)
+		}
+		if steps != 95 || hr != 71 {
+			t.Errorf("activity = (%d, %v), want (95, 71)", steps, hr)
+		}
+		if err := db.QueryRow(`SELECT resting_hr_bpm FROM daily_resting_heart_rate WHERE date_local = '2026-12-26'`).Scan(&rhr); err != nil {
+			t.Fatalf("expected delayed daily RHR row: %v", err)
+		}
+		if rhr != 69 {
+			t.Errorf("daily RHR = %v, want 69", rhr)
+		}
+	})
 }
