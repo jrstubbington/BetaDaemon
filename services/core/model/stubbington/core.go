@@ -2090,10 +2090,10 @@ func (m *StubbingtonModel) ActiveAlcoholLoadGrams() float64 {
 
 // EGPOffsetDecayTauMin is the exponential decay time constant (minutes) for
 // EnKF-estimated hepatic EGP offsets during forward forecasts.
-const EGPOffsetDecayTauMin = 60.0
+const EGPOffsetDecayTauMin = 180.0
 
 // DecayEGPOffset exponentially decays the EnKF-estimated hepatic EGP offset
-// toward 0 over dtMinutes with time constant EGPOffsetDecayTauMin (60 min).
+// toward 0 over dtMinutes with time constant EGPOffsetDecayTauMin (180 min).
 // Forward rollout loops that restart solver t=0 each bucket must call this
 // explicitly so EGPOffset does not stay frozen across multi-hour forecasts.
 func (m *StubbingtonModel) DecayEGPOffset(dtMinutes float64) {

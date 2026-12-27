@@ -30,7 +30,10 @@ func TestEnKFRetroactiveBackfillDeterminism(t *testing.T) {
 	live.AssimilateObservationWithContext(live.PosteriorMeanModel().GetBG(), "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
 	live.retroBuf = nil
 
-	// Snapshot exact start of the 60m meal-onset sequence.
+	// Snapshot exact start of the 60m meal-onset sequence with active COB > 10g.
+	for _, sm := range live.Models {
+		sm.State[stubbington.StateQsto1Carb] = 25000.0
+	}
 	fresh := live.Clone()
 	fresh.mealDisturbanceActive = true
 	fresh.inRetroReplay = true
@@ -73,31 +76,40 @@ func TestEnKFRetroactiveBackfillDeterminism(t *testing.T) {
 
 func TestEnKFRetroactivePureFreezeZeroPhantomCarbs(t *testing.T) {
 	t0 := time.Date(2026, 12, 24, 17, 30, 0, 0, time.UTC)
-	f := newRetroTestEnKF(115.0)
+	live := newRetroTestEnKF(115.0)
 	warmStep := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 60.0}
-	f.PredictStep(warmStep, t0, 0.0)
-	f.AssimilateObservationWithContext(f.PosteriorMeanModel().GetBG(), "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
-
-	// Confirm StateQgutCarb stays strictly 0.0 during p=1 when no meal carbs exist.
-	for _, sm := range f.Models {
-		if sm.State[stubbington.StateQgutCarb] != 0.0 {
-			t.Fatalf("expected empty StateQgutCarb before p=1 test, got %.6f", sm.State[stubbington.StateQgutCarb])
-		}
+	live.PredictStep(warmStep, t0, 0.0)
+	live.AssimilateObservationWithContext(live.PosteriorMeanModel().GetBG(), "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
+	live.retroBuf = nil
+	// Seed active COB > 10g so strict COB gating activates p=1, then verify zero phantom-carb
+	// drift by comparing live retroactive replay against a clean p=1 fresh reference.
+	for _, sm := range live.Models {
+		sm.State[stubbington.StateQsto1Carb] = 25000.0
 	}
+	fresh := live.Clone()
+	fresh.mealDisturbanceActive = true
+	fresh.inRetroReplay = true
+
 	obsSeq := []float64{125, 140, 158, 178, 200, 222}
 	for k, obs := range obsSeq {
 		ts := t0.Add(time.Duration((k+1)*5) * time.Minute)
-		// TimeSinceMeal <= 180m satisfies the meal-context gate even with empty gut.
 		step := mpc.TimeStep{Timestamp: ts.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 30.0 + float64(k*5)}
-		f.PredictStep(step, ts, 0.0)
-		f.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: ts.Add(5 * time.Minute)})
+		octx := ObservationContext{ObsTime: ts.Add(5 * time.Minute)}
+		live.PredictStep(step, ts, 0.0)
+		live.AssimilateObservationWithContext(obs, "cgm", octx)
+		fresh.PredictStep(step, ts, 0.0)
+		fresh.AssimilateObservationWithContext(obs, "cgm", octx)
 	}
-	if !f.MealDisturbanceActive() {
-		t.Fatalf("expected p=1 activation with TimeSinceMeal <= 180m")
+	if !live.MealDisturbanceActive() {
+		t.Fatalf("expected p=1 activation with active COB > 10g")
 	}
-	for i, sm := range f.Models {
-		if sm.State[stubbington.StateQgutCarb] != 0.0 {
-			t.Fatalf("member %d StateQgutCarb drifted to %.6f during pure-freeze p=1", i, sm.State[stubbington.StateQgutCarb])
+	if math.Abs(live.MeanISM()-fresh.MeanISM()) > 1e-12 {
+		t.Fatalf("retroactive MeanISM=%.12f != fresh p=1 %.12f", live.MeanISM(), fresh.MeanISM())
+	}
+	for i := range live.Models {
+		if math.Abs(live.Models[i].State[stubbington.StateQgutCarb]-fresh.Models[i].State[stubbington.StateQgutCarb]) > 1e-9 {
+			t.Fatalf("member %d StateQgutCarb drifted: live=%.6f fresh=%.6f",
+				i, live.Models[i].State[stubbington.StateQgutCarb], fresh.Models[i].State[stubbington.StateQgutCarb])
 		}
 	}
 }
@@ -186,5 +198,59 @@ func TestEnKFRetroactivePreventsSmoothieFalseDip(t *testing.T) {
 	if withRetro.MeanISM() <= noRetro.MeanISM() {
 		t.Fatalf("expected retroactive freeze ISM (%.4f) > un-frozen recursive ISM (%.4f)",
 			withRetro.MeanISM(), noRetro.MeanISM())
+	}
+}
+
+func TestEnKFRetroactiveSmallSnackAndHighIOBExit(t *testing.T) {
+	// 1. A tiny 4.8g snack (like coffee with TSM=15m) must NOT lock p=1 under strict COB > 10g gating.
+	t0 := time.Date(2026, 12, 23, 19, 15, 0, 0, time.UTC)
+	snack := newRetroTestEnKF(110.0)
+	warm := mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 15.0}
+	snack.PredictStep(warm, t0, 0.0)
+	snack.AssimilateObservationWithContext(snack.PosteriorMeanModel().GetBG(), "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
+	for _, sm := range snack.Models {
+		sm.State[stubbington.StateQsto1Carb] = 4800.0
+	}
+	obsSeq := []float64{122, 138, 156, 176, 196, 218}
+	for k, obs := range obsSeq {
+		ts := t0.Add(time.Duration((k+1)*5) * time.Minute)
+		step := mpc.TimeStep{Timestamp: ts.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 15.0 + float64(k*5)}
+		snack.PredictStep(step, ts, 0.0)
+		snack.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: ts.Add(5 * time.Minute)})
+	}
+	if snack.MealDisturbanceActive() {
+		t.Fatalf("expected 4.8g snack with TSM<=180m to stay p=0 under strict COB > 10g gating")
+	}
+
+	// 2. When p=1 is active with high active IOB (>= 4.0U), a negative innovation (<= -2.0 mg/dL)
+	// must exit p=1 immediately even while trailing 30m meanInn and dBG30 remain positive.
+	hi := newRetroTestEnKF(115.0)
+	hi.PredictStep(mpc.TimeStep{Timestamp: t0.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 30.0}, t0, 0.0)
+	hi.AssimilateObservationWithContext(hi.PosteriorMeanModel().GetBG(), "cgm", ObservationContext{ObsTime: t0.Add(5 * time.Minute)})
+	hi.retroBuf = nil
+	for _, sm := range hi.Models {
+		sm.State[stubbington.StateQsto1Carb] = 25000.0
+	}
+	for k, obs := range []float64{126, 144, 166, 190, 216, 244} {
+		ts := t0.Add(time.Duration((k+1)*5) * time.Minute)
+		step := mpc.TimeStep{Timestamp: ts.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: float64(k * 5)}
+		hi.PredictStep(step, ts, 0.0)
+		hi.AssimilateObservationWithContext(obs, "cgm", ObservationContext{ObsTime: ts.Add(5 * time.Minute)})
+	}
+	if !hi.MealDisturbanceActive() {
+		t.Fatalf("expected setup to enter p=1 before high-IOB negative innovation test")
+	}
+	for _, sm := range hi.Models {
+		sm.AddInsulin(6.0)
+	}
+	tsNext := t0.Add(35 * time.Minute)
+	hi.PredictStep(mpc.TimeStep{Timestamp: tsNext.Format(time.RFC3339), BasalRateUHr: 1.0, TimeSinceMeal: 35.0}, tsNext, 0.0)
+	dropObs := hi.PosteriorMeanModel().GetBG() - 10.0
+	d := hi.AssimilateObservationWithContext(dropObs, "cgm", ObservationContext{ObsTime: tsNext.Add(5 * time.Minute)})
+	if d.Innovation > retroExitHighIOBInnov {
+		t.Fatalf("expected negative innovation <= %.1f, got %.2f", retroExitHighIOBInnov, d.Innovation)
+	}
+	if hi.MealDisturbanceActive() {
+		t.Fatalf("expected high-IOB negative innovation (%.2f mg/dL) to exit p=1 immediately", d.Innovation)
 	}
 }

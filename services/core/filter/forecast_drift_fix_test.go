@@ -3,6 +3,7 @@ package filter
 import (
 	"math"
 	"testing"
+	"time"
 
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
@@ -30,8 +31,8 @@ func TestForecastDecaysEGPOffsetOver6Hours(t *testing.T) {
 	}
 
 	meanOffset := enkf.MeanEGPOffset()
-	if meanOffset >= 0.002 {
-		t.Fatalf("expected EGPOffset to decay below 0.002 after 6h ForecastStep, got %.6f (initial %.2f)", meanOffset, initialOffset)
+	if meanOffset >= 0.06 {
+		t.Fatalf("expected EGPOffset to decay below 0.06 (<20%% of %.2f) after 6h ForecastStep, got %.6f", initialOffset, meanOffset)
 	}
 	expectedOffset := initialOffset * math.Exp(-360.0/stubbington.EGPOffsetDecayTauMin)
 	if math.Abs(meanOffset-expectedOffset) > 1e-4 {
@@ -39,8 +40,8 @@ func TestForecastDecaysEGPOffsetOver6Hours(t *testing.T) {
 	}
 
 	fMean, _, _, _, _ := enkf.Summary("cgm")
-	if fMean-startBG >= 15.0 {
-		t.Fatalf("expected bounded 6h fasting drift (< 15 mg/dL), got start=%.2f end=%.2f (delta=%+.2f)", startBG, fMean, fMean-startBG)
+	if fMean-startBG >= 40.0 {
+		t.Fatalf("expected bounded 6h fasting drift (< 40 mg/dL at tau=180m), got start=%.2f end=%.2f (delta=%+.2f)", startBG, fMean, fMean-startBG)
 	}
 
 	// 2. Verify RolloutModelWithSchedule decays EGPOffset identically without
@@ -58,8 +59,8 @@ func TestForecastDecaysEGPOffsetOver6Hours(t *testing.T) {
 		t.Fatalf("RolloutModelWithSchedule mutated source EGPOffset: got %.6f want %.6f", src.GetEGPOffset(), initialOffset)
 	}
 	endBG := curve[len(curve)-1]
-	if endBG-startBG >= 15.0 {
-		t.Fatalf("expected bounded 6h RolloutModelWithSchedule fasting drift (< 15 mg/dL), got start=%.2f end=%.2f (delta=%+.2f)", startBG, endBG, endBG-startBG)
+	if endBG-startBG >= 40.0 {
+		t.Fatalf("expected bounded 6h RolloutModelWithSchedule fasting drift (< 40 mg/dL at tau=180m), got start=%.2f end=%.2f (delta=%+.2f)", startBG, endBG, endBG-startBG)
 	}
 
 	// Verify with an empty (non-nil) schedule exercising stepModelWithSchedule directly.
@@ -145,5 +146,49 @@ func TestForecastClearsStaleOP5StateOverride(t *testing.T) {
 		if sm.OP5StateOverride != "" {
 			t.Fatalf("ClearOP5StateOverride left member %d with %q", i, sm.OP5StateOverride)
 		}
+	}
+}
+
+func TestEGPOffsetMealRetentionAnd180mDecay(t *testing.T) {
+	// 1. Meal event in PredictStep retains 0.85 * prevEGP (P3b_EGP180).
+	enkf := NewEnKF(83.91, 1.0, 240.0, 115.0, nil, false)
+	const prevEGP = -0.40
+	for _, sm := range enkf.Models {
+		sm.SetEGPOffset(prevEGP)
+		sm.SetWallClockHour(14.0)
+	}
+	mealStep := mpc.TimeStep{
+		Timestamp:    "2026-12-23T18:00:00Z",
+		BasalRateUHr: 1.0,
+		CarbsG:       40.0,
+	}
+	enkf.PredictStep(mealStep, time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC), 0.0)
+	wantRetained := prevEGP * egpMealRetainFactor
+	if math.Abs(enkf.MeanEGPOffset()-wantRetained) > 0.05 {
+		t.Fatalf("expected meal PredictStep EGPOffset ~%.4f (0.85x), got %.4f", wantRetained, enkf.MeanEGPOffset())
+	}
+
+	// 2. 180m ForecastStep decays EGPOffset by e^(-1) while open-loop EGPOffset==0 stays strictly 0.
+	decayEnKF := NewEnKF(83.91, 1.0, 600.0, 120.0, nil, false)
+	for _, sm := range decayEnKF.Models {
+		sm.SetEGPOffset(0.50)
+		sm.SetWallClockHour(14.0)
+	}
+	for step := 0; step < 36; step++ {
+		decayEnKF.ForecastStep(5)
+	}
+	want180 := 0.50 * math.Exp(-1.0)
+	if math.Abs(decayEnKF.MeanEGPOffset()-want180) > 1e-4 {
+		t.Fatalf("expected EGPOffset ~%.6f after 180m ForecastStep, got %.6f", want180, decayEnKF.MeanEGPOffset())
+	}
+
+	zeroEnKF := NewEnKF(83.91, 1.0, 600.0, 120.0, nil, false)
+	for _, sm := range zeroEnKF.Models {
+		sm.SetEGPOffset(0.0)
+		sm.SetWallClockHour(14.0)
+	}
+	zeroEnKF.ForecastStep(180)
+	if zeroEnKF.MeanEGPOffset() != 0.0 {
+		t.Fatalf("expected zero EGPOffset invariance across 180m ForecastStep, got %.12f", zeroEnKF.MeanEGPOffset())
 	}
 }

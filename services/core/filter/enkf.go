@@ -70,8 +70,10 @@ const (
 	retroEnterThreshold   = 0.50
 	retroExitMaxInnov     = 2.0
 	retroExitMaxRise      = 0.0
-	retroMealGateCOBGrams = 5.0
-	retroMealGateTSMMin   = 180.0
+	retroMealGateCOBGrams = 10.0
+	retroExitHighIOBU     = 4.0
+	retroExitHighIOBInnov = -2.0
+	egpMealRetainFactor   = 0.85
 )
 
 type retroStimDose struct {
@@ -573,7 +575,7 @@ func (f *EnKF) PredictStep(step mpc.TimeStep, stepTime time.Time, activityLevel 
 				step.MealViscosity,
 				step.MealMatrixSource,
 			)
-			sm.EGPOffset = prevEGP * 0.5
+			sm.EGPOffset = prevEGP * egpMealRetainFactor
 		}
 		if step.CaffeineMg > 0 {
 			sm.AddCaffeineDose(step.CaffeineMg)
@@ -1656,11 +1658,21 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 				piDist := retroSigmoid((meanInn-retroInnovCenter)/retroInnovScale) *
 					retroSigmoid((dBG30-retroRiseCenter)/retroRiseScale)
 				_, _, _, _, meanCOB := f.Summary("cgm")
-				inMealCtx := meanCOB > retroMealGateCOBGrams || tail.step.TimeSinceMeal <= retroMealGateTSMMin
+				inMealCtx := meanCOB > retroMealGateCOBGrams
 				if !f.mealDisturbanceActive && piDist >= retroEnterThreshold && inMealCtx {
 					return f.replayRetroactiveMealFreeze()
-				} else if f.mealDisturbanceActive && (meanInn <= retroExitMaxInnov || dBG30 <= retroExitMaxRise) {
-					f.mealDisturbanceActive = false
+				} else if f.mealDisturbanceActive {
+					highIOBDrop := false
+					if diag.Innovation <= retroExitHighIOBInnov {
+						var sumIOB float64
+						for _, sm := range f.Models {
+							sumIOB += sm.ComputeIOB()
+						}
+						highIOBDrop = (sumIOB / float64(len(f.Models))) >= retroExitHighIOBU
+					}
+					if meanInn <= retroExitMaxInnov || dBG30 <= retroExitMaxRise || highIOBDrop {
+						f.mealDisturbanceActive = false
+					}
 				}
 			}
 		}
