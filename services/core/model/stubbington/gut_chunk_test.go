@@ -51,9 +51,10 @@ func TestChunkInvariantLipidBound(t *testing.T) {
 	if chunkPeakLipid <= 60.0 {
 		t.Fatalf("expected 17-chunk AddMealChunk StateQsto_LipidBound > 60g (previously 0g!), got %.2fg", chunkPeakLipid)
 	}
-	// Under LipidBoundReleaseScale=3.0, the ~8-minute mean meal-time offset of 17-minute
-	// chunking on an unbolused 204g carb (~550 mg/dL) meal shifts 4h BG by ~16.9 mg/dL (~3.1%).
-	if math.Abs(mSingle.GetBG()-mChunk17.GetBG()) > 20.0 {
+	// Under LipidBoundReleaseScale=3.0 and VG=1.424 (H2_C3_Hep84), the ~8-minute mean
+	// meal-time offset of 17-minute chunking on an unbolused 204g carb (~714 mg/dL) meal
+	// shifts 4h BG by ~20.6 mg/dL (~2.9%, preserving <=3.5% relative parity).
+	if math.Abs(mSingle.GetBG()-mChunk17.GetBG()) > 25.0 {
 		t.Fatalf("expected 4h BG parity between single-shot (%.1f) and 17-chunk (%.1f)", mSingle.GetBG(), mChunk17.GetBG())
 	}
 

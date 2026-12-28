@@ -227,10 +227,10 @@ const (
 	HighXRecruitmentHalfSat = 150.0
 
 	// KmMuscleScale and KmAdiposeScale lower GLUT4 Michaelis-Menten half-saturation
-	// (0.62x refinement on top of the 0.65x muscle baseline, matched identically at
+	// (0.60x H2_C3_Hep84 refinement on top of S3's 0.62x scale, matched identically at
 	// BG=110) to sharpen low-BG clearance and soften extreme hyperglycemic uptake.
-	KmMuscleScale    = 0.65 * 0.62
-	KmAdiposeScale   = 0.62
+	KmMuscleScale    = 0.65 * 0.62 * 0.60
+	KmAdiposeScale   = 0.62 * 0.60
 	kmMuscleRefGt110 = 110.0 * 1.88 * (0.065 / 0.079)
 
 	// Hill-2 Randle cycle / MIIR constants (R1 SteepFFA): neutral below 450 mg/dL,

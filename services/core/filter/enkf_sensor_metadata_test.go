@@ -142,7 +142,16 @@ func TestEnKFSensorMetadataKindRoutingAndCensorHigh(t *testing.T) {
 	if dDefault.ObsSigma != 16.0 { // max(8.0, 0.08*200) = 16.0
 		t.Fatalf("default CGM ObsSigma = %.6f, want 16.0", dDefault.ObsSigma)
 	}
-	if dCustom.PostStd >= dDefault.PostStd {
-		t.Fatalf("tighter custom sensor noise should yield tighter PostStd: custom=%.4f default=%.4f", dCustom.PostStd, dDefault.PostStd)
+	// Verify tighter PostStd contraction at zero innovation (isolates ObsSigma from NIS>4.0 surprise inflation).
+	fCustomEq := advanceWithMeal(true)
+	fDefaultEq := advanceWithMeal(true)
+	eqBG, _, _, _, _ := fCustomEq.Summary(glucose.SourceCGM)
+	dCustomEq := fCustomEq.AssimilateObservationWithContext(eqBG, glucose.SourceCGM, ObservationContext{ObsTime: obsTime, Meta: &customMeta})
+	dDefaultEq := fDefaultEq.AssimilateObservationWithContext(eqBG, glucose.SourceCGM, ObservationContext{ObsTime: obsTime})
+	if dCustomEq.Inflated || dDefaultEq.Inflated {
+		t.Fatalf("zero-innovation contraction check unexpectedly inflated: custom=%v default=%v", dCustomEq.Inflated, dDefaultEq.Inflated)
+	}
+	if dCustomEq.PostStd >= dDefaultEq.PostStd {
+		t.Fatalf("tighter custom sensor noise should yield tighter PostStd: custom=%.4f default=%.4f", dCustomEq.PostStd, dDefaultEq.PostStd)
 	}
 }

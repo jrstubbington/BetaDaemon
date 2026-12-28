@@ -65,28 +65,27 @@ type InsulinSubsystem struct {
 }
 
 // DefaultMonomerFraction is the fast-absorbing monomer fraction for Fiasp boluses
-// validated by the SubQ-2b benchmark (60% fast monomer / 40% hexamer).
-const DefaultMonomerFraction = 0.60
+// calibrated under H2_C3_Hep84 (70% fast monomer / 30% hexamer).
+const DefaultMonomerFraction = 0.70
 
 // CapillarySatKmU and CapillarySatKmPmol parameterize Michaelis-Menten
 // subcutaneous capillary transport saturation on the terminal exit pool
 // (T5 + T2 in 2-tank hexamer mode, T5 + T3 in 3-tank mode), replacing
 // the empirical fractal depot exponent with a local, mass-conserving law.
-// DualPathwaySlowFrac/FastFrac, DeepDepot*, and Default*Ktr reflect the
-// S3_Km62_Cap16_VG178_Gut15 bandwidth calibration.
+// DualPathwaySlowFrac/FastFrac and Default*Ktr reflect the H2_C3_Hep84 calibration.
 const (
 	CapillarySatKmU    = 16.0
 	CapillarySatKmPmol = CapillarySatKmU * 6000.0
 
-	DualPathwaySlowFrac = 0.12
+	DualPathwaySlowFrac = 0.06
 	DualPathwayFastFrac = 1.0 - DualPathwaySlowFrac
 
 	DeepDepotThresholdPmol = 18000.0 // 3.0U threshold (18,000 pmol)
 	DeepDepotSpanPmol      = 84000.0
 	DeepDepotMaxFrac       = 0.125
 
-	DefaultBaseKtr  = 0.034238 * 1.05
-	DefaultFiaspKtr = 0.040545 * 1.05
+	DefaultBaseKtr  = 0.034238 * 1.05 * 0.95
+	DefaultFiaspKtr = 0.040545 * 1.05 * 0.95
 )
 
 func (ins *InsulinSubsystem) monomerFraction() float64 {

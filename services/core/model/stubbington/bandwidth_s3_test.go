@@ -13,7 +13,8 @@ func TestBandwidthS3FastingEquilibriumDefaultAndCustomVG(t *testing.T) {
 		name string
 		vg   float64
 	}{
-		{"default_1.78", DefaultVG},
+		{"default_1.424", DefaultVG},
+		{"custom_1.35", 1.35},
 		{"custom_1.70", 1.70},
 		{"custom_1.88", 1.88},
 	} {
@@ -25,7 +26,7 @@ func TestBandwidthS3FastingEquilibriumDefaultAndCustomVG(t *testing.T) {
 			if math.Abs(m.Params.VG-tc.vg) > 1e-9 {
 				t.Fatalf("VG = %.9f, want %.9f", m.Params.VG, tc.vg)
 			}
-			if got, want := m.Params.K1*m.Params.VG, 0.065*1.88; math.Abs(got-want) > 1e-9 {
+			if got, want := m.Params.K1*m.Params.VG, 0.065*1.88*DefaultK12Mult; math.Abs(got-want) > 1e-9 {
 				t.Fatalf("K1*VG = %.9f, want %.9f", got, want)
 			}
 			d := m.Equations(0, m.GetStateVector())
@@ -92,8 +93,8 @@ func TestBandwidthS3ReducedLargeBolusDamping(t *testing.T) {
 	if CapillarySatKmU != 16.0 || CapillarySatKmPmol != 96000.0 {
 		t.Fatalf("CapillarySatKmU=%.1f Pmol=%.1f, want 16.0/96000.0", CapillarySatKmU, CapillarySatKmPmol)
 	}
-	if math.Abs(DualPathwaySlowFrac-0.12) > 1e-12 || math.Abs(DualPathwayFastFrac-0.88) > 1e-12 {
-		t.Fatalf("dual pathway fracs = (%.2f, %.2f), want (0.88, 0.12)", DualPathwayFastFrac, DualPathwaySlowFrac)
+	if math.Abs(DualPathwaySlowFrac-0.06) > 1e-12 || math.Abs(DualPathwayFastFrac-0.94) > 1e-12 {
+		t.Fatalf("dual pathway fracs = (%.2f, %.2f), want (0.94, 0.06)", DualPathwayFastFrac, DualPathwaySlowFrac)
 	}
 	if math.Abs(DeepDepotMaxFrac-0.125) > 1e-12 || math.Abs(DeepDepotSpanPmol-84000.0) > 1e-12 {
 		t.Fatalf("deep depot params = (span=%.0f, max=%.3f), want (84000, 0.125)", DeepDepotSpanPmol, DeepDepotMaxFrac)
@@ -161,5 +162,63 @@ func TestBandwidthS3EighteenHourCarbMassConservation(t *testing.T) {
 					totalG, absorbedG, remMg/1000.0, wantG)
 			}
 		})
+	}
+}
+
+func TestH2C3Hep84K12ExchangeCoupling(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	if math.Abs(DefaultVG-1.424) > 1e-12 {
+		t.Fatalf("DefaultVG = %.6f, want 1.424", DefaultVG)
+	}
+	wantRatio := (0.065 * 1.88 / DefaultVG) / 0.079
+	if gotRatio := m.Params.K1 / m.Params.K2; math.Abs(gotRatio-wantRatio) > 1e-9 {
+		t.Fatalf("K1/K2 = %.9f, want %.9f (ratio must stay invariant under K12 co-scaling)", gotRatio, wantRatio)
+	}
+	if math.Abs(m.Params.K2-0.079*DefaultK12Mult) > 1e-12 {
+		t.Fatalf("K2 = %.9f, want %.9f", m.Params.K2, 0.079*DefaultK12Mult)
+	}
+
+	neutral := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 1.60 / DefaultVG}
+	m.ApplyTuning(neutral)
+	if got, want := m.Params.K1*m.Params.VG, DefaultK1*DefaultVG; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("ApplyTuning custom VG K1*VG = %.9f, want %.9f", got, want)
+	}
+	d := m.Equations(0, m.GetStateVector())
+	if math.Abs(d[StateGp]) > 1e-3 || math.Abs(m.ComputeIOB()) > 1e-3 {
+		t.Fatalf("ApplyTuning custom VG equilibrium drift: dGp=%.6f IOB=%.6f", d[StateGp], m.ComputeIOB())
+	}
+}
+
+func TestH2C3Hep84HepaticSensAttenuation(t *testing.T) {
+	m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	if math.Abs(m.Liver.KGlycInsulin-0.02*DefaultHepSens) > 1e-12 {
+		t.Fatalf("KGlycInsulin = %.9f, want %.9f", m.Liver.KGlycInsulin, 0.02*DefaultHepSens)
+	}
+	if math.Abs(m.Liver.KGNGInsulin-0.001*DefaultHepSens) > 1e-12 {
+		t.Fatalf("KGNGInsulin = %.9f, want %.9f", m.Liver.KGNGInsulin, 0.001*DefaultHepSens)
+	}
+	if math.Abs(m.Liver.KNHGUInsulin-DefaultHepSens) > 1e-12 {
+		t.Fatalf("KNHGUInsulin = %.9f, want %.9f", m.Liver.KNHGUInsulin, DefaultHepSens)
+	}
+
+	// Exact fasting equilibrium invariant at I == Id == Ipb.
+	d := m.Equations(0, m.GetStateVector())
+	if math.Abs(d[StateGp]) > 1e-3 || math.Abs(d[StateTLymph]) > 1e-3 || math.Abs(m.ComputeIOB()) > 1e-3 {
+		t.Fatalf("fasting equilibrium drift: dGp=%.6f dTLymph=%.6f IOB=%.6f", d[StateGp], d[StateTLymph], m.ComputeIOB())
+	}
+
+	// Under elevated insulin (I = Id = Ipb + 120 pmol/L), hepSens = 0.84 produces
+	// less EGP glycogenolysis suppression (higher EGP) than hepSens = 1.00.
+	ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0}
+	ins := InsulinOutput{I: m.Liver.Ipb + 120.0, Id: m.Liver.Ipb + 120.0}
+	out84, _ := m.Liver.ComputeDerivatives(m.State, ctx, ins, EndocrineOutput{}, GutOutput{}, m.State[StateGp], m.State[StateGt], 0, 0, 0)
+	mRef := m.Clone().(*StubbingtonModel)
+	mRef.Liver.KGlycInsulin = 0.02
+	mRef.Liver.KGNGInsulin = 0.001
+	mRef.Liver.KNHGUInsulin = 1.0
+	out100, _ := mRef.Liver.ComputeDerivatives(mRef.State, ctx, ins, EndocrineOutput{}, GutOutput{}, mRef.State[StateGp], mRef.State[StateGt], 0, 0, 0)
+	if out84.EGP <= out100.EGP {
+		t.Fatalf("expected attenuated hepSens=%.2f to yield higher post-bolus EGP than 1.00: %.6f <= %.6f",
+			DefaultHepSens, out84.EGP, out100.EGP)
 	}
 }

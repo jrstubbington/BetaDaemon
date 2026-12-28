@@ -175,13 +175,16 @@ type StubbingtonParameters struct {
 	AFotfIR        float64 // Feet-on-the-Floor peripheral IR amplitude [0.0, 0.50]
 }
 
-// Default glucose distribution, exchange, and CGM lag constants calibrated
-// under S3_Km62_Cap16_VG178_Gut15. DefaultK1 * DefaultVG preserves the exact
-// 0.065 * 1.88 plasma-to-tissue equilibrium flux.
+// Default glucose distribution, exchange, hepatic insulin sensitivity, and CGM
+// lag constants calibrated under H2_C3_Hep84. DefaultK1 and DefaultK2 co-scale
+// by DefaultK12Mult while preserving the exact plasma-to-tissue ratio.
 const (
-	DefaultVG     = 1.78
-	DefaultK1     = 0.065 * 1.88 / DefaultVG
-	DefaultTauCGM = 7.0
+	DefaultVG      = 1.78 * 0.80 // 1.424 dL/kg (H2_C3_Hep84)
+	DefaultK12Mult = 1.65        // Co-scaled plasma<->tissue exchange multiplier
+	DefaultK1      = (0.065 * 1.88 / DefaultVG) * DefaultK12Mult
+	DefaultK2      = 0.079 * DefaultK12Mult
+	DefaultTauCGM  = 7.0
+	DefaultHepSens = 0.84 // T1D subcutaneous hepatic insulin sensitivity (no 3:1 portal gradient)
 )
 
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
@@ -203,7 +206,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.Gpb = fastingBG
 	p.Ipb = 4.5
 	p.K1 = DefaultK1
-	p.K2 = 0.079
+	p.K2 = DefaultK2
 
 	// Insulin kinetics
 	p.M1 = 0.190
@@ -216,14 +219,14 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.M6 = 0.6471
 	p.Ki = 0.0079
 
-	// Gut
-	p.Kmax = 0.0558
-	p.Kmin = 0.003 // Honest pyloric floor (prevents 44% unbraked leakage under heavy lipid loads)
-	p.KGri = 0.0558
+	// Gut (H2_C3_Hep84: solid gastric 0.90x, duodenal BaseKabs 1.80x)
+	p.Kmax = 0.0558 * 0.90
+	p.Kmin = 0.003 * 0.90 // Honest pyloric floor (prevents 44% unbraked leakage under heavy lipid loads)
+	p.KGri = 0.0558 * 0.90
 	p.B = 0.80
 	p.C = 0.13
 	p.F = 0.90 // Hepatic first-pass extraction: ~10% of ingested glucose is extracted by the liver
-	p.BaseKabs = 0.057 * 1.12
+	p.BaseKabs = 0.057 * 1.12 * 1.80
 
 	// Fat/protein stream defaults (unbraked base rates; coupled to pyloric gate in ComputeDerivatives)
 	p.KemptFat = 0.016
@@ -246,14 +249,14 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// (matches basal disposal so p_egp = 1.0 is physiologically stable at fasting).
 	p.VmaxGlycogenolysis = 1.17 // mg/kg/min (1.17 * 0.6923 = 0.810)
 	p.KmGlycogen = 400.0        // mg/kg — half-saturation for glycogen dependence
-	p.KGlycInsulin = 0.02       // Fast suppression (Hill): Calibrated for T1D SubQ delivery (no portal gradient).
+	p.KGlycInsulin = 0.02 * DefaultHepSens // Fast suppression (Hill): T1D SubQ delivery (no 3:1 portal gradient)
 	// Used in a squared function to ignore small basal bumps but crush EGP during meals.
 	p.KGlycGlucagon = 0.35 // Attenuated T1D residual hepatic glucagon activation (was 2.0)
 	p.KmGlucagonGlyc = 1.0 // Half-saturation for glucagon activation
 	// Gluconeogenesis: Rothman 1991 — GNG provides ~40-50% of fasting EGP,
 	// rising to ~90% after 24+ hours as glycogen depletes.
 	p.VmaxGNG = 0.433          // mg/kg/min baseline (0.810 + 0.433 = 1.243 mg/kg/min matches basal disposal)
-	p.KGNGInsulin = 0.001      // Slow suppression: weaker than fast suppression (transcriptional)
+	p.KGNGInsulin = 0.001 * DefaultHepSens // Slow suppression: weaker than fast suppression (transcriptional)
 	p.KGNGGlucagon = 0.15      // Attenuated T1D residual GNG glucagon activation (was 0.8)
 	p.GlycogenMax = 1500.0     // mg/kg (100g for 67kg person)
 	p.GlycogenFasting = 900.0  // mg/kg (Rothman 1991: ~60% overnight-fasted capacity, leaving post-meal NHGU headroom)
@@ -261,7 +264,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// (Cherrington 1999; Basu 2009), yielding ~20% hepatic extraction vs. ~34% in healthy.
 	p.VmaxNHGU = 1.8      // mg/kg/min max (calibrated T1D splanchnic extraction; ablation-verified)
 	p.KmNHGUPortal = 15.0 // mg/kg portal glucose half-saturation (Cherrington 1999 / Moore 2012)
-	p.KNHGUInsulin = 1.0  // Insulin activation gain (T1D peripheral insulin profile)
+	p.KNHGUInsulin = 1.0 * DefaultHepSens // Insulin activation gain (T1D peripheral insulin profile)
 
 	// Chronic hyperglycemia upregulates proximal tubular SGLT2, elevating the
 	// renal threshold from ~180 mg/dL to 200-240 mg/dL (Mogensen 1971; DeFronzo 2013).
@@ -276,13 +279,12 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=0.085 gives realistic ISM sensitivity without fasting crash.
 	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
 	// Grounded to Dalla Man 2007/2014 whole-body Vmx across muscle (~82%, DeFronzo 1985)
-	// and adipose (~18%), co-centered 0.90x with uncapped luminal microvascular
-	// capillary recruitment (StateCapillaryPerf, MI50_v90) so ISM=1.00x stays neutral.
-	p.VmxMuscle = 0.0558 * 0.99018
+	// and adipose (~18%), co-centered with H2_C3_Hep84 so ISM=1.00x stays neutral.
+	p.VmxMuscle = 0.0558 * 0.99018 * 0.91797
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.08             // mg/kg/min basal
-	p.VmxAdipose = 0.0126 * 0.99018 // Adipose insulin scaling (co-centered with S3_Km62_Cap16_VG178_Gut15)
+	p.VmAdipose = 0.08                       // mg/kg/min basal
+	p.VmxAdipose = 0.0126 * 0.99018 * 0.91797 // Adipose insulin scaling (co-centered with H2_C3_Hep84)
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
@@ -349,6 +351,16 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.ADawn = DefaultADawn
 	p.AFotf = DefaultAFotf
 	p.AFotfIR = DefaultAFotfIR
+
+	// Exact analytical fasting equilibrium at BG = 110 mg/dL (X = 0) under H2_C3_Hep84.
+	gt0 := m.steadyStateTissueGlucose(110.0*p.VG, 0)
+	effKmA := p.KmAdipose * KmAdiposeScale
+	adipMatch := (effKmA + kmMuscleRefGt110) / (p.KmAdipose + kmMuscleRefGt110)
+	uidBasal := p.VmMuscle*gt0/(150.0+gt0) + p.VmAdipose*adipMatch*gt0/(effKmA+gt0)
+	glycF := p.GlycogenFasting / (p.GlycogenFasting + p.KmGlycogen)
+	egpScale := (p.Fcns + uidBasal) / (1.17*glycF + 0.433)
+	p.VmaxGlycogenolysis = 1.17 * egpScale
+	p.VmaxGNG = 0.433 * egpScale
 
 	// Immutable snapshot of the untuned base parameters. ApplyTuning applies all
 	// of its multipliers relative to THIS copy so that repeated ApplyTuning calls
