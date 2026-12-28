@@ -248,7 +248,26 @@ func configureDB(conn *sql.DB) {
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.40`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf_ir REAL NOT NULL DEFAULT 0.0`)
 	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy'`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_tier TEXT NOT NULL DEFAULT 'tier1_metabolic'`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN was_promoted INTEGER NOT NULL DEFAULT 0`)
+	_, _ = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_weight_kg REAL NOT NULL DEFAULT 0.0`)
 	applyMorningForcingDefaultsMigration(conn)
+
+	// Additive anthropometric profile & weight history tables (Phase 2).
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS patient_anthropometrics (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		height_cm REAL,
+		sex TEXT,
+		default_body_fat_pct REAL,
+		updated_at_utc TEXT NOT NULL
+	)`)
+	_, _ = conn.Exec(`CREATE TABLE IF NOT EXISTS weight_measurements (
+		timestamp TEXT PRIMARY KEY,
+		weight_kg REAL NOT NULL,
+		body_fat_pct REAL,
+		source TEXT NOT NULL DEFAULT 'manual',
+		created_at_utc TEXT NOT NULL
+	)`)
 
 	// Recommendation logbook — tracks what the model suggested vs what the user did
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS recommendation_log (
@@ -4508,6 +4527,123 @@ func FetchCalibrationHistory(windowDays int) ([]mpc.TimeStep, string, bool, erro
 	return recent, "Recent Sparse", false, nil
 }
 
+// FetchStructuralCalibrationHistory builds clean 30-60d rolling 3h+6h windows
+// for monthly Tier 2 structural MAP calibration, respecting device-epoch
+// clamping, exclusion windows, active alcohol (>1g), and ai_estimate meals.
+// High-SNR verified meal/correction windows are preferred when >= 12 exist;
+// otherwise it falls back cleanly to all clean rolling windows (capped at 24).
+func FetchStructuralCalibrationHistory(windowDays int) ([]mpc.TimeStep, []optimizer.CalibrationWindow, string, float64, error) {
+	if db == nil {
+		return nil, nil, "", 0, fmt.Errorf("database unavailable")
+	}
+	if windowDays <= 0 {
+		windowDays = 45
+	} else if windowDays < 30 {
+		windowDays = 30
+	} else if windowDays > 60 {
+		windowDays = 60
+	}
+
+	now := time.Now().UTC()
+	hist := FetchExtendedHistoryFromDB(windowDays * 24)
+	hist = filterHistoryToDeviceEpoch(hist, getDeviceTimeline(), now)
+
+	var postSwitchDataDays float64
+	for _, s := range hist {
+		if s.HasBG && s.BGError > 0 {
+			if ts, err := parseFlexibleTimestamp(s.Timestamp); err == nil {
+				d := now.Sub(ts.UTC()).Hours() / 24.0
+				if d > postSwitchDataDays {
+					postSwitchDataDays = d
+				}
+				break
+			}
+		}
+	}
+
+	exclusions, _ := GetExclusionWindows(nil, nil)
+	optExclusions := toOptimizerExclusions(exclusions)
+
+	filtered := hist
+	if len(exclusions) > 0 && len(hist) > 0 {
+		filtered = make([]mpc.TimeStep, len(hist))
+		copy(filtered, hist)
+		for i := range filtered {
+			if ts, err := parseFlexibleTimestamp(filtered[i].Timestamp); err == nil {
+				if IsTimestampExcluded(ts, exclusions) {
+					filtered[i].HasBG = false
+				}
+			}
+		}
+	}
+
+	rolling := optimizer.BuildRollingCalibrationWindows(filtered, 36, 72, 72)
+	if len(optExclusions) > 0 {
+		rolling = optimizer.FilterExcludedCalibrationWindows(rolling, optExclusions)
+	}
+	weight := GetEffectiveBodyComposition(db, now).EffectiveWeightKg
+	rolling = optimizer.FilterAlcoholCalibrationWindows(rolling, weight)
+	rolling = optimizer.FilterAIEstimateCalibrationWindows(rolling)
+
+	var highSNR []optimizer.CalibrationWindow
+	for _, w := range rolling {
+		if len(w.Eval) == 0 {
+			continue
+		}
+		var (
+			obsCount   int
+			minBG      = math.Inf(1)
+			maxBG      = math.Inf(-1)
+			hasMeal    bool
+			hasBolus   bool
+			hasAIMeal  bool
+		)
+		for _, s := range w.Eval {
+			if s.HasBG && s.BGError > 0 {
+				obsCount++
+				if s.BGError < minBG {
+					minBG = s.BGError
+				}
+				if s.BGError > maxBG {
+					maxBG = s.BGError
+				}
+			}
+			if s.CarbsG >= 15.0 {
+				if strings.EqualFold(strings.TrimSpace(s.MealSourceConfidence), "ai_estimate") {
+					hasAIMeal = true
+				} else {
+					hasMeal = true
+				}
+			}
+			if s.ActiveInsulin >= 1.0 {
+				hasBolus = true
+			}
+		}
+		coverage := float64(obsCount) / float64(len(w.Eval))
+		bgSpan := maxBG - minBG
+		if !hasAIMeal && (hasMeal || hasBolus) && coverage >= 0.75 && bgSpan >= 30.0 {
+			highSNR = append(highSNR, w)
+		}
+	}
+
+	selected := rolling
+	label := fmt.Sprintf("Structural %dd (%d clean windows)", windowDays, len(selected))
+	if len(highSNR) >= 12 {
+		selected = highSNR
+		label = fmt.Sprintf("Structural %dd (%d high-SNR windows)", windowDays, len(selected))
+	}
+	if len(selected) > 24 {
+		selected = selected[len(selected)-24:]
+		if len(highSNR) >= 12 {
+			label = fmt.Sprintf("Structural %dd (24/%d high-SNR windows)", windowDays, len(highSNR))
+		} else {
+			label = fmt.Sprintf("Structural %dd (24/%d clean windows)", windowDays, len(rolling))
+		}
+	}
+
+	return filtered, selected, label, postSwitchDataDays, nil
+}
+
 // FetchCaseStudyCalibrationWindows builds curated dynamic calibration windows
 // centered on pinned case_studies events, ordered chronologically (oldest first),
 // honoring active exclusion_windows.
@@ -5084,8 +5220,22 @@ func FetchChampionParameters() []float64 {
 
 // SaveChallengerParameters saves a new parameter set and promotes it to champion if requested.
 func SaveChallengerParameters(params []float64, rmse float64, promote bool) error {
+	return SaveChallengerParametersWithTier(params, rmse, promote, "tier1_metabolic", 0.0)
+}
+
+// SaveChallengerParametersWithTier saves a new parameter set tagged with its
+// calibration tier and effective body weight (recording was_promoted=1 on
+// promoted rows so Tier 2 cadence history survives later Tier 1 promotions).
+func SaveChallengerParametersWithTier(params []float64, rmse float64, promote bool, tier string, weightKg float64) error {
 	if db == nil {
 		return fmt.Errorf("database unavailable")
+	}
+	tier = strings.TrimSpace(tier)
+	if tier == "" {
+		tier = "tier1_metabolic"
+	}
+	if math.IsNaN(weightKg) || math.IsInf(weightKg, 0) || weightKg < 0 {
+		weightKg = 0.0
 	}
 
 	dbMu.Lock()
@@ -5198,11 +5348,14 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf REAL NOT NULL DEFAULT 0.40`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_a_fotf_ir REAL NOT NULL DEFAULT 0.0`)
 	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN model_version TEXT DEFAULT 'legacy'`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_tier TEXT NOT NULL DEFAULT 'tier1_metabolic'`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN was_promoted INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_weight_kg REAL NOT NULL DEFAULT 0.0`)
 
 	_, err := db.Exec(`
-		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, p_a_dawn, p_a_fotf, p_a_fotf_ir, model_version, eval_rmse)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, pAFotfIR, "stubbington_map_v4", rmse)
+		INSERT INTO patient_parameters (created_at, is_champion, p_is, p_ger, p_egp, p_ia, p_meal, p_decay, p_fat, p_protein, p_autobasal, p_vg, p_glucagon_sens, p_glucagon_rate, p_kg4, p_tau_cgm, p_symp_gain, p_km0, p_ktr_mult, p_renal_mult, p_symp_withdraw, p_symp_nhgu_inhib, p_a_dawn, p_a_fotf, p_a_fotf_ir, model_version, calibration_tier, was_promoted, calibration_weight_kg, eval_rmse)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, time.Now().UTC(), champInt, params[0], params[1], params[2], pIA, pMeal, pDecay, pFat, pProtein, pAutoBasal, pVG, pGlucagonSens, pGlucagonRate, pKg4, pTauCGM, pSympGain, pKm0, pKtrMult, pRenalMult, pSympWithdraw, pSympNHGUInhib, pADawn, pAFotf, pAFotfIR, "stubbington_map_v4", tier, champInt, weightKg, rmse)
 
 	if err != nil {
 		log.Printf("[DB] Error inserting new parameters: %v", err)
@@ -5210,6 +5363,30 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	}
 
 	return nil
+}
+
+// GetLastTier2PromotionMeta returns the timestamp and effective weight of the
+// most recent promoted tier2_structural calibration (surviving later Tier 1 promotions).
+func GetLastTier2PromotionMeta(conn *sql.DB) (createdAt time.Time, weightKg float64, ok bool) {
+	if conn == nil {
+		return time.Time{}, 0, false
+	}
+	var tsStr string
+	var wKg float64
+	err := conn.QueryRow(`SELECT created_at, COALESCE(calibration_weight_kg, 0.0)
+		FROM patient_parameters
+		WHERE calibration_tier = 'tier2_structural'
+		  AND model_version = 'stubbington_map_v4'
+		  AND (is_champion = 1 OR was_promoted = 1)
+		ORDER BY id DESC LIMIT 1`).Scan(&tsStr, &wKg)
+	if err != nil {
+		return time.Time{}, 0, false
+	}
+	ts, parseErr := parseFlexibleTimestamp(tsStr)
+	if parseErr != nil {
+		return time.Time{}, 0, false
+	}
+	return ts.UTC(), wKg, true
 }
 
 // ResetChampionToBaseline demotes active champion rows so the model returns to

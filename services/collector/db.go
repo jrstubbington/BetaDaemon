@@ -155,5 +155,25 @@ func InitDB(filepath string) *sql.DB {
 		updated_at_utc TEXT NOT NULL
 	)`)
 
+	// Anthropometric profile & weight measurements + Tier 2 calibration metadata
+	// (additive, idempotent; matches services/core/history.go).
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS patient_anthropometrics (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		height_cm REAL,
+		sex TEXT,
+		default_body_fat_pct REAL,
+		updated_at_utc TEXT NOT NULL
+	)`)
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS weight_measurements (
+		timestamp TEXT PRIMARY KEY,
+		weight_kg REAL NOT NULL,
+		body_fat_pct REAL,
+		source TEXT NOT NULL DEFAULT 'manual',
+		created_at_utc TEXT NOT NULL
+	)`)
+	_, _ = db.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_tier TEXT NOT NULL DEFAULT 'tier1_metabolic'`)
+	_, _ = db.Exec(`ALTER TABLE patient_parameters ADD COLUMN was_promoted INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE patient_parameters ADD COLUMN calibration_weight_kg REAL NOT NULL DEFAULT 0.0`)
+
 	return db
 }

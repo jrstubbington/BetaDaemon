@@ -83,6 +83,23 @@ var Tier1MetabolicSpecs4D = []MAPParamSpec{
 	{Index: 18, Name: "GWithdraw", Prior: 0.20, Sigma: 0.20, Min: 0.0, Max: 0.80},
 }
 
+// BuildTier2StructuralSpecs constructs the 6-parameter monthly Tier 2 structural
+// MAP subspace (VG centered on vgPriorMult, GER, KtrMultiplier, TauCGM) co-fit
+// with metabolic anchor parameters (ISM, EGP) while keeping Km0 (p[15]) frozen.
+func BuildTier2StructuralSpecs(vgPriorMult float64) []MAPParamSpec {
+	if math.IsNaN(vgPriorMult) || math.IsInf(vgPriorMult, 0) || vgPriorMult <= 0 {
+		vgPriorMult = 1.0
+	}
+	return []MAPParamSpec{
+		{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.35, Max: 3.00},
+		{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.20, Min: 0.50, Max: 1.80},
+		{Index: 9, Name: "VG", Prior: vgPriorMult, Sigma: 0.08, Min: 0.80, Max: 1.20},
+		{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.12, Min: 0.70, Max: 1.40},
+		{Index: 16, Name: "KtrMultiplier", Prior: 1.0, Sigma: 0.15, Min: 0.70, Max: 1.35},
+		{Index: 13, Name: "TauCGM", Prior: 1.0, Sigma: 0.12, Min: 0.70, Max: 1.40},
+	}
+}
+
 // MAPOptimizeOptions configures the 4D CMA-ES MAP estimator.
 type MAPOptimizeOptions struct {
 	MaxGenerations int
@@ -1850,6 +1867,33 @@ func DryRunMultiWindowMAPWithFatBrake(
 	return fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj, wouldPromote
 }
 
+// RunTier2StructuralSystemIdPipelineWithConfig runs monthly 3-fold CV MAP
+// calibration across BuildTier2StructuralSpecs(vgPriorMult), co-fitting
+// structural parameters (VG, GER, KtrMultiplier, TauCGM) with metabolic anchors
+// (ISM, EGP) while keeping Km0 (p[15]) frozen and preserving all untuned slots.
+func RunTier2StructuralSystemIdPipelineWithConfig(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	vgPriorMult float64,
+	forcePromote bool,
+	autoBasalCfg AutoBasalConfig,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
+	specs := BuildTier2StructuralSpecs(vgPriorMult)
+	opts := MAPOptimizeOptions{
+		MaxGenerations: 60,
+		PopulationSize: 14,
+		Sigma0:         0.20,
+		Seed:           42,
+	}
+	promoted, bestParams, champRMSE, chalRMSE, _, _ = runMultiWindowSystemIdPipelineCore(
+		weight, windows, currentChampion, medicationDoses, 0, false, forcePromote, autoBasalCfg, specs, &opts, "Tier-2 6D", exclusions...,
+	)
+	return promoted, bestParams, champRMSE, chalRMSE
+}
+
 func runMultiWindowSystemIdPipelineWithFatBrake(
 	weight float64,
 	windows []CalibrationWindow,
@@ -1861,7 +1905,30 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	autoBasalCfg AutoBasalConfig,
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64, pooledFitRMSE float64, finalObj float64) {
-	clampedChampion := ExpandMAPParamsWithSpecs(PreserveUntunedParams(currentChampion), ExtractMAPParamsWithSpecs(currentChampion, Tier1MetabolicSpecs[:]), Tier1MetabolicSpecs[:])
+	return runMultiWindowSystemIdPipelineCore(
+		weight, windows, currentChampion, medicationDoses, fatBrakeScale, dryRunForceAllWin, forcePromote, autoBasalCfg, nil, nil, "", exclusions...,
+	)
+}
+
+func runMultiWindowSystemIdPipelineCore(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	fatBrakeScale float64,
+	dryRunForceAllWin bool,
+	forcePromote bool,
+	autoBasalCfg AutoBasalConfig,
+	specsOverride []MAPParamSpec,
+	optsOverride *MAPOptimizeOptions,
+	tierLabel string,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64, pooledFitRMSE float64, finalObj float64) {
+	clampSpecs := Tier1MetabolicSpecs[:]
+	if len(specsOverride) > 0 {
+		clampSpecs = specsOverride
+	}
+	clampedChampion := ExpandMAPParamsWithSpecs(PreserveUntunedParams(currentChampion), ExtractMAPParamsWithSpecs(currentChampion, clampSpecs), clampSpecs)
 	if len(exclusions) > 0 {
 		before := len(windows)
 		windows = FilterExcludedCalibrationWindows(windows, exclusions)
@@ -1940,6 +2007,13 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 			loss, _, _, obs := evaluateStubbingtonWindowsLossWithConfig(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale, autoBasalCfg)
 			return loss, obs
 		}
+		if len(specsOverride) > 0 {
+			opts := DefaultMAPOptimizeOptions()
+			if optsOverride != nil {
+				opts = *optsOverride
+			}
+			return optimizeMAPWithSpecsAndEval(clampedChampion, specsOverride, opts, evalFn)
+		}
 		if use4DStim {
 			opts4D := MAPOptimizeOptions{
 				MaxGenerations: 50,
@@ -1960,7 +2034,14 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	if effectiveFB <= 0 {
 		effectiveFB = stubbington.DefaultFatBrakeScale
 	}
-	if use4DStim {
+	if len(specsOverride) > 0 {
+		label := tierLabel
+		if label == "" {
+			label = "Custom"
+		}
+		log.Printf("[SystemID-MAP] Starting %s CMA-ES 3-fold CV fit (windows=%d, autoBasal=%v, fatBrake=%.2fx; Km0 frozen)",
+			label, len(windows), autoBasal, effectiveFB)
+	} else if use4DStim {
 		log.Printf("[SystemID-MAP] Starting Tier-1 4D (+GSymp/GWithdraw) CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx)",
 			len(windows), stimWindows, nonStimWindows, autoBasal, effectiveFB)
 	} else {

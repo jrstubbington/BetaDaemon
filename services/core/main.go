@@ -2148,6 +2148,7 @@ var calibrationMu sync.Mutex
 type CalibrationResponse struct {
 	Promoted       bool                             `json:"promoted"`
 	IsCalibrated   bool                             `json:"is_calibrated"`
+	Tier           string                           `json:"tier,omitempty"`
 	WindowLabel    string                           `json:"window_label"`
 	ChampionRMSE   float64                          `json:"champion_rmse"`
 	ChallengerRMSE float64                          `json:"challenger_rmse"`
@@ -2217,7 +2218,7 @@ func RunAutoCalibration(weight float64, force bool) (*CalibrationResponse, error
 // the Champion with the fitted Challenger (physiological bounds still enforced).
 func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*CalibrationResponse, error) {
 	if weight <= 0 {
-		weight = GetPatientWeightKg()
+		weight = GetEffectiveBodyComposition(getDB(), time.Now().UTC()).EffectiveWeightKg
 	}
 	calibrationMu.Lock()
 	defer calibrationMu.Unlock()
@@ -2415,11 +2416,11 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		coherence := optimizer.ComputeCoherenceScore(newParams)
 		log.Printf("[SystemID] Saving calibrated parameters (%s, bootstrap=%v, coherence=%.0f/100): RMSE %.2f -> %.2f",
 			windowLabel, bootstrapped, coherence.Score, champRMSE, chalRMSE)
-		_ = SaveChallengerParameters(newParams, chalRMSE, true)
+		_ = SaveChallengerParametersWithTier(newParams, chalRMSE, true, "tier1_metabolic", weight)
 		activeParams = newParams
 		invalidateOptCache()
 	} else {
-		_ = SaveChallengerParameters(newParams, chalRMSE, false)
+		_ = SaveChallengerParametersWithTier(newParams, chalRMSE, false, "tier1_metabolic", weight)
 	}
 
 	if math.IsNaN(champRMSE) || math.IsInf(champRMSE, 0) {
@@ -2431,12 +2432,157 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 
 	ratios := optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), activeParams)
 	return &CalibrationResponse{
-		Promoted:       promoted,
-		IsCalibrated:   HasCalibratedChampion(),
-		WindowLabel:    windowLabel,
-		ChampionRMSE:   champRMSE,
-		ChallengerRMSE: chalRMSE,
-		Ratios:         ratios,
+		Promoted:        promoted,
+		IsCalibrated:    HasCalibratedChampion(),
+		Tier:            "tier1_metabolic",
+		WindowLabel:     windowLabel,
+		ChampionRMSE:    champRMSE,
+		ChallengerRMSE:  chalRMSE,
+		Ratios:          ratios,
+		RejectionReason: rejection,
+		Status:          formatCalibrationStatus(promoted, champRMSE, chalRMSE, rejection),
+	}, nil
+}
+
+// ShouldRunTier2Structural decides whether monthly Tier 2 structural calibration
+// should execute automatically after the nightly Tier 1 run.
+func ShouldRunTier2Structural(now time.Time, postSwitchDataDays float64, hasLastTier2 bool, lastTier2At time.Time, lastTier2WeightKg, currentWeightKg float64) (bool, string) {
+	if postSwitchDataDays < 30.0 {
+		return false, fmt.Sprintf("only %.1fd of post-switch data (<30d required)", postSwitchDataDays)
+	}
+	if !hasLastTier2 {
+		return true, "no prior tier2_structural promotion recorded"
+	}
+	daysSince := now.Sub(lastTier2At).Hours() / 24.0
+	if daysSince >= 30.0 {
+		return true, fmt.Sprintf("%.1fd elapsed since last tier2_structural promotion (>=30d)", daysSince)
+	}
+	if lastTier2WeightKg > 0 && currentWeightKg > 0 {
+		relShift := math.Abs(currentWeightKg-lastTier2WeightKg) / lastTier2WeightKg
+		if relShift >= 0.03 {
+			return true, fmt.Sprintf("BW_eff shifted %.1f%% since last tier2_structural run (>=3%%)", relShift*100.0)
+		}
+	}
+	return false, fmt.Sprintf("%.1fd since last tier2_structural promotion (<30d, weight shift <3%%)", daysSince)
+}
+
+// RunTier2StructuralCalibration executes the monthly 6D structural MAP fit
+// (VG centered on anthropometric VGPriorMult, GER, KtrMultiplier, TauCGM co-fit
+// with ISM/EGP) with CommitDampingAlpha and full structural pre-commit gating.
+func RunTier2StructuralCalibration(weight float64, forcePromote bool) (*CalibrationResponse, error) {
+	now := time.Now().UTC()
+	bodyComp := GetEffectiveBodyComposition(getDB(), now)
+	if weight <= 0 {
+		weight = bodyComp.EffectiveWeightKg
+	}
+	calibrationMu.Lock()
+	defer calibrationMu.Unlock()
+
+	alreadyCalibrated := HasCalibratedChampion()
+	currentChampion := FetchChampionParameters()
+	_, windows, windowLabel, _, err := FetchStructuralCalibrationHistory(45)
+	if err != nil {
+		return nil, err
+	}
+	if len(windows) < 6 {
+		return &CalibrationResponse{
+			Promoted:        false,
+			IsCalibrated:    alreadyCalibrated,
+			Tier:            "tier2_structural",
+			WindowLabel:     windowLabel,
+			Ratios:          optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), currentChampion),
+			RejectionReason: fmt.Sprintf("insufficient clean structural windows (%d < 6)", len(windows)),
+			Status:          fmt.Sprintf("Kept Champion (insufficient clean structural windows: %d < 6)", len(windows)),
+		}, nil
+	}
+
+	var rawMedDoses []MedicationDose
+	rawMedDoses, _ = GetRecentMedicationDoses(180 * 24)
+	var medDoses []optimizer.MedicationDose
+	for _, d := range rawMedDoses {
+		medDoses = append(medDoses, optimizer.MedicationDose{
+			ID:         d.ID,
+			Timestamp:  d.Timestamp,
+			Medication: d.Medication,
+			DoseMg:     d.DoseMg,
+			Notes:      d.Notes,
+		})
+	}
+
+	exclusions, _ := GetExclusionWindows(nil, nil)
+	optExclusions := toOptimizerExclusions(exclusions)
+	uSettings := GetUserSettings()
+	basalRate := GetCurrentBasalRateUHr()
+	autoBasalCfg := optimizer.AutoBasalConfig{
+		AdaptiveBasalRateUHr: ComputeRollingAdaptiveBasalUHr(getDB(), basalRate),
+		MaxAutoBasalRateUHr:  uSettings.MaxAutoBasalRate,
+		TargetBG:             uSettings.TargetBG,
+	}
+	pumpProfile := getActivePumpProfile()
+	if siteTrackingEnabled(pumpProfile) {
+		calSiteChanges, _ := GetSiteChangeTimesUpTo(now.Add(24 * time.Hour))
+		autoBasalCfg.SiteChanges = calSiteChanges
+		autoBasalCfg.MaxSiteAgeHours = pumpProfile.SiteLifeHours
+	}
+
+	specs := optimizer.BuildTier2StructuralSpecs(bodyComp.VGPriorMult)
+	promoted, newParams, champRMSE, chalRMSE := optimizer.RunTier2StructuralSystemIdPipelineWithConfig(
+		weight, windows, currentChampion, medDoses, bodyComp.VGPriorMult, forcePromote, autoBasalCfg, optExclusions...,
+	)
+
+	if promoted && alreadyCalibrated && !forcePromote {
+		newParams = optimizer.ApplyCommitDamping(currentChampion, newParams, optimizer.CommitDampingAlpha, specs)
+	}
+
+	rejection := ""
+	if promoted {
+		rejection = challengerRejectionReasonWithClinical(newParams, chalRMSE, forcePromote, alreadyCalibrated, weight, basalRate, uSettings)
+		if rejection == "" && !forcePromote {
+			rejection = optimizer.CheckTier2StructuralPreCommitGate(newParams, weight, basalRate)
+		}
+	} else if chalRMSE > 0 && champRMSE > 0 {
+		rejection = optimizer.PromotionShortfallReason(champRMSE, chalRMSE)
+		if chalRMSE >= champRMSE {
+			rejection = fmt.Sprintf("Challenger RMSE %.2f did not beat Champion %.2f", chalRMSE, champRMSE)
+		}
+	} else {
+		rejection = "insufficient evaluation data for a Tier 2 Champion/Challenger comparison"
+	}
+
+	if promoted && rejection != "" {
+		log.Printf("[SystemID-Tier2] Rejected structural Challenger (%s): %s (RMSE=%.2f)", windowLabel, rejection, chalRMSE)
+		promoted = false
+	} else if promoted {
+		rejection = ""
+	}
+
+	activeParams := currentChampion
+	if promoted {
+		coherence := optimizer.ComputeCoherenceScore(newParams)
+		log.Printf("[SystemID-Tier2] Saving promoted structural parameters (%s, VGprior=%.3fx, BW=%.1fkg, coherence=%.0f/100): RMSE %.2f -> %.2f",
+			windowLabel, bodyComp.VGPriorMult, weight, coherence.Score, champRMSE, chalRMSE)
+		_ = SaveChallengerParametersWithTier(newParams, chalRMSE, true, "tier2_structural", weight)
+		activeParams = newParams
+		invalidateOptCache()
+	} else {
+		_ = SaveChallengerParametersWithTier(newParams, chalRMSE, false, "tier2_structural", weight)
+	}
+
+	if math.IsNaN(champRMSE) || math.IsInf(champRMSE, 0) {
+		champRMSE = 0
+	}
+	if math.IsNaN(chalRMSE) || math.IsInf(chalRMSE, 0) {
+		chalRMSE = 0
+	}
+
+	return &CalibrationResponse{
+		Promoted:        promoted,
+		IsCalibrated:    HasCalibratedChampion(),
+		Tier:            "tier2_structural",
+		WindowLabel:     windowLabel,
+		ChampionRMSE:    champRMSE,
+		ChallengerRMSE:  chalRMSE,
+		Ratios:          optimizer.DiscoverEmergentClinicalRatiosWithBasal(weight, GetCurrentBasalRateUHr(), activeParams),
 		RejectionReason: rejection,
 		Status:          formatCalibrationStatus(promoted, champRMSE, chalRMSE, rejection),
 	}, nil
@@ -2456,7 +2602,9 @@ func durationUntilNextLocalHour(now time.Time, hour int) time.Duration {
 
 func runAndLogDailyCalibration() {
 	log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
-	res, err := RunAutoCalibration(GetPatientWeightKg(), false)
+	now := time.Now().UTC()
+	bodyComp := GetEffectiveBodyComposition(getDB(), now)
+	res, err := RunAutoCalibration(bodyComp.EffectiveWeightKg, false)
 	if err != nil {
 		log.Printf("[SystemID] Calibration skipped/error: %v", err)
 		return
@@ -2467,6 +2615,26 @@ func runAndLogDailyCalibration() {
 		res.WindowLabel, res.IsCalibrated, res.Promoted,
 		res.Ratios.DiscoveredCF, res.Ratios.DiscoveredICR,
 		res.Ratios.ISM, res.Ratios.EGP, res.Ratios.GER, res.Ratios.Ktr, coherence.Score)
+
+	// Dual-cadence check: trigger monthly Tier 2 structural calibration when due.
+	_, _, _, postSwitchDays, histErr := FetchStructuralCalibrationHistory(45)
+	if histErr != nil {
+		log.Printf("[SystemID-Tier2] Structural history check skipped: %v", histErr)
+		return
+	}
+	lastT2At, lastT2Weight, hasLastT2 := GetLastTier2PromotionMeta(getDB())
+	shouldRun, reason := ShouldRunTier2Structural(now, postSwitchDays, hasLastT2, lastT2At, lastT2Weight, bodyComp.EffectiveWeightKg)
+	if !shouldRun {
+		log.Printf("[SystemID-Tier2] Skipped: %s", reason)
+		return
+	}
+	log.Printf("[SystemID-Tier2] Triggering monthly structural calibration: %s (VGprior=%.3fx)", reason, bodyComp.VGPriorMult)
+	t2Res, t2Err := RunTier2StructuralCalibration(bodyComp.EffectiveWeightKg, false)
+	if t2Err != nil {
+		log.Printf("[SystemID-Tier2] Calibration error: %v", t2Err)
+		return
+	}
+	log.Printf("[SystemID-Tier2] Window=%s Promoted=%v Status=%s", t2Res.WindowLabel, t2Res.Promoted, t2Res.Status)
 }
 
 func StartDailySystemIdPipeline() {
@@ -2616,12 +2784,29 @@ func handleCalibratePhysiology(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		ForcePromote bool `json:"force_promote"`
+		Tier         string `json:"tier"`
+		ForcePromote bool   `json:"force_promote"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&body) // empty/absent body => defaults
 	}
-	res, err := RunAutoCalibrationOpts(GetPatientWeightKg(), true, body.ForcePromote)
+	tier := strings.ToLower(strings.TrimSpace(body.Tier))
+	if tier == "" {
+		tier = "tier1"
+	}
+	var (
+		res *CalibrationResponse
+		err error
+	)
+	switch tier {
+	case "tier1", "tier1_metabolic":
+		res, err = RunAutoCalibrationOpts(0, true, body.ForcePromote)
+	case "tier2", "tier2_structural":
+		res, err = RunTier2StructuralCalibration(0, body.ForcePromote)
+	default:
+		http.Error(w, fmt.Sprintf("invalid tier %q (must be \"tier1\" or \"tier2\")", body.Tier), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2739,6 +2924,8 @@ func buildAPIMux() *http.ServeMux {
 	mux.HandleFunc("/api/physiology", handleGetPhysiology)
 	mux.HandleFunc("/api/physiology/calibrate", handleCalibratePhysiology)
 	mux.HandleFunc("/api/physiology/reset", handleResetPhysiology)
+	mux.HandleFunc("/api/anthropometrics", handleAnthropometrics)
+	mux.HandleFunc("/api/weight", handleWeight)
 	mux.HandleFunc("/api/log/bg", handleLogBG)
 	mux.HandleFunc("/api/log/meal", handleLogMeal)
 	mux.HandleFunc("/api/log/insulin", handleLogInsulin)
