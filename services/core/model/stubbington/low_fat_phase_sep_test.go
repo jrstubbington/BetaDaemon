@@ -55,10 +55,6 @@ func TestLowFatPhaseSepOverPriorGastricFat(t *testing.T) {
 		t.Fatalf("prior-fat low-fat meal StateQstoLiqCarb = %.4f mg, want uniform P2b_Sug45 %.4f mg",
 			m.State[StateQstoLiqCarb], wantLiqMg)
 	}
-	if m.Gut.LowFatCarbConstraintFloor != 0.0 {
-		t.Fatalf("expected LowFatCarbConstraintFloor == 0.0 (no rewrite of prior Q2), got %.4f",
-			m.Gut.LowFatCarbConstraintFloor)
-	}
 	totMg := m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] +
 		m.State[StateQstoLiqCarb] + m.State[StateQstoLiq2Carb] + m.State[StateQsto_LipidBound]
 	if math.Abs(totMg-carbs*1000.0) > 1e-6 {
@@ -119,9 +115,9 @@ func TestHighFatMealOverPriorFatDoesNotChannel(t *testing.T) {
 
 // TestLowFatHighGISnackOverFattyMealNoImmediateRaSpikeOrKabsRewrite reproduces
 // the #93 (22:25 Fruit Snacks over Pot Pie + Hot Chocolate) scenario and verifies
-// G2b_LiqNoFK invariants: zero Q2 teleportation, zero LowFatCarbConstraintFloor
-// rewrite of prior fatty chyme, Kabs blended against total existingCarbG (not
-// Qgut alone), no immediate t=0..5m Ra surge, and 100% carb mass conservation.
+// G2b_LiqNoFK invariants: zero Q2 teleportation, Kabs blended against total
+// existingCarbG (not Qgut alone), no immediate t=0..5m Ra surge, and 100% carb
+// mass conservation.
 func TestLowFatHighGISnackOverFattyMealNoImmediateRaSpikeOrKabsRewrite(t *testing.T) {
 	m := NewStubbingtonModel(83.90, 110.0, 1.25, 360.0)
 	m.SetWallClockHour(19.5)
@@ -150,9 +146,6 @@ func TestLowFatHighGISnackOverFattyMealNoImmediateRaSpikeOrKabsRewrite(t *testin
 	)
 	m.AddMealWithViscosity(snackCarbs, snackSugars, 0.0, 2.0, 0.0, snackGI, 0.32, "llm_off")
 
-	if m.Gut.LowFatCarbConstraintFloor != 0.0 {
-		t.Fatalf("expected LowFatCarbConstraintFloor == 0.0, got %.4f", m.Gut.LowFatCarbConstraintFloor)
-	}
 	if math.Abs(m.State[StateQsto2Carb]-preQ2) > 1e-6 {
 		t.Fatalf("snack teleported carbs into StateQsto2Carb: before=%.2f after=%.2f", preQ2, m.State[StateQsto2Carb])
 	}
@@ -209,13 +202,10 @@ func TestG2bIsolatedMealsAndSmoothieInvariant(t *testing.T) {
 		t.Fatalf("smoothie leaked into solid pools: Q1=%.2f Q2=%.2f", mLiq.State[StateQsto1Carb], mLiq.State[StateQsto2Carb])
 	}
 
-	// 2. Fasting zero-carb correction keeps all carb pools at 0 and LowFatCarbConstraintFloor at 0.
+	// 2. Fasting zero-carb correction keeps all carb pools at 0.
 	mFast := NewStubbingtonModel(83.90, 220.0, 1.25, 480.0)
 	mFast.AddInsulin(2.0)
 	runSteps(mFast, 60)
-	if mFast.Gut.LowFatCarbConstraintFloor != 0.0 {
-		t.Fatalf("fasting LowFatCarbConstraintFloor = %.4f, want 0.0", mFast.Gut.LowFatCarbConstraintFloor)
-	}
 	if tot := mFast.State[StateQsto1Carb] + mFast.State[StateQsto2Carb] + mFast.State[StateQstoLiqCarb] + mFast.State[StateQstoLiq2Carb] + mFast.State[StateQgutCarb]; tot != 0.0 {
 		t.Fatalf("fasting correction created carb mass: %.4f mg", tot)
 	}

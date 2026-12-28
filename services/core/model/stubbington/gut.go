@@ -76,31 +76,15 @@ const (
 	DenseMealFundusMult         = 0.60
 	DenseMealTritK              = 0.40
 	DenseMealGrindMult          = 2.0
-
-	// Dense-starch fat+protein gastric brake (G3c, C¹ smoothstep):
-	// Carb-heavy dense meals (e.g., 132C/33F/45P pizza, fatFrac=0.20) dilute fatFrac
-	// below FatFracBrakeStart yet form a cohesive bolus that empties slowly.
-	// Smoothly applies up to a 25% multiplicative restraint (0.75x) on gastricFatBrake
-	// across visc in [0.45, 0.55], QstoFat in [12, 24]g, and QstoProt in [12, 24]g.
-	DenseStarchViscStart     = 0.45
-	DenseStarchViscSpan      = 0.10
-	DenseStarchFatStartMg    = 12000.0
-	DenseStarchFatSpanMg     = 12000.0
-	DenseStarchProtStartMg   = 12000.0
-	DenseStarchProtSpanMg    = 12000.0
-	DenseStarchMaxExtraBrake = 0.25
 )
 
-// LowFatBypassMaxFatG and LowFatBypassMaxProteinG bound when a newly ingested
-// meal is treated as low-fat / low-protein for bypassing residual stomach fat
-// left behind by an earlier high-fat meal.
+// LowFatBypassMaxFatG, LowFatBypassMaxProteinG, and LowFatPriorFatThresholdG bound
+// when a newly ingested meal is treated as low-fat / low-protein for bypassing
+// residual stomach fat left behind by an earlier high-fat meal.
 const (
-	LowFatBypassMaxFatG          = 15.0
-	LowFatBypassMaxProteinG      = 15.0
-	LowFatBypassMaxLiquidFrac    = 0.75
-	LowFatCarbConstraintFloorMax = 0.65
-	LowFatPriorFatThresholdG     = 10.0
-	LowFatFloorFadeHalfSatG      = 5.0
+	LowFatBypassMaxFatG      = 15.0
+	LowFatBypassMaxProteinG  = 15.0
+	LowFatPriorFatThresholdG = 10.0
 )
 
 // LipidBoundReleaseScale multiplies the lipid-bound carb release rate back into
@@ -108,20 +92,6 @@ const (
 // 0.0006/min at full fat occlusion (~150 min half-life at 60g gastric fat
 // under FatBrakeScale=1.25) while keeping LipidBound entrapment untouched.
 const LipidBoundReleaseScale = 3.0
-
-// Gastric fat-fraction (F:C density) emptying restraint constants (FC2_Empt50).
-// High fat-to-carb density snacks (e.g., 15C/18F truffles, 22C/24F nuggets) have
-// modest absolute fat grams yet strongly inhibit early gastric emptying.
-// Gating strictly on QstoFat >= 12g and fatFrac > 0.35 leaves low-fat meals
-// and carb-heavy meals like 132C/33F pizza (fatFrac = 0.20) untouched.
-const (
-	FatFracBrakeMinFatMg = 12000.0
-	FatFracBrakeStart    = 0.35
-	FatFracBrakeSpan     = 0.25
-	// FatFracMaxExtraBrake bounds the additional gastric emptying brake applied
-	// to high fat-to-carb density snacks.
-	FatFracMaxExtraBrake = 0.50
-)
 
 // Fasted-stomach initial fat, dense-meal fundus, and trituration relief constants (P2a_Light + E2a_DenseFasted).
 // Before duodenal fat accumulates to trigger full CCK/GLP-1 inhibition (QgutFat << 8g),
@@ -278,9 +248,6 @@ type GutSubsystem struct {
 
 	// Fiber state (modifies carb absorption)
 	FiberSlowing float64 // Current fiber-induced Kabs reduction factor
-
-	// Prior-meal fat-brake bypass floor for newly ingested low-fat carbs (0 = inactive).
-	LowFatCarbConstraintFloor float64
 }
 
 func smoothstep01(x float64) float64 {
@@ -552,8 +519,6 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 		// Prevent residual fat from an earlier high-fat meal from entraining or
 		// lipid-trapping a newly ingested low-fat, low-protein meal.
 		effectiveFatG = mealFatG
-	} else if mealFatG >= LowFatBypassMaxFatG || mealProtG >= LowFatBypassMaxProteinG {
-		g.LowFatCarbConstraintFloor = 0.0
 	}
 
 	isFreeLiquid := solidG <= 5.0 && mealFatG <= 2.0
@@ -619,18 +584,6 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 
 	freeCarbs := solidCarbs*(1.0-lipidBoundFraction) + solidFreeSugar
 	boundCarbs := solidCarbs * lipidBoundFraction
-
-	if isLowFatLowProtMeal {
-		if hasPriorMealFat {
-			// Do NOT raise LowFatCarbConstraintFloor on pre-existing fatty Q2 chyme:
-			// the new meal's own unentrained sugars bypass via the 2-stage
-			// StateQstoLiqCarb cascade and avoid prior-fat LipidBound trapping
-			// (effectiveFatG = mealFatG above) without retroactively un-braking
-			// earlier meals already sitting in StateQsto2Carb.
-		} else if existingCarbG <= 1.0 {
-			g.LowFatCarbConstraintFloor = 0.0
-		}
-	}
 
 	// For 6-arg chunked callers (where earlier chunks saw lower cumulative stomach fat before later chunks
 	// raised it), shift fundus carbs into LipidBound so chunking stays mass-consistent.
@@ -829,29 +782,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		fatFactor := fatGrams / (fatGrams + fatHalfMax)
 		gastricFatBrake = 1.0 - (maxFatPenalty * fatFactor)
 	}
-	// High fat-to-carb density snacks (e.g., 15C/18F truffles, 22C/24F nuggets) inhibit
-	// early gastric emptying more than absolute fat grams alone predict. Apply up to a
-	// 50% multiplicative restraint on gastricFatBrake over fatFrac in [0.35, 0.60] when
-	// QstoFat >= 12g, leaving low-fat meals and carb-heavy pizza (fatFrac = 0.20) untouched.
-	if QstoFat >= FatFracBrakeMinFatMg {
-		ffDenom := Qsto1_Fundus + Qsto1_Antrum + Qsto2 + QstoFat
-		if ffDenom > 0 {
-			if fatFrac := QstoFat / ffDenom; fatFrac > FatFracBrakeStart {
-				ffExcess := (fatFrac - FatFracBrakeStart) / FatFracBrakeSpan
-				if ffExcess > 1.0 {
-					ffExcess = 1.0
-				}
-				gastricFatBrake *= 1.0 - FatFracMaxExtraBrake*ffExcess
-			}
-		}
-	}
-	if g.ActiveMatrixValid && g.ActiveViscosity > DenseStarchViscStart &&
-		QstoFat > DenseStarchFatStartMg && QstoProt > DenseStarchProtStartMg {
-		vRamp := smoothstep01((g.ActiveViscosity - DenseStarchViscStart) / DenseStarchViscSpan)
-		fRamp := smoothstep01((QstoFat - DenseStarchFatStartMg) / DenseStarchFatSpanMg)
-		pRamp := smoothstep01((QstoProt - DenseStarchProtStartMg) / DenseStarchProtSpanMg)
-		gastricFatBrake *= 1.0 - DenseStarchMaxExtraBrake*vRamp*fRamp*pRamp
-	}
 
 	gastricProteinBrake := 1.0
 	if QstoProt > 0 {
@@ -917,9 +847,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		fp2 := fpProd * fpProd
 		mixedGate := fp2 / (fp2 + 900.0*900.0)
 		mixedMealGrindBrake = 1.0 - 0.55*mixedGate
-		if g.LowFatCarbConstraintFloor > mixedMealGrindBrake {
-			mixedMealGrindBrake = g.LowFatCarbConstraintFloor
-		}
 	}
 	if fastedGate > 0 && mixedMealGrindBrake < 1.0 {
 		mixedMealGrindBrake += (1.0 - mixedMealGrindBrake) * FastedGastricGrindRelief * fastedGate
@@ -1035,9 +962,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Apply the actual inertial physical constraints ONLY to the active emptying above Kmin.
 	// This protects g.Kmin as a "hard floor" so that digestion doesn't stall completely.
-	// When newly ingested low-fat carbs coexist with residual prior-meal fat, cap the
-	// effective fat brake via LowFatCarbConstraintFloor (fading smoothly as free stomach
-	// carbs empty) while leaving fat/protein/lipid-bound brakes untouched.
 	carbPhysicalConstraint := actualPhysicalConstraint
 	if g.ActiveMatrixValid {
 		stoCarbG := (Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2) / 1000.0
@@ -1051,15 +975,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 			matrixFloor := MatrixViscosityCarbFloorMax * vRelief
 			if matrixFloor > carbPhysicalConstraint {
 				carbPhysicalConstraint = matrixFloor
-			}
-		}
-	}
-	if g.LowFatCarbConstraintFloor > 0 {
-		freeStomachCarbG := (Qsto1_Fundus + Qsto1_Antrum + Qsto2) / 1000.0
-		if freeStomachCarbG > 0 {
-			activeFloor := g.LowFatCarbConstraintFloor * (freeStomachCarbG / (freeStomachCarbG + LowFatFloorFadeHalfSatG))
-			if activeFloor > carbPhysicalConstraint {
-				carbPhysicalConstraint = activeFloor
 			}
 		}
 	}

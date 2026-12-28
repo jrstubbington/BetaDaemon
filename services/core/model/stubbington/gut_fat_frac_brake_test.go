@@ -5,58 +5,19 @@ import (
 	"testing"
 )
 
-func TestFatFracBrakeZeroEffectBelowThresholds(t *testing.T) {
-	evalBrakeDeriv := func(qsto1, qsto2, qstoFat float64) float64 {
+// TestW3BaseGastricFatBrakeUniform verifies that the redundant FatFracBrake and
+// DenseStarch extra brakes are removed (W3_NoFatFracDenseStarch), leaving base
+// gastricFatBrake to govern uniformly across fatFrac and high viscosity/protein.
+func TestW3BaseGastricFatBrakeUniform(t *testing.T) {
+	evalBrakeDeriv := func(valid bool, visc, qsto1, qsto2, qstoFat, qstoProt float64) float64 {
 		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
 		m.Gut.FatBrakeScale = 1.0
+		m.Gut.ActiveMatrixValid = valid
+		m.Gut.ActiveViscosity = visc
 		m.State[StateQsto1Carb] = qsto1
 		m.State[StateQsto2Carb] = qsto2
 		m.State[StateQstoFat] = qstoFat
-		m.State[StateQstoProt] = 0
-		m.State[StatePyloricBrake] = 0
-		m.State[StateGhrelin] = 0 // remove fasting override so targetBrakeStrength = 1 - gastricFatBrake
-		ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0, TimeSinceMeal: 10.0}
-		_, derivs := m.Gut.ComputeDerivatives(m.State, ctx, m.Params.Ipb, 110.0)
-		return derivs[StatePyloricBrake]
-	}
-
-	// Expected baseline brake derivative with zero fat-fraction extra restraint (tauBrake = 12.0, FatBrakeScale = 1.0).
-	expectedBase := func(fatG float64) float64 {
-		fatFactor := fatG / (fatG + 30.0)
-		gastricFatBrake := 1.0 - 0.50*fatFactor
-		return (1.0 - gastricFatBrake) / 12.0
-	}
-
-	// 1. Low-fat meal (QstoFat = 4g < 12g, even at high fatFrac = 4/(4+2) = 0.67).
-	gotLF := evalBrakeDeriv(2000.0, 0.0, 4000.0)
-	wantLF := expectedBase(4.0)
-	if math.Abs(gotLF-wantLF) > 1e-9 {
-		t.Fatalf("low-fat meal (<12g) should bypass fatFrac brake: got %.9f want %.9f", gotLF, wantLF)
-	}
-
-	// 2. Carb-heavy 132C/33F Pizza (fatFrac = 33/(132+33) = 0.20 <= 0.35).
-	gotPizza := evalBrakeDeriv(132000.0, 0.0, 33000.0)
-	wantPizza := expectedBase(33.0)
-	if math.Abs(gotPizza-wantPizza) > 1e-9 {
-		t.Fatalf("132C/33F pizza (fatFrac=0.20) should bypass fatFrac brake: got %.9f want %.9f", gotPizza, wantPizza)
-	}
-
-	// 3. Exact boundary fatFrac = 0.35 (QstoFat = 35g, Qsto1 = 65g).
-	gotEdge := evalBrakeDeriv(65000.0, 0.0, 35000.0)
-	wantEdge := expectedBase(35.0)
-	if math.Abs(gotEdge-wantEdge) > 1e-9 {
-		t.Fatalf("boundary fatFrac=0.35 should produce zero extra brake: got %.9f want %.9f", gotEdge, wantEdge)
-	}
-}
-
-func TestFatFracBrakeMonotonicRestraintAndMassConservation(t *testing.T) {
-	evalAtFrac := func(fatFrac float64) float64 {
-		// Hold QstoFat fixed at 24g and vary Qsto1 so only fatFrac changes.
-		fatMg := 24000.0
-		carbMg := fatMg*(1.0-fatFrac)/fatFrac
-		m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
-		m.State[StateQsto1Carb] = carbMg
-		m.State[StateQstoFat] = fatMg
+		m.State[StateQstoProt] = qstoProt
 		m.State[StatePyloricBrake] = 0
 		m.State[StateGhrelin] = 0
 		ctx := &StepContext{BW: m.Params.BW, WallClockHour: 12.0, TimeSinceMeal: 10.0}
@@ -64,37 +25,69 @@ func TestFatFracBrakeMonotonicRestraintAndMassConservation(t *testing.T) {
 		return derivs[StatePyloricBrake]
 	}
 
-	d35 := evalAtFrac(0.35)
-	d45 := evalAtFrac(0.45)
-	d55 := evalAtFrac(0.55)
-	d60 := evalAtFrac(0.60)
-	d75 := evalAtFrac(0.75)
-
-	if !(d35 < d45 && d45 < d55 && d55 < d60) {
-		t.Fatalf("expected strictly monotonic extra brake over fatFrac [0.35, 0.60]: d35=%.6f d45=%.6f d55=%.6f d60=%.6f",
-			d35, d45, d55, d60)
-	}
-	if math.Abs(d75-d60) > 1e-9 {
-		t.Fatalf("expected brake ramp to saturate at fatFrac=0.60: d60=%.6f d75=%.6f", d60, d75)
+	expectedBaseFatOnly := func(fatG float64) float64 {
+		fatFactor := fatG / (fatG + 30.0)
+		gastricFatBrake := 1.0 - 0.50*fatFactor
+		return (1.0 - gastricFatBrake) / 12.0
 	}
 
-	// Verify 60m carb mass conservation on a high-fatFrac snack (15C/18F/0P so Ra excludes protein GNG).
-	m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
-	m.AddMeal(15.0, 10.0, 18.0, 0.0, 0.0, 55.0)
-	initCarbG := 15.0
-	fBio := m.Gut.F
-	if fBio <= 0 {
-		fBio = 0.90
+	// 1. High fatFrac (24F / 12C = 0.67) matches base gastricFatBrake with zero extra restraint.
+	gotHF := evalBrakeDeriv(false, 0, 12000.0, 0, 24000.0, 0)
+	wantHF := expectedBaseFatOnly(24.0)
+	if math.Abs(gotHF-wantHF) > 1e-9 {
+		t.Fatalf("high fatFrac should match base gastricFatBrake: got %.9f want %.9f", gotHF, wantHF)
 	}
-	absorbedG := 0.0
-	for i := 0; i < 60; i++ {
-		d := m.GetDiagnostics()
-		absorbedG += (d.Ra / fBio) * m.Params.BW / 1000.0
-		runSteps(m, 1)
+
+	// 2. Dense high-viscosity starch meal (visc=0.55, 24F, 24P) matches invalid-matrix baseline identically.
+	gotDense := evalBrakeDeriv(true, 0.55, 120000.0, 0, 24000.0, 24000.0)
+	wantDense := evalBrakeDeriv(false, 0.0, 120000.0, 0, 24000.0, 24000.0)
+	if math.Abs(gotDense-wantDense) > 1e-9 {
+		t.Fatalf("dense starch viscosity should not add extra brake beyond base gastricFat/protein brake: got %.9f want %.9f", gotDense, wantDense)
 	}
-	remainG := (m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] + m.State[StateQsto2Carb] + m.State[StateQstoLiqCarb] + m.State[StateQstoLiq2Carb] + m.State[StateQsto_LipidBound] + m.State[StateQgutCarb] + m.State[StateGPortal]/fBio) / 1000.0
-	if math.Abs((remainG+absorbedG)-initCarbG) > 0.25 {
-		t.Fatalf("carb mass conservation violated over 60m: remain=%.3fg + absorbed=%.3fg = %.3fg (want %.3fg)",
-			remainG, absorbedG, remainG+absorbedG, initCarbG)
+
+	// 3. Zero-fat invariance: zero gastric fat/protein yields zero pyloric brake target.
+	gotZF := evalBrakeDeriv(true, 0.55, 50000.0, 0, 0, 0)
+	if math.Abs(gotZF) > 1e-12 {
+		t.Fatalf("expected zero pyloric brake derivative at zero fat/protein, got %.12f", gotZF)
+	}
+}
+
+// TestW3TwelveHourCarbMassConservation verifies exact 12h carb mass conservation
+// on both a high-fat-fraction snack (15C/18F/0P) and a dense starch meal (132C/33F/0P, visc=0.55).
+func TestW3TwelveHourCarbMassConservation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		carbs    float64
+		sugars   float64
+		fat      float64
+		visc     float64
+		matrixSr string
+	}{
+		{"high_fat_frac_snack", 15.0, 10.0, 18.0, 0.45, "llm_off"},
+		{"dense_starch_pizza", 132.0, 12.0, 33.0, 0.55, "llm_off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewStubbingtonModel(83.91, 110.0, 1.1, 360.0)
+			m.SetWallClockHour(12.0)
+			m.AddMealWithViscosity(tc.carbs, tc.sugars, tc.fat, 0.0, 0.0, 55.0, tc.visc, tc.matrixSr)
+			fBio := m.Gut.F
+			if fBio <= 0 {
+				fBio = 0.90
+			}
+			absorbedG := 0.0
+			for i := 0; i < 720; i++ {
+				d := m.GetDiagnostics()
+				absorbedG += (d.Ra / fBio) * m.Params.BW / 1000.0
+				runSteps(m, 1)
+			}
+			remainG := (m.State[StateQsto1Carb] + m.State[StateQsto1_Antrum] +
+				m.State[StateQsto2Carb] + m.State[StateQstoLiqCarb] +
+				m.State[StateQstoLiq2Carb] + m.State[StateQsto_LipidBound] +
+				m.State[StateQgutCarb] + m.State[StateGPortal]/fBio) / 1000.0
+			if math.Abs((remainG+absorbedG)-tc.carbs) > 0.50 {
+				t.Fatalf("12h carb mass conservation violated: remain=%.3fg + absorbed=%.3fg = %.3fg (want %.3fg)",
+					remainG, absorbedG, remainG+absorbedG, tc.carbs)
+			}
+		})
 	}
 }

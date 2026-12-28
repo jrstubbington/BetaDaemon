@@ -135,12 +135,6 @@ type DisposalSubsystem struct {
 	// disposal via GLUT1/GLUT2. Acts on Gp (plasma), not Gt (tissue).
 	SG float64 // 1/min
 
-	// ─── Fasting Receptor Up-Regulation ──────────────────────────────────
-
-	// During prolonged fasting, insulin receptors are upregulated (Roth 1975),
-	// increasing sensitivity when insulin finally arrives.
-	EnableFastingReceptorUpReg bool
-
 	// ─── Exercise ────────────────────────────────────────────────────────
 
 	EnableExerciseContractionUptake bool
@@ -202,6 +196,11 @@ const (
 	NEATSensTauMin          = 480.0
 	NEATSensActivityHalfSat = 0.025
 )
+
+// IpbAdaptMaxMult caps the adaptive disposal zero-point (StateIpbAdapt) at
+// 1.85x fasting basal Ipb with anti-windup, preventing runaway 2.0-2.44x
+// multi-day insulin dead-zones while leaving fasting equilibrium invariant.
+const IpbAdaptMaxMult = 1.85
 
 // Endogenous insulin-suppressed lipolysis / second-meal priming constants (FFA_C28_120_H30).
 const (
@@ -273,7 +272,6 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 
 	XGlut4 := state[StateX]
 	Xs := state[StateXs]
-	Rup := state[StateRup]
 
 	I := ins.I
 	G := Gp / VG
@@ -300,6 +298,16 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	IpbAdapt := state[StateIpbAdapt]
 	KAdaptDisposal := 1.0 / 1440.0 // 1/min → τ = 24h chronic receptor adaptation
 	derivs[StateIpbAdapt] = KAdaptDisposal * (I - IpbAdapt)
+	effectiveAdapt := IpbAdapt
+	if ipb > 0 {
+		maxAdapt := IpbAdaptMaxMult * ipb
+		if IpbAdapt >= maxAdapt && derivs[StateIpbAdapt] > 0 {
+			derivs[StateIpbAdapt] = 0
+		}
+		if effectiveAdapt > maxAdapt {
+			effectiveAdapt = maxAdapt
+		}
+	}
 
 	// Step 1: Receptor/Akt activation
 	effectiveKReceptor := d.KReceptor
@@ -355,11 +363,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// Variant C (Arm 3a, default FastPathIpbAdaptMode == 0): blend the adaptive
 	// zero-point 50/50 with fasting ipb for the fast pathway. Mode 1 uses pure
 	// IpbAdapt (pre-Arm-3a); Mode 2 uses pure fasting ipb (no adaptive shift).
-	effIpb := 0.5*IpbAdapt + 0.5*ipb
-	slowZero := IpbAdapt
+	effIpb := 0.5*effectiveAdapt + 0.5*ipb
+	slowZero := effectiveAdapt
 	switch d.FastPathIpbAdaptMode {
 	case 1:
-		effIpb = IpbAdapt
+		effIpb = effectiveAdapt
 	case 2:
 		effIpb = ipb
 		slowZero = ipb
@@ -385,19 +393,6 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 			slowInput = 0
 		}
 		derivs[StateXs] = -d.P2U_slow*Xs + d.P2U_slow*slowInput
-	}
-
-	// ─── Fasting Receptor Up-Regulation ─────────────────────────────────
-	// Only upregulate insulin receptors during normoglycemic fasting; during
-	// hyperglycemia (>180 mg/dL), fasting does not confer +50% insulin sensitivity.
-	if d.EnableFastingReceptorUpReg {
-		targetRup := 1.0
-		tauRup := 60.0
-		if Ra < 0.1 && G <= 180.0 {
-			targetRup = 1.5 // Physiologically bounded max +50% upregulation
-			tauRup = 180.0
-		}
-		derivs[StateRup] = (targetRup - Rup) / tauRup
 	}
 
 	// =====================================================================
@@ -468,7 +463,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableSiteAgeEfficacy {
 		podEffMult = PodAgeEfficacyFactor(ctx.SiteAgeHours)
 	}
-	effectiveVmxMuscle := personalizedVmxMuscle * Rup * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult
+	effectiveVmxMuscle := personalizedVmxMuscle * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult
 
 	// Endogenous insulin-suppressed lipolysis / second-meal priming (StateEndoFFA in [0, 1]).
 	primingMult := 1.0
@@ -519,8 +514,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
 	// Same cascade (XGlut4) but smaller Vmax and different Km.
 	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
-	adiposeRup := 1.0 + 0.5*(Rup-1.0)
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*adiposeRup*randleBrake*podEffMult*neatMult*primingMult
+	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*randleBrake*podEffMult*neatMult*primingMult
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}

@@ -455,7 +455,6 @@ func (m *StubbingtonModel) wireSubsystems() {
 		P2U_slow: p.P2U_slow, FracSlow: p.FracSlow,
 		SG:         p.SG,
 		VmExercise: p.VmExercise, KmExercise: p.KmExercise,
-		EnableFastingReceptorUpReg:      false,
 		EnableExerciseContractionUptake: true,
 		EnableExerciseInsulinSens:       true, // P3B_16_8h: slow NEAT sensitivity integrator (tau=8h, +16% cap) + AMPK receptor boost
 		EnableEndoFFAPriming:            true, // FFA_C28_120_H30: endogenous insulin-suppressed lipolysis / second-meal priming (0.82x->1.10x)

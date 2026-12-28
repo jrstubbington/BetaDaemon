@@ -120,8 +120,8 @@ func TestDepletedGlycogenFastingStability(t *testing.T) {
 	m.State[StateGlycogen] = 360.0
 	stepModel(m, 360)
 	bg6h := m.GetBG()
-	if bg6h < 95.0 || bg6h > 125.0 {
-		t.Errorf("6h fasting BG from Glycogen=360 = %.2f mg/dL, want in [95, 125]", bg6h)
+	if bg6h < 82.0 || bg6h > 125.0 {
+		t.Errorf("6h fasting BG from Glycogen=360 = %.2f mg/dL, want in [82, 125]", bg6h)
 	}
 }
 

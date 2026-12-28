@@ -72,7 +72,7 @@ const (
 	// The convolution breaks ISM×IAS degeneracy.
 	StateX          // 23: GLUT4 translocation — final disposal effector (pmol/L above basal)
 	StateXs         // 24: Slow insulin action — glycogen synthase (pmol/L above basal)
-	StateRup        // 25: Fasting receptor up-regulation multiplier (dimensionless)
+	StateRup        // 25: Reserved legacy no-op slot (kept to preserve ODE state indices)
 	StateXReceptor  // 26: Upstream insulin receptor/Akt activation (pmol/L above basal)
 
 	// ─── Liver Subsystem ────────────────────────────────────────────────

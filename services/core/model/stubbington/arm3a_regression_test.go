@@ -68,8 +68,8 @@ func TestArm3aClinicalFiaspClampTiming(t *testing.T) {
 	if m.Insulin.EnableSiteAgePenalty {
 		t.Fatalf("expected Clean-B default EnableSiteAgePenalty = false")
 	}
-	if m.Disposal.EnableFastingReceptorUpReg {
-		t.Fatalf("expected Clean-B default EnableFastingReceptorUpReg = false")
+	if d := m.Equations(0, m.GetStateVector()); d[StateRup] != 0.0 {
+		t.Fatalf("expected reserved legacy StateRup derivative == 0, got %.9f", d[StateRup])
 	}
 	if m.Insulin.FiaspKtr <= m.Insulin.BaseKtr {
 		t.Fatalf("expected FiaspKtr (%.5f) > BaseKtr (%.5f) so niacinamide accelerates absorption",

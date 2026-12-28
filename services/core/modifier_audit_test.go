@@ -54,17 +54,7 @@ func applyAuditModifiersModel(m *stubbington.StubbingtonModel, cfg modifierAudit
 	if cfg.EnableLegacySiteAge {
 		m.Insulin.EnableSiteAgePenalty = true
 	}
-	if cfg.EnableLegacyRup {
-		m.Disposal.EnableFastingReceptorUpReg = true
-	}
-	if cfg.FastPathIpbAdaptMode != 0 {
-		m.Disposal.FastPathIpbAdaptMode = cfg.FastPathIpbAdaptMode
-	}
-	if cfg.NoSiteAge {
-		m.SiteAgeHours = 0.0
-	}
 	if cfg.NoRup {
-		m.Disposal.EnableFastingReceptorUpReg = false
 		m.State[stubbington.StateRup] = 1.0
 	}
 	if cfg.NoRandle {

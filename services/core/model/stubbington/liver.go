@@ -203,6 +203,11 @@ const SubIpbEGPDisinhibitionAtHalf = 0.50
 // fasting equilibrium at I == Id == Ipb (both excesses are 0).
 const HepaticDirectInsulinFrac = 0.50
 
+// CompGNGReciprocityScale scales Rothman reciprocal gluconeogenesis when
+// hepatic glycogen falls below GlycogenFasting (C35_CompGNG), preventing
+// multi-day EnKF EGP over-production while preserving glycogen-depleted safety.
+const CompGNGReciprocityScale = 0.35
+
 // ComputeDerivatives calculates dual-pathway hepatic glucose production,
 // glycogen dynamics, and NHGU.
 func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
@@ -346,7 +351,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 
 	// Rothman 1991: as hepatic glycogen depletes below fasting equilibrium,
 	// gluconeogenesis increases reciprocally from lactate/glycerol/amino acids,
-	// compensating 90% of the glycogenolysis shortfall while keeping Glycogen==GlycogenFasting exact.
+	// scaled by CompGNGReciprocityScale (0.35x) while keeping Glycogen==GlycogenFasting exact.
 	fastingGlycFactor := 0.6923
 	if l.GlycogenFasting > 0 && l.KmGlycogen > 0 {
 		fastingGlycFactor = l.GlycogenFasting / (l.GlycogenFasting + l.KmGlycogen)
@@ -358,6 +363,7 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 		if compGNG > 0.75 {
 			compGNG = 0.75
 		}
+		compGNG *= CompGNGReciprocityScale
 	}
 
 	EGP_gng := (l.VmaxGNG + compGNG) * glucagonGNGFactor * insulinSuppGNG * gutEGPBrake * alcoholEGPMult

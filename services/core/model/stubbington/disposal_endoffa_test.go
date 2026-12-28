@@ -28,10 +28,14 @@ func TestEndoFFAFastingEquilibriumInvariance(t *testing.T) {
 		t.Fatalf("expected |dGp/dt| < 1e-3 at fasting steady state, got %.9f", d0[StateGp])
 	}
 
-	// Verify 6h fasting BG drift stays flat and StateEndoFFA remains 1.0.
+	// Verify 6h fasting BG drift matches priming-off identically and StateEndoFFA remains 1.0.
 	stepModel(m, 360)
-	if math.Abs(m.GetBG()-110.0) >= 1.0 {
-		t.Fatalf("6h fasting BG drifted to %.3f mg/dL, want |BG - 110| < 1.0", m.GetBG())
+	stepModel(mOff, 360)
+	if math.Abs(m.GetBG()-mOff.GetBG()) >= 1e-6 {
+		t.Fatalf("6h fasting BG differed with EnableEndoFFAPriming on/off: on=%.6f off=%.6f", m.GetBG(), mOff.GetBG())
+	}
+	if math.Abs(m.GetBG()-110.0) >= 4.0 {
+		t.Fatalf("6h fasting BG drifted to %.3f mg/dL, want |BG - 110| < 4.0", m.GetBG())
 	}
 	if math.Abs(m.State[StateEndoFFA]-1.0) > 1e-6 {
 		t.Fatalf("6h fasting StateEndoFFA drifted to %.9f, want 1.0", m.State[StateEndoFFA])

@@ -69,10 +69,6 @@ func TestLowFatMealAfterHighFatMealBypassesFatBrake(t *testing.T) {
 				}
 			}
 
-			if m.Gut.LowFatCarbConstraintFloor != 0.0 {
-				t.Fatalf("expected LowFatCarbConstraintFloor == 0.0 (no retroactive rewrite of prior Q2), got %.4f", m.Gut.LowFatCarbConstraintFloor)
-			}
-
 			var bgAt30, bgAt45, bgAt60 float64
 			for min := 0; min < 120; min++ {
 				if tc.chunked && min < 4 {
@@ -110,8 +106,8 @@ func TestLowFatMealAfterHighFatMealBypassesFatBrake(t *testing.T) {
 				}
 			}
 
-			t.Logf("Post-high-fat + 68C/4F/4P BG: start=92.0 -> 30m=%.1f -> 45m=%.1f -> 60m=%.1f (floor=%.3f, remBeforeMg=%.0f)",
-				bgAt30, bgAt45, bgAt60, m.Gut.LowFatCarbConstraintFloor, totalCarbBeforeMg)
+			t.Logf("Post-high-fat + 68C/4F/4P BG: start=92.0 -> 30m=%.1f -> 45m=%.1f -> 60m=%.1f (remBeforeMg=%.0f)",
+				bgAt30, bgAt45, bgAt60, totalCarbBeforeMg)
 
 			if bgAt30 <= 94.0 {
 				t.Fatalf("expected BG to begin rising within 30m after 68g low-fat carbs (start=92), got %.1f", bgAt30)
@@ -131,9 +127,6 @@ func TestHighFatMealRetainsFullFatBrakeAndLipidTrapping(t *testing.T) {
 	mFatty.SetWallClockHour(18.0)
 	mFatty.AddMeal(45.0, 5.0, 40.0, 35.0, 3.0, 55.0)
 
-	if mFatty.Gut.LowFatCarbConstraintFloor != 0.0 {
-		t.Fatalf("expected high-fat meal LowFatCarbConstraintFloor == 0, got %.4f", mFatty.Gut.LowFatCarbConstraintFloor)
-	}
 	if mFatty.State[StateQsto_LipidBound] <= 5000.0 {
 		t.Fatalf("expected substantial LipidBound trapping on 40g-fat meal (>5000 mg), got %.1f mg", mFatty.State[StateQsto_LipidBound])
 	}
