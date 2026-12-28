@@ -150,6 +150,7 @@ func TestBandwidthS3EighteenHourCarbMassConservation(t *testing.T) {
 				absorbedG += out.Ra * m.Params.BW / 1000.0
 				next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scr)
 				copy(m.State, next)
+				m.AdvanceForcingClocks(1.0)
 			}
 			sv := m.State
 			remMg := sv[StateQsto1Carb] + sv[StateQsto1_Antrum] + sv[StateQsto_LipidBound] +

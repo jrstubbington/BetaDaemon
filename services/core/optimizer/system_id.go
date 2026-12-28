@@ -247,6 +247,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 		}
 
@@ -324,6 +325,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 
 			nextActual := step.BGError

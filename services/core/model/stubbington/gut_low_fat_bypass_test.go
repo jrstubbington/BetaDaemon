@@ -138,8 +138,10 @@ func TestHighFatMealRetainsFullFatBrakeAndLipidTrapping(t *testing.T) {
 	for min := 0; min < 45; min++ {
 		nextFatty := solver.Integrate(float64(min%5), mFatty.GetStateVector(), 1.0, mFatty.Equations)
 		mFatty.SetStateVector(nextFatty)
+		mFatty.AdvanceForcingClocks(1.0)
 		nextLow := solver.Integrate(float64(min%5), mLowFat.GetStateVector(), 1.0, mLowFat.Equations)
 		mLowFat.SetStateVector(nextLow)
+		mLowFat.AdvanceForcingClocks(1.0)
 	}
 
 	if mFatty.GetPlasmaBG() >= mLowFat.GetPlasmaBG()-10.0 {

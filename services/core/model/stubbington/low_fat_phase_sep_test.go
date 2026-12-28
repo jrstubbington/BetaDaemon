@@ -67,6 +67,7 @@ func TestLowFatPhaseSepOverPriorGastricFat(t *testing.T) {
 	mNoBypass.AddMeal(carbs, sugars, fat, prot, fiber, 75.0)
 	mNoBypass.State[StateQsto1Carb] += mNoBypass.State[StateQstoLiqCarb]
 	mNoBypass.State[StateQstoLiqCarb] = 0.0
+	mNoBypass.Gut.ResetDeadTime()
 
 	runSteps(m, 45)
 	runSteps(mNoBypass, 45)

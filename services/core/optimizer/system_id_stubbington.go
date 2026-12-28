@@ -66,6 +66,7 @@ func EvaluateSystemIdStubbingtonDiag(weight float64, params []float64, history [
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 		}
 
@@ -103,6 +104,7 @@ func EvaluateSystemIdStubbingtonDiag(weight float64, params []float64, history [
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 			if step.BGError > 0 {
 				preds = append(preds, m.GetBG())
@@ -253,6 +255,7 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 		}
 
@@ -307,6 +310,7 @@ func EvaluateSystemIdStubbington(weight float64, params []float64, history []mpc
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 
 			nextActual := step.BGError
@@ -523,6 +527,7 @@ func runStubbingtonBurnIn(m *stubbington.StubbingtonModel, contextWindow []mpc.T
 		for t := 0.0; t < 5.0; t += dt {
 			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 			m.SetStateVector(newState)
+			m.AdvanceForcingClocks(dt)
 		}
 	}
 
@@ -595,6 +600,7 @@ func generateStubbingtonTrajectory(weight float64, params []float64, history []m
 		for t := 0.0; t < 5.0; t += dt {
 			newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 			m.SetStateVector(newState)
+			m.AdvanceForcingClocks(dt)
 		}
 
 		predictions = append(predictions, m.GetBG())
@@ -676,6 +682,7 @@ func computeAveragedCGEGAStubbington(weight float64, params []float64, history [
 			for t := 0.0; t < 5.0; t += dt {
 				newState := solver.Integrate(t, m.GetStateVector(), dt, m.Equations)
 				m.SetStateVector(newState)
+				m.AdvanceForcingClocks(dt)
 			}
 
 			if step.BGError > 0 {

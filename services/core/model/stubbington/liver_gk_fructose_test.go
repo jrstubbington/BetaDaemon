@@ -34,6 +34,7 @@ func TestHepaticGKFructoseLagAndDecay(t *testing.T) {
 	// Once fructose clears, GKAct must decay monotonically toward 0.
 	m.State[StateQstoLiqCarb] = 0
 	m.State[StateQstoLiq2Carb] = 0
+	m.Gut.ResetDeadTime()
 	m.State[StateQgutCarb] = 0
 	m.State[StateGPortal] = 0
 	m.Gut.ActiveFructoseFrac = 0

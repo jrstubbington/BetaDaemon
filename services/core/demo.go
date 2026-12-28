@@ -91,6 +91,7 @@ func SetupDemoDatabase() (string, error) {
 		for sub := 0.0; sub < 5.0; sub += 1.0 {
 			next := solver.IntegrateFast(sub, m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 		}
 	}
 

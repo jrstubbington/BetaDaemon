@@ -431,6 +431,7 @@ func PreseedStimulantPKState(m *stubbington.StubbingtonModel, windowStart time.T
 		for t := 0.0; t < 5.0; t += 1.0 {
 			next := solver.IntegrateFast(t, pkModel.GetStateVector(), 1.0, pkModel.EquationsInto, pkScratch)
 			pkModel.SetStateVector(next)
+			pkModel.AdvanceForcingClocks(1.0)
 		}
 	}
 
@@ -2110,6 +2111,7 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 		for min := 0; min < 300; min++ {
 			next := solver.IntegrateFast(float64(min), m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 			uidTrace[min+1] = m.GetDiagnostics().Uid
 		}
 		return m.GetBG(), uidTrace
@@ -2141,6 +2143,7 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 		for min := 0; min < 300; min++ {
 			next := solver.IntegrateFast(float64(min), m.GetStateVector(), 1.0, m.EquationsInto, scratch)
 			m.SetStateVector(next)
+			m.AdvanceForcingClocks(1.0)
 		}
 		return m.GetBG()
 	}

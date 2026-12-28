@@ -1304,6 +1304,7 @@ func simulateMealRolloutCurve(
 		for t := 0.0; t < 5.0; t += 1.0 {
 			nextState := solver.Integrate(t, sm.GetStateVector(), 1.0, sm.Equations)
 			sm.SetStateVector(nextState)
+			sm.AdvanceForcingClocks(1.0)
 		}
 		bg := sm.GetBG()
 		if math.IsNaN(bg) || math.IsInf(bg, 0) || bg <= 0 {

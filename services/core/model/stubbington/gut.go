@@ -128,20 +128,26 @@ const (
 	MaxMealFructoseFrac       = 0.65
 )
 
-// Two-stage liquid-phase stomach (Magenstrasse) constants (TP2_08_07):
+// Liquid-phase stomach (Magenstrasse) constants (SG2_SugarGate_Dead12_k09):
 // Low-viscosity tagged liquids (visc <= 0.20, tapering smoothly to 0 at 0.26)
-// bypass solid antral grinding via an independent 2-stage liquid cascade
-// StateQstoLiqCarb → StateQstoLiq2Carb → StateQgutCarb, producing zero
-// instantaneous duodenal flux at t=0+, preserving solid ActiveViscosity
-// untouched, and applying smooth Hill-2 gastric fat braking (HS=12g, floor=0.20)
-// with un-damped low-fat glycemicMotility across QstoFat in [3, 8]g.
+// that pass the sugar-fraction gate ((carbs > 0 && sugar/carbs >= 0.40) ||
+// (carbs < 15g && fat <= 5g)) bypass solid antral grinding via a 12-minute
+// transport dead-time FIFO ring buffer feeding a single fast 1-pole emptying
+// compartment (StateQstoLiqCarb [FIFO mirror] -> StateQstoLiq2Carb -> StateQgutCarb,
+// k = 0.09/min, tau ≈ 11.1m). Dry/starchy snacks mistagged with low viscosity
+// fall through to solid + P2b_Sug45 aqueous-sugar routing. Queued carbs remain
+// mirrored in StateQstoLiqCarb for exact COB/EnKF/MPC mass conservation and zero
+// duodenal leakage during the dead-time window.
 const (
 	PureLiquidViscFull       = 0.20
 	PureLiquidViscZero       = 0.26
 	PureLiquidStoFatFullG    = 3.0
 	PureLiquidStoFatZeroG    = 8.0
-	LiquidPhaseTransitK      = 0.08 * 1.18
-	LiquidPhaseEmptyingK     = 0.07 * 1.18
+	PureLiquidMinSugarFrac   = 0.40
+	PureLiquidSmallCarbG     = 15.0
+	PureLiquidSmallMaxFatG   = 5.0
+	LiquidDeadTimeSlots      = 12   // 12-minute FIFO transport dead-time (1-min slots)
+	LiquidPhaseEmptyingK     = 0.09 // Single 1-pole liquid emptying rate (1/min, tau ≈ 11.1m)
 	LiquidPhaseFatHalfSatG   = 12.0
 	LiquidPhaseFatBrakeFloor = 0.20
 )
@@ -228,6 +234,13 @@ type GutSubsystem struct {
 	ActiveFructoseFrac      float64
 	PendingFructoseShare    float64
 	HasPendingFructoseShare bool
+
+	// Pure transport dead-time FIFO ring buffer (fixed-size value array so Clone
+	// and struct copies never alias memory). Mass queued here is mirrored inside
+	// StateQstoLiqCarb so COB, EnKF, and MPC stay 100% mass-conserving.
+	LiqDeadBuf  [LiquidDeadTimeSlots]float64
+	LiqDeadHead int
+	LiqDeadFrac float64
 
 	// ─── Protein Stream Parameters ──────────────────────────────────────
 
@@ -345,6 +358,15 @@ func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat,
 	if matrixSource == "" || viscosity <= 0 || viscosity >= PureLiquidViscZero || totalCarbs <= 0 {
 		return 0, false
 	}
+	mealFatG := fat
+	if totalMealFatG > mealFatG {
+		mealFatG = totalMealFatG
+	}
+	sugarGateOK := (totalCarbs > 0 && sugars/totalCarbs >= PureLiquidMinSugarFrac) ||
+		(totalCarbs < PureLiquidSmallCarbG && mealFatG <= PureLiquidSmallMaxFatG)
+	if !sugarGateOK {
+		return 0, false
+	}
 	liqFrac := 1.0 - smoothstep01((viscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
 	if liqFrac <= 0 {
 		return 0, false
@@ -354,7 +376,7 @@ func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat,
 	g.updateActiveFructose(preCarbG, totalCarbs, sugars)
 	liqCarbsG := totalCarbs * liqFrac
 	solidCarbsG := totalCarbs - liqCarbsG
-	state[StateQstoLiqCarb] += liqCarbsG * 1000.0
+	g.enqueueLiqDead(state, liqCarbsG*1000.0)
 
 	// Preserve dynamic GI (Kabs), FiberSlowing, and carb TEF across the full meal
 	// while keeping solid ActiveViscosity un-diluted by pure liquids.
@@ -617,13 +639,12 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 
 	// Route full carb masses to stomach compartments; intestinal bioavailability g.F (0.90)
 	// is applied once at systemic absorption (ComputeDerivatives: Ra = fBio * actualAbsorptionFlux / BW).
-	// Low-viscosity tagged liquids enter the independent 2-stage cascade in routeLiquidMeal,
-	// and non-liquid prior-fat channeled sugars enter StateQstoLiqCarb (zero flux at t=0+).
+	// Low-viscosity tagged liquids enter the FIFO dead-time + 1-pole path in
+	// routeLiquidMeal; free liquids and P2b_Sug45 aqueous sugars share the same
+	// 12-minute FIFO queue mirrored inside StateQstoLiqCarb (zero flux at t=0+).
 	state[StateQsto1Carb] += freeCarbs * 1000.0
-	if !isFreeLiquid && liquidSugar > 0 {
-		state[StateQstoLiqCarb] += liquidSugar * 1000.0
-	} else {
-		state[StateQsto2Carb] += liquidSugar * 1000.0
+	if liquidSugar > 0 {
+		g.enqueueLiqDead(state, liquidSugar*1000.0)
 	}
 
 	// Route the trapped dough to a new Lipid-Bound state (Peak 2)
@@ -667,6 +688,47 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 	// Protein: 25% of calories, Carbs: 7.5%, Fat: 1.5% (Westerterp 2004)
 	thermicKcal := protein*4.0*0.25 + totalCarbs*4.0*0.075 + fat*9.0*0.015
 	return thermicKcal
+}
+
+// ResetDeadTime zeroes the liquid transport dead-time FIFO ring buffer and clock.
+func (g *GutSubsystem) ResetDeadTime() {
+	g.LiqDeadBuf = [LiquidDeadTimeSlots]float64{}
+	g.LiqDeadHead = 0
+	g.LiqDeadFrac = 0
+}
+
+// enqueueLiqDead schedules massMg (mg) into the current FIFO slot so it pops
+// into StateQstoLiq2Carb after exactly LiquidDeadTimeSlots (12) one-minute ticks.
+// Carbs are mirrored in StateQstoLiqCarb for exact COB/EnKF/MPC mass conservation.
+func (g *GutSubsystem) enqueueLiqDead(state []float64, massMg float64) {
+	if massMg <= 0 {
+		return
+	}
+	g.LiqDeadBuf[g.LiqDeadHead] += massMg
+	state[StateQstoLiqCarb] += massMg
+}
+
+// AdvanceDeadTime advances the liquid FIFO transport dead-time buffer by dtMinutes,
+// draining matured 1-minute slots from StateQstoLiqCarb into StateQstoLiq2Carb.
+func (g *GutSubsystem) AdvanceDeadTime(state []float64, dtMinutes float64) {
+	if dtMinutes <= 0 || len(state) <= StateQstoLiq2Carb {
+		return
+	}
+	g.LiqDeadFrac += dtMinutes
+	for g.LiqDeadFrac >= 1.0-1e-9 {
+		g.LiqDeadFrac -= 1.0
+		if g.LiqDeadFrac < 0 {
+			g.LiqDeadFrac = 0
+		}
+		g.LiqDeadHead = (g.LiqDeadHead + 1) % LiquidDeadTimeSlots
+		m := g.LiqDeadBuf[g.LiqDeadHead]
+		g.LiqDeadBuf[g.LiqDeadHead] = 0
+		if m > 0 {
+			popped := math.Min(m, state[StateQstoLiqCarb])
+			state[StateQstoLiqCarb] -= popped
+			state[StateQstoLiq2Carb] += popped
+		}
+	}
 }
 
 // ComputeDerivatives calculates the instantaneous fluxes for the gut subsystem.
@@ -1017,13 +1079,14 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	// Apply Michaelis-Menten saturation to the flux
 	actualAbsorptionFlux := maxFluxLimit * rawAbsorptionFlux / (rawAbsorptionFlux + maxFluxLimit)
 
-	// Independent 2-stage liquid-phase stomach cascade (Magenstrasse):
-	// skips solid grinding, yields zero duodenal flux at t=0+, decouples from
-	// solid antral GER scaling (gerScale=1.0), and applies smooth Hill-2 gastric
-	// fat braking plus un-damped low-fat glycemia.
+	// Liquid-phase stomach (Magenstrasse): 12-minute FIFO transport dead-time
+	// drains StateQstoLiqCarb -> StateQstoLiq2Carb via AdvanceDeadTime (keeping
+	// liqTr = 0 and zero duodenal leakage during dead time), followed by a single
+	// fast 1-pole emptying tank (LiquidPhaseEmptyingK = 0.09/min) decoupled from
+	// solid antral GER scaling (gerScale=1.0).
 	liqTr := 0.0
 	liqOut := 0.0
-	if QstoLiq > 0 {
+	if QstoLiq2 > 0 {
 		fRatio := stoFatG / LiquidPhaseFatHalfSatG
 		liqFatBrake := LiquidPhaseFatBrakeFloor + (1.0-LiquidPhaseFatBrakeFloor)/(1.0+fRatio*fRatio)
 		liqGlycFactor := 0.5 + 0.5*glycemicMotility
@@ -1031,7 +1094,6 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 			liqLowFatGate := 1.0 - smoothstep01((stoFatG-PureLiquidStoFatFullG)/(PureLiquidStoFatZeroG-PureLiquidStoFatFullG))
 			liqGlycFactor += (1.0 - liqGlycFactor) * liqLowFatGate
 		}
-		liqTr = LiquidPhaseTransitK * circadianSlowing * QstoLiq1
 		liqOut = LiquidPhaseEmptyingK * liqFatBrake * (1.0 - 0.5*fatBrake) * circadianSlowing * liqGlycFactor * QstoLiq2
 	}
 

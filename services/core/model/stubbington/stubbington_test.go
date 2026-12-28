@@ -12,6 +12,7 @@ func stepModel(m *StubbingtonModel, minutes int) {
 	for min := 0; min < minutes; min++ {
 		next := solver.Integrate(float64(min), m.GetStateVector(), 1.0, m.Equations)
 		m.SetStateVector(next)
+		m.AdvanceForcingClocks(1.0)
 	}
 }
 

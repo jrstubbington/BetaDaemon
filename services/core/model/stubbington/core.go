@@ -407,6 +407,7 @@ func (m *StubbingtonModel) ApplyFormulationPreset(preset FormulationPreset) {
 func (m *StubbingtonModel) wireSubsystems() {
 	p := &m.Params
 
+	prevGut := m.Gut
 	m.Gut = GutSubsystem{
 		Kmax: p.Kmax, Kmin: p.Kmin, KGri: p.KGri,
 		B: p.B, C: p.C,
@@ -421,6 +422,7 @@ func (m *StubbingtonModel) wireSubsystems() {
 		KProtGNG1:          p.KProtGNG1, KProtGNG2: p.KProtGNG2,
 		EnableDynamicGI: true, EnableCircadianGastric: true,
 		BW: p.BW, Ipb: p.Ipb,
+		LiqDeadBuf: prevGut.LiqDeadBuf, LiqDeadHead: prevGut.LiqDeadHead, LiqDeadFrac: prevGut.LiqDeadFrac,
 	}
 
 	m.Insulin = InsulinSubsystem{
@@ -1161,6 +1163,7 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	m.State[StateCapillaryPerf] = 0.0
 	m.State[StateNEATSens] = 0.0
 	m.State[StateEndoFFA] = 1.0
+	m.Gut.ResetDeadTime()
 	m.PrevBG = p.Gpb
 }
 
@@ -2125,12 +2128,30 @@ func (m *StubbingtonModel) DecayEGPOffset(dtMinutes float64) {
 	m.EGPOffset *= math.Exp(-dtMinutes / EGPOffsetDecayTauMin)
 }
 
-// AdvanceForcingClocks advances wake-relative FOTF, caffeine, and alcohol elapsed clocks
-// without modifying WallClockHour.
+// Step integrates the model forward by dt minutes using RK4 and drains the
+// liquid transport dead-time FIFO along with forcing clocks.
+func (m *StubbingtonModel) Step(t, dt float64) {
+	next := solver.Integrate(t, m.State, dt, m.Equations)
+	copy(m.State, next)
+	m.AdvanceForcingClocks(dt)
+}
+
+// StepFast integrates the model forward by dt minutes using zero-allocation RK4
+// and drains the liquid transport dead-time FIFO along with forcing clocks.
+func (m *StubbingtonModel) StepFast(t, dt float64, scratch *solver.ScratchBuffer) {
+	next := solver.IntegrateFast(t, m.State, dt, m.EquationsInto, scratch)
+	copy(m.State, next)
+	m.AdvanceForcingClocks(dt)
+}
+
+// AdvanceForcingClocks advances the liquid transport dead-time FIFO buffer,
+// wake-relative FOTF, caffeine, and alcohol elapsed clocks without modifying
+// WallClockHour.
 func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 	if math.IsNaN(dtMinutes) || math.IsInf(dtMinutes, 0) || dtMinutes <= 0 {
 		return
 	}
+	m.Gut.AdvanceDeadTime(m.State, dtMinutes)
 	if m.HasWakeTime {
 		m.MinutesSinceWake += dtMinutes
 	}
