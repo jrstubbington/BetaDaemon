@@ -2578,7 +2578,7 @@ function App() {
                             stroke="none"
                             fill="var(--accent-secondary)"
                             fillOpacity={0.14}
-                            name="Historical Forecast Range"
+                            name="Historical Forecast Range (30–60m lead)"
                             isAnimationActive={false}
                             connectNulls={true}
                           />
@@ -2591,7 +2591,7 @@ function App() {
                             strokeWidth={2}
                             dot={false}
                             strokeDasharray="4 4"
-                            name="Historical Forecast Mean"
+                            name="Historical Forecast (30–60m lead)"
                             isAnimationActive={false}
                             connectNulls={true}
                           />

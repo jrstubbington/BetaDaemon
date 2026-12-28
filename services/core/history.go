@@ -4198,8 +4198,8 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 		}
 	}
 
-	// Calculate 24-hour historical prediction band
-	// Fetch all predictions that could overlap with the 24 hour window
+	// Calculate 24-hour historical prediction band using actionable 30-60m lead forecasts
+	// so stale 3-6h curves do not introduce artificial phase lag.
 	predRows, err := db.Query(`
 		SELECT created_at, curve_json FROM predictions 
 		WHERE created_at >= ? AND created_at <= ?
@@ -4210,13 +4210,6 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 
 		// Our timeline covers `hours` (e.g. 24) * 60 / 5 steps
 		numSteps := (hours * 60) / 5
-		band := make([]ForecastBucket, numSteps)
-		for i := range band {
-			band[i].Min = math.MaxFloat64
-			band[i].Max = -math.MaxFloat64
-			band[i].Mean = 0
-			band[i].Count = 0
-		}
 
 		// Gather all disruptive events (meals and manual/rapid boluses) that should invalidate open-loop predictions
 		var disruptiveEvents []time.Time
@@ -4231,6 +4224,7 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			}
 		}
 
+		var curves []storedPredictionCurve
 		for predRows.Next() {
 			var createdAt time.Time
 			var curveJson string
@@ -4242,59 +4236,133 @@ func GetHistoricalData(hours int) (*HistoricalData, error) {
 			if err := json.Unmarshal([]byte(curveJson), &rawCurve); err != nil {
 				continue
 			}
-
-			// Calculate index offset relative to startTime
-			diffMinutes := createdAt.Sub(startTime).Minutes()
-			offsetIntervals := int(math.Round(diffMinutes / 5.0))
-
-			for i, val := range rawCurve {
-				targetIdx := i + offsetIntervals
-				targetTime := createdAt.Add(time.Duration(i*5) * time.Minute)
-
-				// Terminate this prediction line if a disruptive event occurred between its creation and this target time
-				invalidated := false
-				for _, evtTime := range disruptiveEvents {
-					if evtTime.After(createdAt) && !evtTime.After(targetTime) {
-						invalidated = true
-						break
-					}
-				}
-				if invalidated {
-					break // Stop processing this prediction curve entirely
-				}
-
-				if targetIdx >= 0 && targetIdx < len(band) {
-					if val < 0 {
-						val = 0 // Clamp negative BG
-					}
-
-					bucket := &band[targetIdx]
-					if val < bucket.Min {
-						bucket.Min = val
-					}
-					if val > bucket.Max {
-						bucket.Max = val
-					}
-					bucket.Mean += val
-					bucket.Count++
-				}
-			}
+			curves = append(curves, storedPredictionCurve{
+				CreatedAt: createdAt,
+				Curve:     rawCurve,
+			})
 		}
 
-		for i := range band {
-			if band[i].Count > 0 {
-				band[i].Mean /= float64(band[i].Count)
-			} else {
-				band[i].Min = -1.0
-				band[i].Max = -1.0
-				band[i].Mean = -1.0
-			}
-		}
-
-		data.ForecastBand = band
+		data.ForecastBand = buildActionableForecastBand(startTime, numSteps, curves, disruptiveEvents)
 	}
 
 	return data, nil
+}
+
+type storedPredictionCurve struct {
+	CreatedAt time.Time
+	Curve     []float64
+}
+
+func accumulateForecastBucket(b *ForecastBucket, val float64) {
+	if val < b.Min {
+		b.Min = val
+	}
+	if val > b.Max {
+		b.Max = val
+	}
+	b.Mean += val
+	b.Count++
+}
+
+func buildActionableForecastBand(startTime time.Time, numSteps int, curves []storedPredictionCurve, disruptiveEvents []time.Time) []ForecastBucket {
+	const (
+		primaryMinLeadMin  = 30
+		primaryMaxLeadMin  = 60
+		fallbackMinLeadMin = 15
+		fallbackMaxLeadMin = 90
+		targetLeadMin      = 45
+	)
+
+	newBuckets := func() []ForecastBucket {
+		bs := make([]ForecastBucket, numSteps)
+		for i := range bs {
+			bs[i].Min = math.MaxFloat64
+			bs[i].Max = -math.MaxFloat64
+		}
+		return bs
+	}
+
+	tier1 := newBuckets()
+	tier2 := newBuckets()
+	tier3 := newBuckets()
+	tier3BestDist := make([]int, numSteps)
+	for i := range tier3BestDist {
+		tier3BestDist[i] = math.MaxInt
+	}
+
+	for _, c := range curves {
+		diffMinutes := c.CreatedAt.Sub(startTime).Minutes()
+		offsetIntervals := int(math.Round(diffMinutes / 5.0))
+
+		for i, val := range c.Curve {
+			targetIdx := i + offsetIntervals
+			targetTime := c.CreatedAt.Add(time.Duration(i*5) * time.Minute)
+
+			// Terminate this prediction line if a disruptive event occurred between its creation and this target time
+			invalidated := false
+			for _, evtTime := range disruptiveEvents {
+				if evtTime.After(c.CreatedAt) && !evtTime.After(targetTime) {
+					invalidated = true
+					break
+				}
+			}
+			if invalidated {
+				break // Stop processing this prediction curve entirely
+			}
+
+			// Ignore i == 0 (starting anchor, not a forecast)
+			if i == 0 || targetIdx < 0 || targetIdx >= numSteps {
+				continue
+			}
+
+			if val < 0 {
+				val = 0 // Clamp negative BG
+			}
+
+			leadMin := i * 5
+			if leadMin >= primaryMinLeadMin && leadMin <= primaryMaxLeadMin {
+				accumulateForecastBucket(&tier1[targetIdx], val)
+			} else if leadMin >= fallbackMinLeadMin && leadMin <= fallbackMaxLeadMin {
+				accumulateForecastBucket(&tier2[targetIdx], val)
+			} else {
+				dist := leadMin - targetLeadMin
+				if dist < 0 {
+					dist = -dist
+				}
+				if dist < tier3BestDist[targetIdx] {
+					tier3BestDist[targetIdx] = dist
+					tier3[targetIdx] = ForecastBucket{
+						Min:   val,
+						Max:   val,
+						Mean:  val,
+						Count: 1,
+					}
+				} else if dist == tier3BestDist[targetIdx] {
+					accumulateForecastBucket(&tier3[targetIdx], val)
+				}
+			}
+		}
+	}
+
+	band := make([]ForecastBucket, numSteps)
+	for i := range band {
+		var chosen ForecastBucket
+		switch {
+		case tier1[i].Count > 0:
+			chosen = tier1[i]
+		case tier2[i].Count > 0:
+			chosen = tier2[i]
+		case tier3[i].Count > 0:
+			chosen = tier3[i]
+		default:
+			band[i] = ForecastBucket{Min: -1.0, Max: -1.0, Mean: -1.0}
+			continue
+		}
+		chosen.Mean /= float64(chosen.Count)
+		band[i] = chosen
+	}
+
+	return band
 }
 
 const validChampionWhere = `is_champion = 1 AND model_version = 'stubbington_map_v4' AND eval_rmse > 0 AND eval_rmse <= 250.0 AND p_is > 0.38 AND p_is < 2.95 AND p_egp > 0.52 AND p_egp < 1.78`
