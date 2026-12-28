@@ -14,6 +14,7 @@ import { DashboardChartHeader } from '../shared/DashboardChartHeader';
 import { DEFAULT_DASHBOARD_CHART_VIEW, type DashboardChartView } from '../shared/dashboardChartPresentation';
 import { presentNextCheckBanner } from './nextCheckPresentation';
 import { formatObservedSlope, resolveDashboardTrend } from './dashboardTrend';
+import { presentSensorWear } from '../../utils/sensorWearPresentation';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_STROKE_WIDTH, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 
 /**
@@ -215,7 +216,23 @@ const DashboardTab: React.FC<{
   // site_life_hours == 0) hides the site-age chip and Site Change quick log
   // and skips the site-age fetch.
   siteTrackingEnabled?: boolean;
-}> = ({ theme, onNavigate, refreshKey, onEventsMutated, showNotification, odeBaseline, lstmMaxAbsDelta, odeBaselineStartMs, siteTrackingEnabled = true }) => {
+  // Active CGM sensor wear lifetime in hours (0/undefined = legacy 240h).
+  sensorLifeHours?: number;
+  // False for fingerstick-only (BGM) presets; hides the Sensor chip and skips fetch.
+  sensorTrackingEnabled?: boolean;
+}> = ({
+  theme,
+  onNavigate,
+  refreshKey,
+  onEventsMutated,
+  showNotification,
+  odeBaseline,
+  lstmMaxAbsDelta,
+  odeBaselineStartMs,
+  siteTrackingEnabled = true,
+  sensorLifeHours,
+  sensorTrackingEnabled = true,
+}) => {
   const [currentBG, setCurrentBG] = useState<number | null>(null);
   const [bgTimestamp, setBgTimestamp] = useState<string | null>(null);
   const [bgTrend, setBgTrend] = useState<string>('flat');
@@ -462,26 +479,30 @@ const DashboardTab: React.FC<{
 
       if (isStale()) return;
 
-      try {
-        const sensorData = await fetchLatestSensorChange(signal);
-        if (isStale()) return;
-        if (sensorData && sensorData.timestamp) {
-          const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
-          setSensorAgeHours(ageMs / (1000 * 60 * 60));
-        } else {
-          setSensorAgeHours(null);
+      if (sensorTrackingEnabled) {
+        try {
+          const sensorData = await fetchLatestSensorChange(signal);
+          if (isStale()) return;
+          if (sensorData && sensorData.timestamp) {
+            const ageMs = Date.now() - new Date(sensorData.timestamp).getTime();
+            setSensorAgeHours(ageMs / (1000 * 60 * 60));
+          } else {
+            setSensorAgeHours(null);
+          }
+        } catch (e: unknown) {
+          if (!isAbortError(e)) {
+            console.error('[Dashboard] Failed to fetch sensor age:', e);
+          }
         }
-      } catch (e: unknown) {
-        if (!isAbortError(e)) {
-          console.error('[Dashboard] Failed to fetch sensor age:', e);
-        }
+      } else {
+        setSensorAgeHours(null);
       }
     } catch (e: unknown) {
       if (!isAbortError(e)) {
         console.error('[Dashboard] Failed to load:', e);
       }
     }
-  }, [siteTrackingEnabled]);
+  }, [siteTrackingEnabled, sensorTrackingEnabled]);
 
 useEffect(() => {
   if (!isDocumentVisible) return;
@@ -1109,20 +1130,15 @@ const getBGColor = (bg: number | null) => {
               </span>
             </div>
             )}
-            <div
-              className={`status-chip ${
-                sensorAgeHours === null
-                  ? ''
-                  : sensorAgeHours > 360 || sensorAgeHours > 168
-                    ? (sensorAgeHours > 240 && sensorAgeHours <= 360 ? 'crit' : 'warn')
-                    : ''
-              }`}
-            >
-              <span className="status-chip-label">Sensor</span>
-              <span className="status-chip-val">
-                {sensorAgeHours === null ? '—' : sensorAgeHours > 360 ? 'No CGM' : `${(sensorAgeHours / 24).toFixed(1)}d`}
-              </span>
-            </div>
+            {sensorTrackingEnabled && (() => {
+              const sensorWear = presentSensorWear(sensorAgeHours, sensorLifeHours);
+              return (
+                <div className={`status-chip ${sensorWear.tone}`}>
+                  <span className="status-chip-label">Sensor</span>
+                  <span className="status-chip-val">{sensorWear.label}</span>
+                </div>
+              );
+            })()}
             {/* Observational trailing-24h sleep union (additive; never a model input) */}
             <SleepSummaryChip />
           </div>

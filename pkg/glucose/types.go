@@ -136,6 +136,13 @@ func PresetDexcomG7() SensorMetadata {
 	return m
 }
 
+// PresetDexcomG715Day: Dexcom G7 15-day wear (15.5 days including 12 h grace), 30 min warm-up.
+func PresetDexcomG715Day() SensorMetadata {
+	m := DefaultCGM()
+	m.Provider, m.LifeHours, m.WarmupMin, m.TauMin = "dexcom", 372, 30, 6
+	return m
+}
+
 // PresetLibre2: 14-day wear, 1 h warm-up.
 func PresetLibre2() SensorMetadata {
 	m := DefaultCGM()
@@ -200,19 +207,20 @@ type Provider interface {
 // Sensor preset identifiers used by the Profile → Devices selector and the
 // device_history table. "" means "unset" (service default CGM).
 const (
-	SensorPresetDexcomG6  = "dexcom_g6"
-	SensorPresetDexcomG7  = "dexcom_g7"
-	SensorPresetLibre2    = "libre_2"
-	SensorPresetLibre3    = "libre_3"
-	SensorPresetGuardian  = "medtronic_guardian"
-	SensorPresetNoCGM     = "none"
-	libreLinkUpCadenceMin = 15.0
+	SensorPresetDexcomG6      = "dexcom_g6"
+	SensorPresetDexcomG7      = "dexcom_g7"
+	SensorPresetDexcomG715Day = "dexcom_g7_15d"
+	SensorPresetLibre2        = "libre_2"
+	SensorPresetLibre3        = "libre_3"
+	SensorPresetGuardian      = "medtronic_guardian"
+	SensorPresetNoCGM         = "none"
+	libreLinkUpCadenceMin     = 15.0
 )
 
 // SensorPresetIDs lists the selectable sensor preset identifiers in UI order.
 func SensorPresetIDs() []string {
 	return []string{
-		SensorPresetDexcomG6, SensorPresetDexcomG7, SensorPresetLibre2,
+		SensorPresetDexcomG6, SensorPresetDexcomG7, SensorPresetDexcomG715Day, SensorPresetLibre2,
 		SensorPresetLibre3, SensorPresetGuardian, SensorPresetNoCGM,
 	}
 }
@@ -229,6 +237,8 @@ func SensorPresetByID(id string) (SensorMetadata, bool) {
 		return PresetDexcomG6(), true
 	case SensorPresetDexcomG7:
 		return PresetDexcomG7(), true
+	case SensorPresetDexcomG715Day:
+		return PresetDexcomG715Day(), true
 	case SensorPresetLibre2:
 		m := PresetLibre2()
 		m.CadenceMin = libreLinkUpCadenceMin

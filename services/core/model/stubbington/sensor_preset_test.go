@@ -80,3 +80,23 @@ func TestSensorPresetApplied(t *testing.T) {
 		t.Errorf("empty preset altered defaults: %+v", u.Sensor)
 	}
 }
+
+func TestDexcomG715DayBiofoulingOnset(t *testing.T) {
+	m := NewStubbingtonModel(80, 110, 1.0, 360)
+	m.ApplySensorMetadata(glucose.PresetDexcomG715Day()) // 372 h life, onset 300 h, tau 6
+	if m.Sensor.LifeHours != 372 || m.Sensor.WarmupMin != 30 || m.Sensor.TauCGM != 6 {
+		t.Fatalf("15-day G7 preset not applied: %+v", m.Sensor)
+	}
+	// At 12.1 days (290.4 h), the 15-day sensor must have zero biofouling lag penalty.
+	if got, want := sensorDeriv(m, 290.4), 40.0/6.0; math.Abs(got-want) > 1e-12 {
+		t.Errorf("G7 15-day at 12.1d (290.4h) = %v want %v (no biofouling)", got, want)
+	}
+	// Biofouling starts ramping at 300 h (372 - 72).
+	if got, want := sensorDeriv(m, 300.0), 40.0/6.0; math.Abs(got-want) > 1e-12 {
+		t.Errorf("G7 15-day at 300h = %v want %v (onset boundary)", got, want)
+	}
+	// At 372 h (15.5 d), foulFactor = 1.0 => tau = 6 + 10 = 16 min.
+	if got, want := sensorDeriv(m, 372.0), 40.0/16.0; math.Abs(got-want) > 1e-12 {
+		t.Errorf("G7 15-day at 372h = %v want %v (foulFactor=1.0)", got, want)
+	}
+}

@@ -1316,6 +1316,7 @@ export type SensorPresetId =
   | ''
   | 'dexcom_g6'
   | 'dexcom_g7'
+  | 'dexcom_g7_15d'
   | 'libre_2'
   | 'libre_3'
   | 'medtronic_guardian'

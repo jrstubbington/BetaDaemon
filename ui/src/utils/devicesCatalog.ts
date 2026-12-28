@@ -51,11 +51,25 @@ export interface SensorOption {
 export const SENSOR_OPTIONS: SensorOption[] = [
   { id: 'dexcom_g6', label: 'Dexcom G6', subtitle: 'CGM', cadence: '5 min', wear: '10 d wear', warmup: '2 h warm-up' },
   { id: 'dexcom_g7', label: 'Dexcom G7', subtitle: 'CGM', cadence: '5 min', wear: '10.5 d wear', warmup: '30 min warm-up' },
+  { id: 'dexcom_g7_15d', label: 'Dexcom G7 (15-day)', subtitle: 'CGM', cadence: '5 min', wear: '15.5 d wear', warmup: '30 min warm-up' },
   { id: 'libre_2', label: 'FreeStyle Libre 2', subtitle: 'CGM (LibreLinkUp feed)', cadence: '15 min', wear: '14 d wear', warmup: '1 h warm-up' },
   { id: 'libre_3', label: 'FreeStyle Libre 3', subtitle: 'CGM', cadence: '1 min', wear: '14 d wear', warmup: '1 h warm-up' },
   { id: 'medtronic_guardian', label: 'Medtronic Guardian', subtitle: 'CGM', cadence: '5 min', wear: '7 d wear', warmup: '2 h warm-up' },
   { id: 'none', label: 'No CGM / Fingerstick', subtitle: 'Manual readings', cadence: 'Manual', wear: 'No sensor', warmup: 'No warm-up' },
 ];
+
+export const DEXCOM_G7_WEAR_OPTIONS: ReadonlyArray<{
+  id: 'dexcom_g7' | 'dexcom_g7_15d';
+  label: string;
+  detail: string;
+}> = [
+  { id: 'dexcom_g7', label: '10-day sensor', detail: '10.5 d w/ grace' },
+  { id: 'dexcom_g7_15d', label: '15-day sensor', detail: '15.5 d w/ grace' },
+];
+
+export function isDexcomG7Sensor(id: SensorPresetId | string | undefined): boolean {
+  return id === 'dexcom_g7' || id === 'dexcom_g7_15d';
+}
 
 const PUMP_LABELS = Object.fromEntries(PUMP_OPTIONS.map((o) => [o.id, o.label])) as Record<string, string>;
 const FORMULATION_LABELS = Object.fromEntries(FORMULATION_OPTIONS.map((o) => [o.id, o.label])) as Record<string, string>;

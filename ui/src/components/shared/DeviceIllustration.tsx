@@ -89,6 +89,13 @@ const ART: Record<string, () => ReactElement> = {
       <circle cx="36" cy="29" r="1.8" fill={ACCENT} />
     </Frame>
   ),
+  dexcom_g7_15d: () => (
+    <Frame label="dexcom_g7_15d">
+      <rect x="16" y="14" width="40" height="30" rx="14" {...stroke} />
+      <rect x="27" y="22" width="18" height="14" rx="6" fill={SOFT} stroke={ACCENT} strokeWidth="1.3" />
+      <circle cx="36" cy="29" r="1.8" fill={ACCENT} />
+    </Frame>
+  ),
   libre_2: () => (
     <Frame label="libre_2">
       <circle cx="36" cy="28" r="19" {...stroke} />

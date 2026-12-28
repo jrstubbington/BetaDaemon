@@ -102,6 +102,15 @@ export async function fetchPumpProfile(signal?: AbortSignal): Promise<import('./
 }
 
 // ── Profile → Devices (dated device history) ───────────
+export const DEFAULT_SENSOR_META: import('./types').DeviceSensorMeta = {
+  kind: 'cgm',
+  provider: '',
+  cadence_min: 5,
+  life_hours: 0,
+  warmup_min: 0,
+  tau_min: 0,
+};
+
 export const fetchDevicesProfile = (signal?: AbortSignal): Promise<import('./types').DevicesProfile> =>
   request<import('./types').DevicesProfile>('/api/devices/profile', { signal });
 

@@ -9,6 +9,7 @@ import {
 } from '../../api';
 import type {
   DeviceHistoryItem,
+  DeviceSensorMeta,
   DevicesProfile,
   FormulationId,
   PumpPresetId,
@@ -16,10 +17,12 @@ import type {
   SensorPresetId,
 } from '../../types';
 import {
+  DEXCOM_G7_WEAR_OPTIONS,
   FORMULATION_OPTIONS,
   PUMP_OPTIONS,
   SENSOR_OPTIONS,
   effectiveFromToIso,
+  isDexcomG7Sensor,
   toFormulationId,
   toPumpPresetId,
   toSensorPresetId,
@@ -33,6 +36,9 @@ interface DevicesPanelProps {
   /** Called with the new active pump profile after a successful save so the
    *  app's bolus step / extended-bolus / site-tracking UI updates immediately. */
   onPumpProfileChange?: (profile: PumpProfile) => void;
+  /** Called with the new active sensor metadata after a successful save so the
+   *  Dashboard sensor wear threshold updates immediately. */
+  onSensorMetaChange?: (sensor: DeviceSensorMeta) => void;
 }
 
 interface Draft {
@@ -155,7 +161,7 @@ const draftFromDevices = (d: DevicesProfile): Draft => ({
  * a dated transition (never overwrites) so historical replay/calibration keep
  * using the devices that were actually active at the time.
  */
-export default function DevicesPanel({ pumpProfile, onPumpProfileChange }: DevicesPanelProps) {
+export default function DevicesPanel({ pumpProfile, onPumpProfileChange, onSensorMetaChange }: DevicesPanelProps) {
   const [draft, setDraft] = useState<Draft>({
     pump: toPumpPresetId(pumpProfile.name),
     formulation: toFormulationId(pumpProfile.formulation?.name),
@@ -216,8 +222,9 @@ export default function DevicesPanel({ pumpProfile, onPumpProfileChange }: Devic
         effective_from: effectiveFromToIso(draft.effectiveLocal),
         notes: draft.notes.trim() || undefined,
       });
-      // Refresh app-level pump profile so bolus step / extended-bolus / site UI update now.
+      // Refresh app-level pump & sensor metadata so dosing and wear UI update now.
       onPumpProfileChange?.(result.pump);
+      onSensorMetaChange?.(result.sensor);
       const next = draftFromDevices(result);
       setDraft(next);
       setSaved({ pump: next.pump, formulation: next.formulation, sensor: next.sensor });
@@ -285,18 +292,87 @@ export default function DevicesPanel({ pumpProfile, onPumpProfileChange }: Devic
 
       <Section title="CGM Sensor" hint="Sets sensor cadence, wear life, warm-up and lag for the glucose model.">
         <div role="radiogroup" aria-label="CGM sensor" style={gridStyle}>
-          {SENSOR_OPTIONS.map((o) => (
-            <OptionCard
-              key={o.id}
-              selected={draft.sensor === o.id}
-              onSelect={() => update('sensor', o.id)}
-              art={<DeviceIllustration id={o.id} width={84} />}
-              title={o.label}
-              subtitle={o.subtitle}
-              badges={[`Reads ${o.cadence}`, o.wear, o.warmup]}
-            />
-          ))}
+          {SENSOR_OPTIONS.filter((o) => o.id !== 'dexcom_g7_15d').map((o) => {
+            const isG7 = o.id === 'dexcom_g7';
+            const selected = isG7 ? isDexcomG7Sensor(draft.sensor) : draft.sensor === o.id;
+            const wearBadge = isG7
+              ? draft.sensor === 'dexcom_g7_15d'
+                ? '15.5 d wear'
+                : draft.sensor === 'dexcom_g7'
+                  ? '10.5 d wear'
+                  : '10.5 / 15.5 d wear'
+              : o.wear;
+            return (
+              <OptionCard
+                key={o.id}
+                selected={selected}
+                onSelect={() => update('sensor', isG7 ? (isDexcomG7Sensor(draft.sensor) ? draft.sensor : 'dexcom_g7') : o.id)}
+                art={<DeviceIllustration id={o.id} width={84} />}
+                title={o.label}
+                subtitle={o.subtitle}
+                badges={[`Reads ${o.cadence}`, wearBadge, o.warmup]}
+              />
+            );
+          })}
         </div>
+        {isDexcomG7Sensor(draft.sensor) && (
+          <div
+            data-testid="dexcom-g7-wear-selector"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.5rem',
+              padding: '0.65rem 0.75rem',
+              borderRadius: '12px',
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                Dexcom G7 Sensor Wear
+              </div>
+              <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                Sets the dashboard overdue threshold and sensor biofouling curve.
+              </div>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Dexcom G7 sensor wear"
+              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}
+            >
+              {DEXCOM_G7_WEAR_OPTIONS.map((opt) => {
+                const active = draft.sensor === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => update('sensor', opt.id)}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.1rem',
+                      minHeight: 44,
+                      padding: '0.45rem 0.6rem',
+                      borderRadius: '10px',
+                      cursor: 'pointer',
+                      color: 'var(--text-main)',
+                      background: active ? 'var(--accent-primary-soft)' : 'var(--bg-surface)',
+                      border: `1.5px solid ${active ? 'var(--accent-primary)' : 'var(--border-subtle)'}`,
+                    }}
+                  >
+                    <span style={{ fontSize: '0.82rem', fontWeight: 700 }}>{opt.label}</span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{opt.detail}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </Section>
 
       <Section title="Effective From" hint="When did this switch take effect? Leave on Now for a change made just now.">

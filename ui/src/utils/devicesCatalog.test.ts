@@ -7,6 +7,8 @@ import {
   actionCurvePoints,
   buildDeviceTimeline,
   effectiveFromToIso,
+  isDexcomG7Sensor,
+  sensorLabel,
   toFormulationId,
   toPumpPresetId,
   toSensorPresetId,
@@ -29,7 +31,7 @@ describe('devices catalog', () => {
     expect(PUMP_OPTIONS.map((o) => o.id)).toEqual(['omnipod-5', 'tandem-t-slim', 'mdi', 'default']);
     expect(FORMULATION_OPTIONS.map((o) => o.id)).toEqual(['fiasp', 'novolog', 'humalog']);
     expect(SENSOR_OPTIONS.map((o) => o.id)).toEqual([
-      'dexcom_g6', 'dexcom_g7', 'libre_2', 'libre_3', 'medtronic_guardian', 'none',
+      'dexcom_g6', 'dexcom_g7', 'dexcom_g7_15d', 'libre_2', 'libre_3', 'medtronic_guardian', 'none',
     ]);
   });
 
@@ -39,6 +41,11 @@ describe('devices catalog', () => {
     expect(toSensorPresetId('')).toBe('');
     expect(toSensorPresetId('bogus')).toBe('');
     expect(toSensorPresetId('libre_3')).toBe('libre_3');
+    expect(toSensorPresetId('dexcom_g7_15d')).toBe('dexcom_g7_15d');
+    expect(isDexcomG7Sensor('dexcom_g7')).toBe(true);
+    expect(isDexcomG7Sensor('dexcom_g7_15d')).toBe(true);
+    expect(isDexcomG7Sensor('dexcom_g6')).toBe(false);
+    expect(sensorLabel('dexcom_g7_15d')).toBe('Dexcom G7 (15-day)');
   });
 
   it('converts Effective From: empty = Now (undefined), local value = ISO UTC', () => {

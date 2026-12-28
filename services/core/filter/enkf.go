@@ -244,6 +244,17 @@ func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
 	}
 }
 
+// SetSensorLifeHours updates the biofouling wear-life horizon on each ensemble
+// member without altering TauCGM. A non-positive value leaves the default untouched.
+func (f *EnKF) SetSensorLifeHours(lifeHours float64) {
+	if lifeHours <= 0 {
+		return
+	}
+	for _, sm := range f.Models {
+		sm.Sensor.LifeHours = lifeHours
+	}
+}
+
 // SetAutoBasalConfig configures Omnipod 5 SmartAdjust parameters across all ensemble members.
 func (f *EnKF) SetAutoBasalConfig(adaptiveBasalUHr, maxAutoBasalUHr, targetBG float64) {
 	for _, sm := range f.Models {

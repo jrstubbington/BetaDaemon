@@ -902,7 +902,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
 		tEnd := t.Add(5 * time.Minute)
 
-		enkf.SetAges(ageHoursAt(siteTimes, t, ActiveDevicesAt(t).Pump.SiteLifeHours), ageHoursAt(sensorTimes, t, maxTrackedSensorAgeHours))
+		enkf.SetAges(ageHoursAt(siteTimes, t, ActiveDevicesAt(t).Pump.SiteLifeHours), ageHoursAt(sensorTimes, t, trackedSensorAgeCapHours(ActiveDevicesAt(t).Sensor)))
 
 		for medIdx < len(optMeds) {
 			dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)

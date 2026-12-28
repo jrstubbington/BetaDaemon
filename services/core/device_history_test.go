@@ -247,3 +247,49 @@ func TestFilterHistoryToDeviceEpoch(t *testing.T) {
 		t.Fatalf("empty timeline must not filter")
 	}
 }
+
+func TestDexcomG715DayAPIRoundTripAndTrackingCap(t *testing.T) {
+	setupTestDB(t)
+	resetDeviceState(t)
+
+	if got := trackedSensorAgeCapHours(glucose.DefaultCGM()); got != 360.0 {
+		t.Fatalf("DefaultCGM tracking cap = %v, want 360", got)
+	}
+	if got := trackedSensorAgeCapHours(glucose.PresetDexcomG715Day()); got != 558.0 {
+		t.Fatalf("G7 15-day tracking cap = %v, want 558 (1.5 * 372)", got)
+	}
+
+	rec := doDevicesRequest(t, http.MethodPut, "/api/devices/profile",
+		`{"pump_preset":"omnipod-5","formulation":"fiasp","sensor_preset_id":"dexcom_g7_15d","notes":"15-day sensor"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT dexcom_g7_15d: %d %s", rec.Code, rec.Body.String())
+	}
+	var put devicesProfileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil {
+		t.Fatalf("decode PUT: %v", err)
+	}
+	if put.SensorPresetID != glucose.SensorPresetDexcomG715Day || put.Sensor.LifeHours != 372 || put.Sensor.WarmupMin != 30 || put.Sensor.CadenceMin != 5 {
+		t.Fatalf("PUT response mismatch: %+v", put)
+	}
+
+	rec = doDevicesRequest(t, http.MethodGet, "/api/devices/profile", "")
+	var got devicesProfileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET: %v", err)
+	}
+	if got.SensorPresetID != glucose.SensorPresetDexcomG715Day || got.Sensor.LifeHours != 372 {
+		t.Fatalf("GET response mismatch: %+v", got)
+	}
+
+	// Simulate restart and confirm reload restores the 15-day sensor preset.
+	setActiveCGMMetadata(glucose.DefaultCGM())
+	setActiveSensorPresetID("")
+	setDeviceTimeline(&DeviceTimeline{})
+	initDeviceHistory(getDB())
+	if m := getActiveCGMMetadata(); m.LifeHours != 372 || m.WarmupMin != 30 || m.CadenceMin != 5 {
+		t.Fatalf("reload did not restore dexcom_g7_15d: %+v", m)
+	}
+	if getActiveSensorPresetID() != glucose.SensorPresetDexcomG715Day {
+		t.Fatalf("reload preset id = %q, want %q", getActiveSensorPresetID(), glucose.SensorPresetDexcomG715Day)
+	}
+}

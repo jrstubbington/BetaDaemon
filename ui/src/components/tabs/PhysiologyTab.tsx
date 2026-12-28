@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, Bell, BookOpen, Cpu, Zap } from 'lucide-react';
 import type { PhysiologyResponse } from '../../api';
-import type { ClinicalSettings, PumpProfile } from '../../types';
+import type { ClinicalSettings, DeviceSensorMeta, PumpProfile } from '../../types';
 import NotificationsPanel from '../shared/NotificationsPanel';
 import DevicesPanel from '../shared/DevicesPanel';
 import DiscoverConfirmDialog from '../shared/DiscoverConfirmDialog';
@@ -33,6 +33,8 @@ interface PhysiologyTabProps {
   pumpProfile: PumpProfile;
   /** Called with the new active pump profile after a Devices change is saved. */
   onPumpProfileChange?: (profile: PumpProfile) => void;
+  /** Called with the new active sensor metadata after a Devices change is saved. */
+  onSensorMetaChange?: (sensor: DeviceSensorMeta) => void;
 }
 
 type ProfileSection = 'physiology' | 'devices' | 'notifications';
@@ -63,6 +65,7 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
   onResetClinicalSettings,
   pumpProfile,
   onPumpProfileChange,
+  onSensorMetaChange,
 }) => {
   // Profile sub-tab navigation: the physiology/calibration content shares the
   // Profile view with the Notifications (Web Push) controls that previously
@@ -115,7 +118,11 @@ const PhysiologyTab: React.FC<PhysiologyTabProps> = ({
     {section === 'notifications' ? (
       <NotificationsPanel pumpProfile={pumpProfile} />
     ) : section === 'devices' ? (
-      <DevicesPanel pumpProfile={pumpProfile} onPumpProfileChange={onPumpProfileChange} />
+      <DevicesPanel
+        pumpProfile={pumpProfile}
+        onPumpProfileChange={onPumpProfileChange}
+        onSensorMetaChange={onSensorMetaChange}
+      />
     ) : (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem', gap: '0.75rem', flexWrap: 'wrap' }}>

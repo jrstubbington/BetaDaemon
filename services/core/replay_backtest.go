@@ -443,7 +443,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			}
 		}
 		if lastSensor := fetchLatestSiteOrSensorBeforeFromConn(conn, "sensor_changes", t0); lastSensor != nil {
-			if age := t0.Sub(*lastSensor).Hours(); age > 0 && age <= maxTrackedSensorAgeHours {
+			if age := t0.Sub(*lastSensor).Hours(); age > 0 && age <= trackedSensorAgeCapHours(devTL.At(t0).Sensor) {
 				sensorAge = age
 			}
 		}
@@ -684,7 +684,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 				}
 			}
 			if lastSensor := fetchLatestSiteOrSensorBeforeFromConn(conn, "sensor_changes", t0); lastSensor != nil {
-				if age := t0.Sub(*lastSensor).Hours(); age > 0 && age <= maxTrackedSensorAgeHours {
+				if age := t0.Sub(*lastSensor).Hours(); age > 0 && age <= trackedSensorAgeCapHours(devTL.At(t0).Sensor) {
 					sensorAge = age
 				}
 			}

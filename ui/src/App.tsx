@@ -48,7 +48,9 @@ import {
   fetchPhysiology,
   updateLogbookEntry,
   fetchPumpProfile,
+  fetchDevicesProfile,
   DEFAULT_PUMP_PROFILE,
+  DEFAULT_SENSOR_META,
   isAbortError,
   errorMessage,
   type LogbookEntry,
@@ -75,6 +77,7 @@ import {
   extendedBolusEnabled,
   siteTrackingEnabled,
 } from './utils/pumpProfilePresentation';
+import { sensorTrackingEnabled } from './utils/sensorWearPresentation';
 import type {
   SyncStatusResponse,
   HistoricalData,
@@ -86,6 +89,7 @@ import type {
   ClinicalSettings,
   ResultsData,
   PumpProfile,
+  DeviceSensorMeta,
   MealSourceConfidence,
 } from './types';
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
@@ -151,15 +155,26 @@ function App() {
   // — a failing endpoint never blanks the dosing UI. Drives bolus input steps,
   // extended-bolus section visibility, delivery-mode copy, and site-age UI.
   const [pumpProfile, setPumpProfile] = useState<PumpProfile>(DEFAULT_PUMP_PROFILE);
+  const [sensorMeta, setSensorMeta] = useState<DeviceSensorMeta>(DEFAULT_SENSOR_META);
   useEffect(() => {
     let cancelled = false;
-    fetchPumpProfile()
-      .then((p) => {
-        if (!cancelled) setPumpProfile(p);
+    fetchDevicesProfile()
+      .then((d) => {
+        if (!cancelled) {
+          setPumpProfile(d.pump);
+          setSensorMeta(d.sensor);
+        }
       })
       .catch(() => {
-        // fetchPumpProfile already falls back; aborts/transport errors keep
-        // the default profile. Never surface a dosing-blocking error.
+        // Fall back to /api/pump/profile so a failing devices endpoint never
+        // blanks dosing inputs.
+        fetchPumpProfile()
+          .then((p) => {
+            if (!cancelled) setPumpProfile(p);
+          })
+          .catch(() => {
+            // Keep default profile.
+          });
       });
     return () => {
       cancelled = true;
@@ -2126,6 +2141,8 @@ function App() {
               lstmMaxAbsDelta={results?.lstm_max_abs_delta}
               odeBaselineStartMs={results ? (resultsStartMs ?? undefined) : undefined}
               siteTrackingEnabled={siteTracking}
+              sensorLifeHours={sensorMeta.life_hours}
+              sensorTrackingEnabled={sensorTrackingEnabled(sensorMeta)}
             />
           ) : activeTab === 'foods' ? (
             <FoodLibraryWorkspace
@@ -2660,6 +2677,7 @@ function App() {
             <PhysiologyTab
               pumpProfile={pumpProfile}
               onPumpProfileChange={setPumpProfile}
+              onSensorMetaChange={setSensorMeta}
               physiologyData={physiologyData}
               isLoading={isPhysiologyLoading}
               isCalibrating={isCalibrating}

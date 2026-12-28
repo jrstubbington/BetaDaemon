@@ -46,6 +46,17 @@ var (
 // until per-sensor metadata (plan step 3.6) supersedes it.
 const sensorLifeCapHours = 360.0
 
+// trackedSensorAgeCapHours returns the maximum sensor age (hours) tracked
+// before a sensor_changes row is treated as stale. Preserves the legacy
+// 360 h cap for default/<=10-day sensors while extending proportionally
+// (1.5x LifeHours) for longer-wear sensors (e.g. 15-day G7: 372h -> 558h).
+func trackedSensorAgeCapHours(meta glucose.SensorMetadata) float64 {
+	if meta.LifeHours > 0 {
+		return math.Max(maxTrackedSensorAgeHours, meta.LifeHours*1.5)
+	}
+	return maxTrackedSensorAgeHours
+}
+
 // ForecastPoint represents one 5-minute step of the projected glucose trajectory
 // along with the ensemble uncertainty envelope [Low, High].
 type ForecastPoint struct {
@@ -476,7 +487,7 @@ func GetCachedCurrentState() (*CurrentStateResponse, time.Time) {
 func queryLiveStateFingerprint(conn *sql.DB, weight float64, now time.Time) string {
 	var b strings.Builder
 	p := getActivePumpProfile()
-	fmt.Fprintf(&b, "db=%p|w=%.4f|pump=%s:%t:%.1f:%s|", conn, weight, p.Name, p.SupportsAutoBasal, p.SiteLifeHours, p.Formulation.Name)
+	fmt.Fprintf(&b, "db=%p|w=%.4f|pump=%s:%t:%.1f:%s|sensor=%s:%.0f|", conn, weight, p.Name, p.SupportsAutoBasal, p.SiteLifeHours, p.Formulation.Name, getActiveSensorPresetID(), getActiveCGMMetadata().LifeHours)
 	if conn == nil {
 		return b.String()
 	}
@@ -699,6 +710,9 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHr(dbConn, basalRate), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
 	}
 
+	activeSensor := getActiveCGMMetadata()
+	enkf.SetSensorLifeHours(activeSensor.LifeHours)
+	sensorAgeCap := trackedSensorAgeCapHours(activeSensor)
 	if len(simHistory) > 0 {
 		if t0, err := time.Parse(time.RFC3339, simHistory[0].Timestamp); err == nil {
 			var siteAge, sensorAge float64
@@ -706,7 +720,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 				siteAge = ageHoursAt(allSiteChanges, t0, pumpProfile.SiteLifeHours)
 			}
 			if lastSensor != nil {
-				if age := t0.Sub(lastSensor.Timestamp).Hours(); age > 0 && age <= maxTrackedSensorAgeHours {
+				if age := t0.Sub(lastSensor.Timestamp).Hours(); age > 0 && age <= sensorAgeCap {
 					sensorAge = age
 				}
 			}

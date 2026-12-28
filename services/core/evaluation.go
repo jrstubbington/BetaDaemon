@@ -744,7 +744,7 @@ func evaluateSingleWindow(mConfig struct {
 		// Site cap from the active profile (0 disables site tracking for MDI,
 		// step 2.10); sensor cap is a sensor property (plan step 3.6).
 		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, ActiveDevicesAt(windowStart).Pump.SiteLifeHours)
-		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, maxTrackedSensorAgeHours)
+		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, trackedSensorAgeCapHours(ActiveDevicesAt(windowStart).Sensor))
 		stubModel.InjectBG(startingBG)
 		if !windowStart.IsZero() && len(optMedDoses) > 0 {
 			optimizer.PreseedStimulantPKState(stubModel, windowStart, optMedDoses)
@@ -814,7 +814,7 @@ func evaluateSingleWindow(mConfig struct {
 			return
 		}
 		sm.SiteAgeHours = ageHoursAt(siteChanges, stepTime, ActiveDevicesAt(stepTime).Pump.SiteLifeHours)
-		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, maxTrackedSensorAgeHours)
+		sm.SensorAgeHours = ageHoursAt(sensorChanges, stepTime, trackedSensorAgeCapHours(ActiveDevicesAt(stepTime).Sensor))
 		stepEnd := stepTime.Add(5 * time.Minute)
 		for medDoseIdx < len(rawMedDoses) {
 			dt, err := parseFlexibleTimestamp(rawMedDoses[medDoseIdx].Timestamp)

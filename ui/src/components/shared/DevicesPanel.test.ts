@@ -61,7 +61,7 @@ describe('DevicesPanel markup', () => {
   it('shows cadence, wear-life and onset/peak cue badges', () => {
     expect(html).toContain('Reads 15 min');
     expect(html).toContain('14 d wear');
-    expect(html).toContain('10.5 d wear');
+    expect(html).toContain('10.5 / 15.5 d wear');
     expect(html).toContain('Peak ~60 min');
     expect(html).toContain('Peak ~75 min');
   });
@@ -152,5 +152,57 @@ describe('DevicesPanel save flow', () => {
     await flush();
     expect(onChange).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('boom');
+  });
+
+  it('lets the user switch Dexcom G7 between 10-day and 15-day wear and emits sensor metadata', async () => {
+    const onSensorChange = vi.fn();
+    const g715Meta = { kind: 'cgm', provider: 'dexcom', cadence_min: 5, life_hours: 372, warmup_min: 30, tau_min: 6 };
+    api.saveDevicesProfile.mockResolvedValue(
+      devices({ sensor_preset_id: 'dexcom_g7_15d', sensor: g715Meta }),
+    );
+    await act(async () => {
+      root.render(React.createElement(DevicesPanel, { pumpProfile: DEFAULT_PUMP_PROFILE, onSensorMetaChange: onSensorChange }));
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="dexcom-g7-wear-selector"]')).toBeNull();
+    await act(async () => { card('Dexcom G7').click(); });
+    expect(container.querySelector('[data-testid="dexcom-g7-wear-selector"]')).not.toBeNull();
+    expect(card('10-day sensor').getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => { card('15-day sensor').click(); });
+    expect(card('15-day sensor').getAttribute('aria-checked')).toBe('true');
+    expect(card('Dexcom G7').textContent).toContain('15.5 d wear');
+
+    await act(async () => {
+      Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Save Device Change')!.click();
+    });
+    await flush();
+
+    expect(api.saveDevicesProfile).toHaveBeenCalledWith({
+      pump_preset: 'omnipod-5',
+      formulation: 'fiasp',
+      sensor_preset_id: 'dexcom_g7_15d',
+      effective_from: undefined,
+      notes: undefined,
+    });
+    expect(onSensorChange).toHaveBeenCalledWith(g715Meta);
+  });
+
+  it('restores saved dexcom_g7_15d with both card and 15-day selector checked and Save disabled', async () => {
+    const g715Meta = { kind: 'cgm', provider: 'dexcom', cadence_min: 5, life_hours: 372, warmup_min: 30, tau_min: 6 };
+    api.fetchDevicesProfile.mockResolvedValue(
+      devices({ sensor_preset_id: 'dexcom_g7_15d', sensor: g715Meta }),
+    );
+    await act(async () => {
+      root.render(React.createElement(DevicesPanel, { pumpProfile: DEFAULT_PUMP_PROFILE }));
+    });
+    await flush();
+
+    expect(card('Dexcom G7').getAttribute('aria-checked')).toBe('true');
+    expect(card('Dexcom G7').textContent).toContain('15.5 d wear');
+    expect(card('15-day sensor').getAttribute('aria-checked')).toBe('true');
+    const save = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Save Device Change')!;
+    expect(save.disabled).toBe(true);
   });
 });

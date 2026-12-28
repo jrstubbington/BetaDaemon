@@ -95,6 +95,14 @@ func TestSensorPresetByID(t *testing.T) {
 	if g7.LifeHours != 252 || g7.WarmupMin != 30 {
 		t.Fatalf("G7 preset mismatch: %+v", g7)
 	}
+	g715 := PresetDexcomG715Day()
+	if g715.Provider != "dexcom" || g715.LifeHours != 372 || g715.WarmupMin != 30 || g715.TauMin != 6 || g715.CadenceMin != 5 {
+		t.Fatalf("G7 15-day preset mismatch: %+v", g715)
+	}
+	g715ByID, ok := SensorPresetByID(SensorPresetDexcomG715Day)
+	if !ok || g715ByID != g715 {
+		t.Fatalf("SensorPresetByID(%q) = (%+v, %v), want (%+v, true)", SensorPresetDexcomG715Day, g715ByID, ok, g715)
+	}
 	none, _ := SensorPresetByID(SensorPresetNoCGM)
 	if none.Kind != KindBGM {
 		t.Fatalf("none must be BGM kind, got %+v", none)
