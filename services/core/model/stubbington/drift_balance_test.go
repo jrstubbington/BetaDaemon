@@ -126,25 +126,25 @@ func TestDepletedGlycogenFastingStability(t *testing.T) {
 }
 
 // TestApplyTuningCustomVGFastingEquilibrium verifies that ApplyTuning decouples
-// K1 relative to baseParams.VG rather than a hardcoded 1.88 literal, preserving
+// K1 relative to baseParams.VG rather than a hardcoded literal, preserving
 // fasting equilibrium without double-scaling K1 on custom base VG values.
 func TestApplyTuningCustomVGFastingEquilibrium(t *testing.T) {
 	neutral := []float64{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 1.0}
 
-	// 1. Default VG = 1.88 stays in exact fasting equilibrium.
+	// 1. Default VG = 1.78 stays in exact fasting equilibrium.
 	mDef := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mDef.ApplyTuning(neutral)
 	dDef := mDef.Equations(0, mDef.GetStateVector())
 	if math.Abs(dDef[StateGp]) > 1e-3 || math.Abs(mDef.ComputeIOB()) > 1e-3 {
-		t.Fatalf("default VG=1.88 equilibrium drift: dGp=%.6f IOB=%.6f", dDef[StateGp], mDef.ComputeIOB())
+		t.Fatalf("default VG=%.2f equilibrium drift: dGp=%.6f IOB=%.6f", DefaultVG, dDef[StateGp], mDef.ComputeIOB())
 	}
 
 	// 2. Scaling default VG -> 1.70 via params[9] preserves K1*VG flux and fasting equilibrium.
 	custom := append([]float64(nil), neutral...)
-	custom[9] = 1.70 / 1.88
+	custom[9] = 1.70 / DefaultVG
 	mScaled := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mScaled.ApplyTuning(custom)
-	wantK1 := 0.065 * (1.88 / 1.70)
+	wantK1 := DefaultK1 * (DefaultVG / 1.70)
 	if math.Abs(mScaled.Params.VG-1.70) > 1e-9 {
 		t.Fatalf("scaled VG = %.9f, want 1.70", mScaled.Params.VG)
 	}
@@ -157,7 +157,7 @@ func TestApplyTuningCustomVGFastingEquilibrium(t *testing.T) {
 	}
 
 	// 3. Re-applying neutral params[9]=1.0 on a model whose baseParams.VG is already 1.70
-	// must NOT double-scale K1 against a hardcoded 1.88 reference.
+	// must NOT double-scale K1 against a hardcoded reference.
 	mCustomBase := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
 	mCustomBase.Params.VG = 1.70
 	mCustomBase.Params.K1 = wantK1

@@ -175,6 +175,15 @@ type StubbingtonParameters struct {
 	AFotfIR        float64 // Feet-on-the-Floor peripheral IR amplitude [0.0, 0.50]
 }
 
+// Default glucose distribution, exchange, and CGM lag constants calibrated
+// under S3_Km62_Cap16_VG178_Gut15. DefaultK1 * DefaultVG preserves the exact
+// 0.065 * 1.88 plasma-to-tissue equilibrium flux.
+const (
+	DefaultVG     = 1.78
+	DefaultK1     = 0.065 * 1.88 / DefaultVG
+	DefaultTauCGM = 7.0
+)
+
 // NewStubbingtonModel creates a new model with default T1D literature parameters.
 func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64) *StubbingtonModel {
 	m := &StubbingtonModel{
@@ -189,11 +198,11 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 
 	p := &m.Params
 	p.BW = weight
-	p.VG = 1.88
+	p.VG = DefaultVG
 	p.VI = 0.05
 	p.Gpb = fastingBG
 	p.Ipb = 4.5
-	p.K1 = 0.065
+	p.K1 = DefaultK1
 	p.K2 = 0.079
 
 	// Insulin kinetics
@@ -214,7 +223,7 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.B = 0.80
 	p.C = 0.13
 	p.F = 0.90 // Hepatic first-pass extraction: ~10% of ingested glucose is extracted by the liver
-	p.BaseKabs = 0.057
+	p.BaseKabs = 0.057 * 1.12
 
 	// Fat/protein stream defaults (unbraked base rates; coupled to pyloric gate in ComputeDerivatives)
 	p.KemptFat = 0.016
@@ -269,11 +278,11 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Grounded to Dalla Man 2007/2014 whole-body Vmx across muscle (~82%, DeFronzo 1985)
 	// and adipose (~18%), co-centered 0.90x with uncapped luminal microvascular
 	// capillary recruitment (StateCapillaryPerf, MI50_v90) so ISM=1.00x stays neutral.
-	p.VmxMuscle = 0.0558
+	p.VmxMuscle = 0.0558 * 0.99018
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.08    // mg/kg/min basal
-	p.VmxAdipose = 0.0126 // Adipose insulin scaling (co-centered 0.90x with StateCapillaryPerf)
+	p.VmAdipose = 0.08             // mg/kg/min basal
+	p.VmxAdipose = 0.0126 * 0.99018 // Adipose insulin scaling (co-centered with S3_Km62_Cap16_VG178_Gut15)
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
@@ -297,8 +306,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Insulin absorption (calibrated at neutral KtrMult = 1.00 to clinical Fiasp clamp:
 	// t_max(I) ≈ 40–45 min, t_max(Uid) ≈ 55–65 min; conventional aspart without
 	// niacinamide lands near t_max(I) ≈ 55–60 min, t_max(Uid) ≈ 75–85 min).
-	p.BaseKtr = 0.034238
-	p.FiaspKtr = 0.040545
+	p.BaseKtr = DefaultBaseKtr
+	p.FiaspKtr = DefaultFiaspKtr
 	p.Kn = 0.05 // Niacinamide SC clearance rate (1/min), t½ = ln(2)/0.05 ≈ 13.9 min
 	p.KLymph = 0.010 // H7 biphasic tail: slightly slower lymphatic drainage (τ=100m)
 	p.Kdeg = 0.003
@@ -323,8 +332,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.CortisolTauDown = 60.0  // 1 hour to clear when insulin returns
 	p.CortisolGain = 1.0      // +100% EGP (doubles basal EGP to ~4.0) to match renal excretion
 
-	// Sensor (modern Dexcom G6/G7 interstitial lag ~8 min)
-	p.TauCGM = 8.0
+	// Sensor (modern Dexcom G6/G7 interstitial lag calibrated under S3)
+	p.TauCGM = DefaultTauCGM
 
 	// TEF
 	p.TEFGain = 0.10
@@ -551,11 +560,13 @@ func (m *StubbingtonModel) steadyStateTissueGlucose(gp, xGlut4 float64) float64 
 
 	effKmMuscle := p.KmMuscle * KmMuscleScale
 	vmxMuscleMatched := vmxMuscle * (effKmMuscle + kmMuscleRefGt110) / (p.KmMuscle + kmMuscleRefGt110)
+	effKmAdipose := p.KmAdipose * KmAdiposeScale
+	adipMatch := (effKmAdipose + kmMuscleRefGt110) / (p.KmAdipose + kmMuscleRefGt110)
 
 	gt := p.K1 * gp / p.K2
 	for iter := 0; iter < 15; iter++ {
 		uidMuscle := p.VmMuscle*gt/(150.0+gt) + vmxMuscleMatched*gt/(effKmMuscle+gt)
-		uidAdipose := (p.VmAdipose + vmxAdipose) * gt / (p.KmAdipose + gt)
+		uidAdipose := (p.VmAdipose + vmxAdipose) * adipMatch * gt / (effKmAdipose + gt)
 		nextGt := (p.K1*gp - (uidMuscle + uidAdipose)) / p.K2
 		if nextGt < 0 {
 			nextGt = 0
@@ -674,13 +685,8 @@ func (m *StubbingtonModel) ComputeBasalDepotPmol() (depotPmol, ipSS, ilSS float6
 	fFast := 1.0
 	fSlow := 0.0
 	if m.Insulin.EnableDualPathway {
-		if m.Insulin.EnableNiacinamide {
-			fFast = 0.80
-			fSlow = 0.20
-		} else {
-			fFast = 0.80
-			fSlow = 0.20
-		}
+		fFast = DualPathwayFastFrac
+		fSlow = DualPathwaySlowFrac
 	}
 	kLymph := p.KLymph
 	if kLymph <= 0 {
@@ -1060,13 +1066,8 @@ func (m *StubbingtonModel) InitializeFastingState() {
 	fFast := 1.0
 	fSlow := 0.0
 	if m.Insulin.EnableDualPathway {
-		if m.Insulin.EnableNiacinamide {
-			fFast = 0.80
-			fSlow = 0.20
-		} else {
-			fFast = 0.80
-			fSlow = 0.20
-		}
+		fFast = DualPathwayFastFrac
+		fSlow = DualPathwaySlowFrac
 	}
 	kLymph := p.KLymph
 	if kLymph <= 0 {
@@ -1741,7 +1742,7 @@ func (m *StubbingtonModel) ApplyTuning(params []float64) {
 	// p[9] = VG Multiplier — applied to the base value (idempotent)
 	vgRef := b.VG
 	if vgRef <= 0 {
-		vgRef = 1.88
+		vgRef = DefaultVG
 	}
 	if len(params) >= 10 {
 		p.VG = b.VG * params[9]

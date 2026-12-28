@@ -10,15 +10,16 @@ import (
 func TestCapillarySaturationFactorAndConservedMass(t *testing.T) {
 	ctx := &StepContext{BW: 81.87}
 
-	// Verify exact Michaelis-Menten saturation on the terminal SC exit pool (T5 + T3).
+	// Verify exact Michaelis-Menten saturation on the terminal SC exit pool (T5 + T3)
+	// against CapillarySatKmU = 16.0.
 	for _, tc := range []struct {
 		poolU    float64
 		wantMult float64
 	}{
 		{0.0, 1.0},
-		{5.0, 1.0 / 1.5},
-		{10.0, 0.50},
-		{20.0, 1.0 / 3.0},
+		{8.0, 1.0 / 1.5},
+		{16.0, 0.50},
+		{32.0, 1.0 / 3.0},
 	} {
 		m := NewStubbingtonModel(ctx.BW, 110.0, 1.1, 360.0)
 		m.Insulin.Kdeg = 0.0
@@ -122,7 +123,7 @@ func TestH7BiphasicTailSteadyState(t *testing.T) {
 			t.Errorf("non-zero basal steady-state derivative at state[%d]: %.9f", idx, d[idx])
 		}
 	}
-	// Verify fSlow = 0.20 routing directly from T3 exit into TLymph.
+	// Verify fSlow = DualPathwaySlowFrac (0.12) routing directly from T3 exit into TLymph.
 	m.Insulin.Kdeg = 0.0
 	for _, idx := range []int{StateT1, StateT2, StateT3, StateT4, StateT5, StateTLymph, StateNia} {
 		m.State[idx] = 0.0
@@ -131,7 +132,7 @@ func TestH7BiphasicTailSteadyState(t *testing.T) {
 	ctx := &StepContext{BW: m.Params.BW}
 	_, dPulse := m.Insulin.ComputeDerivatives(m.State, ctx, 0.0)
 	exitT3 := -dPulse[StateT3]
-	if exitT3 <= 0 || math.Abs(dPulse[StateTLymph]/exitT3-0.20) > 1e-9 {
-		t.Fatalf("expected fSlow=0.20 into StateTLymph, got %.9f (dTLymph=%.6f exitT3=%.6f)", dPulse[StateTLymph]/exitT3, dPulse[StateTLymph], exitT3)
+	if exitT3 <= 0 || math.Abs(dPulse[StateTLymph]/exitT3-DualPathwaySlowFrac) > 1e-9 {
+		t.Fatalf("expected fSlow=%.2f into StateTLymph, got %.9f (dTLymph=%.6f exitT3=%.6f)", DualPathwaySlowFrac, dPulse[StateTLymph]/exitT3, dPulse[StateTLymph], exitT3)
 	}
 }

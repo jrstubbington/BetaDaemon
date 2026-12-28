@@ -6,8 +6,8 @@ import (
 )
 
 func TestKmMuscleMatchedAtBG110AndSharpensHighBG(t *testing.T) {
-	if math.Abs(KmMuscleScale-0.65) > 1e-12 {
-		t.Fatalf("KmMuscleScale = %.4f, want 0.65", KmMuscleScale)
+	if math.Abs(KmMuscleScale-(0.65*0.62)) > 1e-12 {
+		t.Fatalf("KmMuscleScale = %.6f, want %.6f", KmMuscleScale, 0.65*0.62)
 	}
 
 	evalAtGt := func(gt float64) (got, unscaled float64) {

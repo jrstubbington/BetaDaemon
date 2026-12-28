@@ -226,10 +226,11 @@ const (
 	HighXRecruitmentGain    = 0.25
 	HighXRecruitmentHalfSat = 150.0
 
-	// KmMuscleScale lowers muscle GLUT4 Michaelis-Menten half-saturation to steepen
-	// clearance below BG=110 (matched identically at BG=110) while mildly softening
-	// extreme hyperglycemic uptake.
-	KmMuscleScale    = 0.65
+	// KmMuscleScale and KmAdiposeScale lower GLUT4 Michaelis-Menten half-saturation
+	// (0.62x refinement on top of the 0.65x muscle baseline, matched identically at
+	// BG=110) to sharpen low-BG clearance and soften extreme hyperglycemic uptake.
+	KmMuscleScale    = 0.65 * 0.62
+	KmAdiposeScale   = 0.62
 	kmMuscleRefGt110 = 110.0 * 1.88 * (0.065 / 0.079)
 
 	// Hill-2 Randle cycle / MIIR constants (R1 SteepFFA): neutral below 450 mg/dL,
@@ -503,7 +504,7 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	UidMuscleBasal := d.VmMuscle * Gt / (KmGlut1 + Gt)
 
 	// Insulin-dependent disposal: GLUT4 vesicles have much higher capacity.
-	// Uses KmMuscle scaled by KmMuscleScale (0.65x) with Vmx matched at BG=110
+	// Uses KmMuscle scaled by KmMuscleScale (0.65*0.62x) with Vmx matched at BG=110
 	// so normoglycemic disposal is unchanged (stronger clearance <110, softer >110).
 	effKmMuscle := d.KmMuscle * KmMuscleScale
 	vmxMatched := effectiveVmxMuscle * (effKmMuscle + kmMuscleRefGt110) / (d.KmMuscle + kmMuscleRefGt110)
@@ -519,13 +520,15 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	UidMuscle := UidMuscleBasal + UidMuscleInsulin
 
 	// ─── ADIPOSE DISPOSAL ───────────────────────────────────────────────
-	// Same cascade (XGlut4) but smaller Vmax and different Km.
-	// Adipose GLUT4 density is lower than muscle (Shepherd & Kahn 1999).
-	adiposeDisposalRate := d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*randleBrake*podEffMult*neatMult*primingMult
+	// Same cascade (XGlut4) but smaller Vmax and different Km, scaled by
+	// KmAdiposeScale with matching at BG=110 (Gt = kmMuscleRefGt110).
+	effKmAdipose := d.KmAdipose * KmAdiposeScale
+	adipMatch := (effKmAdipose + kmMuscleRefGt110) / (d.KmAdipose + kmMuscleRefGt110)
+	adiposeDisposalRate := (d.VmAdipose + personalizedVmxAdipose*saturatedX*circadianFactor*randleBrake*podEffMult*neatMult*primingMult) * adipMatch
 	if adiposeDisposalRate < 0 {
 		adiposeDisposalRate = 0
 	}
-	UidAdipose := adiposeDisposalRate * Gt / (d.KmAdipose + Gt)
+	UidAdipose := adiposeDisposalRate * Gt / (effKmAdipose + Gt)
 
 	// ─── BRAIN/CNS DISPOSAL ─────────────────────────────────────────────
 	// Fixed rate — GLUT1/GLUT3 are constitutively expressed.

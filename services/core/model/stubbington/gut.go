@@ -140,8 +140,8 @@ const (
 	PureLiquidViscZero       = 0.26
 	PureLiquidStoFatFullG    = 3.0
 	PureLiquidStoFatZeroG    = 8.0
-	LiquidPhaseTransitK      = 0.08
-	LiquidPhaseEmptyingK     = 0.07
+	LiquidPhaseTransitK      = 0.08 * 1.18
+	LiquidPhaseEmptyingK     = 0.07 * 1.18
 	LiquidPhaseFatHalfSatG   = 12.0
 	LiquidPhaseFatBrakeFloor = 0.20
 )

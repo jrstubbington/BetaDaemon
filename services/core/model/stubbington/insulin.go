@@ -72,9 +72,21 @@ const DefaultMonomerFraction = 0.60
 // subcutaneous capillary transport saturation on the terminal exit pool
 // (T5 + T2 in 2-tank hexamer mode, T5 + T3 in 3-tank mode), replacing
 // the empirical fractal depot exponent with a local, mass-conserving law.
+// DualPathwaySlowFrac/FastFrac, DeepDepot*, and Default*Ktr reflect the
+// S3_Km62_Cap16_VG178_Gut15 bandwidth calibration.
 const (
-	CapillarySatKmU    = 10.0
+	CapillarySatKmU    = 16.0
 	CapillarySatKmPmol = CapillarySatKmU * 6000.0
+
+	DualPathwaySlowFrac = 0.12
+	DualPathwayFastFrac = 1.0 - DualPathwaySlowFrac
+
+	DeepDepotThresholdPmol = 18000.0 // 3.0U threshold (18,000 pmol)
+	DeepDepotSpanPmol      = 84000.0
+	DeepDepotMaxFrac       = 0.125
+
+	DefaultBaseKtr  = 0.034238 * 1.05
+	DefaultFiaspKtr = 0.040545 * 1.05
 )
 
 func (ins *InsulinSubsystem) monomerFraction() float64 {
@@ -114,7 +126,7 @@ type FormulationPreset struct {
 func PresetFiasp() FormulationPreset {
 	return FormulationPreset{
 		Name: "fiasp", EnableNiacinamide: true,
-		BaseKtr: 0.034238, FiaspKtr: 0.040545, MonomerFraction: DefaultMonomerFraction,
+		BaseKtr: DefaultBaseKtr, FiaspKtr: DefaultFiaspKtr, MonomerFraction: DefaultMonomerFraction,
 	}
 }
 
@@ -122,7 +134,7 @@ func PresetFiasp() FormulationPreset {
 // niacinamide). Design default: the Fiasp BaseKtr, which the model comments
 // identify as conventional aspart.
 func PresetNovolog() FormulationPreset {
-	return FormulationPreset{Name: "novolog", BaseKtr: 0.034238, FiaspKtr: 0.034238}
+	return FormulationPreset{Name: "novolog", BaseKtr: DefaultBaseKtr, FiaspKtr: DefaultBaseKtr}
 }
 
 // PresetHumalog returns a conventional insulin lispro preset (no
@@ -236,13 +248,8 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	fFast := 1.0
 	fSlow := 0.0
 	if ins.EnableDualPathway {
-		if ins.EnableNiacinamide {
-			fFast = 0.80 // 80% fast capillary / 20% slow lymphatic for Fiasp (H7)
-			fSlow = 0.20
-		} else {
-			fFast = 0.80 // 80% fast capillary for standard aspart
-			fSlow = 0.20
-		}
+		fFast = DualPathwayFastFrac
+		fSlow = DualPathwaySlowFrac
 	}
 
 	kLymph := ins.KLymph
@@ -263,12 +270,12 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	// A massive injection forces insulin deep into the subcutaneous tissue, where it is trapped 
 	// (surface area to volume ratio) and slowly leaks out over 5-6 hours.
 	deepFraction := 0.0
-	if totalDepot > 18000.0 { // 3.0U threshold (18,000 pmol)
-		deepFraction = (totalDepot - 18000.0) / 42000.0 // scales up to max at ~10U
+	if totalDepot > DeepDepotThresholdPmol {
+		deepFraction = (totalDepot - DeepDepotThresholdPmol) / DeepDepotSpanPmol
 		if deepFraction < 0.0 {
 			deepFraction = 0.0
-		} else if deepFraction > 0.25 {
-			deepFraction = 0.25 // Max 25% of hexamers trapped in deep tissue (leaves 75% for the main peak)
+		} else if deepFraction > DeepDepotMaxFrac {
+			deepFraction = DeepDepotMaxFrac
 		}
 	}
 	

@@ -13,21 +13,24 @@ func sensorDeriv(m *StubbingtonModel, age float64) float64 {
 	return m.Sensor.ComputeDerivatives(st, 140, &StepContext{SensorAgeHours: age})
 }
 
-// Default model and the Dexcom G6 preset (240 h, tau 8 = model default) must
-// be bit-identical at every sensor age.
+// Default model uses S3-calibrated TauCGM = 7.0 min; the Dexcom G6 preset
+// explicitly applies TauMin = 8.0 min while sharing the 240 h biofouling ramp.
 func TestSensorDefaultAndG6PresetBitIdentical(t *testing.T) {
 	def := NewStubbingtonModel(80, 110, 1.0, 360)
 	g6 := NewStubbingtonModel(80, 110, 1.0, 360)
 	g6.ApplySensorMetadata(glucose.PresetDexcomG6())
-	for _, age := range []float64{0, 1, 100, 168, 168.5, 200, 240, 276, 300, 400} {
-		a, b := sensorDeriv(def, age), sensorDeriv(g6, age)
-		if math.Float64bits(a) != math.Float64bits(b) {
-			t.Errorf("age %.1f: default %v != G6 %v", age, a, b)
-		}
+	if got, want := def.Sensor.TauCGM, DefaultTauCGM; math.Abs(got-want) > 1e-15 {
+		t.Fatalf("default TauCGM = %v want %v", got, want)
 	}
-	// Legacy literals preserved without a preset.
-	if got, want := sensorDeriv(def, 240), 40.0/(8.0+10.0*1.0); math.Abs(got-want) > 1e-15 {
-		t.Errorf("legacy biofouling at 240h = %v want %v", got, want)
+	if got, want := g6.Sensor.TauCGM, 8.0; math.Abs(got-want) > 1e-15 {
+		t.Fatalf("G6 TauCGM = %v want %v", got, want)
+	}
+	// Legacy biofouling ramp at 240h (10d) adds +10.0 min to each sensor's base tau.
+	if got, want := sensorDeriv(def, 240), 40.0/(DefaultTauCGM+10.0*1.0); math.Abs(got-want) > 1e-15 {
+		t.Errorf("default biofouling at 240h = %v want %v", got, want)
+	}
+	if got, want := sensorDeriv(g6, 240), 40.0/(8.0+10.0*1.0); math.Abs(got-want) > 1e-15 {
+		t.Errorf("G6 biofouling at 240h = %v want %v", got, want)
 	}
 	if def.Sensor.LifeHours != 0 || def.Sensor.WarmupMin != 0 {
 		t.Errorf("default sensor must have no preset fields")
@@ -73,7 +76,7 @@ func TestSensorPresetApplied(t *testing.T) {
 	// Unset fields change nothing.
 	u := NewStubbingtonModel(80, 110, 1.0, 360)
 	u.ApplySensorPreset(SensorPreset{})
-	if u.Sensor.TauCGM != 8 || u.Sensor.LifeHours != 0 {
+	if u.Sensor.TauCGM != DefaultTauCGM || u.Sensor.LifeHours != 0 {
 		t.Errorf("empty preset altered defaults: %+v", u.Sensor)
 	}
 }

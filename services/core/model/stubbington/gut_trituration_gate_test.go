@@ -16,11 +16,11 @@ func TestGastricTriturationGateInitialLagAndAntralAcceleration(t *testing.T) {
 	if math.Abs(mDef.Gut.ProteinGNGFraction-0.35) > 1e-12 {
 		t.Fatalf("expected wired Gut.ProteinGNGFraction=0.35, got %.6f", mDef.Gut.ProteinGNGFraction)
 	}
-	if math.Abs(mDef.Params.BaseKtr-0.034238) > 1e-12 || math.Abs(mDef.Insulin.BaseKtr-0.034238) > 1e-12 {
-		t.Fatalf("expected default BaseKtr=0.034238 (params=%.6f insulin=%.6f)", mDef.Params.BaseKtr, mDef.Insulin.BaseKtr)
+	if math.Abs(mDef.Params.BaseKtr-DefaultBaseKtr) > 1e-12 || math.Abs(mDef.Insulin.BaseKtr-DefaultBaseKtr) > 1e-12 {
+		t.Fatalf("expected default BaseKtr=%.6f (params=%.6f insulin=%.6f)", DefaultBaseKtr, mDef.Params.BaseKtr, mDef.Insulin.BaseKtr)
 	}
-	if math.Abs(mDef.Params.FiaspKtr-0.040545) > 1e-12 || math.Abs(mDef.Insulin.FiaspKtr-0.040545) > 1e-12 {
-		t.Fatalf("expected default FiaspKtr=0.040545 (params=%.6f insulin=%.6f)", mDef.Params.FiaspKtr, mDef.Insulin.FiaspKtr)
+	if math.Abs(mDef.Params.FiaspKtr-DefaultFiaspKtr) > 1e-12 || math.Abs(mDef.Insulin.FiaspKtr-DefaultFiaspKtr) > 1e-12 {
+		t.Fatalf("expected default FiaspKtr=%.6f (params=%.6f insulin=%.6f)", DefaultFiaspKtr, mDef.Params.FiaspKtr, mDef.Insulin.FiaspKtr)
 	}
 	if math.Abs(mDef.Params.FracSlow-0.0) > 1e-12 || math.Abs(mDef.Disposal.FracSlow-0.0) > 1e-12 {
 		t.Fatalf("expected default FracSlow=0.0 (params=%.6f disposal=%.6f)", mDef.Params.FracSlow, mDef.Disposal.FracSlow)
