@@ -478,7 +478,7 @@ func snapshotModelDiagnostics(sm *stubbington.StubbingtonModel, cfg modifierAudi
 	}
 	circ := 1.0
 	if !cfg.NoCircadianIS && sm.Disposal.EnableCircadianInsulinSens && hour >= 0 {
-		circ = stubbington.CircadianInsulinSensFactor(hour, 20.0, 0.10)
+		circ = stubbington.CircadianInsulinSensFactor(hour, stubbington.CircadianInsulinSensPeakHour, stubbington.CircadianInsulinSensAmp)
 	}
 	cob := (sm.State[stubbington.StateQsto1Carb] + sm.State[stubbington.StateQsto1_Antrum] +
 		sm.State[stubbington.StateQsto_LipidBound] + sm.State[stubbington.StateQsto2Carb] +

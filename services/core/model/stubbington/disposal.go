@@ -197,6 +197,13 @@ const (
 	NEATSensActivityHalfSat = 0.025
 )
 
+// CircadianInsulinSensPeakHour and CircadianInsulinSensAmp define the peripheral
+// insulin sensitivity circadian rhythm (peak at 22:00 local, nadir at 10:00, ±10%).
+const (
+	CircadianInsulinSensPeakHour = 22.0
+	CircadianInsulinSensAmp      = 0.10
+)
+
 // IpbAdaptMaxMult caps the adaptive disposal zero-point (StateIpbAdapt) at
 // 1.85x fasting basal Ipb with anti-windup, preventing runaway 2.0-2.44x
 // multi-day insulin dead-zones while leaving fasting equilibrium invariant.
@@ -409,8 +416,8 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	// ─── Circadian Modulation of Insulin Sensitivity ────────────────────
 	circadianFactor := 1.0
 	if d.EnableCircadianInsulinSens && ctx.WallClockHour >= 0 {
-		// T1D dawn-phenomenon profile (Hinshaw 2013): -10% AM sensitivity nadir (~8 AM), +10% PM peak (~8 PM).
-		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, 20.0, 0.10)
+		// T1D dawn-phenomenon profile (Circ_Shift22): -10% AM sensitivity nadir (~10 AM), +10% PM peak (~10 PM).
+		circadianFactor = CircadianInsulinSensFactor(ctx.WallClockHour, CircadianInsulinSensPeakHour, CircadianInsulinSensAmp)
 	}
 
 	// ─── GLUT4 Saturation (shared between muscle and adipose) ───────────

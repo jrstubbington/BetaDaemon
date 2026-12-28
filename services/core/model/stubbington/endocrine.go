@@ -21,6 +21,11 @@ import "math"
 //     epinephrine on glucose production and clearance in man." J Clin Invest.
 //   - Sacca L et al. 1982. "Role of epinephrine in glucose homeostasis." Diabetes.
 
+// CortisolDKAInsulinRatioThreshold gates DKA starvation cortisol buildup to true
+// severe insulin deficiency (I < 0.40 * Ipb), preventing routine euglycemic OP5
+// AutoBasal reductions (0.40 <= I/Ipb < 1.0) from injecting phantom cortisol EGP.
+const CortisolDKAInsulinRatioThreshold = 0.40
+
 // EndocrineSubsystem holds parameters for counter-regulatory hormone dynamics.
 type EndocrineSubsystem struct {
 	// Glucagon
@@ -277,13 +282,12 @@ func (e *EndocrineSubsystem) ComputeDerivatives(state []float64,
 	cortisol := state[StateCortisol]
 	dCortisol := 0.0
 	
-	if insulinRatio < 1.0 {
-		// Insulin deficient: build up cortisol
-		// The drive is proportional to the deficiency (0 to 1)
-		deficiency := 1.0 - insulinRatio
+	if insulinRatio < CortisolDKAInsulinRatioThreshold {
+		// Severe insulin deficiency (DKA starvation): build up cortisol
+		deficiency := (CortisolDKAInsulinRatioThreshold - insulinRatio) / CortisolDKAInsulinRatioThreshold
 		dCortisol = (deficiency - cortisol) / e.CortisolTauUp
 	} else {
-		// Insulin sufficient: clear cortisol
+		// Insulin sufficient for routine basal/AutoSuspend modulation: clear cortisol
 		dCortisol = -cortisol / e.CortisolTauDown
 	}
 	derivs[StateCortisol] = dCortisol

@@ -85,8 +85,8 @@ func TestLiverSubIpbAutoSuspendStepResponse(t *testing.T) {
 			peakMin = min
 		}
 	}
-	if maxDEGP < 1.8 || maxDEGP > 2.3 {
-		t.Fatalf("expected max dEGP in [1.8, 2.3] g/h, got %+.3f g/h @ %dm", maxDEGP, peakMin)
+	if maxDEGP < 1.70 || maxDEGP > 2.30 {
+		t.Fatalf("expected max dEGP in [1.70, 2.30] g/h, got %+.3f g/h @ %dm", maxDEGP, peakMin)
 	}
 	if peakMin < 35 || peakMin > 55 {
 		t.Fatalf("expected max dEGP peak in [35, 55] min, got %dm (%+.3f g/h)", peakMin, maxDEGP)
@@ -114,8 +114,9 @@ func TestLiverSubIpbAutoSuspendStepResponse(t *testing.T) {
 		}
 	}
 	bite := maxBG - 110.0
-	if bite < 5.5 || bite > 7.5 {
-		t.Fatalf("expected free-BG suspend bite in [5.5, 7.5] mg/dL, got %.2f mg/dL (maxBG=%.2f)", bite, maxBG)
+	// Lower bound widened from 5.5 -> 4.5 after gating cortisol at IR < 0.40 (removing phantom cortisol boost during 30m suspend).
+	if bite < 4.5 || bite > 7.5 {
+		t.Fatalf("expected free-BG suspend bite in [4.5, 7.5] mg/dL, got %.2f mg/dL (maxBG=%.2f)", bite, maxBG)
 	}
 }
 
