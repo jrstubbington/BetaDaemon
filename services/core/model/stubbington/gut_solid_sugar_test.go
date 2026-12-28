@@ -144,3 +144,82 @@ func TestSolidSugarAqueousRouting12hMassConservation(t *testing.T) {
 		}
 	}
 }
+
+func TestSolidSugarAqueousRoutingStackedOverPriorFatUniform(t *testing.T) {
+	cases := []struct {
+		name        string
+		c, s, f, p  float64
+		fib, gi     float64
+		visc        float64
+		matrixValid bool
+	}{
+		{"fruit_snacks_032", 17.0, 10.0, 0.0, 1.0, 0.0, 80.0, 0.32, true},
+		{"crunch_berries_untagged", 68.0, 34.0, 4.0, 4.0, 2.0, 75.0, 0.0, false},
+	}
+
+	for _, tc := range cases {
+		// Empty stomach baseline.
+		mEmpty := NewStubbingtonModel(83.90, 110.0, 1.1, 360.0)
+		// Stacked on 50g prior gastric fat.
+		mStack := NewStubbingtonModel(83.90, 110.0, 1.1, 360.0)
+		mStack.State[StateQstoFat] = 50000.0
+		if tc.matrixValid {
+			mEmpty.AddMealWithViscosity(tc.c, tc.s, tc.f, tc.p, tc.fib, tc.gi, tc.visc, "llm_off")
+			mStack.AddMealWithViscosity(tc.c, tc.s, tc.f, tc.p, tc.fib, tc.gi, tc.visc, "llm_off")
+		} else {
+			mEmpty.AddMeal(tc.c, tc.s, tc.f, tc.p, tc.fib, tc.gi)
+			mStack.AddMeal(tc.c, tc.s, tc.f, tc.p, tc.fib, tc.gi)
+		}
+
+		wantLiq := expectedSolidSugarLiqMg(tc.c, tc.s, tc.f, tc.p, tc.fib, tc.visc, tc.matrixValid)
+		if math.Abs(mStack.State[StateQstoLiqCarb]-wantLiq) > 1e-6 {
+			t.Errorf("%s stacked: StateQstoLiqCarb=%.4f mg, want uniform P2b_Sug45 %.4f mg (no 50%% jump)",
+				tc.name, mStack.State[StateQstoLiqCarb], wantLiq)
+		}
+		if math.Abs(mStack.State[StateQstoLiqCarb]-mEmpty.State[StateQstoLiqCarb]) > 1e-6 {
+			t.Errorf("%s: stacked (%.4f) != empty-stomach (%.4f) aqueous sugar routing",
+				tc.name, mStack.State[StateQstoLiqCarb], mEmpty.State[StateQstoLiqCarb])
+		}
+		if mStack.State[StateQsto2Carb] != 0.0 || mStack.State[StateQstoLiq2Carb] != 0.0 {
+			t.Errorf("%s stacked: expected zero Q2/Liq2 teleportation, got Q2=%.4f Liq2=%.4f",
+				tc.name, mStack.State[StateQsto2Carb], mStack.State[StateQstoLiq2Carb])
+		}
+
+		// Zero-sugar invariance on stacked meal.
+		mZero := NewStubbingtonModel(83.90, 110.0, 1.1, 360.0)
+		mZero.State[StateQstoFat] = 50000.0
+		if tc.matrixValid {
+			mZero.AddMealWithViscosity(tc.c, 0.0, tc.f, tc.p, tc.fib, tc.gi, tc.visc, "llm_off")
+		} else {
+			mZero.AddMeal(tc.c, 0.0, tc.f, tc.p, tc.fib, tc.gi)
+		}
+		if mZero.State[StateQstoLiqCarb] != 0.0 || mZero.State[StateQstoLiq2Carb] != 0.0 {
+			t.Errorf("%s stacked zero-sugar entered liquid pools: liq1=%.4f liq2=%.4f",
+				tc.name, mZero.State[StateQstoLiqCarb], mZero.State[StateQstoLiq2Carb])
+		}
+
+		// 12h carb mass conservation on stacked meal.
+		scratch := solver.NewScratchBuffer(NumStates)
+		absorbedG := 0.0
+		fBio := mStack.Gut.F
+		if fBio <= 0 {
+			fBio = 0.90
+		}
+		const dt = 0.5
+		for i := 0; i < int(720.0/dt); i++ {
+			portalOutMgPerMin := mStack.Gut.KPortal * mStack.State[StateGPortal]
+			absorbedG += (portalOutMgPerMin / fBio) * dt / 1000.0
+			next := solver.IntegrateFast(0, mStack.State, dt, mStack.EquationsInto, scratch)
+			copy(mStack.State, next)
+			mStack.AdvanceForcingClocks(dt)
+		}
+		remG := (mStack.State[StateQsto1Carb] + mStack.State[StateQsto1_Antrum] + mStack.State[StateQsto_LipidBound] +
+			mStack.State[StateQsto2Carb] + mStack.State[StateQstoLiqCarb] + mStack.State[StateQstoLiq2Carb] +
+			mStack.State[StateQgutCarb] + mStack.State[StateGPortal]/fBio) / 1000.0
+		totG := absorbedG + remG
+		if math.Abs(totG-tc.c) > 0.1 {
+			t.Errorf("%s stacked: 12h carb mass mismatch: absorbed=%.3fg rem=%.3fg total=%.3fg want=%.3fg",
+				tc.name, absorbedG, remG, totG, tc.c)
+		}
+	}
+}

@@ -45,18 +45,14 @@ func TestLowFatPhaseSepOverPriorGastricFat(t *testing.T) {
 	)
 	m.AddMeal(carbs, sugars, fat, prot, fiber, 75.0)
 
-	// Recompute exact expected unentrained sugar mass using the same formula as AddMealWithMealContext.
-	complexCarbs := carbs - sugars
-	solidG := math.Max(0.0, complexCarbs+fat+prot+fiber)
-	entrainFrac := 0.65 * (solidG / (solidG + 25.0)) * (0.40 + 0.60*(fat/(fat+15.0)))
-	unentrainedSugar := sugars * (1.0 - entrainFrac)
-	wantLiqMg := unentrainedSugar * LowFatPriorFatLiquidSugarFrac * 1000.0
+	// Expect uniform P2b_Sug45 viscosity/fat-attenuated routing (no legacy 50% stacked override).
+	wantLiqMg := expectedSolidSugarLiqMg(carbs, sugars, fat, prot, fiber, 0.0, false)
 
 	if got := m.State[StateQsto2Carb]; got != 0.0 {
 		t.Fatalf("prior-fat low-fat meal teleported %.4f mg into StateQsto2Carb, want 0.0", got)
 	}
 	if math.Abs(m.State[StateQstoLiqCarb]-wantLiqMg) > 1e-6 {
-		t.Fatalf("prior-fat low-fat meal StateQstoLiqCarb = %.4f mg, want %.4f mg (50%% of unentrained sugar)",
+		t.Fatalf("prior-fat low-fat meal StateQstoLiqCarb = %.4f mg, want uniform P2b_Sug45 %.4f mg",
 			m.State[StateQstoLiqCarb], wantLiqMg)
 	}
 	if m.Gut.LowFatCarbConstraintFloor != 0.0 {

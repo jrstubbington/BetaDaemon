@@ -101,10 +101,6 @@ const (
 	LowFatCarbConstraintFloorMax = 0.65
 	LowFatPriorFatThresholdG     = 10.0
 	LowFatFloorFadeHalfSatG      = 5.0
-	// LowFatPriorFatLiquidSugarFrac is the fraction of unentrained simple sugars
-	// from a low-fat/low-protein meal ingested over pre-existing gastric fat that
-	// channels along the Magenstrasse into the 2-stage liquid cascade (StateQstoLiqCarb).
-	LowFatPriorFatLiquidSugarFrac = 0.50
 )
 
 // LipidBoundReleaseScale multiplies the lipid-bound carb release rate back into
@@ -576,17 +572,11 @@ func (g *GutSubsystem) addMealWithMealContextOpts(state []float64, totalCarbs, s
 	solidFreeSugar := 0.0
 	if isFreeLiquid {
 		liquidSugar = unentrainedSugar
-	} else if isLowFatLowProtMeal && hasPriorMealFat {
-		// Gastric channeling (Magenstrasse): aqueous sugars from a low-fat/low-protein
-		// meal ingested over a pre-existing solid/fat bolus partially bypass the fundus
-		// into the 2-stage StateQstoLiqCarb cascade (zero instantaneous t=0+ flux)
-		// instead of teleporting into StateQsto2Carb or being entrapped behind prior fat.
-		// Empty-stomach low-fat meals stay unchanged (0% bypass).
-		liquidSugar = unentrainedSugar * LowFatPriorFatLiquidSugarFrac
-		solidFreeSugar = unentrainedSugar - liquidSugar
 	} else {
 		// Route unentrained solid/mixed-meal sugars through the fundus→antrum
-		// Erlang lag (StateQsto1Carb) instead of teleporting into StateQsto2Carb.
+		// Erlang lag (StateQsto1Carb) by default; P2b_Sug45 below uniformly
+		// routes the viscosity/fat-attenuated aqueous fraction into StateQstoLiqCarb
+		// for both empty-stomach and stacked solids (G1_NoStackBypass).
 		solidFreeSugar = unentrainedSugar
 	}
 	if !isFreeLiquid && sugars > 0 && SolidSugarLiquidBaseFrac > 0 {
