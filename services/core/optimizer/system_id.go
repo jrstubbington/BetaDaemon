@@ -648,7 +648,7 @@ func ComputeCoherenceScore(params []float64) CoherenceResult {
 	checks := []coherenceParam{
 		{0, "Insulin Sensitivity", 1.0, 1.5, 2.5},
 		{1, "Gastric Emptying Rate", 1.0, 1.5, 2.5},
-		{2, "Endogenous Glucose Prod.", 0.85, 1.5, 2.5},
+		{2, "Endogenous Glucose Prod.", 1.0, 1.5, 2.5},
 		{3, "Insulin Action Speed", 1.0, 1.5, 2.5},
 		{4, "Carb Bioavailability", 1.0, 1.5, 2.5},
 		{15, "Glucose Disposal Efficiency", 1.0, 1.5, 2.5},

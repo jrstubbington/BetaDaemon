@@ -2224,7 +2224,7 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 
 	alreadyCalibrated := HasCalibratedChampion()
 	currentChampion := FetchChampionParameters()
-	history, windowLabel, isRecent, err := FetchCalibrationHistory(5)
+	history, windowLabel, isRecent, err := FetchCalibrationHistory(14)
 	if err != nil {
 		return nil, err
 	}
@@ -2379,6 +2379,9 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 		promoted = true
 		bootstrapped = true
 	}
+	if promoted && alreadyCalibrated && !forcePromote {
+		newParams = optimizer.ApplyCommitDamping(currentChampion, newParams, optimizer.CommitDampingAlpha, optimizer.Tier1MetabolicSpecs4D)
+	}
 	rejection := ""
 	if promoted && !bootstrapped {
 		rejection = challengerRejectionReasonWithClinical(newParams, chalRMSE, forcePromote, true, weight, basalRate, uSettings)
@@ -2439,27 +2442,48 @@ func RunAutoCalibrationOpts(weight float64, force bool, forcePromote bool) (*Cal
 	}, nil
 }
 
+func durationUntilNextLocalHour(now time.Time, hour int) time.Duration {
+	next := time.Date(now.Year(), now.Month(), now.Day(), hour, 0, 0, 0, now.Location())
+	if !next.After(now) {
+		next = next.AddDate(0, 0, 1)
+	}
+	d := next.Sub(now)
+	if d <= 0 {
+		return time.Minute
+	}
+	return d
+}
+
+func runAndLogDailyCalibration() {
+	log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
+	res, err := RunAutoCalibration(GetPatientWeightKg(), false)
+	if err != nil {
+		log.Printf("[SystemID] Calibration skipped/error: %v", err)
+		return
+	}
+	champ := FetchChampionParameters()
+	coherence := optimizer.ComputeCoherenceScore(champ)
+	log.Printf("[SystemID] Window=%s Calibrated=%v Promoted=%v | CF=%.1f mg/dL/U ICR=1:%.1fg | ISM=%.2fx EGP=%.2fx GER=%.2fx Ktr=%.2fx | Coherence=%.0f/100",
+		res.WindowLabel, res.IsCalibrated, res.Promoted,
+		res.Ratios.DiscoveredCF, res.Ratios.DiscoveredICR,
+		res.Ratios.ISM, res.Ratios.EGP, res.Ratios.GER, res.Ratios.Ktr, coherence.Score)
+}
+
 func StartDailySystemIdPipeline() {
-	// Wait 5 seconds before first run to ensure system is up
+	// Wait 5 seconds before first check to ensure system is up
 	time.Sleep(5 * time.Second)
 
-	// Run on startup and every 24 hours.
-	for {
-		log.Println("[SystemID] Triggering daily parameter estimation pipeline...")
-		res, err := RunAutoCalibration(GetPatientWeightKg(), false)
-		if err != nil {
-			log.Printf("[SystemID] Calibration skipped/error: %v", err)
-		} else {
-			champ := FetchChampionParameters()
-			coherence := optimizer.ComputeCoherenceScore(champ)
-			log.Printf("[SystemID] Window=%s Calibrated=%v Promoted=%v | CF=%.1f mg/dL/U ICR=1:%.1fg | ISM=%.2fx EGP=%.2fx GER=%.2fx Ktr=%.2fx | Coherence=%.0f/100",
-				res.WindowLabel, res.IsCalibrated, res.Promoted,
-				res.Ratios.DiscoveredCF, res.Ratios.DiscoveredICR,
-				res.Ratios.ISM, res.Ratios.EGP, res.Ratios.GER, res.Ratios.Ktr, coherence.Score)
-		}
+	// Cold-start bootstrap only when no valid champion exists yet.
+	if !HasCalibratedChampion() {
+		runAndLogDailyCalibration()
+	}
 
-		// Sleep 24 hours
-		time.Sleep(24 * time.Hour)
+	// Anchor nightly Tier 1 runs to local 03:00 (no drift from container startup).
+	for {
+		sleepFor := durationUntilNextLocalHour(time.Now(), 3)
+		log.Printf("[SystemID] Next nightly Tier 1 calibration scheduled in %s", sleepFor.Round(time.Minute))
+		time.Sleep(sleepFor)
+		runAndLogDailyCalibration()
 	}
 }
 

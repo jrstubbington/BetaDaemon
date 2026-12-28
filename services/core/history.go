@@ -206,7 +206,7 @@ func configureDB(conn *sql.DB) {
 	}
 
 	// Add migration for "p_vg" column — VG multiplier (Volume of Distribution of Glucose)
-	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_vg REAL NOT NULL DEFAULT 0.90`)
+	_, err = conn.Exec(`ALTER TABLE patient_parameters ADD COLUMN p_vg REAL NOT NULL DEFAULT 1.0`)
 	if err != nil {
 		// This will commonly error if the column already exists, which is fine
 	}
@@ -5128,7 +5128,7 @@ func SaveChallengerParameters(params []float64, rmse float64, promote bool) erro
 	if len(params) > 8 {
 		pAutoBasal = params[8]
 	}
-	var pVG float64 = 0.90
+	var pVG float64 = 1.0
 	if len(params) > 9 {
 		pVG = params[9]
 	}

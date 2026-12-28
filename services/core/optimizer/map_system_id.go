@@ -66,6 +66,23 @@ var MAPParamSpecs6D = []MAPParamSpec{
 	{Index: 18, Name: "GWithdraw", Prior: 0.20, Sigma: 0.20, Min: 0.0, Max: 0.80},
 }
 
+// Tier1MetabolicSpecs defines the 2D nightly metabolic MAP subspace (ISM + EGP),
+// leaving structural kinetics (GER, KtrMultiplier, VG, TauCGM, IAS) frozen between
+// monthly Tier 2 structural updates.
+var Tier1MetabolicSpecs = [2]MAPParamSpec{
+	MAPParamSpecs[0], // p[0] ISM: Prior 1.0, Sigma 0.20, [0.35, 3.00]
+	MAPParamSpecs[2], // p[2] EGP: Prior 1.0, Sigma 0.20, [0.50, 1.80]
+}
+
+// Tier1MetabolicSpecs4D extends Tier1MetabolicSpecs with biphasic stimulant gains
+// (GSymp, GWithdraw) when multi-stratum stimulant balance is satisfied.
+var Tier1MetabolicSpecs4D = []MAPParamSpec{
+	MAPParamSpecs[0],
+	MAPParamSpecs[2],
+	{Index: 14, Name: "GSymp", Prior: 0.15, Sigma: 0.15, Min: 0.0, Max: 0.60},
+	{Index: 18, Name: "GWithdraw", Prior: 0.20, Sigma: 0.20, Min: 0.0, Max: 0.80},
+}
+
 // MAPOptimizeOptions configures the 4D CMA-ES MAP estimator.
 type MAPOptimizeOptions struct {
 	MaxGenerations int
@@ -1230,10 +1247,26 @@ func EvaluateStubbingtonReplayRMSEWithConfig(weight float64, fullParams []float6
 	return math.Sqrt(sumSE / float64(obsCount)), obsCount
 }
 
+// OptimizeMAPTier1WithConfig fits the 2D Tier 1 metabolic subspace (ISM + EGP)
+// using CMA-ES under Gaussian MAP priors while preserving all structural slots.
+func OptimizeMAPTier1WithConfig(weight float64, trainHistory []mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions, autoBasalCfg AutoBasalConfig) ([]float64, float64) {
+	return optimizeMAPWithSpecsAndEval(baseParams, Tier1MetabolicSpecs[:], opts, func(full []float64) (float64, int) {
+		_, sumHuber, obsCount, sumRateAE, ratePairs := evaluateStubbingtonSpanMetricsRobust(weight, full, trainHistory, medicationDoses, autoBasal, true, DerivativeLossWeight > 0, nil, 0, autoBasalCfg)
+		if obsCount == 0 {
+			return math.MaxFloat64, 0
+		}
+		huberRMSE := math.Sqrt(2.0 * sumHuber / float64(obsCount))
+		if DerivativeLossWeight > 0 && ratePairs > 0 {
+			return huberRMSE + DerivativeLossWeight*(sumRateAE/float64(ratePairs)), obsCount
+		}
+		return huberRMSE, obsCount
+	})
+}
+
 // OptimizeMAP4DWithFatBrake performs a read-only 4D MAP fit [ISM, GER, EGP, KtrMultiplier]
 // with an explicit FatBrakeScale applied to GutSubsystem without modifying global defaults.
 func OptimizeMAP4DWithFatBrake(weight float64, trainHistory []mpc.TimeStep, baseParams []float64, medicationDoses []MedicationDose, autoBasal bool, opts MAPOptimizeOptions, fatBrakeScale float64) ([]float64, float64) {
-	clampedBase := ExpandMAPParams(preserveBiphasicBase(baseParams), ExtractMAPParams(baseParams))
+	clampedBase := ExpandMAPParams(PreserveUntunedParams(baseParams), ExtractMAPParams(baseParams))
 	return optimizeMAP4DWithEval(clampedBase, opts, func(full []float64) (float64, int) {
 		_, sumHuber, obsCount, sumRateAE, ratePairs := evaluateStubbingtonSpanMetricsRobust(weight, full, trainHistory, medicationDoses, autoBasal, true, DerivativeLossWeight > 0, nil, fatBrakeScale, AutoBasalConfig{})
 		if obsCount == 0 {
@@ -1827,7 +1860,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 	autoBasalCfg AutoBasalConfig,
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64, pooledFitRMSE float64, finalObj float64) {
-	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
+	clampedChampion := ExpandMAPParamsWithSpecs(PreserveUntunedParams(currentChampion), ExtractMAPParamsWithSpecs(currentChampion, Tier1MetabolicSpecs[:]), Tier1MetabolicSpecs[:])
 	if len(exclusions) > 0 {
 		before := len(windows)
 		windows = FilterExcludedCalibrationWindows(windows, exclusions)
@@ -1898,7 +1931,7 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 		nonStimWindows = len(windows)
 	}
 
-	use6D := len(windows) >= 18 && stimWindows >= 4 && nonStimWindows >= 4
+	use4DStim := len(windows) >= 18 && stimWindows >= 4 && nonStimWindows >= 4
 
 	autoBasal := InferAutoBasalFromHistory(combinedAll)
 	fitWindows := func(trainW []CalibrationWindow) ([]float64, float64) {
@@ -1906,31 +1939,31 @@ func runMultiWindowSystemIdPipelineWithFatBrake(
 			loss, _, _, obs := evaluateStubbingtonWindowsLossWithConfig(weight, full, trainW, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale, autoBasalCfg)
 			return loss, obs
 		}
-		if use6D {
-			opts6D := MAPOptimizeOptions{
-				MaxGenerations: 55,
+		if use4DStim {
+			opts4D := MAPOptimizeOptions{
+				MaxGenerations: 50,
 				PopulationSize: 12,
 				Sigma0:         0.25,
 				Seed:           42,
 			}
-			fitted, obj := optimizeMAPWithSpecsAndEval(clampedChampion, MAPParamSpecs6D, opts6D, evalFn)
+			fitted, obj := optimizeMAPWithSpecsAndEval(clampedChampion, Tier1MetabolicSpecs4D, opts4D, evalFn)
 			if len(fitted) > 19 {
 				fitted[19] = 0.0 // locked NHGU_inh = 0.0
 			}
 			return fitted, obj
 		}
-		return optimizeMAP4DWithEval(clampedChampion, DefaultMAPOptimizeOptions(), evalFn)
+		return optimizeMAPWithSpecsAndEval(clampedChampion, Tier1MetabolicSpecs[:], DefaultMAPOptimizeOptions(), evalFn)
 	}
 
 	effectiveFB := fatBrakeScale
 	if effectiveFB <= 0 {
 		effectiveFB = stubbington.DefaultFatBrakeScale
 	}
-	if use6D {
-		log.Printf("[SystemID-MAP] Starting 6D biphasic CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx)",
+	if use4DStim {
+		log.Printf("[SystemID-MAP] Starting Tier-1 4D (+GSymp/GWithdraw) CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx)",
 			len(windows), stimWindows, nonStimWindows, autoBasal, effectiveFB)
 	} else {
-		log.Printf("[SystemID-MAP] Starting 4D CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx; retaining GSymp/GWithdraw)",
+		log.Printf("[SystemID-MAP] Starting Tier-1 2D CMA-ES 3-fold CV fit (windows=%d, stim=%d, nonStim=%d, autoBasal=%v, fatBrake=%.2fx; preserving structural & GSymp/GWithdraw)",
 			len(windows), stimWindows, nonStimWindows, autoBasal, effectiveFB)
 	}
 
@@ -2058,8 +2091,9 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 	if basalRateUHr <= 0 {
 		basalRateUHr = 1.0
 	}
-	active4 := ExtractMAPParams(params)
-	full := ExpandMAPParams(DefaultStubbingtonParams(), active4)
+	full := PreserveUntunedParams(params)
+	active4 := ExtractMAPParams(full)
+	full = ExpandMAPParams(full, active4)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 
 	simCF := func(bolusU float64) (endBG float64, uidTrace []float64) {

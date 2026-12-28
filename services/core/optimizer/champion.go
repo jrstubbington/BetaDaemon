@@ -11,27 +11,61 @@ import (
 	"betadaemon/core/solver"
 )
 
-func preserveBiphasicBase(currentChampion []float64) []float64 {
+// PreserveUntunedParams starts from DefaultStubbingtonParams and retains all
+// valid untuned structural and metabolic slots from currentChampion so nightly
+// Tier 1 runs never wipe Tier 2 / forcing parameters back to 1.0.
+func PreserveUntunedParams(currentChampion []float64) []float64 {
 	base := DefaultStubbingtonParams()
-	if len(currentChampion) > 14 {
-		base[14] = currentChampion[14]
+	positiveSlots := []int{0, 1, 2, 3, 6, 7, 9, 13, 16, 17}
+	for _, idx := range positiveSlots {
+		if idx < len(currentChampion) {
+			v := currentChampion[idx]
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+				base[idx] = v
+			}
+		}
 	}
-	if len(currentChampion) > 18 {
-		base[18] = currentChampion[18]
-	}
-	if len(currentChampion) > 19 {
-		base[19] = currentChampion[19]
-	}
-	if len(currentChampion) > 20 {
-		base[20] = currentChampion[20]
-	}
-	if len(currentChampion) > 21 {
-		base[21] = currentChampion[21]
-	}
-	if len(currentChampion) > 22 {
-		base[22] = currentChampion[22]
+	nonNegSlots := []int{14, 18, 19, 20, 21, 22}
+	for _, idx := range nonNegSlots {
+		if idx < len(currentChampion) {
+			v := currentChampion[idx]
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				base[idx] = v
+			}
+		}
 	}
 	return base
+}
+
+// CommitDampingAlpha controls the step fraction moved from the previous
+// champion toward a newly promoted Challenger during non-forced nightly runs.
+const CommitDampingAlpha = 0.30
+
+// ApplyCommitDamping blends only the specified active slots between champ and
+// fitted via (1-alpha)*champ + alpha*fitted while preserving untuned slots
+// verbatim and clamping blended slots to their spec bounds.
+func ApplyCommitDamping(champ, fitted []float64, alpha float64, specs []MAPParamSpec) []float64 {
+	out := PreserveUntunedParams(fitted)
+	if len(champ) == 0 || alpha >= 1.0 {
+		return out
+	}
+	if alpha < 0 {
+		alpha = 0
+	}
+	if len(specs) == 0 {
+		specs = Tier1MetabolicSpecs4D
+	}
+	champFull := PreserveUntunedParams(champ)
+	for _, spec := range specs {
+		blended := (1.0-alpha)*champFull[spec.Index] + alpha*out[spec.Index]
+		if blended < spec.Min {
+			blended = spec.Min
+		} else if blended > spec.Max {
+			blended = spec.Max
+		}
+		out[spec.Index] = blended
+	}
+	return out
 }
 
 // RunSystemIdPipeline runs the 4-parameter MAP Champion-Challenger parameter estimation
@@ -86,7 +120,125 @@ const (
 	AutoPromoteMinCFRatio  = 0.50
 	AutoPromoteMaxICRRatio = 2.00
 	AutoPromoteMinICRRatio = 0.45
+
+	// Clinical pre-commit safety gate thresholds run on the exact committed
+	// parameter vector before promoting any non-forced Challenger.
+	PreCommitMaxEquilDGp       = 1e-3
+	PreCommitMaxEquilIOB       = 1e-3
+	PreCommitMinPeakActionMin  = 48
+	PreCommitMaxPeakActionMin  = 60
+	PreCommitLateHypoManualMin = 62.0
+	PreCommitLateHypoAutoMin   = 68.0
+	PreCommitLateHypoDepMin    = 65.0
 )
+
+// CheckClinicalPreCommitGate rejects parameter vectors that break fasting
+// equilibrium, shift emergent insulin peak timing outside [48, 60] min, or
+// breach synthetic 10.7U LateHypo safety floors. Returns "" when acceptable.
+func CheckClinicalPreCommitGate(params []float64, weight, basalRate float64) string {
+	if weight <= 0 {
+		weight = 81.87
+	}
+	if basalRate <= 0 {
+		basalRate = 1.1
+	}
+	full := PreserveUntunedParams(params)
+
+	// 1. Structural fasting equilibrium invariant (evaluated at neutral ISM=1.0, EGP=1.0
+	// so calibrated EGP != 1.0 is not falsely blocked) plus full-vector finite dGp/dt & |IOB|.
+	equilFull := PreserveUntunedParams(params)
+	equilFull[0] = 1.0
+	equilFull[2] = 1.0
+	mEq := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, 360.0)
+	mEq.ApplyTuning(equilFull)
+	dEq := mEq.Equations(0, mEq.GetStateVector())
+	iobEq := mEq.ComputeIOB()
+	if math.IsNaN(dEq[stubbington.StateGp]) || math.IsInf(dEq[stubbington.StateGp], 0) || math.Abs(dEq[stubbington.StateGp]) > PreCommitMaxEquilDGp {
+		return fmt.Sprintf("fasting equilibrium drift |dGp/dt|=%.6f exceeds %.4f", math.Abs(dEq[stubbington.StateGp]), PreCommitMaxEquilDGp)
+	}
+	if math.IsNaN(iobEq) || math.IsInf(iobEq, 0) || math.Abs(iobEq) > PreCommitMaxEquilIOB {
+		return fmt.Sprintf("fasting equilibrium drift |IOB|=%.6f exceeds %.4f", math.Abs(iobEq), PreCommitMaxEquilIOB)
+	}
+	mFull := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, 360.0)
+	mFull.ApplyTuning(full)
+	dFull := mFull.Equations(0, mFull.GetStateVector())
+	iobFull := mFull.ComputeIOB()
+	if math.IsNaN(dFull[stubbington.StateGp]) || math.IsInf(dFull[stubbington.StateGp], 0) {
+		return fmt.Sprintf("non-finite fasting dGp/dt=%v", dFull[stubbington.StateGp])
+	}
+	if math.IsNaN(iobFull) || math.IsInf(iobFull, 0) || math.Abs(iobFull) > PreCommitMaxEquilIOB {
+		return fmt.Sprintf("fasting equilibrium drift |IOB|=%.6f exceeds %.4f", math.Abs(iobFull), PreCommitMaxEquilIOB)
+	}
+
+	// 2. Emergent PeakActionMin window [48, 60] min.
+	ratios := DiscoverEmergentClinicalRatiosWithBasal(weight, basalRate, full)
+	if ratios.PeakActionMin < PreCommitMinPeakActionMin || ratios.PeakActionMin > PreCommitMaxPeakActionMin {
+		return fmt.Sprintf("discovered PeakActionMin %dm outside clinical gate [%d, %d]m",
+			ratios.PeakActionMin, PreCommitMinPeakActionMin, PreCommitMaxPeakActionMin)
+	}
+
+	// 3. Synthetic LateHypo safety floors (70g fast-carb @ 115 mg/dL, 6h).
+	// Check 3a runs fixed 10.7U at neutral ISM=1.0, EGP=1.0 to catch structural
+	// kinetic regressions (VG, GER, Ktr, IAS, TauCGM) without blocking valid
+	// calibrated ISM/EGP shifts. Check 3b runs an ICR-matched proportional stress
+	// bolus on the full committed vector when ISM != 1.0 or EGP != 1.0.
+	const preCommitRefICR = 7.9
+	scratch := solver.NewScratchBuffer(stubbington.NumStates)
+	runLateHypoCheck := func(label string, p []float64, bolusU float64) string {
+		for _, tc := range []struct {
+			name      string
+			autoBasal bool
+			initGlyc  float64
+			floor     float64
+		}{
+			{name: "manual_basal", autoBasal: false, initGlyc: 900.0, floor: PreCommitLateHypoManualMin},
+			{name: "autobasal_nominal", autoBasal: true, initGlyc: 900.0, floor: PreCommitLateHypoAutoMin},
+			{name: "autobasal_depleted", autoBasal: true, initGlyc: 360.0, floor: PreCommitLateHypoDepMin},
+		} {
+			m := stubbington.NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+			m.ApplyTuning(p)
+			m.EnableAutoBasal = tc.autoBasal
+			m.AutoBasalGain = 1.5
+			m.State[stubbington.StateGlycogen] = tc.initGlyc
+			m.InjectBG(115.0)
+			m.AddMeal(70.0, 34.0, 4.0, 4.0, 2.0, 75.0)
+			m.AddInsulin(bolusU)
+			minBG := m.GetBG()
+			for step := 1; step <= 360; step++ {
+				next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scratch)
+				copy(m.State, next)
+				m.AdvanceForcingClocks(1.0)
+				m.CurrentTimeSinceMeal += 1.0
+				if bg := m.GetBG(); bg < minBG {
+					minBG = bg
+				}
+			}
+			if math.IsNaN(minBG) || math.IsInf(minBG, 0) || minBG < tc.floor {
+				return fmt.Sprintf("LateHypo (%s %.1fU) %s nadir %.1f mg/dL below clinical floor %.1f mg/dL",
+					label, bolusU, tc.name, minBG, tc.floor)
+			}
+		}
+		return ""
+	}
+	if reason := runLateHypoCheck("structural", equilFull, 10.7); reason != "" {
+		return reason
+	}
+	if math.Abs(full[0]-1.0) > 1e-6 || math.Abs(full[2]-1.0) > 1e-6 {
+		stressDose := 10.7
+		if ratios.DiscoveredICR > 0 {
+			stressDose = 10.7 * (preCommitRefICR / ratios.DiscoveredICR)
+		}
+		if stressDose < 4.0 {
+			stressDose = 4.0
+		} else if stressDose > 18.0 {
+			stressDose = 18.0
+		}
+		if reason := runLateHypoCheck("calibrated", full, stressDose); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
 
 // CheckAutoPromotionGuardrail rejects non-forced Challengers whose key multipliers
 // or discovered clinical ratios drift far outside clinical coherence. Returns ""
@@ -120,6 +272,9 @@ func CheckAutoPromotionGuardrail(params []float64, weight, basalRate, clinicalIC
 			}
 		}
 	}
+	if reason := CheckClinicalPreCommitGate(params, weight, basalRate); reason != "" {
+		return reason
+	}
 	return ""
 }
 
@@ -151,7 +306,7 @@ func runSystemIdPipeline(
 	force bool,
 	autoBasalCfg AutoBasalConfig,
 ) (promoted bool, newParams []float64, champRmse float64, chalRmse float64) {
-	clampedChampion := ExpandMAPParams(preserveBiphasicBase(currentChampion), ExtractMAPParams(currentChampion))
+	clampedChampion := ExpandMAPParamsWithSpecs(PreserveUntunedParams(currentChampion), ExtractMAPParamsWithSpecs(currentChampion, Tier1MetabolicSpecs[:]), Tier1MetabolicSpecs[:])
 
 	if len(fullHistory) < 48 {
 		log.Printf("[SystemID] Not enough history for walk-forward fit. Expected >= 48 steps, got %d", len(fullHistory))
@@ -167,10 +322,10 @@ func runSystemIdPipeline(
 	evalHistory := fullHistory[splitIdx:]
 
 	autoBasal := InferAutoBasalFromHistory(fullHistory)
-	log.Printf("[SystemID-MAP] Starting 4D CMA-ES fit (train=%d, eval=%d steps, autoBasal=%v)",
+	log.Printf("[SystemID-MAP] Starting Tier-1 2D CMA-ES fit (train=%d, eval=%d steps, autoBasal=%v)",
 		len(trainHistory), len(evalHistory), autoBasal)
 
-	challengerParams, trainMapObj := OptimizeMAP4DWithConfig(
+	challengerParams, trainMapObj := OptimizeMAPTier1WithConfig(
 		weight, trainHistory, clampedChampion, medicationDoses, autoBasal, DefaultMAPOptimizeOptions(), autoBasalCfg,
 	)
 

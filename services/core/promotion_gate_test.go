@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"betadaemon/core/optimizer"
 )
@@ -226,5 +227,36 @@ func TestResetChampionToBaselineAndEndpoint(t *testing.T) {
 	}
 	if totalRows != 1 || activeRows != 0 {
 		t.Errorf("expected historical row preserved with is_champion=0 (total=1, active=0), got total=%d active=%d", totalRows, activeRows)
+	}
+}
+
+func TestDurationUntilNextLocalHour(t *testing.T) {
+	loc := time.FixedZone("CST", -6*3600)
+	before := time.Date(2026, 12, 28, 1, 15, 0, 0, loc)
+	if got, want := durationUntilNextLocalHour(before, 3), 105*time.Minute; got != want {
+		t.Errorf("before 03:00: got %v, want %v", got, want)
+	}
+	exact := time.Date(2026, 12, 28, 3, 0, 0, 0, loc)
+	if got, want := durationUntilNextLocalHour(exact, 3), 24*time.Hour; got != want {
+		t.Errorf("at 03:00: got %v, want %v", got, want)
+	}
+	after := time.Date(2026, 12, 28, 12, 30, 0, 0, loc)
+	if got, want := durationUntilNextLocalHour(after, 3), 14*time.Hour+30*time.Minute; got != want {
+		t.Errorf("after 03:00: got %v, want %v", got, want)
+	}
+}
+
+func TestSaveChallengerParametersDefaultsPVGToOne(t *testing.T) {
+	setupTestDB(t)
+	short := []float64{1.0, 1.0, 1.0} // len <= 9: p_vg omitted
+	if err := SaveChallengerParameters(short, 40.0, true); err != nil {
+		t.Fatalf("SaveChallengerParameters: %v", err)
+	}
+	var pVG float64
+	if err := db.QueryRow(`SELECT p_vg FROM patient_parameters ORDER BY id DESC LIMIT 1`).Scan(&pVG); err != nil {
+		t.Fatalf("query p_vg: %v", err)
+	}
+	if math.Abs(pVG-1.0) > 1e-12 {
+		t.Fatalf("default saved p_vg = %.6f, want 1.0 (not stale 0.90)", pVG)
 	}
 }
