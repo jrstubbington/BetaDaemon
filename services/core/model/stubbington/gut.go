@@ -55,6 +55,21 @@ import "math"
 // DefaultFatBrakeScale is the validated production dietary-fat gastric-braking multiplier.
 const DefaultFatBrakeScale = 1.25
 
+// GastricFatBrakeSatG smoothly saturates gastric fat entering gastricFatBrake
+// via GastricFatBrakeSatG * tanh(fatGrams / GastricFatBrakeSatG) (F2_FatBrakeSat),
+// staying near-linear for <=25g fat while preventing 60-160gF meals from
+// over-compounding emptying slowdowns past realistic pyloric floors.
+const GastricFatBrakeSatG = 45.0
+
+// SaturatedGastricFatGrams applies smooth tanh saturation to gastric fat mass (g)
+// entering gastricFatBrake while preserving exact zero-fat invariance.
+func SaturatedGastricFatGrams(fatGrams float64) float64 {
+	if fatGrams <= 0 {
+		return 0
+	}
+	return GastricFatBrakeSatG * math.Tanh(fatGrams/GastricFatBrakeSatG)
+}
+
 // DefaultFFAClearanceTau is the physiological basal plasma FFA clearance time constant (min),
 // producing acute 2-4h post-prandial Randle resistance rather than a multi-hour hangover.
 const DefaultFFAClearanceTau = 75.0
@@ -767,7 +782,7 @@ func (g *GutSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	sSto := 1.0
 	totalStomachMass := Qsto1_Fundus + Qsto1_Antrum + Qsto_LipidBound + Qsto2 + QstoLiq + QstoFat + QstoProt
 	if QstoFat > 0 {
-		fatGrams := QstoFat / 1000.0
+		fatGrams := SaturatedGastricFatGrams(QstoFat / 1000.0)
 		if s != 1.0 {
 			f3Gate := fatGrams * fatGrams * fatGrams
 			gateSto := f3Gate / (f3Gate + 15.0*15.0*15.0)

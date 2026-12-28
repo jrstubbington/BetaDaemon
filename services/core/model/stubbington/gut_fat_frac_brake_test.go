@@ -26,7 +26,8 @@ func TestW3BaseGastricFatBrakeUniform(t *testing.T) {
 	}
 
 	expectedBaseFatOnly := func(fatG float64) float64 {
-		fatFactor := fatG / (fatG + 30.0)
+		satFatG := SaturatedGastricFatGrams(fatG)
+		fatFactor := satFatG / (satFatG + 30.0)
 		gastricFatBrake := 1.0 - 0.50*fatFactor
 		return (1.0 - gastricFatBrake) / 12.0
 	}
