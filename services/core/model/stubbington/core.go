@@ -279,12 +279,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=0.085 gives realistic ISM sensitivity without fasting crash.
 	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
 	// Grounded to Dalla Man 2007/2014 whole-body Vmx across muscle (~82%, DeFronzo 1985)
-	// and adipose (~18%), co-centered with H2_C3_Hep84 so ISM=1.00x stays neutral.
-	p.VmxMuscle = 0.0558 * 0.99018 * 0.91797
+	// and adipose (~18%), co-centered with H2_C3_Hep84 and ST6b_Frac14_Vmx1038 so
+	// ISM=1.00x stays neutral at CF=28.0.
+	p.VmxMuscle = 0.0558 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
-	p.VmAdipose = 0.08                       // mg/kg/min basal
-	p.VmxAdipose = 0.0126 * 0.99018 * 0.91797 // Adipose insulin scaling (co-centered with H2_C3_Hep84)
+	p.VmAdipose = 0.08                                                // mg/kg/min basal
+	p.VmxAdipose = 0.0126 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult // Adipose insulin scaling (co-centered with H2_C3_Hep84 + ST6b)
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),
@@ -294,8 +295,8 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	p.KReceptor = 0.055 // τ ≈ 18.2 min receptor/GLUT4 cascade effector
 	// Physiological GLUT4 translocation kinetics
 	p.KGlut4 = 0.05
-	p.P2U_slow = 0.010 // Slow pathway (glycogen synthase), τ ≈ 100 min
-	p.FracSlow = 0.0   // TLymph, saturable KmIp, and Sub-Q capillary saturation (Km=10U) capture the tail
+	p.P2U_slow = DefaultP2USlow  // Parallel slow insulin-action tail (glycogen synthase), τ ≈ 167 min
+	p.FracSlow = DefaultFracSlow // ST6b_Frac14_Vmx1038: 14% parallel slow pathway (t95 ≈ 224.8 min)
 	p.Kx = 0.0         // Unclamped GLUT4 effector (avoids large-bolus CF compression)
 	// SG = 0.0: Bergman's lumped SG combines brain (Fcns), peripheral GLUT1
 	// (UidMuscleBasal/UidAdipose), and hepatic glucose effectiveness (Liver.kp2).

@@ -71,6 +71,16 @@ import "math"
 //   - Bergman RN et al. 1981. "Quantitative estimation of insulin sensitivity."
 //     Am J Physiol.
 
+// Parallel slow insulin-action pathway defaults (ST6b_Frac14_Vmx1038):
+// extends 1U euglycemic clamp t95 to ~224.8m (3.75h) while preserving peak action
+// at 57m and CF = 28.0 via DefaultSlowTailVmxMult (leaving Ktr, fast KReceptor,
+// and all pre-commit safety floors untouched).
+const (
+	DefaultP2USlow         = 0.006 // τ ≈ 166.7 min slow glycogen-synthase tail
+	DefaultFracSlow        = 0.14  // 14% parallel slow pathway fraction
+	DefaultSlowTailVmxMult = 1.038 // CF=28.0 multiplier for VmxMuscle/VmxAdipose
+)
+
 // DisposalSubsystem holds parameters for tissue-specific glucose disposal.
 type DisposalSubsystem struct {
 	// ─── Muscle Parameters (dominant insulin-dependent tissue) ────────────

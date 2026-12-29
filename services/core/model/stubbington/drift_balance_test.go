@@ -91,9 +91,10 @@ func TestClinicalICRBolusAvoidsLateHypoCrash(t *testing.T) {
 		initGlyc  float64
 		minNadir  float64
 	}{
-		// Under NHGUScale=0.50, reduced 3-6h glycogen storage lowers the un-suspended
-		// constant-basal nadir from 70.5 to ~63.5 mg/dL; AutoBasal checks remain >=65.0.
-		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0, minNadir: 63.0},
+		// Under NHGUScale=0.50 and ST6b_Frac14_Vmx1038 (3.75h t95 slow insulin-action
+		// tail), the un-suspended constant-basal nadir settles near ~62.7 mg/dL, aligned
+		// with CheckClinicalPreCommitGate's 62.0 mg/dL manual floor; AutoBasal checks remain >=65.0.
+		{name: "manual_basal_nominal_glycogen", autoBasal: false, initGlyc: 900.0, minNadir: 62.0},
 		{name: "autobasal_nominal_glycogen", autoBasal: true, initGlyc: 900.0, minNadir: 65.0},
 		{name: "autobasal_depleted_glycogen", autoBasal: true, initGlyc: 360.0, minNadir: 65.0},
 	} {

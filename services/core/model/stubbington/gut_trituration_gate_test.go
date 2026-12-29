@@ -22,8 +22,8 @@ func TestGastricTriturationGateInitialLagAndAntralAcceleration(t *testing.T) {
 	if math.Abs(mDef.Params.FiaspKtr-DefaultFiaspKtr) > 1e-12 || math.Abs(mDef.Insulin.FiaspKtr-DefaultFiaspKtr) > 1e-12 {
 		t.Fatalf("expected default FiaspKtr=%.6f (params=%.6f insulin=%.6f)", DefaultFiaspKtr, mDef.Params.FiaspKtr, mDef.Insulin.FiaspKtr)
 	}
-	if math.Abs(mDef.Params.FracSlow-0.0) > 1e-12 || math.Abs(mDef.Disposal.FracSlow-0.0) > 1e-12 {
-		t.Fatalf("expected default FracSlow=0.0 (params=%.6f disposal=%.6f)", mDef.Params.FracSlow, mDef.Disposal.FracSlow)
+	if math.Abs(mDef.Params.FracSlow-DefaultFracSlow) > 1e-12 || math.Abs(mDef.Disposal.FracSlow-DefaultFracSlow) > 1e-12 {
+		t.Fatalf("expected default FracSlow=%.6f (params=%.6f disposal=%.6f)", DefaultFracSlow, mDef.Params.FracSlow, mDef.Disposal.FracSlow)
 	}
 
 	// Newly deposited solid meal in fundus (Qsto1_Antrum == 0) must have zero
