@@ -102,3 +102,68 @@ func TestHRZeroParityAndFastingEquilibrium(t *testing.T) {
 		}
 	}
 }
+
+func TestHRSpikeGuardSuppressesSingleBucketZeroStepSpike(t *testing.T) {
+	runSeq := func(guarded bool, hrs []float64, stepRates []float64) (maxAMPK float64, lastAct float64) {
+		m := NewStubbingtonModel(80.0, 110.0, 1.0, 360.0)
+		m.WallClockHour = -1
+		var guard HRSpikeGuard
+		sc := solver.NewScratchBuffer(NumStates)
+		tMin := 0.0
+		for i, hr := range hrs {
+			sr := stepRates[i]
+			var act float64
+			if guarded {
+				act = guard.EffectiveActivityLevel(sr, hr, DefaultRestingHRBPM)
+			} else {
+				act = EffectiveActivityLevel(sr, hr, DefaultRestingHRBPM)
+			}
+			lastAct = act
+			m.SetActivityLevel(act)
+			for k := 0; k < 5; k++ {
+				next := solver.IntegrateFast(tMin, m.GetStateVector(), 1.0, m.EquationsInto, sc)
+				m.SetStateVector(next)
+				m.AdvanceForcingClocks(1.0)
+				tMin += 1.0
+			}
+			if m.State[StateAMPK] > maxAMPK {
+				maxAMPK = m.State[StateAMPK]
+			}
+		}
+		return maxAMPK, lastAct
+	}
+
+	// 1. Single-bucket 65 -> 147 -> 66 bpm spike at stepRate == 0 must NOT spike StateAMPK.
+	spikeHRs := []float64{65, 147, 66}
+	zeroSteps := []float64{0, 0, 0}
+	guardedAMPK, _ := runSeq(true, spikeHRs, zeroSteps)
+	if guardedAMPK != 0.0 {
+		t.Fatalf("guarded 65->147->66 zero-step spike charged StateAMPK = %.6f, want 0.0", guardedAMPK)
+	}
+	rawAMPK, _ := runSeq(false, spikeHRs, zeroSteps)
+	if rawAMPK <= 0.35 {
+		t.Fatalf("expected unguarded 65->147->66 spike to charge StateAMPK > 0.35, got %.6f", rawAMPK)
+	}
+
+	// 2. Sustained elevated HR (115 -> 118 -> 120 bpm at stepRate == 0) MUST pass through.
+	sustainedAMPK, _ := runSeq(true, []float64{115, 118, 120}, zeroSteps)
+	if sustainedAMPK <= 0.0 {
+		t.Fatalf("guarded sustained 115->118->120 zero-step HR should charge StateAMPK > 0, got %.6f", sustainedAMPK)
+	}
+
+	// 3. Missing HR (115 -> 118 -> 0 bpm) must return 0.0 activity (never forward-fill).
+	var g HRSpikeGuard
+	_ = g.EffectiveActivityLevel(0, 115, DefaultRestingHRBPM)
+	_ = g.EffectiveActivityLevel(0, 118, DefaultRestingHRBPM)
+	if got := g.EffectiveActivityLevel(0, 0, DefaultRestingHRBPM); got != 0.0 {
+		t.Fatalf("missing HR after elevated history = %.6f, want 0.0", got)
+	}
+
+	// 4. Non-zero stepRate > 0 passes hrBPM through unchanged even right after low HR.
+	g.Reset()
+	_ = g.FilterHR(65, 0)
+	_ = g.FilterHR(66, 0)
+	if got := g.FilterHR(147, 10); got != 147.0 {
+		t.Fatalf("non-zero stepRate FilterHR(147, 10) = %.2f, want 147.0", got)
+	}
+}

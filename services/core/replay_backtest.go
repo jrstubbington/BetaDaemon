@@ -465,6 +465,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 		excludedCount int
 		prevObsTime   = firstObsTime
 	)
+	var hrGuard stubbington.HRSpikeGuard
 
 	for i, step := range simHistory {
 		stepTime, _ := parseFlexibleTimestamp(step.Timestamp)
@@ -487,7 +488,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			}
 		}
 
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		enkf.PredictStep(step, stepTime, activityLevel)
 
 		if step.HasBG && step.BGError > 0 {
@@ -701,6 +702,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 	// (EnKF velocity safety plan §4).
 	var lastAcceptedBG, prevAcceptedBG *AcceptedBGReading
 	var lastUpdateSparse bool
+	var hrGuard stubbington.HRSpikeGuard
 	for _, step := range simHistory {
 		stepTime, _ := parseFlexibleTimestamp(step.Timestamp)
 		stepTime = stepTime.UTC()
@@ -721,7 +723,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			}
 		}
 
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		enkf.PredictStep(step, stepTime, activityLevel)
 
 		if step.HasBG && step.BGError > 0 {

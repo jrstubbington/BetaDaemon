@@ -295,6 +295,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 	lstmSeq := make([]mpc.TimeStep, len(history))
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	var samples []TrainSample
+	var hrGuard stubbington.HRSpikeGuard
 
 	for i, step := range history {
 		var stepTime time.Time
@@ -335,7 +336,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 		}
 		lstmSeq[i] = lstmStep
 
-		act := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		act := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		stepForFilter := step
 		if !stepTime.IsZero() && len(cfg.SleepSessions) > 0 && !stepForFilter.HasWakeTime {
 			if wakeTS := ResolveDailyWakeTimeFromSessions(cfg.SleepSessions, stepTime, localLoc); wakeTS != nil {

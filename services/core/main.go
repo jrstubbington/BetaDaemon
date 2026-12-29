@@ -668,13 +668,14 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 		}
 		lstmHistory = make([]mpc.TimeStep, len(history))
 		copy(lstmHistory, history)
+		var hrGuard stubbington.HRSpikeGuard
 
 		for _, step := range contextHistory {
 			var stepTime time.Time
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 				stepTime = ts
 			}
-			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+			activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 			physModel.SetBasalRate(step.BasalRateUHr)
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
@@ -749,7 +750,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 				stepTime = ts
 			}
-			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+			activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 			physModel.SetBasalRate(step.BasalRateUHr)
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {

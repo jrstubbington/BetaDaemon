@@ -186,6 +186,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 		// 3. Burn-in Phase (charge compartments)
 		var recentBGs []float64
 		medDoseIdx := 0
+		var hrGuard stubbington.HRSpikeGuard
 
 		for _, step := range contextWindow {
 			m.SetBasalRate(step.BasalRateUHr)
@@ -220,7 +221,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			}
 
 			// Propagate exercise intensity from step count and causal HR excess
-			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+			activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 			m.SetActivityLevel(activityLevel)
 
 			if step.CarbsG > 0 {
@@ -304,7 +305,7 @@ func EvaluateSystemId(weight float64, params []float64, history []mpc.TimeStep, 
 			}
 
 			// Propagate exercise intensity from step count and causal HR excess
-			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+			activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 			m.SetActivityLevel(activityLevel)
 
 			// Apply discrete events for this 5-minute bucket

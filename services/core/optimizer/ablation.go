@@ -275,8 +275,9 @@ func evaluateStubbingtonAblationSinglePass(
 		medIdx := PreseedStimulantPKState(m, windowStart, medicationDoses)
 
 		var recentBGs []float64
+		var hrGuard stubbington.HRSpikeGuard
 		for _, step := range ctx {
-			applyReplayStep(m, step, medicationDoses, &medIdx)
+			applyReplayStep(m, step, medicationDoses, &medIdx, &hrGuard)
 			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			if step.BGError > 0 {
 				recentBGs = append(recentBGs, step.BGError)
@@ -316,7 +317,7 @@ func evaluateStubbingtonAblationSinglePass(
 		preds := make([]float64, 0, len(ev))
 		acts := make([]float64, 0, len(ev))
 		for _, step := range ev {
-			applyReplayStep(m, step, medicationDoses, &medIdx)
+			applyReplayStep(m, step, medicationDoses, &medIdx, &hrGuard)
 			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			integrateReplayStep(m, step, scratch, true)
 			p := m.GetBG()
@@ -1156,6 +1157,7 @@ func generateTrajectoryWithActuals(weight float64, params []float64, history []m
 
 	var recentBGs []float64
 	medDoseIdx := 0
+	var hrGuard stubbington.HRSpikeGuard
 
 	for _, step := range contextWindow {
 		m.SetBasalRate(step.BasalRateUHr)
@@ -1185,7 +1187,7 @@ func generateTrajectoryWithActuals(weight float64, params []float64, history []m
 			}
 		}
 
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		m.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {

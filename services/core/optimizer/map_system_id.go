@@ -335,7 +335,7 @@ func advanceMedDoseIndex(startTime time.Time, medicationDoses []MedicationDose) 
 	return idx
 }
 
-func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicationDoses []MedicationDose, medDoseIdx *int) {
+func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicationDoses []MedicationDose, medDoseIdx *int, hrGuard ...*stubbington.HRSpikeGuard) {
 	if step.BasalRateUHr > 0 {
 		m.SetBasalRate(step.BasalRateUHr)
 	}
@@ -365,7 +365,12 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 		}
 	}
 
-	activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+	var activityLevel float64
+	if len(hrGuard) > 0 && hrGuard[0] != nil {
+		activityLevel = hrGuard[0].EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+	} else {
+		activityLevel = stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+	}
 	m.SetActivityLevel(activityLevel)
 	if step.HasWakeTime {
 		m.SetMinutesSinceWake(step.MinutesSinceWake)
@@ -823,12 +828,13 @@ func evaluateStubbingtonSpanMetricsRobust(weight float64, fullParams []float64, 
 		}
 	}
 
+	var hrGuard stubbington.HRSpikeGuard
 	for i := startIdx; i < len(history); i++ {
 		step := history[i]
 		if isAIEstimateStep(step) {
 			aiEstimateMaskSteps = AIEstimateExclusionSteps
 		}
-		applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+		applyReplayStep(m, step, medicationDoses, &medDoseIdx, &hrGuard)
 		applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 
 		if i > startIdx {
@@ -1058,9 +1064,10 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		}
 
 		var recentContextBGs []float64
+		var hrGuard stubbington.HRSpikeGuard
 		for i := startIdx; i < len(win.Context); i++ {
 			step := win.Context[i]
-			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+			applyReplayStep(m, step, medicationDoses, &medDoseIdx, &hrGuard)
 			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			if hasObservation(step, useHasBG) {
 				recentContextBGs = append(recentContextBGs, step.BGError)
@@ -1105,7 +1112,7 @@ func evaluateStubbingtonWindowsLossWithConfig(weight float64, fullParams []float
 		var wSumSE, wSumHuber float64
 		wObs := 0
 		for i, step := range win.Eval {
-			applyReplayStep(m, step, medicationDoses, &medDoseIdx)
+			applyReplayStep(m, step, medicationDoses, &medDoseIdx, &hrGuard)
 			applySiteAgeAtTimestamp(m, step.Timestamp, autoBasalCfg)
 			integrateReplayStep(m, step, scratch, true)
 			pred := m.GetBG()

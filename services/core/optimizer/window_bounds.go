@@ -575,9 +575,10 @@ func estimatePhysicsDecayTailSteps(timeline []mpc.TimeStep, contextStartIdx, eva
 
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	var recentBGs []float64
+	var hrGuard stubbington.HRSpikeGuard
 	for i := startIdx; i < evalStartIdx; i++ {
 		step := timeline[i]
-		applyReplayStep(m, step, nil, nil)
+		applyReplayStep(m, step, nil, nil, &hrGuard)
 		if hasObservation(step, useHasBG) {
 			recentBGs = append(recentBGs, step.BGError)
 			if len(recentBGs) > 3 {
@@ -629,7 +630,7 @@ func estimatePhysicsDecayTailSteps(timeline []mpc.TimeStep, contextStartIdx, eva
 			step.GlycemicIndex = 0
 		}
 
-		applyReplayStep(m, step, nil, nil)
+		applyReplayStep(m, step, nil, nil, &hrGuard)
 		if cob := ComputeStubbingtonCOBG(m.State); cob > peakCOB {
 			peakCOB = cob
 		}

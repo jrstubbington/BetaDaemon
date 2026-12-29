@@ -327,9 +327,9 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// Epinephrine kicks in below ~68 mg/dL; realistic T1D EGP boost under hyperinsulinemia
 	p.KEpi1 = 0.005
 	p.KEpi2 = 0.01
-	p.KEpiDecay = 0.015
+	p.KEpiDecay = 0.007
 	p.KEpiEGP = 0.50
-	p.EpiIR = 0.25
+	p.EpiIR = 0.45
 
 	p.CortisolTauUp = 180.0   // 3 hours to peak stress response
 	p.CortisolTauDown = 60.0  // 1 hour to clear when insulin returns

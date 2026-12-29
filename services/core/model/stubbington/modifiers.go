@@ -595,3 +595,67 @@ func EffectiveActivityLevel(stepRate, hrBPM, restingHRBPM float64) float64 {
 	hrAct := HRActivityLevel(hrBPM, restingHRBPM)
 	return clampActivityLevel(math.Max(stepAct, HRActivityWeight*hrAct))
 }
+
+func sanitizeHRBPM(hr float64) float64 {
+	if hr <= 0 || math.IsNaN(hr) || math.IsInf(hr, 0) {
+		return 0.0
+	}
+	return hr
+}
+
+func median3(a, b, c float64) float64 {
+	if a > b {
+		a, b = b, a
+	}
+	if b > c {
+		b, c = c, b
+	}
+	if a > b {
+		a, b = b, a
+	}
+	return b
+}
+
+// FilteredZeroStepHRBPM applies a causal 3-sample median guard to reject
+// isolated single-bucket HR sensor spikes when stepRate == 0.
+// Missing/non-positive/non-finite current HR always returns 0.0 (never forward-filled).
+// When stepRate > 0, hrCur is returned unchanged.
+func FilteredZeroStepHRBPM(hrPrev2, hrPrev1, hrCur, stepRate float64) float64 {
+	cur := sanitizeHRBPM(hrCur)
+	if cur == 0.0 {
+		return 0.0
+	}
+	if stepRate > 0 {
+		return cur
+	}
+	return median3(sanitizeHRBPM(hrPrev2), sanitizeHRBPM(hrPrev1), cur)
+}
+
+// HRSpikeGuard tracks the previous two raw HR samples to apply the causal
+// 3-sample median zero-step spike guard across sequential 5-minute steps.
+type HRSpikeGuard struct {
+	prev2 float64
+	prev1 float64
+}
+
+// Reset clears the guard's rolling history.
+func (g *HRSpikeGuard) Reset() {
+	g.prev2 = 0.0
+	g.prev1 = 0.0
+}
+
+// FilterHR returns the spike-guarded HR for the current step and advances the
+// rolling 2-sample raw history.
+func (g *HRSpikeGuard) FilterHR(hrBPM, stepRate float64) float64 {
+	filtered := FilteredZeroStepHRBPM(g.prev2, g.prev1, hrBPM, stepRate)
+	g.prev2 = g.prev1
+	g.prev1 = sanitizeHRBPM(hrBPM)
+	return filtered
+}
+
+// EffectiveActivityLevel combines step-derived and spike-guarded HR-derived
+// activity without double-counting, advancing the guard's history by one step.
+func (g *HRSpikeGuard) EffectiveActivityLevel(stepRate, hrBPM, restingHRBPM float64) float64 {
+	hrUsed := g.FilterHR(hrBPM, stepRate)
+	return EffectiveActivityLevel(stepRate, hrUsed, restingHRBPM)
+}

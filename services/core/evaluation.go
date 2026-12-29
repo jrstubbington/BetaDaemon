@@ -857,6 +857,7 @@ func evaluateSingleWindow(mConfig struct {
 
 	lstmContextFull := make([]mpc.TimeStep, len(contextHistory))
 	copy(lstmContextFull, contextHistory)
+	var hrGuard stubbington.HRSpikeGuard
 
 	for idx, step := range contextHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
@@ -896,7 +897,7 @@ func evaluateSingleWindow(mConfig struct {
 
 		// Propagate exercise intensity from step count and causal HR excess
 		// Normalization: 120 steps/min = brisk walking = 1.0 activity level
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
@@ -1044,7 +1045,7 @@ func evaluateSingleWindow(mConfig struct {
 		applyForcingStep(stepTime, step)
 
 		// Propagate exercise intensity from step count and causal HR excess
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		physModel.SetActivityLevel(activityLevel)
 
 		// Apply actual inputs as they happened

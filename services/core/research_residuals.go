@@ -897,6 +897,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 	warmObsTime := firstObs.ts.UTC()
 	var residualPts []EnKFResidualPoint
 	excludedCount := 0
+	var hrGuard stubbington.HRSpikeGuard
 
 	for i := 0; i < numSteps; i++ {
 		t := simStart.Add(time.Duration(i*5) * time.Minute)
@@ -918,7 +919,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			}
 		}
 
-		activityLevel := stubbington.EffectiveActivityLevel(steps[i].StepRate, steps[i].HeartRateBPM, steps[i].RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(steps[i].StepRate, steps[i].HeartRateBPM, steps[i].RestingHRBPM)
 		enkf.PredictStep(steps[i], t.In(loc), activityLevel)
 
 		for bgPtr < len(bgs) && bgs[bgPtr].ts.Before(tEnd) {

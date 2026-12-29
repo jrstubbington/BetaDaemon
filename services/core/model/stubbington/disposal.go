@@ -611,11 +611,11 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 			epiEffect = 1.0
 		}
 		// Use the STORED parameter (m.Params.EpiIR, wired in wireSubsystems)
-		// instead of a dead hard-coded 0.25 literal; fall back to the literature
+		// instead of a dead hard-coded literal; fall back to the default
 		// value only when the stored value is unset (zero).
 		epiIR := d.EpiIR
 		if epiIR <= 0 {
-			epiIR = 0.25
+			epiIR = 0.45
 		}
 		insulinDependentPortion := UidMuscle + UidAdipose
 		epiReduction := insulinDependentPortion * epiIR * epiEffect

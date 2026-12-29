@@ -789,6 +789,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 	sixHoursAgo := now.Add(-6 * time.Hour)
 	historyFlux := make([]FluxPoint, 0, 13)
 	oneHourAgo := now.Add(-fluxHistoryWindowMin * time.Minute)
+	var hrGuard stubbington.HRSpikeGuard
 
 	for i, step := range simHistory {
 		var stepTime time.Time
@@ -855,7 +856,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			lstmHistory = append(lstmHistory, lstmStep)
 		}
 
-		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
+		activityLevel := hrGuard.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 		if !stepTime.IsZero() {
 			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, localLoc); wakeTS != nil {

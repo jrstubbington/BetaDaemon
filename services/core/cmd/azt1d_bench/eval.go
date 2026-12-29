@@ -133,13 +133,17 @@ func applyUVAStepInputs(m *model.UvaPadovaModel, st mpc.TimeStep) {
 	}
 }
 
-func applyStubbingtonStepInputs(m *stubbington.StubbingtonModel, st mpc.TimeStep) {
+func applyStubbingtonStepInputs(m *stubbington.StubbingtonModel, st mpc.TimeStep, hrGuard ...*stubbington.HRSpikeGuard) {
 	if wh := wallHourFromStep(st); wh >= 0 {
 		m.SetWallClockHour(wh)
 	}
 	m.SetTimeSinceMeal(st.TimeSinceMeal)
 	m.SetBasalRate(st.BasalRateUHr)
-	m.SetActivityLevel(stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
+	if len(hrGuard) > 0 && hrGuard[0] != nil {
+		m.SetActivityLevel(hrGuard[0].EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
+	} else {
+		m.SetActivityLevel(stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
+	}
 	if st.CarbsG > 0 || st.FatG > 0 || st.ProteinG > 0 {
 		m.AddMealWithViscosity(st.CarbsG, st.SugarsG, st.FatG, st.ProteinG, st.FiberG, st.GlycemicIndex, st.MealViscosity, st.MealMatrixSource)
 	}
@@ -271,8 +275,9 @@ func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, wind
 		if w.Context[0].HasBG && w.Context[0].BGError > 0 {
 			m.InjectBG(w.Context[0].BGError)
 		}
+		var hrGuard stubbington.HRSpikeGuard
 		for _, st := range w.Context {
-			applyStubbingtonStepInputs(m, st)
+			applyStubbingtonStepInputs(m, st, &hrGuard)
 			integrateStubbingtonStep(m, st, sc)
 		}
 		if w.Eval[0].HasBG && w.Eval[0].BGError > 0 {
@@ -281,7 +286,7 @@ func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, wind
 		preds := make([]float64, len(w.Eval))
 		acts := make([]float64, len(w.Eval))
 		for i, st := range w.Eval {
-			applyStubbingtonStepInputs(m, st)
+			applyStubbingtonStepInputs(m, st, &hrGuard)
 			integrateStubbingtonStep(m, st, sc)
 			preds[i] = m.GetBG()
 			if st.HasBG && st.BGError > 0 {
@@ -340,12 +345,13 @@ func EvalLiveEnKFStubbington(weightKg, baseBasal float64, params []float64, test
 		return preds, acts, obs
 	}
 
+	var hrGuard stubbington.HRSpikeGuard
 	for idx, st := range test {
 		ts, err := parseFlexibleTime(st.Timestamp)
 		if err != nil {
 			continue
 		}
-		enkf.PredictStep(st, ts, stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
+		enkf.PredictStep(st, ts, hrGuard.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
 		if st.HasBG && st.BGError > 0 {
 			enkf.AssimilateObservationWithContext(st.BGError, "cgm", filter.ObservationContext{
 				ObsTime: ts.Add(stepMinutes * time.Minute),

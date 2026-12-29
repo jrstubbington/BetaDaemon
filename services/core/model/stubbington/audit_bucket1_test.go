@@ -408,12 +408,43 @@ func TestKEpiEGPWiredFromParams(t *testing.T) {
 func TestEpiIRWiredFromParams(t *testing.T) {
 	m := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
 
-	if m.Params.EpiIR != 0.25 {
-		t.Fatalf("default Params.EpiIR = %.3f, want 0.25", m.Params.EpiIR)
+	if m.Params.EpiIR != 0.45 {
+		t.Fatalf("default Params.EpiIR = %.3f, want 0.45", m.Params.EpiIR)
+	}
+	if m.Params.KEpiDecay != 0.007 {
+		t.Fatalf("default Params.KEpiDecay = %.4f, want 0.0070", m.Params.KEpiDecay)
+	}
+	if m.Endocrine.KEpiDecay != m.Params.KEpiDecay {
+		t.Errorf("Endocrine.KEpiDecay = %.4f, want wired from Params (%.4f)",
+			m.Endocrine.KEpiDecay, m.Params.KEpiDecay)
 	}
 	if m.Disposal.EpiIR != m.Params.EpiIR {
 		t.Errorf("Disposal.EpiIR = %.4f, want wired from Params (%.4f)",
 			m.Disposal.EpiIR, m.Params.EpiIR)
+	}
+	if NumStates != 53 {
+		t.Fatalf("NumStates = %d, want 53", NumStates)
+	}
+	eqDerivs := m.Equations(0, m.GetStateVector())
+	if math.Abs(eqDerivs[StateGp]) > 1e-9 {
+		t.Fatalf("fasting |dGp/dt| = %.3e, want <= 1e-9", math.Abs(eqDerivs[StateGp]))
+	}
+	if math.Abs(m.ComputeIOB()) > 1e-9 {
+		t.Fatalf("fasting |IOB| = %.3e, want <= 1e-9", math.Abs(m.ComputeIOB()))
+	}
+
+	// Verify prolonged post-hypo StateEpiEffect persistence: 0.50 decaying
+	// 120 min at euglycemia stays within [0.18, 0.25] (~0.50 * exp(-0.007*120) = 0.216).
+	decayModel := NewStubbingtonModel(81.87, 110.0, 1.125, 360.0)
+	decayModel.WallClockHour = -1
+	decayModel.State[StateEpiEffect] = 0.50
+	for min := 0; min < 120; min++ {
+		next := solver.IntegrateFast(float64(min), decayModel.GetStateVector(), 1.0, decayModel.EquationsInto, solver.NewScratchBuffer(NumStates))
+		decayModel.SetStateVector(next)
+	}
+	epiAfter := decayModel.State[StateEpiEffect]
+	if epiAfter < 0.18 || epiAfter > 0.25 {
+		t.Errorf("StateEpiEffect after 120m decay = %.4f, want in [0.18, 0.25]", epiAfter)
 	}
 
 	// The disposal reduction is applied inside ComputeDerivatives; verify it
