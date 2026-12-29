@@ -39,7 +39,7 @@ type MAPParamSpec struct {
 //   - p[2]  EGP: hepatic endogenous glucose production scaling
 //   - p[16] KtrMultiplier: subcutaneous insulin depot absorption speed
 var MAPParamSpecs = [4]MAPParamSpec{
-	{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.35, Max: 3.00},
+	{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.15, Max: 3.00},
 	{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.15, Min: 0.50, Max: 2.00},
 	{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.20, Min: 0.50, Max: 1.80},
 	{Index: 16, Name: "KtrMultiplier", Prior: 1.0, Sigma: 0.25, Min: 0.50, Max: 1.80},
@@ -83,15 +83,47 @@ var Tier1MetabolicSpecs4D = []MAPParamSpec{
 	{Index: 18, Name: "GWithdraw", Prior: 0.20, Sigma: 0.20, Min: 0.0, Max: 0.80},
 }
 
+func buildISMMAPSpec(ismPrior float64) MAPParamSpec {
+	if math.IsNaN(ismPrior) || math.IsInf(ismPrior, 0) || ismPrior <= 0 {
+		ismPrior = 1.0
+	}
+	if ismPrior < 0.20 {
+		ismPrior = 0.20
+	} else if ismPrior > 2.50 {
+		ismPrior = 2.50
+	}
+	sigma := 0.20 * ismPrior
+	if sigma < 0.12 {
+		sigma = 0.12
+	}
+	return MAPParamSpec{Index: 0, Name: "ISM", Prior: ismPrior, Sigma: sigma, Min: 0.15, Max: 3.00}
+}
+
+// BuildTier1MetabolicSpecsWithISMPrior returns the 2D Tier-1 metabolic MAP
+// subspace (ISM, EGP) with ISM centered at ismPrior (clamped [0.20, 2.50]) and
+// lower bound 0.15 for severely insulin-resistant cohorts.
+func BuildTier1MetabolicSpecsWithISMPrior(ismPrior float64) []MAPParamSpec {
+	return []MAPParamSpec{
+		buildISMMAPSpec(ismPrior),
+		MAPParamSpecs[2], // p[2] EGP: Prior 1.0, Sigma 0.20, [0.50, 1.80]
+	}
+}
+
 // BuildTier2StructuralSpecs constructs the 6-parameter monthly Tier 2 structural
 // MAP subspace (VG centered on vgPriorMult, GER, KtrMultiplier, TauCGM) co-fit
 // with metabolic anchor parameters (ISM, EGP) while keeping Km0 (p[15]) frozen.
 func BuildTier2StructuralSpecs(vgPriorMult float64) []MAPParamSpec {
+	return BuildTier2StructuralSpecsWithISMPrior(vgPriorMult, 1.0)
+}
+
+// BuildTier2StructuralSpecsWithISMPrior is BuildTier2StructuralSpecs with the
+// ISM anchor centered at ismPrior (clamped [0.20, 2.50], floor 0.15).
+func BuildTier2StructuralSpecsWithISMPrior(vgPriorMult, ismPrior float64) []MAPParamSpec {
 	if math.IsNaN(vgPriorMult) || math.IsInf(vgPriorMult, 0) || vgPriorMult <= 0 {
 		vgPriorMult = 1.0
 	}
 	return []MAPParamSpec{
-		{Index: 0, Name: "ISM", Prior: 1.0, Sigma: 0.20, Min: 0.35, Max: 3.00},
+		buildISMMAPSpec(ismPrior),
 		{Index: 2, Name: "EGP", Prior: 1.0, Sigma: 0.20, Min: 0.50, Max: 1.80},
 		{Index: 9, Name: "VG", Prior: vgPriorMult, Sigma: 0.08, Min: 0.80, Max: 1.20},
 		{Index: 1, Name: "GER", Prior: 1.0, Sigma: 0.12, Min: 0.70, Max: 1.40},
@@ -1867,6 +1899,30 @@ func DryRunMultiWindowMAPWithFatBrake(
 	return fittedParams, champCVRMSE, chalCVRMSE, pooledFitRMSE, trainObj, wouldPromote
 }
 
+// RunMultiWindowSystemIdPipelineWithISMPrior runs Tier-1 metabolic 3-fold CV
+// MAP centered around an empirical TDI/BaseBasal ismPrior. When ismPrior ≈ 1.0,
+// it delegates identically to the default Tier-1 pipeline.
+func RunMultiWindowSystemIdPipelineWithISMPrior(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	ismPrior float64,
+	forcePromote bool,
+	autoBasalCfg AutoBasalConfig,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
+	if math.IsNaN(ismPrior) || math.IsInf(ismPrior, 0) || ismPrior <= 0 || math.Abs(ismPrior-1.0) <= 1e-6 {
+		return RunMultiWindowSystemIdPipelineWithConfig(weight, windows, currentChampion, medicationDoses, forcePromote, autoBasalCfg, exclusions...)
+	}
+	specs := BuildTier1MetabolicSpecsWithISMPrior(ismPrior)
+	opts := DefaultMAPOptimizeOptions()
+	promoted, bestParams, champRMSE, chalRMSE, _, _ = runMultiWindowSystemIdPipelineCore(
+		weight, windows, currentChampion, medicationDoses, 0, false, forcePromote, autoBasalCfg, specs, &opts, "Tier-1 2D (TDI-prior)", exclusions...,
+	)
+	return promoted, bestParams, champRMSE, chalRMSE
+}
+
 // RunTier2StructuralSystemIdPipelineWithConfig runs monthly 3-fold CV MAP
 // calibration across BuildTier2StructuralSpecs(vgPriorMult), co-fitting
 // structural parameters (VG, GER, KtrMultiplier, TauCGM) with metabolic anchors
@@ -1881,7 +1937,24 @@ func RunTier2StructuralSystemIdPipelineWithConfig(
 	autoBasalCfg AutoBasalConfig,
 	exclusions ...ExclusionInterval,
 ) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
-	specs := BuildTier2StructuralSpecs(vgPriorMult)
+	return RunTier2StructuralSystemIdPipelineWithISMPrior(
+		weight, windows, currentChampion, medicationDoses, vgPriorMult, 1.0, forcePromote, autoBasalCfg, exclusions...,
+	)
+}
+
+// RunTier2StructuralSystemIdPipelineWithISMPrior runs monthly Tier-2 6D 3-fold
+// CV MAP with ISM centered at ismPrior (clamped [0.20, 2.50], floor 0.15).
+func RunTier2StructuralSystemIdPipelineWithISMPrior(
+	weight float64,
+	windows []CalibrationWindow,
+	currentChampion []float64,
+	medicationDoses []MedicationDose,
+	vgPriorMult, ismPrior float64,
+	forcePromote bool,
+	autoBasalCfg AutoBasalConfig,
+	exclusions ...ExclusionInterval,
+) (promoted bool, bestParams []float64, champRMSE float64, chalRMSE float64) {
+	specs := BuildTier2StructuralSpecsWithISMPrior(vgPriorMult, ismPrior)
 	opts := MAPOptimizeOptions{
 		MaxGenerations: 60,
 		PopulationSize: 14,
@@ -2229,8 +2302,8 @@ func DiscoverEmergentClinicalRatiosWithBasal(weight, basalRateUHr float64, param
 		return m.GetBG()
 	}
 
-	lo, hi := 0.5, 18.0
-	for step := 0; step < 12; step++ {
+	lo, hi := 0.5, 35.0
+	for step := 0; step < 14; step++ {
 		mid := 0.5 * (lo + hi)
 		endBG := simMeal(mid)
 		if endBG > 110.0 {

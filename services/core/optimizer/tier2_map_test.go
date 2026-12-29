@@ -86,3 +86,35 @@ func TestCheckTier2StructuralPreCommitGate(t *testing.T) {
 		t.Errorf("expected LateHypo rejection for VG=0.65, got %q", reason)
 	}
 }
+
+func TestPatientRelativePreCommitGates(t *testing.T) {
+	// Severely insulin-resistant patient (e.g. Subject 1 phenotype).
+	resistant := DefaultStubbingtonParams()
+	resistant[0] = 0.25
+	if reason := CheckClinicalPreCommitGate(resistant, 70.0, 2.0); reason != "" {
+		t.Errorf("expected healthy resistant patient (ISM=0.25, 70kg, 2.0 U/hr) to pass Tier-1 gate, got %q", reason)
+	}
+	if reason := CheckTier2StructuralPreCommitGate(resistant, 70.0, 2.0); reason != "" {
+		t.Errorf("expected healthy resistant patient (ISM=0.25, 70kg, 2.0 U/hr) to pass Tier-2 gate, got %q", reason)
+	}
+
+	// Highly insulin-sensitive patient (e.g. Subject 2/19 phenotype).
+	sensitive := DefaultStubbingtonParams()
+	sensitive[0] = 1.60
+	if reason := CheckClinicalPreCommitGate(sensitive, 65.0, 0.35); reason != "" {
+		t.Errorf("expected healthy sensitive patient (ISM=1.60, 65kg, 0.35 U/hr) to pass Tier-1 gate, got %q", reason)
+	}
+	if reason := CheckTier2StructuralPreCommitGate(sensitive, 65.0, 0.35); reason != "" {
+		t.Errorf("expected healthy sensitive patient (ISM=1.60, 65kg, 0.35 U/hr) to pass Tier-2 gate, got %q", reason)
+	}
+
+	// Verify ISM floor allows 0.15 and centers around custom ismPrior.
+	t1 := BuildTier1MetabolicSpecsWithISMPrior(0.42)
+	if t1[0].Min != 0.15 || math.Abs(t1[0].Prior-0.42) > 1e-9 {
+		t.Errorf("unexpected Tier-1 TDI-prior ISM spec: %+v", t1[0])
+	}
+	t2 := BuildTier2StructuralSpecsWithISMPrior(0.95, 0.42)
+	if t2[0].Min != 0.15 || math.Abs(t2[0].Prior-0.42) > 1e-9 {
+		t.Errorf("unexpected Tier-2 TDI-prior ISM spec: %+v", t2[0])
+	}
+}

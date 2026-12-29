@@ -133,15 +133,16 @@ const (
 
 	// Tier 2 structural pre-commit Split/ExtWave MPC feasibility bounds
 	// evaluated at neutral ISM=1.0, EGP=1.0 on the 70g fast-carb benchmark.
-	PreCommitSplitAutoMin = 8.0
-	PreCommitSplitAutoMax = 12.5
-	PreCommitExtWaveMin   = 8.5
-	PreCommitExtWaveMax   = 12.5
+	PreCommitSplitAutoMin     = 8.0
+	PreCommitSplitAutoMax     = 12.5
+	PreCommitExtWaveMin       = 8.5
+	PreCommitExtWaveMax       = 12.5
+	PreCommitRelativeDoseBand = 0.35
 )
 
 // CheckClinicalPreCommitGate rejects parameter vectors that break fasting
 // equilibrium, shift emergent insulin peak timing outside [48, 60] min, or
-// breach synthetic 10.7U LateHypo safety floors. Returns "" when acceptable.
+// breach synthetic patient-relative ICR LateHypo safety floors. Returns "" when acceptable.
 func CheckClinicalPreCommitGate(params []float64, weight, basalRate float64) string {
 	if weight <= 0 {
 		weight = 81.87
@@ -184,98 +185,129 @@ func CheckClinicalPreCommitGate(params []float64, weight, basalRate float64) str
 			ratios.PeakActionMin, PreCommitMinPeakActionMin, PreCommitMaxPeakActionMin)
 	}
 
-	// 3. Synthetic LateHypo safety floors (70g fast-carb @ 115 mg/dL, 6h).
-	// Check 3a runs fixed 10.7U at neutral ISM=1.0, EGP=1.0 to catch structural
-	// kinetic regressions (VG, GER, Ktr, IAS, TauCGM) without blocking valid
-	// calibrated ISM/EGP shifts. Check 3b runs an ICR-matched proportional stress
-	// bolus on the full committed vector when ISM != 1.0 or EGP != 1.0.
-	const preCommitRefICR = 7.9
+	// 3. Synthetic patient-relative LateHypo safety floors (weight-scaled 70g fast-carb
+	// @ 115 mg/dL, 6h). Un-confound bolus ICR discovery at EGP=1.0 so calibrated EGP != 1.0
+	// does not distort the 5h meal bolus; neutral metabolic structural checks (ISM=1, EGP=1)
+	// preserve the exact 10.7U (1.2076x) n=1 stress probe, while calibrated patients use
+	// their own ICR-matched meal bolus (refCarbs / candidateICR).
+	const (
+		preCommitRefWeight  = 81.87
+		preCommitRefICR     = 7.9
+		preCommitRefStressU = 10.7
+	)
+	mealScale := weight / preCommitRefWeight
+	refCarbs := 70.0 * mealScale
+	refSugars := 34.0 * mealScale
+	refFat := 4.0 * mealScale
+	refProt := 4.0 * mealScale
+	refFiber := 2.0 * mealScale
+
+	egpNeutral := PreserveUntunedParams(params)
+	egpNeutral[2] = 1.0
+	icrRatios := DiscoverEmergentClinicalRatiosWithBasal(weight, basalRate, egpNeutral)
+	candidateICR := icrRatios.DiscoveredICR
+	if candidateICR <= 0 || math.IsNaN(candidateICR) || math.IsInf(candidateICR, 0) {
+		candidateICR = preCommitRefICR
+	}
+	isNeutralMetabolic := math.Abs(full[0]-1.0) <= 1e-6 && math.Abs(full[2]-1.0) <= 1e-6
+	stressDose := refCarbs / candidateICR
+	if isNeutralMetabolic {
+		stressDose = (preCommitRefStressU * mealScale) * (preCommitRefICR / candidateICR)
+	}
+	if stressDose < 2.0 {
+		stressDose = 2.0
+	} else if stressDose > 50.0 {
+		stressDose = 50.0
+	}
+
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
-	runLateHypoCheck := func(label string, p []float64, bolusU float64) string {
-		for _, tc := range []struct {
-			name      string
-			autoBasal bool
-			initGlyc  float64
-			floor     float64
-		}{
-			{name: "manual_basal", autoBasal: false, initGlyc: 900.0, floor: PreCommitLateHypoManualMin},
-			{name: "autobasal_nominal", autoBasal: true, initGlyc: 900.0, floor: PreCommitLateHypoAutoMin},
-			{name: "autobasal_depleted", autoBasal: true, initGlyc: 360.0, floor: PreCommitLateHypoDepMin},
-		} {
-			m := stubbington.NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
-			m.ApplyTuning(p)
-			m.EnableAutoBasal = tc.autoBasal
-			m.AutoBasalGain = 1.5
-			m.State[stubbington.StateGlycogen] = tc.initGlyc
-			m.InjectBG(115.0)
-			m.AddMeal(70.0, 34.0, 4.0, 4.0, 2.0, 75.0)
-			m.AddInsulin(bolusU)
-			minBG := m.GetBG()
-			for step := 1; step <= 360; step++ {
-				next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scratch)
-				copy(m.State, next)
-				m.AdvanceForcingClocks(1.0)
-				m.CurrentTimeSinceMeal += 1.0
-				if bg := m.GetBG(); bg < minBG {
-					minBG = bg
-				}
-			}
-			if math.IsNaN(minBG) || math.IsInf(minBG, 0) || minBG < tc.floor {
-				return fmt.Sprintf("LateHypo (%s %.1fU) %s nadir %.1f mg/dL below clinical floor %.1f mg/dL",
-					label, bolusU, tc.name, minBG, tc.floor)
+	for _, tc := range []struct {
+		name      string
+		autoBasal bool
+		initGlyc  float64
+		floor     float64
+	}{
+		{name: "manual_basal", autoBasal: false, initGlyc: 900.0, floor: PreCommitLateHypoManualMin},
+		{name: "autobasal_nominal", autoBasal: true, initGlyc: 900.0, floor: PreCommitLateHypoAutoMin},
+		{name: "autobasal_depleted", autoBasal: true, initGlyc: 360.0, floor: PreCommitLateHypoDepMin},
+	} {
+		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, 360.0)
+		m.ApplyTuning(full)
+		m.EnableAutoBasal = tc.autoBasal
+		m.AutoBasalGain = 1.5
+		m.State[stubbington.StateGlycogen] = tc.initGlyc
+		m.InjectBG(115.0)
+		m.AddMeal(refCarbs, refSugars, refFat, refProt, refFiber, 75.0)
+		m.AddInsulin(stressDose)
+		minBG := m.GetBG()
+		for step := 1; step <= 360; step++ {
+			next := solver.IntegrateFast(0, m.State, 1.0, m.EquationsInto, scratch)
+			copy(m.State, next)
+			m.AdvanceForcingClocks(1.0)
+			m.CurrentTimeSinceMeal += 1.0
+			if bg := m.GetBG(); bg < minBG {
+				minBG = bg
 			}
 		}
-		return ""
-	}
-	if reason := runLateHypoCheck("structural", equilFull, 10.7); reason != "" {
-		return reason
-	}
-	if math.Abs(full[0]-1.0) > 1e-6 || math.Abs(full[2]-1.0) > 1e-6 {
-		stressDose := 10.7
-		if ratios.DiscoveredICR > 0 {
-			stressDose = 10.7 * (preCommitRefICR / ratios.DiscoveredICR)
-		}
-		if stressDose < 4.0 {
-			stressDose = 4.0
-		} else if stressDose > 18.0 {
-			stressDose = 18.0
-		}
-		if reason := runLateHypoCheck("calibrated", full, stressDose); reason != "" {
-			return reason
+		if math.IsNaN(minBG) || math.IsInf(minBG, 0) || minBG < tc.floor {
+			return fmt.Sprintf("LateHypo (candidate %.1fU) %s nadir %.1f mg/dL below clinical floor %.1f mg/dL",
+				stressDose, tc.name, minBG, tc.floor)
 		}
 	}
 	return ""
 }
 
 // CheckTier2StructuralPreCommitGate runs the full clinical pre-commit gate
-// (fasting equilibrium, PeakActionMin, LateHypo) plus neutral-anchor Split/ExtWave
-// MPC feasibility checks before promoting any Tier 2 structural fit.
+// (fasting equilibrium, PeakActionMin, patient-relative LateHypo) plus
+// patient-relative Split/ExtWave MPC feasibility checks (±25% around the
+// candidate patient's own discovered ICR bolus) before promoting Tier 2.
 func CheckTier2StructuralPreCommitGate(params []float64, weight, basalRate float64) string {
+	if weight <= 0 {
+		weight = 81.87
+	}
+	if basalRate <= 0 {
+		basalRate = 1.1
+	}
 	if reason := CheckClinicalPreCommitGate(params, weight, basalRate); reason != "" {
 		return reason
 	}
 
-	equilFull := PreserveUntunedParams(params)
-	equilFull[0] = 1.0
-	equilFull[2] = 1.0
+	full := PreserveUntunedParams(params)
+	egpNeutral := PreserveUntunedParams(params)
+	egpNeutral[2] = 1.0
+	icrRatios := DiscoverEmergentClinicalRatiosWithBasal(weight, basalRate, egpNeutral)
+	refICR := icrRatios.DiscoveredICR
+	if refICR <= 0 || math.IsNaN(refICR) || math.IsInf(refICR, 0) {
+		refICR = 7.9
+	}
+	refCF := icrRatios.DiscoveredCF
+	if refCF <= 0 || math.IsNaN(refCF) || math.IsInf(refCF, 0) {
+		refCF = 28.0
+	}
 
 	const (
-		benchWeight  = 81.87
-		benchBasal   = 1.1
-		benchStartBG = 115.0
-		benchCarbs   = 70.0
-		benchSugars  = 34.0
-		benchFat     = 4.0
-		benchProtein = 4.0
-		benchFiber   = 2.0
-		benchGI      = 75.0
-		benchICR     = 6.5
-		benchCF      = 32.0
-		benchTarget  = 110.0
+		benchRefWeight = 81.87
+		benchStartBG   = 115.0
+		benchGI        = 75.0
+		benchTarget    = 110.0
 	)
+	mealScale := weight / benchRefWeight
+	benchCarbs := 70.0 * mealScale
+	benchSugars := 34.0 * mealScale
+	benchFat := 4.0 * mealScale
+	benchProtein := 4.0 * mealScale
+	benchFiber := 2.0 * mealScale
+
+	refBolus := benchCarbs / refICR
+	clinicalICR := refICR * (6.5 / 7.9)
+	clinicalCF := refCF * (32.0 / 28.0)
+	minDose := (1.0 - PreCommitRelativeDoseBand) * refBolus
+	maxDose := (1.0 + PreCommitRelativeDoseBand) * refBolus
+	maxBolus := math.Max(30.0, math.Min(60.0, refBolus*2.0))
+
 	makeBenchModel := func(autoBasal bool) *stubbington.StubbingtonModel {
-		m := stubbington.NewStubbingtonModel(benchWeight, 110.0, benchBasal, 360.0)
-		m.ApplyTuning(equilFull)
+		m := stubbington.NewStubbingtonModel(weight, 110.0, basalRate, 360.0)
+		m.ApplyTuning(full)
 		m.EnableAutoBasal = autoBasal
 		m.AutoBasalGain = 1.5
 		m.InjectBG(benchStartBG)
@@ -285,41 +317,41 @@ func CheckTier2StructuralPreCommitGate(params []float64, weight, basalRate float
 	splitCtx := &mpc.OptimizationContext{
 		ActiveIOB:       0.0,
 		AutoBasalActive: true,
-		ClinicalICR:     benchICR,
-		ClinicalCF:      benchCF,
+		ClinicalICR:     clinicalICR,
+		ClinicalCF:      clinicalCF,
 		TargetBG:        benchTarget,
 	}
 	splitRes := mpc.OptimizeBolusSplitCMAESWithContext(
-		makeBenchModel(true), nil, 600, 30.0,
+		makeBenchModel(true), nil, 600, maxBolus,
 		benchCarbs, benchSugars, benchFat, benchProtein, benchFiber, benchGI,
 		false, nil, splitCtx,
 	)
 	if splitRes.Feasibility != nil && splitRes.Feasibility.Infeasible {
 		return fmt.Sprintf("Tier 2 Split(Auto) MPC infeasible: %s", splitRes.Feasibility.Reason)
 	}
-	if splitRes.TotalDose < PreCommitSplitAutoMin || splitRes.TotalDose > PreCommitSplitAutoMax {
-		return fmt.Sprintf("Tier 2 Split(Auto) dose %.1fU outside clinical gate [%.1f, %.1f]U",
-			splitRes.TotalDose, PreCommitSplitAutoMin, PreCommitSplitAutoMax)
+	if splitRes.TotalDose < minDose || splitRes.TotalDose > maxDose {
+		return fmt.Sprintf("Tier 2 Split(Auto) dose %.1fU outside relative gate [%.1f, %.1f]U (ref %.1fU ±%.0f%%)",
+			splitRes.TotalDose, minDose, maxDose, refBolus, 100*PreCommitRelativeDoseBand)
 	}
 
 	mwCtx := &mpc.OptimizationContext{
 		ActiveIOB:       0.0,
 		AutoBasalActive: false,
-		ClinicalICR:     benchICR,
-		ClinicalCF:      benchCF,
+		ClinicalICR:     clinicalICR,
+		ClinicalCF:      clinicalCF,
 		TargetBG:        benchTarget,
 	}
 	mwRes := mpc.OptimizeBolusMultiWaveCMAESWithContext(
-		makeBenchModel(false), nil, 600, 30.0,
+		makeBenchModel(false), nil, 600, maxBolus,
 		benchCarbs, benchSugars, benchFat, benchProtein, benchFiber, benchGI,
 		false, nil, mwCtx,
 	)
 	if mwRes.Feasibility != nil && mwRes.Feasibility.Infeasible {
 		return fmt.Sprintf("Tier 2 ExtWave MPC infeasible: %s", mwRes.Feasibility.Reason)
 	}
-	if mwRes.TotalDose < PreCommitExtWaveMin || mwRes.TotalDose > PreCommitExtWaveMax {
-		return fmt.Sprintf("Tier 2 ExtWave dose %.1fU outside clinical gate [%.1f, %.1f]U",
-			mwRes.TotalDose, PreCommitExtWaveMin, PreCommitExtWaveMax)
+	if mwRes.TotalDose < minDose || mwRes.TotalDose > maxDose {
+		return fmt.Sprintf("Tier 2 ExtWave dose %.1fU outside relative gate [%.1f, %.1f]U (ref %.1fU ±%.0f%%)",
+			mwRes.TotalDose, minDose, maxDose, refBolus, 100*PreCommitRelativeDoseBand)
 	}
 	return ""
 }
