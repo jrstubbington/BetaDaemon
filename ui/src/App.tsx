@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ComposedChart, Area, Bar, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea } from 'recharts';
-import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse, Scale, GitCompareArrows } from 'lucide-react';
+import { Moon, Sun, Zap, Coffee, Syringe, Activity, TrendingUp, Clock, BookOpen, LayoutDashboard, Layers, Pill, FlaskConical, FileText, AlertTriangle, CheckCircle2, RefreshCw, X, ChevronDown, ChevronRight, User, Settings, Plus, BarChart3, StickyNote, UtensilsCrossed, HeartPulse, Scale, GitCompareArrows, HelpCircle } from 'lucide-react';
 import DashboardTab from './components/tabs/DashboardTab';
 import TrendsTab from './components/tabs/TrendsTab';
 import LeaderboardTab from './components/tabs/LeaderboardTab';
@@ -95,6 +95,9 @@ import type {
 import { EventEditModal, EventDeleteConfirmModal } from './components/modals/EventEditModal';
 import SimulationSettingsModal from './components/modals/SimulationSettingsModal';
 import FastAddModal from './components/modals/FastAddModal';
+import OnboardingWizardModal from './components/modals/OnboardingWizardModal';
+import FieldManualModal from './components/modals/FieldManualModal';
+import { isOnboardingDone, markOnboardingDone } from './components/modals/onboardingHelpers';
 import { EventLogTable } from './components/shared/EventLogTable';
 import { presentSyncStream, syncToneColor } from './components/shared/syncHealthPresentation';
 import UpdateBanner from './components/shared/UpdateBanner';
@@ -287,6 +290,28 @@ function App() {
   const [foodLibFromOptimize, setFoodLibFromOptimize] = useState(false);
   const [isFastAddModalOpen, setIsFastAddModalOpen] = useState(false);
   const [isSimulationSettingsOpen, setIsSimulationSettingsOpen] = useState(false);
+  const [onboardingDone, setOnboardingDone] = useState(() => isOnboardingDone());
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(() => !isOnboardingDone());
+  const [isFieldManualOpen, setIsFieldManualOpen] = useState(false);
+  const [guideMenuOpen, setGuideMenuOpen] = useState(false);
+  const guideMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!guideMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (guideMenuRef.current && !guideMenuRef.current.contains(e.target as Node)) {
+        setGuideMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuideMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [guideMenuOpen]);
 
   // The manual-macro panel auto-collapses when the first builder row is
   // added and reopens when the builder is cleared. Render-phase adjustment
@@ -1405,6 +1430,50 @@ function App() {
             <User size={14} />
             <span>Profile</span>
           </button>
+          <div className="header-guide-wrap" ref={guideMenuRef}>
+            <button
+              type="button"
+              className={`header-utility-btn ${guideMenuOpen || isOnboardingOpen || isFieldManualOpen ? 'active' : ''}`}
+              onClick={() => setGuideMenuOpen((prev) => !prev)}
+              aria-label="Open Guide menu"
+              aria-haspopup="menu"
+              aria-expanded={guideMenuOpen}
+              title="Field Manual & Quick Setup"
+            >
+              <HelpCircle size={14} />
+              <span className="header-guide-label">Guide</span>
+            </button>
+            {guideMenuOpen && (
+              <div className="header-guide-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-guide-item"
+                  onClick={() => {
+                    setGuideMenuOpen(false);
+                    setIsOnboardingOpen(false);
+                    setIsFieldManualOpen(true);
+                  }}
+                >
+                  <BookOpen size={15} />
+                  <span>Field Manual</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-guide-item"
+                  onClick={() => {
+                    setGuideMenuOpen(false);
+                    setIsFieldManualOpen(false);
+                    setIsOnboardingOpen(true);
+                  }}
+                >
+                  <Settings size={15} />
+                  <span>Quick Setup</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="theme-toggle"
@@ -2811,6 +2880,77 @@ function App() {
             showNotification(`Added ${f.name} to meal`, 'success');
           }}
           onClose={() => setIsFastAddModalOpen(false)}
+        />
+      )}
+
+      {isOnboardingOpen && (
+        <OnboardingWizardModal
+          isFirstRun={!onboardingDone}
+          clinicalSettings={clinicalSettings}
+          syncStatus={syncStatus}
+          pumpProfile={pumpProfile}
+          onSaveProfile={async (nextSettings) => {
+            const saved = await saveClinicalSettingsApi(nextSettings);
+            setClinicalSettings(saved);
+            setClinicalDraft(clinicalSettingsToDraft(saved));
+            return saved;
+          }}
+          onOpenFieldManual={() => {
+            markOnboardingDone();
+            setOnboardingDone(true);
+            setIsOnboardingOpen(false);
+            setIsFieldManualOpen(true);
+          }}
+          onFinishSetup={() => {
+            markOnboardingDone();
+            setOnboardingDone(true);
+            setIsOnboardingOpen(false);
+          }}
+          onClose={() => setIsOnboardingOpen(false)}
+          onOpenProfileDevices={() => {
+            setIsOnboardingOpen(false);
+            setActiveTab('physiology');
+            setResearchMenuOpen(false);
+            loadPhysiology();
+          }}
+          onLogFirstReading={() => {
+            setIsOnboardingOpen(false);
+            setActiveTab('dashboard');
+            setResearchMenuOpen(false);
+          }}
+          onLogSiteChange={() => {
+            setIsOnboardingOpen(false);
+            setLogType('site_change');
+            setActiveTab('optimize');
+            setResearchMenuOpen(false);
+          }}
+        />
+      )}
+
+      {isFieldManualOpen && (
+        <FieldManualModal
+          onClose={() => setIsFieldManualOpen(false)}
+          onOpenQuickSetup={() => {
+            setIsFieldManualOpen(false);
+            setIsOnboardingOpen(true);
+          }}
+          onOpenFoodLibrary={() => {
+            setIsFieldManualOpen(false);
+            setActiveTab('foods');
+            setResearchMenuOpen(false);
+          }}
+          onLogSiteChange={() => {
+            setIsFieldManualOpen(false);
+            setLogType('site_change');
+            setActiveTab('optimize');
+            setResearchMenuOpen(false);
+          }}
+          onOpenProfile={() => {
+            setIsFieldManualOpen(false);
+            setActiveTab('physiology');
+            setResearchMenuOpen(false);
+            loadPhysiology();
+          }}
         />
       )}
       </div>

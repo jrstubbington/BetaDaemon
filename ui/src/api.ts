@@ -1117,6 +1117,43 @@ export const fetchClinicalSettings = (signal?: AbortSignal) =>
 export const saveClinicalSettingsApi = (settings: import('./types').ClinicalSettings) =>
   put<import('./types').ClinicalSettings>('/api/settings', settings);
 
+// ── Anthropometrics & Body Composition (optional) ───────
+export interface AnthropometricsResponse {
+  anthropometrics?: {
+    height_cm?: number | null;
+    sex?: string;
+    default_body_fat_pct?: number | null;
+    updated_at_utc?: string;
+  };
+  effective?: {
+    effective_weight_kg?: number;
+    weight_source?: string;
+    weight_samples_14d?: number;
+    body_fat_pct?: number;
+    ffm_kg?: number;
+    ffm_frac?: number;
+    ffm_source?: string;
+    vg_prior_raw?: number;
+    vg_prior_mult?: number;
+  };
+}
+
+/**
+ * Fetch anthropometric & smoothed body-composition priors (GET /api/anthropometrics).
+ * Returns null on transport/server failure so readiness UIs degrade gracefully.
+ * Abort errors still propagate.
+ */
+export async function fetchAnthropometrics(
+  signal?: AbortSignal,
+): Promise<AnthropometricsResponse | null> {
+  try {
+    return await request<AnthropometricsResponse>('/api/anthropometrics', { signal });
+  } catch (err: unknown) {
+    if (isAbortError(err)) throw err;
+    return null;
+  }
+}
+
 // ── Research: EnKF Residuals, Counterfactual & ML Status ──
 export const fetchEnKFResiduals = (days = 14, signal?: AbortSignal) => {
   const qs = new URLSearchParams();
