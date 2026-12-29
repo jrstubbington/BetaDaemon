@@ -2208,7 +2208,7 @@ func runMultiWindowSystemIdPipelineCore(
 	log.Printf("[SystemID-MAP] 3-Fold Out-of-Sample CV (obs=%d): Champion RMSE=%.2f (score=%.2f, rateMAE=%.3f) | Challenger RMSE=%.2f (score=%.2f, rateMAE=%.3f)",
 		totalChalObs, champCVRMSE, champCVScore, champCVRateMAE, chalCVRMSE, chalCVScore, chalCVRateMAE)
 
-	wouldPromote := forcePromote || ShouldPromote(champCVScore, chalCVScore)
+	wouldPromote := forcePromote || ShouldPromoteWithRateGuard(champCVRMSE, chalCVRMSE, champCVRateMAE, chalCVRateMAE)
 	if wouldPromote || dryRunForceAllWin {
 		finalParams, obj := fitWindows(windows)
 		_, fitRMSE, pooledRateMAE, _ := evaluateStubbingtonWindowsLossWithConfig(weight, finalParams, windows, medicationDoses, autoBasal, exclusions, DerivativeLossWeight, fatBrakeScale, autoBasalCfg)

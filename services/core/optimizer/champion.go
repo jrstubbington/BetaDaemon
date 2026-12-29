@@ -394,6 +394,10 @@ func CheckAutoPromotionGuardrail(params []float64, weight, basalRate, clinicalIC
 	return ""
 }
 
+// MaxPromoteRateMAERegression bounds acceptable 15-minute smoothed dG/dt MAE
+// regression (mg/dL/min) when promoting a Challenger on out-of-sample CVRMSE.
+const MaxPromoteRateMAERegression = 0.02
+
 // ShouldPromote reports whether chalRMSE improves on champRMSE enough to promote.
 func ShouldPromote(champRMSE, chalRMSE float64) bool {
 	if math.IsNaN(champRMSE) || math.IsNaN(chalRMSE) || champRMSE <= 0 || chalRMSE <= 0 {
@@ -401,6 +405,20 @@ func ShouldPromote(champRMSE, chalRMSE float64) bool {
 	}
 	d := champRMSE - chalRMSE
 	return d > 0 && (d >= champRMSE*MinPromoteRelImprovement || d >= MinPromoteAbsImprovement)
+}
+
+// ShouldPromoteWithRateGuard evaluates the promotion improvement threshold on
+// out-of-sample CVRMSE (avoiding dilution from the 35*rateMAE additive term in
+// composite CVScore) while enforcing rateMAE non-regression.
+func ShouldPromoteWithRateGuard(champRMSE, chalRMSE, champRateMAE, chalRateMAE float64) bool {
+	if !ShouldPromote(champRMSE, chalRMSE) {
+		return false
+	}
+	if math.IsNaN(champRateMAE) || math.IsInf(champRateMAE, 0) ||
+		math.IsNaN(chalRateMAE) || math.IsInf(chalRateMAE, 0) {
+		return false
+	}
+	return chalRateMAE <= champRateMAE+MaxPromoteRateMAERegression+1e-12
 }
 
 // PromotionShortfallReason explains why a Challenger did not clear the RMSE gate.
