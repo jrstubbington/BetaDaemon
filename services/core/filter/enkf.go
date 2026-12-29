@@ -1776,6 +1776,7 @@ func (f *EnKF) ClearOP5StateOverride() {
 func (f *EnKF) ForecastStep(minutes int) {
 	for idx, sm := range f.Models {
 		sm.OP5StateOverride = ""
+		sm.SetActivityLevel(0.0)
 		for m := 0; m < minutes; m++ {
 			next := solver.IntegrateFast(float64(m), sm.GetStateVector(), 1.0, sm.EquationsInto, f.Scratches[idx])
 			sm.SetStateVector(next)
@@ -1787,6 +1788,7 @@ func (f *EnKF) ForecastStep(minutes int) {
 
 func stepModelWithSchedule(sm *stubbington.StubbingtonModel, scratch *solver.ScratchBuffer, minute int, carbScale float64, sched *mpc.FutureSchedule) {
 	sm.OP5StateOverride = ""
+	sm.SetActivityLevel(0.0)
 	extraWaveUHr := 0.0
 	if sched != nil && !sched.IsEmpty() {
 		extraWaveUHr = sched.ApplyAtMinute(sm, minute, carbScale)
@@ -1824,6 +1826,7 @@ func RolloutModelWithSchedule(m *stubbington.StubbingtonModel, horizonSteps int,
 	}
 	clone := m.Clone().(*stubbington.StubbingtonModel)
 	clone.OP5StateOverride = ""
+	clone.SetActivityLevel(0.0)
 	scratch := solver.NewScratchBuffer(stubbington.NumStates)
 	modeKind, _ := glucose.NormalizeSource(mode)
 	usePlasma := modeKind == glucose.KindBGM

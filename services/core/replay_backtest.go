@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"betadaemon/core/filter"
+	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
 	"betadaemon/core/optimizer"
 	"betadaemon/core/solver"
@@ -486,10 +487,7 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 			}
 		}
 
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		enkf.PredictStep(step, stepTime, activityLevel)
 
 		if step.HasBG && step.BGError > 0 {
@@ -723,10 +721,7 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			}
 		}
 
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		enkf.PredictStep(step, stepTime, activityLevel)
 
 		if step.HasBG && step.BGError > 0 {

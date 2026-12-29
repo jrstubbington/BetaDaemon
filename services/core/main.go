@@ -674,10 +674,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 				stepTime = ts
 			}
-			activityLevel := step.StepRate / 120.0
-			if activityLevel > 1.0 {
-				activityLevel = 1.0
-			}
+			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 			physModel.SetBasalRate(step.BasalRateUHr)
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
@@ -752,10 +749,7 @@ func RunOptimization(req OptimizeRequest) (*OptimizeResponse, error) {
 			if ts, err := time.Parse(time.RFC3339, step.Timestamp); err == nil {
 				stepTime = ts
 			}
-			activityLevel := step.StepRate / 120.0
-			if activityLevel > 1.0 {
-				activityLevel = 1.0
-			}
+			activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 			physModel.SetBasalRate(step.BasalRateUHr)
 			if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {

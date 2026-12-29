@@ -537,3 +537,61 @@ func AlcoholEGPFactor(activeGrams float64) float64 {
 	}
 	return factor
 }
+
+// =============================================================================
+// Causal Heart-Rate Excess Activity Bridge (HR2_Moderate)
+// =============================================================================
+
+const (
+	// DefaultRestingHRBPM is the fallback resting heart rate (bpm) when neither
+	// daily_resting_heart_rate nor overnight 01:00–05:00 local HR telemetry exists.
+	DefaultRestingHRBPM = 68.0
+	// MinRestingHRBPM clamps causal resting heart rate from below (bpm).
+	MinRestingHRBPM = 50.0
+	// MaxRestingHRBPM clamps causal resting heart rate from above (bpm).
+	MaxRestingHRBPM = 90.0
+	// HRActivityDeadbandBPM ignores mild resting jitter above rHR before activity engages.
+	HRActivityDeadbandBPM = 15.0
+	// HRActivityScaleBPM maps HR excess above (rHR + deadband) linearly to [0, 1].
+	HRActivityScaleBPM = 40.0
+	// HRActivityWeight scales normalized HR activity before max-combining with step activity.
+	HRActivityWeight = 0.75
+)
+
+// ClampRestingHRBPM returns DefaultRestingHRBPM when rHR is missing/non-finite/non-positive,
+// otherwise clamps it to [MinRestingHRBPM, MaxRestingHRBPM].
+func ClampRestingHRBPM(rHR float64) float64 {
+	if rHR <= 0 || math.IsNaN(rHR) || math.IsInf(rHR, 0) {
+		return DefaultRestingHRBPM
+	}
+	if rHR < MinRestingHRBPM {
+		return MinRestingHRBPM
+	}
+	if rHR > MaxRestingHRBPM {
+		return MaxRestingHRBPM
+	}
+	return rHR
+}
+
+// HRActivityLevel maps instantaneous heart rate (bpm) and causal resting heart rate (bpm)
+// into a normalized activity intensity in [0, 1]. Missing/non-positive HR returns 0.0.
+func HRActivityLevel(hrBPM, restingHRBPM float64) float64 {
+	if hrBPM <= 0 || math.IsNaN(hrBPM) || math.IsInf(hrBPM, 0) {
+		return 0.0
+	}
+	rHR := ClampRestingHRBPM(restingHRBPM)
+	excess := hrBPM - rHR - HRActivityDeadbandBPM
+	if excess <= 0 {
+		return 0.0
+	}
+	return clampActivityLevel(excess / HRActivityScaleBPM)
+}
+
+// EffectiveActivityLevel combines step-derived and HR-derived activity without
+// double-counting: max(clamp(stepRate/120, 0, 1), HRActivityWeight * HRActivityLevel).
+// When hrBPM <= 0, this is bit-identical to clamp(stepRate/120, 0, 1).
+func EffectiveActivityLevel(stepRate, hrBPM, restingHRBPM float64) float64 {
+	stepAct := clampActivityLevel(stepRate / 120.0)
+	hrAct := HRActivityLevel(hrBPM, restingHRBPM)
+	return clampActivityLevel(math.Max(stepAct, HRActivityWeight*hrAct))
+}

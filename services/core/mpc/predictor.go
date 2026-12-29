@@ -424,6 +424,8 @@ type TimeStep struct {
 	TimeCos        float64 `json:"time_cos"`
 	TimeSinceMeal  float64 `json:"time_since_meal"`
 	StepRate       float64 `json:"step_rate"` // Steps per minute in this 5-min bucket (0 = rest, ~100 = walking)
+	HeartRateBPM   float64 `json:"heart_rate_bpm,omitempty"`
+	RestingHRBPM   float64 `json:"resting_hr_bpm,omitempty"`
 	SympSigma      float64 `json:"symp_sigma"`
 	SympTolerance  float64 `json:"symp_tolerance"`
 	HoursSinceDose float64 `json:"hours_since_dose"`

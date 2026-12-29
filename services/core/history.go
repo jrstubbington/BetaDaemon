@@ -2501,9 +2501,14 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 		_ = conn.QueryRow(`SELECT rate_u_hr FROM basal_rates WHERE rate_u_hr > 0 ORDER BY datetime(timestamp) ASC LIMIT 1`).Scan(&activeBasalRate)
 	}
 
-	var sumSteps sql.NullFloat64
-	_ = conn.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
-		bucketTimeStr, bucketEndStr).Scan(&sumSteps)
+	var sumSteps, avgHR sql.NullFloat64
+	actErr := conn.QueryRow(`SELECT SUM(steps), AVG(CASE WHEN heart_rate_bpm > 0 THEN heart_rate_bpm END) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+		bucketTimeStr, bucketEndStr).Scan(&sumSteps, &avgHR)
+	if actErr != nil && strings.Contains(actErr.Error(), "no such column") {
+		avgHR = sql.NullFloat64{}
+		_ = conn.QueryRow(`SELECT SUM(steps) FROM activity_data WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
+			bucketTimeStr, bucketEndStr).Scan(&sumSteps)
+	}
 
 	hour := float64(bucketTime.Hour()) + float64(bucketTime.Minute())/60.0
 	timeSin := math.Sin(2.0 * math.Pi * hour / 24.0)
@@ -2579,6 +2584,9 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	}
 	if sumSteps.Valid && sumSteps.Float64 > 0 {
 		step.StepRate = sumSteps.Float64 / 5.0 // steps/min
+	}
+	if avgHR.Valid && avgHR.Float64 > 0 {
+		step.HeartRateBPM = avgHR.Float64
 	}
 	return step
 }
@@ -2912,6 +2920,7 @@ func FetchHistoryIntervals(startBucket time.Time, numSteps int) []mpc.TimeStep {
 	applyExtendedBolusesToHistory(db, startBucket, deduped)
 	applyOP5BasalStatesToHistory(db, startBucket, deduped, time.Time{})
 	applyWakeTimesToHistory(db, startBucket, deduped, time.Time{})
+	applyRestingHRToHistory(db, startBucket, deduped, time.Time{})
 	return deduped
 }
 
@@ -2976,6 +2985,7 @@ func FetchExtendedHistoryFromDBAt(hours int, now time.Time) []mpc.TimeStep {
 	applyExtendedBolusesToHistoryUntil(db, startBucket, out, nowCutoff)
 	applyOP5BasalStatesToHistory(db, startBucket, out, nowCutoff)
 	applyWakeTimesToHistory(db, startBucket, out, nowCutoff)
+	applyRestingHRToHistory(db, startBucket, out, nowCutoff)
 	return out
 }
 
@@ -3129,6 +3139,167 @@ func applyWakeTimesToHistory(conn *sql.DB, startBucket time.Time, history []mpc.
 			history[i].HasWakeTime = true
 			history[i].MinutesSinceWake = bStart.Sub(*wakeTS).Minutes()
 		}
+	}
+}
+
+const restingHRLookbackDays = 14
+
+type dailyRHRRow struct {
+	dateLocal string
+	rhrBPM    float64
+}
+
+type overnightHRSample struct {
+	tsUTC time.Time
+	hrBPM float64
+}
+
+func medianFloat64Slice(vals []float64) float64 {
+	n := len(vals)
+	if n == 0 {
+		return 0
+	}
+	cp := make([]float64, n)
+	copy(cp, vals)
+	sort.Float64s(cp)
+	if n%2 == 1 {
+		return cp[n/2]
+	}
+	return 0.5 * (cp[n/2-1] + cp[n/2])
+}
+
+func queryDailyRHRRows(conn *sql.DB, startDateLocal, endDateLocal string) []dailyRHRRow {
+	if conn == nil {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT date_local, resting_hr_bpm FROM daily_resting_heart_rate
+		 WHERE resting_hr_bpm > 0 AND date_local >= ? AND date_local <= ?
+		 ORDER BY date_local ASC`,
+		startDateLocal, endDateLocal,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []dailyRHRRow
+	for rows.Next() {
+		var d string
+		var v float64
+		if rows.Scan(&d, &v) == nil && v > 0 && d != "" {
+			out = append(out, dailyRHRRow{dateLocal: d, rhrBPM: v})
+		}
+	}
+	return out
+}
+
+func queryOvernightHRSamples(conn *sql.DB, startUTC, endUTC time.Time, loc *time.Location) []overnightHRSample {
+	if conn == nil {
+		return nil
+	}
+	rows, err := conn.Query(
+		`SELECT timestamp, heart_rate_bpm FROM activity_data
+		 WHERE heart_rate_bpm > 0 AND datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
+		 ORDER BY datetime(timestamp) ASC`,
+		startUTC.UTC().Format("2006-01-02 15:04:05"),
+		endUTC.UTC().Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []overnightHRSample
+	for rows.Next() {
+		var tsStr string
+		var v float64
+		if rows.Scan(&tsStr, &v) != nil || v <= 0 {
+			continue
+		}
+		ts, parseErr := parseFlexibleTimestamp(tsStr)
+		if parseErr != nil {
+			continue
+		}
+		h := ts.In(loc).Hour()
+		if h >= 1 && h < 5 {
+			out = append(out, overnightHRSample{tsUTC: ts.UTC(), hrBPM: v})
+		}
+	}
+	return out
+}
+
+func causalRestingHRAt(bStartUTC time.Time, loc *time.Location, dailyRows []dailyRHRRow, dailyIdx *int, overnight []overnightHRSample, overnightEnd *int, overnightStart *int) float64 {
+	bLocal := bStartUTC.In(loc)
+	bDate := bLocal.Format("2006-01-02")
+	minDate := bLocal.AddDate(0, 0, -restingHRLookbackDays).Format("2006-01-02")
+
+	for *dailyIdx < len(dailyRows) && dailyRows[*dailyIdx].dateLocal <= bDate {
+		*dailyIdx++
+	}
+	if *dailyIdx > 0 {
+		cand := dailyRows[*dailyIdx-1]
+		if cand.dateLocal >= minDate && cand.rhrBPM > 0 {
+			return stubbington.ClampRestingHRBPM(cand.rhrBPM)
+		}
+	}
+
+	windowStart := bStartUTC.Add(-restingHRLookbackDays * 24 * time.Hour)
+	for *overnightEnd < len(overnight) && !overnight[*overnightEnd].tsUTC.After(bStartUTC) {
+		*overnightEnd++
+	}
+	for *overnightStart < *overnightEnd && overnight[*overnightStart].tsUTC.Before(windowStart) {
+		*overnightStart++
+	}
+	if *overnightEnd > *overnightStart {
+		vals := make([]float64, 0, *overnightEnd-*overnightStart)
+		for k := *overnightStart; k < *overnightEnd; k++ {
+			vals = append(vals, overnight[k].hrBPM)
+		}
+		if med := medianFloat64Slice(vals); med > 0 {
+			return stubbington.ClampRestingHRBPM(med)
+		}
+	}
+	return stubbington.DefaultRestingHRBPM
+}
+
+// ResolveCausalRestingHR computes the strictly causal resting HR baseline (bpm) at atUTC
+// using only data on or before atUTC: prefers daily_resting_heart_rate within the prior
+// 14 local days, then falls back to the 14-day overnight (01:00–05:00 local) median from
+// activity_data, clamped to [50, 90] bpm, defaulting to 68.0 bpm.
+func ResolveCausalRestingHR(conn *sql.DB, atUTC time.Time, loc *time.Location) float64 {
+	if loc == nil {
+		loc = defaultResidualLocation()
+	}
+	if conn == nil {
+		return stubbington.DefaultRestingHRBPM
+	}
+	at := atUTC.UTC()
+	atLocal := at.In(loc)
+	startDate := atLocal.AddDate(0, 0, -restingHRLookbackDays).Format("2006-01-02")
+	endDate := atLocal.Format("2006-01-02")
+	dailyRows := queryDailyRHRRows(conn, startDate, endDate)
+	overnight := queryOvernightHRSamples(conn, at.Add(-restingHRLookbackDays*24*time.Hour), at, loc)
+	di, os, oe := 0, 0, 0
+	return causalRestingHRAt(at, loc, dailyRows, &di, overnight, &oe, &os)
+}
+
+func applyRestingHRToHistory(conn *sql.DB, startBucket time.Time, history []mpc.TimeStep, maxEnd time.Time) {
+	if conn == nil || len(history) == 0 {
+		return
+	}
+	localLoc := defaultResidualLocation()
+	startUTC := startBucket.UTC()
+	endUTC := startUTC.Add(time.Duration(len(history)*5) * time.Minute)
+	if !maxEnd.IsZero() && maxEnd.UTC().Before(endUTC) {
+		endUTC = maxEnd.UTC()
+	}
+	startDate := startUTC.In(localLoc).AddDate(0, 0, -restingHRLookbackDays).Format("2006-01-02")
+	endDate := endUTC.In(localLoc).Format("2006-01-02")
+	dailyRows := queryDailyRHRRows(conn, startDate, endDate)
+	overnight := queryOvernightHRSamples(conn, startUTC.Add(-restingHRLookbackDays*24*time.Hour), endUTC, localLoc)
+	di, os, oe := 0, 0, 0
+	for i := range history {
+		bStart := startUTC.Add(time.Duration(i*5) * time.Minute)
+		history[i].RestingHRBPM = causalRestingHRAt(bStart, localLoc, dailyRows, &di, overnight, &oe, &os)
 	}
 }
 

@@ -365,10 +365,7 @@ func applyReplayStep(m *stubbington.StubbingtonModel, step mpc.TimeStep, medicat
 		}
 	}
 
-	activityLevel := step.StepRate / 120.0
-	if activityLevel > 1.0 {
-		activityLevel = 1.0
-	}
+	activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 	m.SetActivityLevel(activityLevel)
 	if step.HasWakeTime {
 		m.SetMinutesSinceWake(step.MinutesSinceWake)

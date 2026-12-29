@@ -124,7 +124,7 @@ func applyUVAStepInputs(m *model.UvaPadovaModel, st mpc.TimeStep) {
 	}
 	m.SetTimeSinceMeal(st.TimeSinceMeal)
 	m.SetBasalRate(st.BasalRateUHr)
-	m.SetActivityLevel(math.Min(1.0, st.StepRate/120.0))
+	m.SetActivityLevel(stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
 	if st.CarbsG > 0 || st.FatG > 0 || st.ProteinG > 0 {
 		m.AddMeal(st.CarbsG, st.SugarsG, st.FatG, st.ProteinG, st.FiberG, st.GlycemicIndex)
 	}
@@ -139,7 +139,7 @@ func applyStubbingtonStepInputs(m *stubbington.StubbingtonModel, st mpc.TimeStep
 	}
 	m.SetTimeSinceMeal(st.TimeSinceMeal)
 	m.SetBasalRate(st.BasalRateUHr)
-	m.SetActivityLevel(math.Min(1.0, st.StepRate/120.0))
+	m.SetActivityLevel(stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
 	if st.CarbsG > 0 || st.FatG > 0 || st.ProteinG > 0 {
 		m.AddMealWithViscosity(st.CarbsG, st.SugarsG, st.FatG, st.ProteinG, st.FiberG, st.GlycemicIndex, st.MealViscosity, st.MealMatrixSource)
 	}
@@ -345,7 +345,7 @@ func EvalLiveEnKFStubbington(weightKg, baseBasal float64, params []float64, test
 		if err != nil {
 			continue
 		}
-		enkf.PredictStep(st, ts, math.Min(1.0, st.StepRate/120.0))
+		enkf.PredictStep(st, ts, stubbington.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
 		if st.HasBG && st.BGError > 0 {
 			enkf.AssimilateObservationWithContext(st.BGError, "cgm", filter.ObservationContext{
 				ObsTime: ts.Add(stepMinutes * time.Minute),

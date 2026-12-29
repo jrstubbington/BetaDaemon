@@ -1185,10 +1185,7 @@ func generateTrajectoryWithActuals(weight float64, params []float64, history []m
 			}
 		}
 
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		m.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 {

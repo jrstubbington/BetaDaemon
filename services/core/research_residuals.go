@@ -918,10 +918,7 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 			}
 		}
 
-		activityLevel := steps[i].StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(steps[i].StepRate, steps[i].HeartRateBPM, steps[i].RestingHRBPM)
 		enkf.PredictStep(steps[i], t.In(loc), activityLevel)
 
 		for bgPtr < len(bgs) && bgs[bgPtr].ts.Before(tEnd) {

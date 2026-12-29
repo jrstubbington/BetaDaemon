@@ -855,10 +855,7 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			lstmHistory = append(lstmHistory, lstmStep)
 		}
 
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 
 		if !stepTime.IsZero() {
 			if wakeTS := ResolveDailyWakeTimeFromSessions(sleepSessions, stepTime, localLoc); wakeTS != nil {

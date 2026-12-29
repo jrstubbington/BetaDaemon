@@ -335,10 +335,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 		}
 		lstmSeq[i] = lstmStep
 
-		act := step.StepRate / 120.0
-		if act > 1.0 {
-			act = 1.0
-		}
+		act := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		stepForFilter := step
 		if !stepTime.IsZero() && len(cfg.SleepSessions) > 0 && !stepForFilter.HasWakeTime {
 			if wakeTS := ResolveDailyWakeTimeFromSessions(cfg.SleepSessions, stepTime, localLoc); wakeTS != nil {
@@ -412,10 +409,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 			}
 			applyTrainerStimulantDoses(sm, tStepTime, optMeds, &rollMedIdx)
 
-			tAct := tStep.StepRate / 120.0
-			if tAct > 1.0 {
-				tAct = 1.0
-			}
+			tAct := stubbington.EffectiveActivityLevel(tStep.StepRate, 0, tStep.RestingHRBPM)
 			sm.SetActivityLevel(tAct)
 			if tStep.HasWakeTime {
 				sm.SetMinutesSinceWake(tStep.MinutesSinceWake)

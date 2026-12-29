@@ -894,12 +894,9 @@ func evaluateSingleWindow(mConfig struct {
 		injectDosesAtStep(stepTime)
 		applyForcingStep(stepTime, step)
 
-		// Propagate exercise intensity from step count
+		// Propagate exercise intensity from step count and causal HR excess
 		// Normalization: 120 steps/min = brisk walking = 1.0 activity level
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		physModel.SetActivityLevel(activityLevel)
 
 		if step.CarbsG > 0 || step.FatG > 0 || step.ProteinG > 0 {
@@ -1046,11 +1043,8 @@ func evaluateSingleWindow(mConfig struct {
 		injectDosesAtStep(stepTime)
 		applyForcingStep(stepTime, step)
 
-		// Propagate exercise intensity from step count
-		activityLevel := step.StepRate / 120.0
-		if activityLevel > 1.0 {
-			activityLevel = 1.0
-		}
+		// Propagate exercise intensity from step count and causal HR excess
+		activityLevel := stubbington.EffectiveActivityLevel(step.StepRate, step.HeartRateBPM, step.RestingHRBPM)
 		physModel.SetActivityLevel(activityLevel)
 
 		// Apply actual inputs as they happened
