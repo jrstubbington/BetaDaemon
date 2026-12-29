@@ -191,6 +191,12 @@ const (
 	HepaticGKPrimedFloorMgDl = 85.0
 )
 
+// EndoFFANHGUGain reuses existing StateEndoFFA ([0=primed, 1=fasting/unprimed])
+// to boost postprandial net hepatic glucose uptake (NHGU) by up to +50% on primed
+// second meals (EF1_FFA_NHGU_50). Zero new ODE states; strictly 1.00x when fasted
+// (StateEndoFFA == 1.0) so fasting equilibrium and single-bolus CF stay unchanged.
+const EndoFFANHGUGain = 0.50
+
 // SubIpbEGPDisinhibitionAtHalf sets the fractional hepatic EGP disinhibition
 // when plasma insulin drops to 0.5 * Ipb (e.g. during automated pump suspend).
 // Smooth saturating curve: +0% for all I >= Ipb, +50% at I = 0.5*Ipb, bounded
@@ -578,6 +584,15 @@ func (l *LiverSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	nhguRate := l.VmaxNHGU * (nhguDrive*gkGate + systemicDrive) * nhguInsulinFactor * capacityFactor * NHGUScale
 	if gkAct > 0 {
 		nhguRate *= 1.0 + HepaticGKGain*gkAct
+	}
+	endoFFA := state[StateEndoFFA]
+	if endoFFA < 0 {
+		endoFFA = 0
+	} else if endoFFA > 1 {
+		endoFFA = 1
+	}
+	if primed := 1.0 - endoFFA; primed > 0 {
+		nhguRate *= 1.0 + EndoFFANHGUGain*primed
 	}
 	if l.SympNHGUInhib > 0 && endocrine.SympTone > 0 {
 		nhguRate /= (1.0 + l.SympNHGUInhib*endocrine.SympTone)
