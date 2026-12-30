@@ -389,3 +389,72 @@ func TestComputeDay0ISMPriorScaling(t *testing.T) {
 		t.Fatalf("expected base_basal fallback <0.90 for 2.40 U/hr, got p=%.4f src=%s", pFB, srcFB)
 	}
 }
+
+func TestMeanDeliveredBasalAnchoring(t *testing.T) {
+	// 1. Control-IQ-style elevated basal trace: scheduled median BaseB = 0.49,
+	// elevated surges + ~0.8% zero-basal suspends yielding MeanB ≈ 0.68.
+	// Using 1000 buckets: 8 at 0.0, 692 at 0.49, 300 at 1.1364 -> mean = 0.6800.
+	var ciq []mpc.TimeStep
+	for i := 0; i < 8; i++ {
+		ciq = append(ciq, mpc.TimeStep{BasalRateUHr: 0.0})
+	}
+	for i := 0; i < 692; i++ {
+		ciq = append(ciq, mpc.TimeStep{BasalRateUHr: 0.49})
+	}
+	for i := 0; i < 300; i++ {
+		ciq = append(ciq, mpc.TimeStep{BasalRateUHr: 1.1364})
+	}
+	totalU := 0.0
+	for _, s := range ciq {
+		totalU += s.BasalRateUHr * (5.0 / 60.0)
+	}
+	wantMean := totalU / (float64(len(ciq)) * (5.0 / 60.0))
+	if med := MedianPositiveBasal(ciq); math.Abs(med-0.49) > 1e-9 {
+		t.Fatalf("MedianPositiveBasal(ciq) = %.4f, want 0.49", med)
+	}
+	if got := MeanDeliveredBasal(ciq); math.Abs(got-wantMean) > 1e-9 || math.Abs(got-0.68) > 1e-3 {
+		t.Fatalf("MeanDeliveredBasal(ciq) = %.6f, want %.6f (~0.68)", got, wantMean)
+	}
+
+	// 2. Standard flat basal profile stays identical to MedianPositiveBasal.
+	flat := make([]mpc.TimeStep, 288)
+	for i := range flat {
+		flat[i].BasalRateUHr = 1.15
+	}
+	if got, med := MeanDeliveredBasal(flat), MedianPositiveBasal(flat); math.Abs(got-1.15) > 1e-12 || math.Abs(got-med) > 1e-12 {
+		t.Fatalf("flat profile: mean=%.15f med=%.15f, want both 1.15", got, med)
+	}
+
+	// 3. Heavy suspend trace (25% at 0.0, 75% at 1.0) equals 0.75 (does not drop zeros).
+	var susp []mpc.TimeStep
+	for i := 0; i < 25; i++ {
+		susp = append(susp, mpc.TimeStep{BasalRateUHr: 0.0})
+	}
+	for i := 0; i < 75; i++ {
+		susp = append(susp, mpc.TimeStep{BasalRateUHr: 1.0})
+	}
+	if got := MeanDeliveredBasal(susp); math.Abs(got-0.75) > 1e-9 {
+		t.Fatalf("heavy suspend: MeanDeliveredBasal = %.6f, want 0.75", got)
+	}
+
+	// 4. Fallback, outlier filtering, and clamp bounds.
+	if got := MeanDeliveredBasal(nil); got != 1.0 {
+		t.Fatalf("nil slice: got %.4f, want 1.0", got)
+	}
+	if got := MeanDeliveredBasal([]mpc.TimeStep{{BasalRateUHr: 0}, {BasalRateUHr: 0}}); got != 1.0 {
+		t.Fatalf("all-zero slice: got %.4f, want 1.0", got)
+	}
+	outliers := []mpc.TimeStep{
+		{BasalRateUHr: 1.2}, {BasalRateUHr: 15.0}, {BasalRateUHr: -2.0},
+		{BasalRateUHr: math.NaN()}, {BasalRateUHr: math.Inf(1)},
+	}
+	if got := MeanDeliveredBasal(outliers); math.Abs(got-1.2) > 1e-9 {
+		t.Fatalf("outlier filtering: got %.4f, want 1.2", got)
+	}
+	if got := MeanDeliveredBasal([]mpc.TimeStep{{BasalRateUHr: 0.05}}); got != 0.25 {
+		t.Fatalf("lower clamp: got %.4f, want 0.25", got)
+	}
+	if got := MeanDeliveredBasal([]mpc.TimeStep{{BasalRateUHr: 8.5}}); got != 4.0 {
+		t.Fatalf("upper clamp: got %.4f, want 4.0", got)
+	}
+}

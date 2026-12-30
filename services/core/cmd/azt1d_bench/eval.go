@@ -509,7 +509,7 @@ func RunSubjectBenchmark(src SubjectSource, demo *SubjectDemographics, tmpDir st
 	res.SplitTime = splitTime
 
 	// Anchor fasting basal, TDI-scaled Day-0 ISM prior, and body composition strictly on train.
-	res.BaseBasal = MedianPositiveBasal(train)
+	res.BaseBasal = MeanDeliveredBasal(train)
 	res.ISMPrior, res.TrainTDI, res.ISMPriorSource = ComputeDay0ISMPrior(train, res.BaseBasal)
 	res.BodyComp = ComputeEffectiveBodyComposition(db, splitTime)
 	bw := res.BodyComp.EffectiveWeightKg

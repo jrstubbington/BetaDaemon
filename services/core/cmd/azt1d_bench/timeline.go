@@ -226,7 +226,7 @@ func LoadTimelineFromDB(db *sql.DB) ([]mpc.TimeStep, float64, error) {
 		_ = rows.Close()
 	}
 
-	return steps, MedianPositiveBasal(steps), nil
+	return steps, MeanDeliveredBasal(steps), nil
 }
 
 // SplitTimeline performs a strict chronological split with zero overlap:
@@ -314,6 +314,41 @@ func ComputeDay0ISMPrior(train []mpc.TimeStep, baseBasal float64) (ismPrior, tdi
 		return scale(baseBasalRef / baseBasal), 0, "base_basal"
 	}
 	return 1.0, 0, "default"
+}
+
+// MeanDeliveredBasal computes the average delivered basal rate (total valid
+// basal units / total valid hours, including legitimate 0.0 suspend buckets)
+// while skipping negative/NaN/Inf or outlier (>10 U/hr) values, clamped to
+// [0.25, 4.0] U/hr (fallback 1.0 U/hr when empty or all-zero).
+// For closed-loop AID datasets (e.g. Control-IQ) where mean delivery exceeds
+// the scheduled median, this aligns fasting EGP equilibrium with actual
+// average basal delivery rather than the lower median.
+func MeanDeliveredBasal(steps []mpc.TimeStep) float64 {
+	var sum float64
+	var validN int
+	var hasPositive bool
+	for _, s := range steps {
+		r := s.BasalRateUHr
+		if math.IsNaN(r) || math.IsInf(r, 0) || r < 0 || r > 10.0 {
+			continue
+		}
+		sum += r
+		validN++
+		if r > 0 {
+			hasPositive = true
+		}
+	}
+	if validN == 0 || !hasPositive {
+		return 1.0
+	}
+	mean := sum / float64(validN)
+	if mean < 0.25 {
+		return 0.25
+	}
+	if mean > 4.0 {
+		return 4.0
+	}
+	return mean
 }
 
 // MedianPositiveBasal computes a fasting basal anchor from positive basal rates,
