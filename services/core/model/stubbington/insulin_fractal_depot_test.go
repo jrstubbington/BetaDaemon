@@ -136,3 +136,89 @@ func TestH7BiphasicTailSteadyState(t *testing.T) {
 		t.Fatalf("expected fSlow=%.2f into StateTLymph, got %.9f (dTLymph=%.6f exitT3=%.6f)", DualPathwaySlowFrac, dPulse[StateTLymph]/exitT3, dPulse[StateTLymph], exitT3)
 	}
 }
+
+func TestEntryPoolDepotVolumeSlowdown(t *testing.T) {
+	// 1. Fasting equilibrium remains exact with entry pool (T1+T4) well below threshold.
+	mEq := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+	d0 := mEq.Equations(0, mEq.GetStateVector())
+	if math.Abs(d0[StateGp]) > 1e-3 || math.Abs(mEq.ComputeIOB()) > 1e-3 {
+		t.Fatalf("fasting equilibrium drift: dGp=%.6f IOB=%.6f", d0[StateGp], mEq.ComputeIOB())
+	}
+	if entryU := (mEq.State[StateT1] + mEq.State[StateT4]) / 6000.0; entryU >= EntryPoolDepotThreshU {
+		t.Fatalf("fasting entry pool = %.3fU, expected < %.1fU", entryU, EntryPoolDepotThreshU)
+	}
+
+	runClamp := func(bolusFn func(m *StubbingtonModel, tMin int)) (pkMin int, maxEntryU float64) {
+		m := NewStubbingtonModel(81.87, 110.0, 1.1, 360.0)
+		m.EnableAutoBasal = false
+		baseGp := m.State[StateGp]
+		baseGt := m.State[StateGt]
+		baseGcgm := m.State[StateGcgm]
+		baseUid := m.GetDiagnostics().Uid
+		sc := solver.NewScratchBuffer(NumStates)
+
+		maxUid := -1.0
+		for min := 0; min < 420; min++ {
+			bolusFn(m, min)
+			if e := (m.State[StateT1] + m.State[StateT4]) / 6000.0; e > maxEntryU {
+				maxEntryU = e
+			}
+			next := solver.IntegrateFast(float64(min), m.State, 1.0, m.EquationsInto, sc)
+			copy(m.State, next)
+			m.AdvanceForcingClocks(1.0)
+			// Euglycemic clamp: pin glucose compartments at 110 mg/dL.
+			m.State[StateGp] = baseGp
+			m.State[StateGt] = baseGt
+			m.State[StateGcgm] = baseGcgm
+			if netUid := m.GetDiagnostics().Uid - baseUid; netUid > maxUid {
+				maxUid = netUid
+				pkMin = min + 1
+			}
+		}
+		return pkMin, maxEntryU
+	}
+
+	// 2. <6U single boluses stay strictly below threshold (+0m shift, bit-identical).
+	pk1, entry1 := runClamp(func(m *StubbingtonModel, tMin int) {
+		if tMin == 0 {
+			m.AddInsulin(1.0)
+		}
+	})
+	if entry1 >= EntryPoolDepotThreshU || pk1 != 58 {
+		t.Errorf("1U clamp: pk=%dm maxEntry=%.3fU, want pk=58m and maxEntry<%.1fU", pk1, entry1, EntryPoolDepotThreshU)
+	}
+
+	pk5, entry5 := runClamp(func(m *StubbingtonModel, tMin int) {
+		if tMin == 0 {
+			m.AddInsulin(5.0)
+		}
+	})
+	if entry5 >= EntryPoolDepotThreshU || pk5 != 60 {
+		t.Errorf("5U clamp: pk=%dm maxEntry=%.3fU, want pk=60m and maxEntry<%.1fU", pk5, entry5, EntryPoolDepotThreshU)
+	}
+
+	// 3. Extended bolus (5U imm + 10U/60m) keeps entry pool <= 6.0U (+0m shift).
+	pkExt, entryExt := runClamp(func(m *StubbingtonModel, tMin int) {
+		if tMin == 0 {
+			m.AddInsulin(5.0)
+		}
+		if tMin >= 0 && tMin < 60 {
+			m.AddInsulin(10.0 / 60.0)
+		}
+	})
+	if entryExt > EntryPoolDepotThreshU || pkExt != 91 {
+		t.Errorf("Ext 5+10/60m clamp: pk=%dm maxEntry=%.3fU, want pk=91m and maxEntry<=%.1fU", pkExt, entryExt, EntryPoolDepotThreshU)
+	}
+
+	// 4. 15U single bolus engages V1_MildDepot slowdown (~+16m: 65m -> 81m).
+	pk15, entry15 := runClamp(func(m *StubbingtonModel, tMin int) {
+		if tMin == 0 {
+			m.AddInsulin(15.0)
+		}
+	})
+	if entry15 <= EntryPoolDepotThreshU || pk15 < 79 || pk15 > 83 {
+		t.Errorf("15U clamp: pk=%dm maxEntry=%.3fU, want pk in [79,83]m (~81m) and maxEntry>%.1fU", pk15, entry15, EntryPoolDepotThreshU)
+	}
+	t.Logf("V1_MildDepot clamp: 1U=%dm(%.2fU) 5U=%dm(%.2fU) Ext=%dm(%.2fU) 15U=%dm(%.2fU)",
+		pk1, entry1, pk5, entry5, pkExt, entryExt, pk15, entry15)
+}

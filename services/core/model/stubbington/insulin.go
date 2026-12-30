@@ -84,6 +84,11 @@ const (
 	DeepDepotSpanPmol      = 84000.0
 	DeepDepotMaxFrac       = 0.125
 
+	// V1_MildDepot volume-dependent SC entry-pool (T1 + T4) slowdown constants.
+	EntryPoolDepotThreshU   = 6.0
+	EntryPoolDepotAlpha     = 0.12
+	EntryPoolDepotMinFactor = 0.25
+
 	DefaultBaseKtr  = 0.034238 * 1.05 * 0.95
 	DefaultFiaspKtr = 0.040545 * 1.05 * 0.95
 )
@@ -320,11 +325,22 @@ func (ins *InsulinSubsystem) ComputeDerivatives(state []float64, ctx *StepContex
 	}
 	kdeg := ins.Kdeg * enzymaticClamp * immuneResponseModifier
 
+	// V1_MildDepot: volume-dependent SC depot slowdown on the fresh injection entry
+	// pool (T1 + T4). Boluses <= 6.0U and split/extended waves stay bit-identical
+	// (factor = 1.0), while single 12-16U boluses smoothly delay absorption (~+16m at 15U).
+	depotVolFactor := 1.0
+	if entryU := (T1 + T4) / 6000.0; entryU > EntryPoolDepotThreshU {
+		depotVolFactor = 1.0 / (1.0 + EntryPoolDepotAlpha*(entryU-EntryPoolDepotThreshU))
+		if depotVolFactor < EntryPoolDepotMinFactor {
+			depotVolFactor = EntryPoolDepotMinFactor
+		}
+	}
+
 	// Physically decouple Dissociation (T1->T3) from Diffusion (T4->T5)
 	// Niacinamide speeds up capillary diffusion (kDiff) via vasodilation.
-	kDissoc := kFast * depotSpeedFactor
+	kDissoc := kFast * depotSpeedFactor * depotVolFactor
 
-	kDiff := kFast * depotSpeedFactor
+	kDiff := kFast * depotSpeedFactor * depotVolFactor
 
 	// Mass-conserving local capillary transport saturation on the terminal SC exit pool.
 	capPool := T5 + T3

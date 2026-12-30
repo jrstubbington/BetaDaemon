@@ -204,7 +204,10 @@ func TestMITLIntegrationAttenuatesWithRecruitment(t *testing.T) {
 	if math.Abs(eff10-want10) > 1e-5 {
 		t.Errorf("bolused meal effLimit=%.5f, want %.5f", eff10, want10)
 	}
-	if eff10 >= 0.25*full10 {
+	// Under V1_MildDepot (>6U entry-pool slowdown), the 10U bolus onset is slightly
+	// delayed at the first Ra > 2.0 crossing (mPerf=0.693, eff/full=0.307), so assert
+	// >65% attenuation (<0.35*full10).
+	if eff10 >= 0.35*full10 {
 		t.Errorf("expected 10U bolus to strongly attenuate MITL: eff=%.5f full=%.5f mPerf=%.3f", eff10, full10, mPerf10)
 	}
 }
