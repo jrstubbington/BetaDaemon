@@ -31,6 +31,10 @@ func TestLiquidSugarGateRoutingAndMassConservation(t *testing.T) {
 		{"#85_mini_cheddar_crackers_chunk50", 36.6, 6.1, 16.25, 6.1, 2.05, 0.20, "llm_scan", false, 30.0},
 		{"#86_cool_ranch_doritos_full", 64.3, 3.6, 25.0, 7.1, 3.6, 0.20, "llm_off", false, 60.0},
 		{"#86_cool_ranch_doritos_chunk50", 32.15, 1.8, 12.5, 3.55, 1.8, 0.20, "llm_off", false, 30.0},
+		{"coffee_with_milk_full", 4.8, 4.8, 2.0, 3.3, 0.0, 0.15, "llm_name_only", true, 0.0},
+		{"#125_crunch_berries_milk_full", 83.0, 49.0, 10.25, 14.0, 2.0, 0.05, "llm_off", false, 60.0},
+		{"#128_crunch_berries_milk_full", 84.3, 50.3, 10.79, 14.87, 2.0, 0.05, "llm_off", false, 60.0},
+		{"#128_crunch_berries_milk_chunk50", 42.15, 25.15, 5.395, 7.435, 1.0, 0.05, "llm_off", false, 30.0},
 	}
 
 	for _, tc := range cases {

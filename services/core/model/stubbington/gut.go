@@ -144,9 +144,11 @@ const (
 	PureLiquidStoFatFullG    = 3.0
 	PureLiquidStoFatZeroG    = 8.0
 	PureLiquidMinSugarFrac   = 0.40
-	PureLiquidSmallCarbG     = 15.0
-	PureLiquidSmallMaxFatG   = 5.0
-	LiquidDeadTimeSlots      = 12   // 12-minute FIFO transport dead-time (1-min slots)
+	PureLiquidSmallCarbG          = 15.0
+	PureLiquidSmallMaxFatG        = 5.0
+	PureLiquidMaxSolidComplexFrac = 0.20 // Chunk-invariant gate: >=20% complex carbs + >=12% protein/carb -> solid + P2b_Sug45
+	PureLiquidMaxSolidProteinFrac = 0.12
+	LiquidDeadTimeSlots           = 12   // 12-minute FIFO transport dead-time (1-min slots)
 	LiquidPhaseEmptyingK     = 0.09 // Single 1-pole liquid emptying rate (1/min, tau ≈ 11.1m)
 	LiquidPhaseFatHalfSatG   = 12.0
 	LiquidPhaseFatBrakeFloor = 0.20
@@ -365,6 +367,15 @@ func (g *GutSubsystem) routeLiquidMeal(state []float64, totalCarbs, sugars, fat,
 	sugarGateOK := (totalCarbs > 0 && sugars/totalCarbs >= PureLiquidMinSugarFrac) ||
 		(totalCarbs < PureLiquidSmallCarbG && mealFatG <= PureLiquidSmallMaxFatG)
 	if !sugarGateOK {
+		return 0, false
+	}
+	// Chunk-invariant solid-cereal/starch gate: prevents low-viscosity tagged
+	// cereal+milk (e.g., ~40% complex starch, ~17-18% protein/carb) from bypassing
+	// solid digestion even when spreadMealMacros splits the meal across chunks,
+	// while keeping smoothies (<=9.4% protein/carb) and coffee/milk (0% complex) pure liquid.
+	complexFrac := math.Max(0.0, totalCarbs-sugars) / totalCarbs
+	proteinFrac := protein / totalCarbs
+	if complexFrac >= PureLiquidMaxSolidComplexFrac && proteinFrac >= PureLiquidMaxSolidProteinFrac {
 		return 0, false
 	}
 	liqFrac := 1.0 - smoothstep01((viscosity-PureLiquidViscFull)/(PureLiquidViscZero-PureLiquidViscFull))
