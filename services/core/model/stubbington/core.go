@@ -893,9 +893,21 @@ func (m *StubbingtonModel) effectiveBasalRate(G float64) float64 {
 	return m.effectiveBasalRateFromState(m.State, G)
 }
 
+const (
+	// AutoBasalSuspendIOBWeight shifts the effective 60-min predicted BG used by
+	// SmartAdjust suspend/taper logic downward by 6.0 mg/dL per U active IOB.
+	AutoBasalSuspendIOBWeight = 6.0
+	// AutoBasalSuspendTaperBandMgDl linearly tapers automated basal from adaptive
+	// at TargetBG down to 0.0 U/hr at TargetBG - 10.0 mg/dL (100.0 mg/dL at the
+	// default 110.0 mg/dL target).
+	AutoBasalSuspendTaperBandMgDl = 10.0
+)
+
 // effectiveBasalRateFromState models Omnipod 5 SmartAdjust automated basal delivery
 // anchored to adaptive_basal_rate, capped at min(4.0*adaptive, max_auto_basal_rate),
-// using 60-minute predicted glucose (from interstitial lag velocity) and IOB dampening.
+// using 60-minute predicted glucose (from interstitial lag velocity), IOB-aware
+// predictive suspend (gPred60 - 6.0*IOB), a 10 mg/dL linear taper across
+// [TargetBG - 10, TargetBG], and IOB dampening above TargetBG.
 func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float64) float64 {
 	if !m.EnableAutoBasal || m.AutoBasalGain <= 0 {
 		return m.BasalRateUHr
@@ -948,8 +960,13 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 		gPred = 450.0
 	}
 
-	if gPred < target {
+	gEff := gPred - AutoBasalSuspendIOBWeight*math.Max(0.0, iob)
+	suspendFloor := target - AutoBasalSuspendTaperBandMgDl
+	if gEff <= suspendFloor {
 		return 0.0
+	}
+	if gEff < target {
+		return adaptive * (gEff - suspendFloor) / (target - suspendFloor)
 	}
 
 	gainScale := m.AutoBasalGain / 1.5
@@ -971,6 +988,8 @@ func (m *StubbingtonModel) effectiveBasalRateFromState(state []float64, G float6
 // that would be delivered given an observed CGM BG and observed rate of change
 // (mg/dL/min) plus an optional OP5 mode state override, using the model's
 // current IOB, AdaptiveBasalRateUHr, TargetBG, AutoBasalGain, and caps.
+// Matches effectiveBasalRateFromState's IOB-aware predictive suspend
+// (gPred60 - 6.0*IOB) and 10 mg/dL linear taper across [TargetBG - 10, TargetBG].
 func (m *StubbingtonModel) ObservedBGAutoBasalRate(obsBG, obsSlopeMgDlMin float64, op5State string) float64 {
 	if m.AutoBasalGain <= 0 {
 		return m.BasalRateUHr
@@ -1015,8 +1034,13 @@ func (m *StubbingtonModel) ObservedBGAutoBasalRate(obsBG, obsSlopeMgDlMin float6
 	} else if gPred > 450.0 {
 		gPred = 450.0
 	}
-	if gPred < target {
+	gEff := gPred - AutoBasalSuspendIOBWeight*math.Max(0.0, iob)
+	suspendFloor := target - AutoBasalSuspendTaperBandMgDl
+	if gEff <= suspendFloor {
 		return 0.0
+	}
+	if gEff < target {
+		return adaptive * (gEff - suspendFloor) / (target - suspendFloor)
 	}
 	gainScale := m.AutoBasalGain / 1.5
 	rawMult := 1.0 + 3.0*gainScale*(gPred-target)/140.0
