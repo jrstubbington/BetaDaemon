@@ -72,6 +72,15 @@ func defaultDBPath() string {
 	return dbschema.GetDBPath()
 }
 
+func isBlankOrUnnamedMeal(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "unnamed meal", "unnamed ad-hoc meal":
+		return true
+	default:
+		return false
+	}
+}
+
 func inspectColumns(conn *sql.DB, table string) (map[string]bool, error) {
 	rows, err := conn.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
@@ -396,6 +405,7 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 				comp.CarbsG = fSnap.CarbsG
 				comp.FatG = fSnap.FatG
 				comp.ProteinG = fSnap.ProteinG
+				comp.PhysicalForm = fSnap.PhysicalForm
 			}
 
 			linkSource := foodlib.NormalizeMatrixSource(msrc.String)
@@ -431,8 +441,9 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 				linkUpdates = append(linkUpdates, pendingLinkUpdate{linkID: linkID, food: fSnap})
 			}
 
-			if comp.SolidLagMin != nil || comp.MatrixCoupling != nil || comp.Viscosity != nil ||
-				comp.IngredientsText != "" || comp.MatrixSource != "" {
+			if comp.CarbsG > 0 || comp.FatG > 0 || comp.ProteinG > 0 ||
+				comp.SolidLagMin != nil || comp.MatrixCoupling != nil || comp.Viscosity != nil ||
+				comp.IngredientsText != "" || comp.MatrixSource != "" || comp.PhysicalForm != "" {
 				linkedMealComponents[mealID] = append(linkedMealComponents[mealID], comp)
 			}
 		}
@@ -528,7 +539,7 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 			if linkedMealIDs[mr.id] {
 				comps := linkedMealComponents[mr.id]
 				snap := foodlib.ComputeWeightedMealMatrixSnapshot(comps)
-				if snap.SolidLagMin == nil || snap.MatrixCoupling == nil || snap.Viscosity == nil {
+				if snap.Viscosity == nil || snap.MatrixSource == "" {
 					continue
 				}
 				if !opts.DryRun {
@@ -548,11 +559,17 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 				}
 				sum.LinkedMealsUpdated++
 				fmt.Fprintf(out, "[MEAL-LINKED #%d] %-30s (%s) -> lag=%.1fm coup=%.2f visc=%.2f\n",
-					mr.id, mr.name, snap.MatrixSource, *snap.SolidLagMin, *snap.MatrixCoupling, *snap.Viscosity)
+					mr.id, mr.name, snap.MatrixSource,
+					floatOrZero(snap.SolidLagMin), floatOrZero(snap.MatrixCoupling), *snap.Viscosity)
 				continue
 			}
 
 			if opts.SkipAdhocMeals {
+				continue
+			}
+			// Never send blank/unnamed ad-hoc meals without ingredients to the LLM;
+			// prevents synthetic fallback defaults (e.g., v=0.50, lag=25, cp=0.75).
+			if isBlankOrUnnamedMeal(mr.name) && mr.ing == "" {
 				continue
 			}
 			if mr.name == "" && mr.c <= 0 && mr.f <= 0 && mr.p <= 0 {
@@ -622,6 +639,13 @@ func runBackfill(ctx context.Context, opts options, vlm *foodlib.VLMClient, out 
 		sum.LLMCalls, sum.SkippedByLimit)
 
 	return sum, nil
+}
+
+func floatOrZero(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func main() {

@@ -223,3 +223,92 @@ func TestBackfillApplyIdempotentAndDedupsAdhoc(t *testing.T) {
 		t.Fatalf("second run not idempotent: %+v\n%s", sum2, out2.String())
 	}
 }
+
+func TestBackfillSkipsBlankNameAdhocAndDilutesUntaggedLinkedSolid(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "hygiene.db")
+	conn, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+	if err := foodlib.EnsureSchema(conn); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	_, _ = conn.Exec(`CREATE TABLE meals (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		carbs_g REAL NOT NULL DEFAULT 0,
+		fat_g REAL NOT NULL DEFAULT 0,
+		protein_g REAL NOT NULL DEFAULT 0,
+		sugar_g REAL NOT NULL DEFAULT 0,
+		fiber_g REAL NOT NULL DEFAULT 0,
+		glycemic_index INTEGER NOT NULL DEFAULT 0
+	)`)
+	_, _ = conn.Exec(`CREATE TABLE meal_food_links (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		meal_id INTEGER NOT NULL,
+		food_id INTEGER NOT NULL,
+		servings REAL NOT NULL DEFAULT 1.0
+	)`)
+	if err := foodlib.EnsureMealMatrixSchema(conn); err != nil {
+		t.Fatalf("EnsureMealMatrixSchema: %v", err)
+	}
+
+	// Blank-name and "Unnamed Meal" ad-hoc meals with no ingredients -> must skip LLM.
+	if _, err := conn.Exec(`INSERT INTO meals (id, timestamp, name, carbs_g, fat_g, protein_g) VALUES
+		(1, '2026-05-25T15:38:00Z', '', 118, 63, 41),
+		(2, '2026-05-26T12:00:00Z', 'Unnamed Meal', 50, 20, 15)`); err != nil {
+		t.Fatalf("insert blank meals: %v", err)
+	}
+
+	// Food 1: manual with NULL matrix (untagged solid); Food 2: manual tagged liquid (v=0.05).
+	if _, err := conn.Exec(`INSERT INTO foods (id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, physical_form, matrix_source)
+		VALUES (1, 'Crunch Berries', 'Breakfast', '1 cup', 70, 10, 10, 40, 'solid', 'manual')`); err != nil {
+		t.Fatalf("insert food 1: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO foods (id, name, category, serving_desc, carbs_g, fat_g, protein_g, sugar_g, physical_form, solid_lag_min, matrix_coupling, viscosity, matrix_source)
+		VALUES (2, 'Reduced Fat Milk', 'Drink', '1 cup', 16, 5, 8, 12, 'liquid', 0, 0.05, 0.05, 'manual')`); err != nil {
+		t.Fatalf("insert food 2: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO meals (id, timestamp, name, carbs_g, fat_g, protein_g) VALUES
+		(3, '2026-12-28T22:41:00Z', 'Crunch Berries + Milk', 86, 15, 18)`); err != nil {
+		t.Fatalf("insert meal 3: %v", err)
+	}
+	if _, err := conn.Exec(`INSERT INTO meal_food_links (meal_id, food_id, servings) VALUES (3, 1, 1.0), (3, 2, 1.0)`); err != nil {
+		t.Fatalf("insert links: %v", err)
+	}
+
+	var calls atomic.Int32
+	srv := mockMatrixVLMServer(t, &calls)
+	vlm := foodlib.NewVLMClient(foodlib.VLMConfig{BaseURL: srv.URL, Model: "test-model", APIKey: "k"})
+
+	var out bytes.Buffer
+	sum, err := runBackfill(context.Background(), options{DBPath: dbPath, DryRun: false}, vlm, &out)
+	if err != nil {
+		t.Fatalf("runBackfill: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls (blank ad-hoc skipped, foods manual), got %d\n%s", calls.Load(), out.String())
+	}
+	if sum.LinkedMealsUpdated != 1 || sum.AdhocMealsUpdated != 0 {
+		t.Fatalf("unexpected summary: %+v\n%s", sum, out.String())
+	}
+
+	// Blank meals remain NULL / ''.
+	for _, id := range []int{1, 2} {
+		var visc sql.NullFloat64
+		var src sql.NullString
+		_ = conn.QueryRow(`SELECT viscosity, matrix_source FROM meals WHERE id = ?`, id).Scan(&visc, &src)
+		if visc.Valid || src.String != "" {
+			t.Fatalf("blank ad-hoc meal #%d should remain NULL/'', got visc=%v src=%q", id, visc, src.String)
+		}
+	}
+
+	// Linked meal 3 must dilute milk (29g * 0.05) with untagged solid (90g * 0.55) -> ~0.43, NOT 0.05.
+	var m3Visc float64
+	_ = conn.QueryRow(`SELECT viscosity FROM meals WHERE id = 3`).Scan(&m3Visc)
+	if m3Visc < 0.40 || m3Visc > 0.46 {
+		t.Fatalf("linked meal 3 viscosity = %.2f, want ~0.43 (diluted by untagged solid)", m3Visc)
+	}
+}

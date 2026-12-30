@@ -16,6 +16,14 @@ const (
 	MatrixSourceLLMScan     = "llm_scan"
 	MatrixSourceLLMNameOnly = "llm_name_only"
 	MatrixSourceManual      = "manual"
+	MatrixSourceFormDefault = "form_default"
+
+	// NeutralSolidViscosity prevents an untagged solid sibling from letting a
+	// companion liquid (e.g., milk v=0.05) dictate the whole meal's viscosity.
+	NeutralSolidViscosity = 0.55
+	// DefaultLiquidViscosity is assigned when all linked items are liquids with
+	// missing/zero viscosity so drinks do not fall through to solid+P2b.
+	DefaultLiquidViscosity = 0.15
 )
 
 // FoodMatrixInput carries the name, macros, and optional ingredients used to
@@ -63,6 +71,7 @@ type MealMatrixComponent struct {
 	CarbsG          float64
 	FatG            float64
 	ProteinG        float64
+	PhysicalForm    string
 	SolidLagMin     *float64
 	MatrixCoupling  *float64
 	Viscosity       *float64
@@ -81,6 +90,8 @@ func NormalizeMatrixSource(raw string) string {
 		return MatrixSourceLLMNameOnly
 	case MatrixSourceManual:
 		return MatrixSourceManual
+	case MatrixSourceFormDefault:
+		return MatrixSourceFormDefault
 	case "mixed":
 		return "mixed"
 	default:
@@ -274,6 +285,18 @@ func ComputeWeightedMealMatrixSnapshot(components []MealMatrixComponent) FoodMat
 	srcSeen := make(map[string]bool)
 	var srcList []string
 
+	// First pass: determine whether any sibling carries explicit viscosity or
+	// is an untagged liquid (so untagged solids only dilute existing tags with
+	// NeutralSolidViscosity, and purely untagged solids remain nil/empty).
+	hasAnyVisc := false
+	for _, c := range components {
+		if (c.Viscosity != nil && *c.Viscosity > 0) ||
+			strings.EqualFold(strings.TrimSpace(c.PhysicalForm), PhysicalFormLiquid) {
+			hasAnyVisc = true
+			break
+		}
+	}
+
 	for _, c := range components {
 		servings := c.Servings
 		if servings <= 0 || math.IsNaN(servings) || math.IsInf(servings, 0) {
@@ -290,17 +313,27 @@ func ComputeWeightedMealMatrixSnapshot(components []MealMatrixComponent) FoodMat
 			coupSum += (*c.MatrixCoupling) * w
 			coupW += w
 		}
-		if c.Viscosity != nil {
+		if c.Viscosity != nil && *c.Viscosity > 0 {
 			viscSum += (*c.Viscosity) * w
+			viscW += w
+			if src := strings.TrimSpace(c.MatrixSource); src != "" && !srcSeen[src] {
+				srcSeen[src] = true
+				srcList = append(srcList, src)
+			}
+		} else if strings.EqualFold(strings.TrimSpace(c.PhysicalForm), PhysicalFormLiquid) {
+			viscSum += DefaultLiquidViscosity * w
+			viscW += w
+			if !srcSeen[MatrixSourceFormDefault] {
+				srcSeen[MatrixSourceFormDefault] = true
+				srcList = append(srcList, MatrixSourceFormDefault)
+			}
+		} else if hasAnyVisc {
+			viscSum += NeutralSolidViscosity * w
 			viscW += w
 		}
 		if ing := strings.TrimSpace(c.IngredientsText); ing != "" && !ingSeen[ing] {
 			ingSeen[ing] = true
 			ingList = append(ingList, ing)
-		}
-		if src := strings.TrimSpace(c.MatrixSource); src != "" && !srcSeen[src] {
-			srcSeen[src] = true
-			srcList = append(srcList, src)
 		}
 	}
 

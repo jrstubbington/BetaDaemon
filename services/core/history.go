@@ -2452,8 +2452,9 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 			ELSE 0
 		END),
 		CASE WHEN SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g ELSE 0 END) > 0
-			THEN SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g * viscosity ELSE 0 END)
-				/ SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g ELSE 0 END)
+			THEN (SUM(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 AND carbs_g > 0 THEN carbs_g * viscosity ELSE 0 END)
+				+ SUM(CASE WHEN (COALESCE(matrix_source,'') = '' OR COALESCE(viscosity,0) <= 0) AND carbs_g > 0 THEN carbs_g * 0.55 ELSE 0 END))
+				/ SUM(CASE WHEN carbs_g > 0 THEN carbs_g ELSE 0 END)
 			ELSE 0 END,
 		MAX(CASE WHEN COALESCE(matrix_source,'') != '' AND COALESCE(viscosity,0) > 0 THEN matrix_source ELSE '' END)
 		FROM meals WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)`,
@@ -2559,6 +2560,24 @@ func queryHistoryBucketRange(conn *sql.DB, bucketTime, bucketEnd time.Time, last
 	if matrixSource.Valid && matrixSource.String != "" && weightedVisc.Valid && weightedVisc.Float64 > 0 {
 		step.MealViscosity = weightedVisc.Float64
 		step.MealMatrixSource = matrixSource.String
+	}
+	// Liquid-form fallback: if an untagged meal in this bucket is exclusively linked
+	// to physical_form='liquid' foods, assign DefaultLiquidViscosity so drinks do
+	// not fall through to solid+P2b routing.
+	if step.CarbsG > 0 && (step.MealMatrixSource == "" || step.MealViscosity <= 0) {
+		var linkedTotal, liquidCount int
+		liqErr := conn.QueryRow(`
+			SELECT COUNT(*),
+			       COALESCE(SUM(CASE WHEN LOWER(COALESCE(f.physical_form,'')) = 'liquid' THEN 1 ELSE 0 END), 0)
+			FROM meals m
+			JOIN meal_food_links l ON l.meal_id = m.id
+			JOIN foods f ON f.id = l.food_id
+			WHERE datetime(m.timestamp) >= datetime(?) AND datetime(m.timestamp) < datetime(?)`,
+			bucketTimeStr, bucketEndStr).Scan(&linkedTotal, &liquidCount)
+		if liqErr == nil && linkedTotal > 0 && liquidCount == linkedTotal {
+			step.MealViscosity = foodlib.DefaultLiquidViscosity
+			step.MealMatrixSource = foodlib.MatrixSourceFormDefault
+		}
 	}
 	if sumCaffeine.Valid && sumCaffeine.Float64 > 0 {
 		step.CaffeineMg = sumCaffeine.Float64
@@ -3639,17 +3658,18 @@ func LogMealWithFoodsForcingAndConfidence(ts time.Time, name string, carbs, fat,
 		cached, seen := linkSnapshots[link.FoodID]
 		if !seen {
 			var lag, coup, visc sql.NullFloat64
-			var ing, msrc sql.NullString
+			var ing, msrc, physForm sql.NullString
 			var fc, ff, fp float64
 			qErr := conn.QueryRow(`
-				SELECT carbs_g, fat_g, protein_g, solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
+				SELECT carbs_g, fat_g, protein_g, COALESCE(physical_form,''), solid_lag_min, matrix_coupling, viscosity, ingredients_text, matrix_source
 				FROM foods WHERE id = ?`, link.FoodID,
-			).Scan(&fc, &ff, &fp, &lag, &coup, &visc, &ing, &msrc)
+			).Scan(&fc, &ff, &fp, &physForm, &lag, &coup, &visc, &ing, &msrc)
 			if qErr == nil {
 				comp := foodlib.MealMatrixComponent{
-					CarbsG:   fc,
-					FatG:     ff,
-					ProteinG: fp,
+					CarbsG:       fc,
+					FatG:         ff,
+					ProteinG:     fp,
+					PhysicalForm: strings.TrimSpace(physForm.String),
 				}
 				var fs foodlib.FoodMatrixSnapshot
 				if lag.Valid {
@@ -5299,7 +5319,7 @@ func applyStaleLowViscosityBackfillMigration(conn *sql.DB) {
 	var mealsUpdated int64
 	for mealID := range affectedMealIDs {
 		cRows, err := tx.Query(`
-			SELECT l.servings, f.carbs_g, f.fat_g, f.protein_g,
+			SELECT l.servings, f.carbs_g, f.fat_g, f.protein_g, COALESCE(f.physical_form,''),
 			       l.solid_lag_min, l.matrix_coupling, l.viscosity,
 			       COALESCE(l.ingredients_text,''), COALESCE(l.matrix_source,'')
 			FROM meal_food_links l
@@ -5313,7 +5333,7 @@ func applyStaleLowViscosityBackfillMigration(conn *sql.DB) {
 		for cRows.Next() {
 			var c foodlib.MealMatrixComponent
 			var lag, coup, visc sql.NullFloat64
-			if cRows.Scan(&c.Servings, &c.CarbsG, &c.FatG, &c.ProteinG, &lag, &coup, &visc, &c.IngredientsText, &c.MatrixSource) != nil {
+			if cRows.Scan(&c.Servings, &c.CarbsG, &c.FatG, &c.ProteinG, &c.PhysicalForm, &lag, &coup, &visc, &c.IngredientsText, &c.MatrixSource) != nil {
 				continue
 			}
 			if lag.Valid {

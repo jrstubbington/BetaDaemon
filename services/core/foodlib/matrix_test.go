@@ -461,3 +461,43 @@ func TestReclassifyStaleLowViscosity(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeWeightedMealMatrixSnapshotHygiene(t *testing.T) {
+	milkVisc := 0.05
+	// 1. Untagged solid (Crunch Berries: 70C/10F/10P = 90g mass) + tagged liquid (Milk: 16C/5F/8P = 29g mass, v=0.05)
+	// Expected: (90 * 0.55 + 29 * 0.05) / 119 = 50.95 / 119 ≈ 0.43 (NOT 0.05!)
+	snapMixed := ComputeWeightedMealMatrixSnapshot([]MealMatrixComponent{
+		{Servings: 1.0, CarbsG: 70, FatG: 10, ProteinG: 10, PhysicalForm: PhysicalFormSolid},
+		{Servings: 1.0, CarbsG: 16, FatG: 5, ProteinG: 8, PhysicalForm: PhysicalFormLiquid, Viscosity: &milkVisc, MatrixSource: MatrixSourceLLMOff},
+	})
+	if snapMixed.Viscosity == nil {
+		t.Fatalf("expected non-nil viscosity for mixed meal")
+	}
+	wantMixed := math.Round(((90*NeutralSolidViscosity+29*milkVisc)/119)*100) / 100
+	if math.Abs(*snapMixed.Viscosity-wantMixed) > 1e-9 {
+		t.Fatalf("mixed meal viscosity = %.2f, want %.2f (untagged solid must dilute milk)", *snapMixed.Viscosity, wantMixed)
+	}
+	if snapMixed.MatrixSource != MatrixSourceLLMOff {
+		t.Fatalf("mixed meal matrix_source = %q, want %q", snapMixed.MatrixSource, MatrixSourceLLMOff)
+	}
+
+	// 2. Untagged liquid (Old Fashioned: v=nil/0, src="") gets form_default 0.15.
+	zeroV := 0.0
+	snapLiq := ComputeWeightedMealMatrixSnapshot([]MealMatrixComponent{
+		{Servings: 1.0, CarbsG: 10, PhysicalForm: PhysicalFormLiquid, Viscosity: &zeroV},
+	})
+	if snapLiq.Viscosity == nil || *snapLiq.Viscosity != DefaultLiquidViscosity {
+		t.Fatalf("untagged liquid viscosity = %v, want %.2f", snapLiq.Viscosity, DefaultLiquidViscosity)
+	}
+	if snapLiq.MatrixSource != MatrixSourceFormDefault {
+		t.Fatalf("untagged liquid source = %q, want %q", snapLiq.MatrixSource, MatrixSourceFormDefault)
+	}
+
+	// 3. Purely untagged solid remains nil / empty.
+	snapSolid := ComputeWeightedMealMatrixSnapshot([]MealMatrixComponent{
+		{Servings: 1.0, CarbsG: 40, FatG: 5, ProteinG: 4, PhysicalForm: PhysicalFormSolid},
+	})
+	if snapSolid.Viscosity != nil || snapSolid.MatrixSource != "" {
+		t.Fatalf("pure untagged solid should stay nil/empty, got visc=%v src=%q", snapSolid.Viscosity, snapSolid.MatrixSource)
+	}
+}
