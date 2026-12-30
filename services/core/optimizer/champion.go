@@ -192,7 +192,7 @@ func CheckClinicalPreCommitGate(params []float64, weight, basalRate float64) str
 	// their own ICR-matched meal bolus (refCarbs / candidateICR).
 	const (
 		preCommitRefWeight  = 81.87
-		preCommitRefICR     = 7.9
+		preCommitRefICR     = 7.6
 		preCommitRefStressU = 10.7
 	)
 	mealScale := weight / preCommitRefWeight

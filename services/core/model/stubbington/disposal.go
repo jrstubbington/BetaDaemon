@@ -215,9 +215,13 @@ const (
 )
 
 // IpbAdaptMaxMult caps the adaptive disposal zero-point (StateIpbAdapt) at
-// 1.85x fasting basal Ipb with anti-windup, preventing runaway 2.0-2.44x
-// multi-day insulin dead-zones while leaving fasting equilibrium invariant.
-const IpbAdaptMaxMult = 1.85
+// 1.25x fasting basal Ipb with anti-windup (A3_Vmx_0.94: effFast <= 1.125x),
+// preventing multi-day IpbAdapt wind-up and EnKF MeanISM tug-of-war while
+// leaving fasting equilibrium and NumStates = 53 invariant.
+const (
+	IpbAdaptMaxMult        = 1.25
+	DefaultIpbAdaptVmxMult = 0.94
+)
 
 // Endogenous insulin-suppressed lipolysis / second-meal priming constants (FFA_C28_120_H30).
 const (

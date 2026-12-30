@@ -279,13 +279,13 @@ func NewStubbingtonModel(weight, fastingBG, basalRateUHr, timeSinceMeal float64)
 	// VmxMuscle=0.085 gives realistic ISM sensitivity without fasting crash.
 	p.VmMuscle = 0.40   // mg/kg/min basal (GLUT1-driven, insulin-independent)
 	// Grounded to Dalla Man 2007/2014 whole-body Vmx across muscle (~82%, DeFronzo 1985)
-	// and adipose (~18%), co-centered with H2_C3_Hep84 and ST6b_Frac14_Vmx1038 so
-	// ISM=1.00x stays neutral at CF=28.0.
-	p.VmxMuscle = 0.0558 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult
+	// and adipose (~18%), co-centered with H2_C3_Hep84, ST6b_Frac14_Vmx1038,
+	// and A3_Vmx_0.94 so ISM=1.00x stays neutral at CF=26.9 / ICR=1:7.6g.
+	p.VmxMuscle = 0.0558 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult * DefaultIpbAdaptVmxMult
 	p.KmMuscle = 225.59 // Michaelis-Menten half-sat for GLUT4 (~1.4 mM, physiological)
 	// Adipose: ~10-15% of insulin-mediated disposal
 	p.VmAdipose = 0.08                                                // mg/kg/min basal
-	p.VmxAdipose = 0.0126 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult // Adipose insulin scaling (co-centered with H2_C3_Hep84 + ST6b)
+	p.VmxAdipose = 0.0126 * 0.99018 * 0.91797 * DefaultSlowTailVmxMult * DefaultIpbAdaptVmxMult // Adipose insulin scaling (co-centered with H2_C3_Hep84 + ST6b + A3_Vmx_0.94)
 	p.KmAdipose = 250.0 // Slightly higher Km (less dense GLUT4)
 	// Brain: fixed — must be 1.0 to balance fasting EGP with VmMuscle=0.50.
 	// Fcns=0.85 caused a +0.38 fasting gap (EGP=1.49 vs disposal=1.11),

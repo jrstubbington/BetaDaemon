@@ -109,9 +109,9 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 	}
 
 	// Chronic hyperinsulinemia scenario: plasma insulin at 2× fasting basal,
-	// adaptive zero-point settled at 1.5× fasting ipb.
+	// adaptive zero-point settled at 1.15× fasting ipb (interior to 1.25× cap).
 	I := 2.0 * ipb
-	IpbAdapt := 1.5 * ipb
+	IpbAdapt := 1.15 * ipb
 
 	state := make([]float64, NumStates)
 	copy(state, m.State)
@@ -137,7 +137,7 @@ func TestArm3aVariantCFastPathBlend(t *testing.T) {
 		insOut, gp, gt, m.Params.Gpb, m.Params.VG, ipb, 0 /*Ra*/, 0 /*epiEffect*/, 450 /*FFA*/)
 
 	// Fast pathway (Variant C) feeds the 2-stage Erlang cascade (kStage = 2*KReceptor):
-	// zero-point = 0.5*IpbAdapt + 0.5*ipb = 1.25*ipb, so the cascade input is I - 1.25*ipb = 0.75*ipb.
+	// zero-point = 0.5*IpbAdapt + 0.5*ipb = 1.075*ipb, so the cascade input is I - 1.075*ipb = 0.925*ipb.
 	effIpb := 0.5*IpbAdapt + 0.5*ipb
 	kStage := 2.0 * m.Disposal.KReceptor
 	expectedFast := kStage * (I - effIpb)
