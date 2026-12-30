@@ -892,9 +892,20 @@ export type CaseStudyDataQuality =
 
 export type CaseStudyQualityOverride = '' | 'incomplete_log' | 'data_anomaly';
 
+export interface CaseStudyFluxSample {
+  stepIndex: number;
+  ra: number;
+  disposal: number;
+  net_egp: number;
+}
+
 // chartOrigin / heartRate are additive, optional heart-rate contract fields:
 // older backend responses without them must not fail or render 0 bpm.
+// fluxes / fluxUnits are additive, optional modeled ODE flux contract fields
+// (normalized to mg/dL/min by default).
 export interface CaseStudyWindow extends CaseStudyHeartRateFields {
+  fluxes?: CaseStudyFluxSample[];
+  fluxUnits?: string;
   windowIndex: number;
   label: string;
   contextBGs: number[];

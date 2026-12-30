@@ -65,6 +65,11 @@ type CaseStudyWindow struct {
 	// evaluation, scoring, or champion selection.
 	ChartOrigin string                     `json:"chartOrigin,omitempty"`
 	HeartRate   []CaseStudyHeartRateSample `json:"heartRate,omitempty"`
+	// Modeled metabolic glucose flux series aligned to ChartOrigin (5-minute
+	// steps; negative = warmup, >=0 = eval). Rates are normalized to mg/dL/min
+	// (mg/kg/min / VG) for direct visual comparison against BG slope.
+	Fluxes    []CaseStudyFluxSample `json:"fluxes,omitempty"`
+	FluxUnits string                `json:"fluxUnits,omitempty"`
 	// Pinned case study fields
 	EventTimestamp string `json:"eventTimestamp,omitempty"`
 	EventType      string `json:"eventType,omitempty"`
@@ -196,6 +201,50 @@ type CaseStudyBolusEvent struct {
 type CaseStudyHeartRateSample struct {
 	StepIndex int      `json:"stepIndex"`
 	BPM       *float64 `json:"bpm"`
+}
+
+// CaseStudyFluxUnits documents the normalized rate units of CaseStudyFluxSample.
+const CaseStudyFluxUnits = "mg/dL/min"
+
+// CaseStudyFluxSample is one modeled metabolic glucose flux snapshot aligned to
+// the window's ChartOrigin (5-minute steps: negative = warmup, >=0 = eval).
+// Rates are normalized to mg/dL/min (mg/kg/min divided by plasma VG) for direct
+// visual comparison against BG slope (dBG/dt).
+type CaseStudyFluxSample struct {
+	StepIndex int     `json:"stepIndex"`
+	Ra        float64 `json:"ra"`
+	Disposal  float64 `json:"disposal"`
+	NetEGP    float64 `json:"net_egp"`
+}
+
+func roundFlux3(v float64) float64 {
+	return math.Round(v*1000.0) / 1000.0
+}
+
+func sampleStubbingtonFlux(physModel solver.Model, stepIndex int) (CaseStudyFluxSample, bool) {
+	sm, ok := physModel.(*stubbington.StubbingtonModel)
+	if !ok || sm == nil {
+		return CaseStudyFluxSample{}, false
+	}
+	d := sm.GetDiagnostics()
+	vg := sm.Params.VG
+	if vg <= 0 || math.IsNaN(vg) || math.IsInf(vg, 0) {
+		vg = stubbington.DefaultVG
+	}
+	ra := d.Ra / vg
+	disposal := (d.Uii + d.Uid) / vg
+	netEGP := (d.EGP - d.NHGU) / vg
+	if math.IsNaN(ra) || math.IsInf(ra, 0) ||
+		math.IsNaN(disposal) || math.IsInf(disposal, 0) ||
+		math.IsNaN(netEGP) || math.IsInf(netEGP, 0) {
+		return CaseStudyFluxSample{}, false
+	}
+	return CaseStudyFluxSample{
+		StepIndex: stepIndex,
+		Ra:        roundFlux3(ra),
+		Disposal:  roundFlux3(disposal),
+		NetEGP:    roundFlux3(netEGP),
+	}, true
 }
 
 // heartRateSample is a raw activity_data row loaded for observational HR.
@@ -684,6 +733,18 @@ func evaluateSingleWindow(mConfig struct {
 	IsBaseline      bool
 	EnableAutoBasal bool
 }, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64) {
+	preds, actuals, _ := evaluateSingleWindowWithFluxes(mConfig, weight, contextHistory, evalHistory)
+	return preds, actuals
+}
+
+func evaluateSingleWindowWithFluxes(mConfig struct {
+	Name            string
+	ModelType       string
+	EnableLSTM      bool
+	IsBaseline      bool
+	EnableAutoBasal bool
+}, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64, []CaseStudyFluxSample) {
+	fluxes := make([]CaseStudyFluxSample, 0, len(contextHistory)+len(evalHistory))
 	hasCtxFlags := hasExplicitBGFlags(contextHistory)
 	hasEvalFlags := hasExplicitBGFlags(evalHistory)
 
@@ -944,6 +1005,9 @@ func evaluateSingleWindow(mConfig struct {
 		}
 
 		integrateStepWithExtendedWave(physModel, step)
+		if fx, ok := sampleStubbingtonFlux(physModel, idx-len(contextHistory)); ok {
+			fluxes = append(fluxes, fx)
+		}
 	}
 
 	// 2. Force match to the latest observed actual BG at the start of evaluation window.
@@ -1016,7 +1080,7 @@ func evaluateSingleWindow(mConfig struct {
 	// which suppressed peaks and valleys. The liver state from burn-in is sufficient.
 	var predictions []float64
 	var actuals []float64
-	for _, step := range evalHistory {
+	for evalIdx, step := range evalHistory {
 		physModel.SetBasalRate(step.BasalRateUHr)
 		if sm, ok := physModel.(*stubbington.StubbingtonModel); ok {
 			// Blind forward evaluation runs free SmartAdjust rather than leaking
@@ -1064,6 +1128,9 @@ func evaluateSingleWindow(mConfig struct {
 		}
 
 		integrateStepWithExtendedWave(physModel, step)
+		if fx, ok := sampleStubbingtonFlux(physModel, evalIdx); ok {
+			fluxes = append(fluxes, fx)
+		}
 
 		predictions = append(predictions, physModel.GetBG())
 		actuals = append(actuals, stepObservedBG(step, hasEvalFlags))
@@ -1091,7 +1158,7 @@ func evaluateSingleWindow(mConfig struct {
 		}
 	}
 
-	return predictions, actuals
+	return predictions, actuals, fluxes
 }
 
 func handleLeaderboard(w http.ResponseWriter, r *http.Request) {
@@ -1248,7 +1315,11 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		chartOrigin := evalStartTime.UTC()
 		heartRate := mapHeartRateToWindow(hrCache, chartOrigin, -len(contextHistory), len(evalHistory)-1)
 
-		predictions, actuals := evaluateSingleWindow(mConfig, weight, contextHistory, evalHistory)
+		predictions, actuals, fluxes := evaluateSingleWindowWithFluxes(mConfig, weight, contextHistory, evalHistory)
+		fluxUnits := ""
+		if len(fluxes) > 0 {
+			fluxUnits = CaseStudyFluxUnits
+		}
 		scoredPreds, clippedPct := sensorSpacePredictions(predictions, actuals)
 		clippedStart := contextStartIsClipped(contextHistory)
 		dataQuality, dataQualityReason, op5CoveragePct := classifyCaseStudyDataQuality(
@@ -1321,6 +1392,8 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			ContextBolusEvents:   contextBolusEvents,
 			ChartOrigin:          chartOrigin.Format(time.RFC3339),
 			HeartRate:            heartRate,
+			Fluxes:               fluxes,
+			FluxUnits:            fluxUnits,
 			EventTimestamp:       cs.EventTimestamp,
 			EventType:            cs.EventType,
 			Starred:              cs.Starred,

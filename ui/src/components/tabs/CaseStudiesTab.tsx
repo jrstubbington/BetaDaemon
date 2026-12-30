@@ -3,7 +3,7 @@ import {
   ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, ReferenceArea
 } from 'recharts';
-import { RefreshCw, Utensils, Syringe, AlertTriangle, Star, Trash2, Search, StickyNote, HeartPulse } from 'lucide-react';
+import { RefreshCw, Utensils, Syringe, AlertTriangle, Star, Trash2, Search, StickyNote, HeartPulse, Activity } from 'lucide-react';
 import {
   fetchCaseStudies,
   autoDetectCaseStudies,
@@ -19,6 +19,13 @@ import {
 } from '../../api';
 import { HEART_RATE_COLOR, HEART_RATE_DATA_KEY, HEART_RATE_SERIES_NAME, HEART_RATE_Y_AXIS_ID, formatHeartRateBpm } from '../../heartRate';
 import { CGM_SENSOR_CEILING_MG_DL, formatCgmCapBadge, splitPredictionOverflow } from './caseStudyCensoring';
+import {
+  DEFAULT_FLUX_UNITS,
+  FLUX_COLORS,
+  FLUX_SERIES_NAMES,
+  computeFluxYDomain,
+  formatFluxValue,
+} from './caseStudyFluxes';
 import {
   computeCaseStudyKPIs,
   filterCaseStudiesByQuality,
@@ -36,9 +43,15 @@ interface CaseStudyChartRow {
   predictedBG?: number;
   predictedOverflowBG?: number;
   heart_rate_bpm?: number | null;
+  flux_ra?: number;
+  flux_disposal?: number;
+  flux_net_egp?: number;
 }
 
 const CHART_HEIGHT = 220;
+const FLUX_CHART_HEIGHT = 128;
+const FLUX_PANEL_HEIGHT = FLUX_CHART_HEIGHT + 34; // legend strip + spacing + mini-chart
+const SHARED_Y_AXIS_WIDTH = 56;
 const EMPTY_WINDOWS: CaseStudyWindow[] = [];
 
 // Module-level pure helpers keep chart configuration references (tick
@@ -109,6 +122,7 @@ const tooltipFormatter = (value: unknown, name: unknown) => {
 };
 
 const CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
+const FLUX_CHART_MARGIN = { top: 6, right: 10, left: -20, bottom: 0 };
 
 const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [data, setData] = useState<CaseStudiesResponse | null>(null);
@@ -472,13 +486,14 @@ interface CaseStudyChartProps {
   window: CaseStudyWindow;
   theme: string;
   showHeartRate?: boolean;
+  showFluxes?: boolean;
   heartRateDomain?: [number, number];
 }
 
 // Chart-only child: owns all expensive chart data derivation so unmounting an
 // off-screen chart also releases its derived data, and notes/editor state in
 // the parent card never re-renders a mounted chart.
-const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, showHeartRate, heartRateDomain }) => {
+const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, showHeartRate, showFluxes, heartRateDomain }) => {
   // Narrow dependencies: starring replaces the window object but keeps the
   // trajectory array identities, so points are not rebuilt on star toggles.
   const chartData = useMemo(() => {
@@ -491,12 +506,22 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
     (win.heartRate || []).forEach((p) => {
       if (Number.isFinite(p.stepIndex)) hrByStep.set(p.stepIndex, p.bpm);
     });
+    const fluxByStep = new Map<number, { ra: number; disposal: number; net_egp: number }>();
+    (win.fluxes || []).forEach((f) => {
+      if (Number.isFinite(f.stepIndex)) fluxByStep.set(f.stepIndex, f);
+    });
     const data: CaseStudyChartRow[] = [];
     win.contextBGs.forEach((bg, i) => {
       const stepIndex = i - win.contextBGs.length;
       const timeMin = stepIndex * 5;
       const row: CaseStudyChartRow = { time: timeMin, timeLabel: `${timeMin}`, contextBG: bg > 0 ? bg : undefined };
       if (hrByStep.has(stepIndex)) row.heart_rate_bpm = hrByStep.get(stepIndex) ?? null;
+      const fx = fluxByStep.get(stepIndex);
+      if (fx) {
+        row.flux_ra = fx.ra;
+        row.flux_disposal = fx.disposal;
+        row.flux_net_egp = fx.net_egp;
+      }
       data.push(row);
     });
     const { inRange, overflow, hasOverflow } = splitPredictionOverflow(win.predictions);
@@ -510,10 +535,16 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
         predictedOverflowBG: overflow[i],
       };
       if (hrByStep.has(i)) row.heart_rate_bpm = hrByStep.get(i) ?? null;
+      const fx = fluxByStep.get(i);
+      if (fx) {
+        row.flux_ra = fx.ra;
+        row.flux_disposal = fx.disposal;
+        row.flux_net_egp = fx.net_egp;
+      }
       data.push(row);
     }
     return { data, hasOverflow };
-  }, [win.contextBGs, win.actualBGs, win.predictions, win.heartRate]);
+  }, [win.contextBGs, win.actualBGs, win.predictions, win.heartRate, win.fluxes]);
 
   const mealMarkers = useMemo(() => [
     ...(win.contextMealEvents || []).map(e => ({ time: e.stepIndex * 5, label: `${e.carbsG.toFixed(0)}g`, carbsG: e.carbsG })),
@@ -568,82 +599,152 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
   }), [theme]);
 
   const showCeilingLine = chartData.hasOverflow || (win.clipped_pct ?? 0) > 0 || Boolean(win.clipped_start);
+  const fluxUnits = win.fluxUnits || DEFAULT_FLUX_UNITS;
+  const hasFluxes = (win.fluxes?.length ?? 0) > 0;
+  const syncId = `case-study-${win.caseStudyId}`;
+  const fluxDomain = useMemo(() => computeFluxYDomain(chartData.data), [chartData.data]);
+  const fluxTooltipFormatter = useCallback((value: unknown, name: unknown) => {
+    const label = String(name);
+    const num = typeof value === 'number' ? value : Number(value);
+    const isSigned = label === FLUX_SERIES_NAMES.netEgp;
+    return [formatFluxValue(Number.isFinite(num) ? num : null, fluxUnits, isSigned), label];
+  }, [fluxUnits]);
 
   return (
-    <ResponsiveContainer width="100%" height={CHART_HEIGHT} minWidth={0}>
-      <ComposedChart data={chartData.data} margin={CHART_MARGIN}>
-        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
-        <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
-          tickFormatter={formatAxisMin} minTickGap={30} />
-        <YAxis domain={[40, yDomainMax]} stroke="var(--text-muted)" fontSize={10} />
-        {showHeartRate && (
-          // Hidden independent bpm axis on a domain shared across all cards.
-          <YAxis yAxisId={HEART_RATE_Y_AXIS_ID} hide domain={heartRateDomain} />
-        )}
-        <Tooltip
-          labelFormatter={formatTooltipMin}
-          formatter={tooltipFormatter}
-          contentStyle={tooltipContentStyle}
-        />
-        <ReferenceArea y1={70} y2={180} fill={theme === 'dark' ? 'rgba(52,211,153,0.03)' : 'rgba(52,211,153,0.05)'} />
-        <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
-        <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
-        {showCeilingLine && (
-          <ReferenceLine y={CGM_SENSOR_CEILING_MG_DL} stroke="rgba(148,163,184,0.45)" strokeDasharray="4 4"
-            label={{ value: 'CGM 400 cap', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
-        )}
-        <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
-        {tailH > 6.05 && (
-          <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
-            label={{ value: '+6h', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
-        )}
-        <ReferenceLine x={5} stroke={eventColor} strokeDasharray="2 2"
-          label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: eventColor }} />
-
-        {/* Observational heart-rate trace: subtle background line behind the
-            glucose curves; connectNulls={false} keeps null/absent steps as
-            visible gaps — never 0, never bridged, never projected. */}
-        {showHeartRate && (
-          <Line
-            yAxisId={HEART_RATE_Y_AXIS_ID}
-            type="monotone"
-            dataKey={HEART_RATE_DATA_KEY}
-            stroke={HEART_RATE_COLOR}
-            strokeWidth={1}
-            strokeOpacity={0.55}
-            dot={false}
-            connectNulls={false}
-            isAnimationActive={false}
-            name={HEART_RATE_SERIES_NAME}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: showFluxes && hasFluxes ? '0.4rem' : 0 }}>
+      <ResponsiveContainer width="100%" height={CHART_HEIGHT} minWidth={0}>
+        <ComposedChart syncId={syncId} data={chartData.data} margin={CHART_MARGIN}>
+          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
+          <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={10}
+            tickFormatter={formatAxisMin} minTickGap={30} />
+          <YAxis width={SHARED_Y_AXIS_WIDTH} domain={[40, yDomainMax]} stroke="var(--text-muted)" fontSize={10} />
+          {showHeartRate && (
+            // Hidden independent bpm axis on a domain shared across all cards.
+            <YAxis yAxisId={HEART_RATE_Y_AXIS_ID} hide domain={heartRateDomain} />
+          )}
+          <Tooltip
+            labelFormatter={formatTooltipMin}
+            formatter={tooltipFormatter}
+            contentStyle={tooltipContentStyle}
           />
-        )}
-        <Line type="monotone" dataKey="contextBG"
-          stroke={theme === 'dark' ? 'rgba(148,163,184,0.4)' : 'rgba(100,116,139,0.4)'}
-          strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} name="contextBG" />
-        <Line type="monotone" dataKey="actualBG"
-          stroke={theme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.85)'}
-          strokeWidth={2} dot={{ r: 1, fill: theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)' }}
-          connectNulls isAnimationActive={false} name="actualBG" />
-        <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
-          dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
-        {chartData.hasOverflow && (
-          <Line type="monotone" dataKey="predictedOverflowBG" stroke="var(--accent-primary)" strokeWidth={2}
-            strokeDasharray="5 3" strokeOpacity={0.85} dot={false} connectNulls={false}
-            isAnimationActive={false} name="predictedOverflowBG" />
-        )}
+          <ReferenceArea y1={70} y2={180} fill={theme === 'dark' ? 'rgba(52,211,153,0.03)' : 'rgba(52,211,153,0.05)'} />
+          <ReferenceLine y={180} stroke="rgba(250,204,21,0.3)" strokeDasharray="6 4" />
+          <ReferenceLine y={70} stroke="rgba(239,68,68,0.3)" strokeDasharray="6 4" />
+          {showCeilingLine && (
+            <ReferenceLine y={CGM_SENSOR_CEILING_MG_DL} stroke="rgba(148,163,184,0.45)" strokeDasharray="4 4"
+              label={{ value: 'CGM 400 cap', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
+          )}
+          <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
+          {tailH > 6.05 && (
+            <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3"
+              label={{ value: '+6h', position: 'insideTopRight', fontSize: 9, fill: 'var(--text-muted)' }} />
+          )}
+          <ReferenceLine x={5} stroke={eventColor} strokeDasharray="2 2"
+            label={{ value: '▼ EVENT', position: 'top', fontSize: 9, fill: eventColor }} />
 
-        {eventMarkers.map((marker, i) => (
-          <ReferenceLine
-            key={`event-line-${i}`}
-            x={marker.time}
-            stroke={marker.color}
-            strokeOpacity={0.4}
-            strokeDasharray="3 3"
-            label={{ value: marker.text, position: marker.position, fontSize: 9, fill: marker.color }}
-          />
-        ))}
-      </ComposedChart>
-    </ResponsiveContainer>
+          {/* Observational heart-rate trace: subtle background line behind the
+              glucose curves; connectNulls={false} keeps null/absent steps as
+              visible gaps — never 0, never bridged, never projected. */}
+          {showHeartRate && (
+            <Line
+              yAxisId={HEART_RATE_Y_AXIS_ID}
+              type="monotone"
+              dataKey={HEART_RATE_DATA_KEY}
+              stroke={HEART_RATE_COLOR}
+              strokeWidth={1}
+              strokeOpacity={0.55}
+              dot={false}
+              connectNulls={false}
+              isAnimationActive={false}
+              name={HEART_RATE_SERIES_NAME}
+            />
+          )}
+          <Line type="monotone" dataKey="contextBG"
+            stroke={theme === 'dark' ? 'rgba(148,163,184,0.4)' : 'rgba(100,116,139,0.4)'}
+            strokeWidth={1.5} dot={false} connectNulls isAnimationActive={false} name="contextBG" />
+          <Line type="monotone" dataKey="actualBG"
+            stroke={theme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.85)'}
+            strokeWidth={2} dot={{ r: 1, fill: theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(15,23,42,0.6)' }}
+            connectNulls isAnimationActive={false} name="actualBG" />
+          <Line type="monotone" dataKey="predictedBG" stroke="var(--accent-primary)" strokeWidth={2.5}
+            dot={false} connectNulls isAnimationActive={false} name="predictedBG" />
+          {chartData.hasOverflow && (
+            <Line type="monotone" dataKey="predictedOverflowBG" stroke="var(--accent-primary)" strokeWidth={2}
+              strokeDasharray="5 3" strokeOpacity={0.85} dot={false} connectNulls={false}
+              isAnimationActive={false} name="predictedOverflowBG" />
+          )}
+
+          {eventMarkers.map((marker, i) => (
+            <ReferenceLine
+              key={`event-line-${i}`}
+              x={marker.time}
+              stroke={marker.color}
+              strokeOpacity={0.4}
+              strokeDasharray="3 3"
+              label={{ value: marker.text, position: marker.position, fontSize: 9, fill: marker.color }}
+            />
+          ))}
+        </ComposedChart>
+      </ResponsiveContainer>
+      {showFluxes && hasFluxes && (
+        <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '0.35rem' }}>
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.4rem 0.75rem',
+            fontSize: '0.68rem',
+            color: 'var(--text-muted)',
+            paddingLeft: '0.5rem',
+            paddingRight: '0.5rem',
+            marginBottom: '0.15rem',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontWeight: 600 }}>
+                <span style={{ width: '10px', height: '2px', borderRadius: '2px', background: FLUX_COLORS.ra }} />
+                {FLUX_SERIES_NAMES.ra}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontWeight: 600 }}>
+                <span style={{ width: '10px', height: '2px', borderRadius: '2px', background: FLUX_COLORS.disposal }} />
+                {FLUX_SERIES_NAMES.disposal}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontWeight: 600 }}>
+                <span style={{ width: '10px', height: '2px', borderRadius: '2px', background: FLUX_COLORS.netEgp }} />
+                {FLUX_SERIES_NAMES.netEgp}
+              </span>
+            </div>
+            <span style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.85 }}>{fluxUnits}</span>
+          </div>
+          <ResponsiveContainer width="100%" height={FLUX_CHART_HEIGHT} minWidth={0}>
+            <ComposedChart syncId={syncId} data={chartData.data} margin={FLUX_CHART_MARGIN}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'} />
+              <XAxis dataKey="time" stroke="var(--text-muted)" fontSize={9}
+                tickFormatter={formatAxisMin} minTickGap={30} />
+              <YAxis width={SHARED_Y_AXIS_WIDTH} domain={fluxDomain} stroke="var(--text-muted)" fontSize={9}
+                tickFormatter={(v: number) => Number.isFinite(v) ? v.toFixed(1) : ''} />
+              <Tooltip
+                labelFormatter={formatTooltipMin}
+                formatter={fluxTooltipFormatter}
+                contentStyle={tooltipContentStyle}
+              />
+              <ReferenceLine y={0} stroke={theme === 'dark' ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.4)'} strokeDasharray="4 4" />
+              <ReferenceLine x={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="4 4" />
+              {tailH > 6.05 && (
+                <ReferenceLine x={360} stroke="rgba(148,163,184,0.28)" strokeDasharray="3 3" />
+              )}
+              <ReferenceLine x={5} stroke={eventColor} strokeDasharray="2 2" strokeOpacity={0.7} />
+              <Line type="monotone" dataKey="flux_ra" stroke={FLUX_COLORS.ra} strokeWidth={1.75}
+                dot={false} connectNulls={false} isAnimationActive={false} name={FLUX_SERIES_NAMES.ra} />
+              <Line type="monotone" dataKey="flux_disposal" stroke={FLUX_COLORS.disposal} strokeWidth={1.75}
+                dot={false} connectNulls={false} isAnimationActive={false} name={FLUX_SERIES_NAMES.disposal} />
+              <Line type="monotone" dataKey="flux_net_egp" stroke={FLUX_COLORS.netEgp} strokeWidth={1.75}
+                dot={false} connectNulls={false} isAnimationActive={false} name={FLUX_SERIES_NAMES.netEgp} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
   );
 });
 
@@ -658,8 +759,10 @@ interface CaseStudyCardProps {
 
 const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, heartRateDomain, onStar, onDelete, onQualityChange }) => {
   const [showNotes, setShowNotes] = useState(false);
-  // Per-card, off-by-default heart-rate overlay toggle.
+  // Per-card, off-by-default heart-rate and metabolic-flux overlay toggles.
   const [showHeartRate, setShowHeartRate] = useState(false);
+  const [showFluxes, setShowFluxes] = useState(false);
+  const hasFluxes = (win.fluxes?.length ?? 0) > 0;
   const [notes, setNotes] = useState(win.notes || '');
   const [saving, setSaving] = useState(false);
   const [savingQuality, setSavingQuality] = useState(false);
@@ -842,6 +945,32 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
               Show HR
             </button>
           )}
+          {hasFluxes && (
+            <button
+              type="button"
+              onClick={() => setShowFluxes((v) => !v)}
+              aria-pressed={showFluxes}
+              aria-label="Toggle metabolic flux mini-chart"
+              title="Toggle modeled Ra / Disposal / Net EGP flux mini-chart"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.3rem',
+                padding: '0.28rem 0.6rem',
+                borderRadius: '999px',
+                border: `1px solid ${showFluxes ? 'rgba(245,158,11,0.5)' : 'var(--border-subtle)'}`,
+                background: showFluxes ? 'rgba(245,158,11,0.12)' : 'var(--bg-inset)',
+                color: showFluxes ? FLUX_COLORS.ra : 'var(--text-muted)',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                letterSpacing: '0.03em',
+                cursor: 'pointer',
+              }}
+            >
+              <Activity size={12} />
+              Show Fluxes
+            </button>
+          )}
           <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', fontWeight: 700 }}>
             <span>RMSE: <span style={{ color: rmseColor(win.rmse), fontSize: '0.9rem' }}>{win.rmse.toFixed(1)}</span></span>
             <span style={{ color: 'var(--text-muted)' }}>Clarke A: {win.clarkeZoneA.toFixed(0)}%</span>
@@ -918,9 +1047,9 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
 
       {/* Chart slot: fixed deterministic height reserves layout space; the
           heavy SVG chart mounts only when scrolled near the viewport. */}
-      <div ref={chartSlotRef} style={{ height: CHART_HEIGHT, width: '100%', minWidth: 0 }}>
+      <div ref={chartSlotRef} style={{ minHeight: showFluxes && hasFluxes ? CHART_HEIGHT + FLUX_PANEL_HEIGHT : CHART_HEIGHT, width: '100%', minWidth: 0 }}>
         {chartVisible ? (
-          <CaseStudyChart window={win} theme={theme} showHeartRate={showHeartRate} heartRateDomain={heartRateDomain} />
+          <CaseStudyChart window={win} theme={theme} showHeartRate={showHeartRate} showFluxes={showFluxes} heartRateDomain={heartRateDomain} />
         ) : (
           <div style={{
             height: '100%', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
