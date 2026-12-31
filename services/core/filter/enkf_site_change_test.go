@@ -390,3 +390,92 @@ func TestEnKFHandleSiteChangePreservesSparseFingerstickGating(t *testing.T) {
 	}
 	preSnap.assertUnchanged(t, enkf, "post-site-change sparse fingerstick")
 }
+
+func TestEnKFHandleSiteChangeSoft50RollingISM(t *testing.T) {
+	baseISM := 1.00
+	params := make([]float64, len(sparseUpdateTestParams))
+	copy(params, sparseUpdateTestParams)
+	params[0] = baseISM
+
+	// 1. Upward multi-day drift: RollingISM rises above BaseISM, HandleSiteChange
+	// soft-blends 50% toward RollingISM while widening spread to ~25% and preserving depots.
+	enkfUp := NewEnKF(81.87, 1.0, 360.0, 140.0, params, true)
+	enkfUp.SetAges(60.0, 48.0)
+	if math.Abs(enkfUp.RollingISM()-baseISM) > 1e-12 {
+		t.Fatalf("initial RollingISM = %.6f, want BaseISM %.6f", enkfUp.RollingISM(), baseISM)
+	}
+	setConvergedOldPodISM(enkfUp, 1.45*baseISM, 0.05)
+	// Advance 4 days of dense non-sparse assimilation steps.
+	for step := 0; step < 4*288; step++ {
+		enkfUp.updateRollingISM(5.0)
+	}
+	rollUp := enkfUp.RollingISM()
+	if rollUp <= baseISM+0.15 {
+		t.Fatalf("expected upward RollingISM drift > %.2f, got %.4f", baseISM+0.15, rollUp)
+	}
+	// Verify Clone preserves RollingISM.
+	cloned := enkfUp.Clone()
+	if math.Abs(cloned.RollingISM()-rollUp) > 1e-12 {
+		t.Fatalf("Clone() RollingISM = %.6f, want %.6f", cloned.RollingISM(), rollUp)
+	}
+	// Verify inRetroReplay does not advance rollingISM.
+	enkfUp.inRetroReplay = true
+	setConvergedOldPodISM(enkfUp, 1.80*baseISM, 0.05)
+	enkfUp.updateRollingISM(5.0)
+	enkfUp.inRetroReplay = false
+	if math.Abs(enkfUp.RollingISM()-rollUp) > 1e-12 {
+		t.Fatalf("inRetroReplay mutated RollingISM: got %.6f, want %.6f", enkfUp.RollingISM(), rollUp)
+	}
+
+	// Populate SC depot & EGPOffset before site change.
+	enkfUp.Models[0].AddInsulin(5.0)
+	enkfUp.Models[0].EGPOffset = 0.25
+	preT1 := enkfUp.Models[0].State[stubbington.StateT1]
+	wantResetUp := 0.50*rollUp + 0.50*baseISM
+	enkfUp.HandleSiteChange()
+	postMeanUp, postStdUp := ismMeanAndStd(enkfUp)
+	if math.Abs(postMeanUp-wantResetUp) > 1e-6 {
+		t.Errorf("upward HandleSiteChange mean = %.6f, want 0.5*roll+0.5*base = %.6f", postMeanUp, wantResetUp)
+	}
+	if math.Abs(postStdUp-0.25*wantResetUp) > 1e-4 {
+		t.Errorf("upward HandleSiteChange std = %.6f, want ~%.6f", postStdUp, 0.25*wantResetUp)
+	}
+	if enkfUp.Models[0].State[stubbington.StateT1] != preT1 || enkfUp.Models[0].EGPOffset != 0.25 {
+		t.Errorf("HandleSiteChange failed to preserve SC depot / EGPOffset")
+	}
+
+	// 2. Downward multi-day drift: RollingISM falls below BaseISM.
+	enkfDn := NewEnKF(81.87, 1.0, 360.0, 140.0, params, true)
+	setConvergedOldPodISM(enkfDn, 0.60*baseISM, 0.05)
+	for step := 0; step < 4*288; step++ {
+		enkfDn.updateRollingISM(5.0)
+	}
+	rollDn := enkfDn.RollingISM()
+	if rollDn >= baseISM-0.12 {
+		t.Fatalf("expected downward RollingISM drift < %.2f, got %.4f", baseISM-0.12, rollDn)
+	}
+	wantResetDn := 0.50*rollDn + 0.50*baseISM
+	enkfDn.HandleSiteChange()
+	postMeanDn, _ := ismMeanAndStd(enkfDn)
+	if math.Abs(postMeanDn-wantResetDn) > 1e-6 {
+		t.Errorf("downward HandleSiteChange mean = %.6f, want %.6f", postMeanDn, wantResetDn)
+	}
+
+	// 3. Upper/lower clamp check ([0.65*BaseISM, 1.50*BaseISM]).
+	enkfHi := NewEnKF(81.87, 1.0, 360.0, 140.0, params, true)
+	setConvergedOldPodISM(enkfHi, 1.80*baseISM, 0.05)
+	for step := 0; step < 30*288; step++ {
+		enkfHi.updateRollingISM(5.0)
+	}
+	if enkfHi.RollingISM() > 1.50*baseISM+1e-9 {
+		t.Errorf("RollingISM exceeded upper clamp: %.6f > %.6f", enkfHi.RollingISM(), 1.50*baseISM)
+	}
+	enkfLo := NewEnKF(81.87, 1.0, 360.0, 140.0, params, true)
+	setConvergedOldPodISM(enkfLo, 0.50*baseISM, 0.05)
+	for step := 0; step < 30*288; step++ {
+		enkfLo.updateRollingISM(5.0)
+	}
+	if enkfLo.RollingISM() < 0.65*baseISM-1e-9 {
+		t.Errorf("RollingISM below lower clamp: %.6f < %.6f", enkfLo.RollingISM(), 0.65*baseISM)
+	}
+}

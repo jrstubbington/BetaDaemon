@@ -56,6 +56,16 @@ const (
 	ismMinStdFrac           = 0.22   // minimum online ISM spread relative to BaseISM (UVA0_F180_COB)
 	ismRevertTauMin         = 1080.0 // OU mean-reversion time constant toward BaseISM in min (UVA0_F180_COB)
 
+	// Causal 5-day rolling-ISM anchor constants (R1_Soft50): HandleSiteChange
+	// soft-blends 50% toward RollingISM instead of hard-snapping to a stale
+	// monthly BaseISM, preventing multi-day regime drift from being erased on
+	// every pod swap.
+	rollingISMTauMin         = 7200.0  // 5-day EWMA tracking slow physiological sensitivity drift
+	rollingISMBasePullTauMin = 20160.0 // gentle 14-day pull toward BaseISM preventing unbounded drift
+	rollingISMMinMult        = 0.65    // lower rollingISM clamp relative to BaseISM
+	rollingISMMaxMult        = 1.50    // upper rollingISM clamp relative to BaseISM
+	siteChangeRollingBlend   = 0.50    // R1_Soft50 blend weight on RollingISM at HandleSiteChange
+
 	// 60-minute retroactive pure-ISM-freeze smoother constants (UVA0_F180_COB).
 	// On dense CGM streams, trailing 30-min positive innovation + rising CGM inside
 	// an active meal window triggers retroactive p=1 freezing of online ISM over the
@@ -156,6 +166,47 @@ type EnKF struct {
 	hasWakeOverride       bool
 	lastHasWake           bool
 	lastWakeMin           float64
+	rollingISM            float64
+}
+
+// RollingISM returns the causal 5-day slow-drift EWMA of posterior MeanISM.
+// Falls back to BaseISM (or 1.0 if unset) when uninitialized.
+func (f *EnKF) RollingISM() float64 {
+	if f == nil {
+		return 1.0
+	}
+	if f.rollingISM <= 0 {
+		if f.BaseISM > 0 {
+			return f.BaseISM
+		}
+		return 1.0
+	}
+	return f.rollingISM
+}
+
+// updateRollingISM advances the causal 5-day rollingISM anchor after a
+// non-sparse, non-replay observation assimilation step.
+func (f *EnKF) updateRollingISM(dtMin float64) {
+	if f == nil || dtMin <= 0 || f.inRetroReplay || len(f.Models) == 0 {
+		return
+	}
+	baseISM := f.BaseISM
+	if baseISM <= 0 {
+		baseISM = 1.0
+	}
+	if f.rollingISM <= 0 {
+		f.rollingISM = baseISM
+	}
+	alpha := 1.0 - math.Exp(-dtMin/rollingISMTauMin)
+	f.rollingISM += alpha * (f.MeanISM() - f.rollingISM)
+	pull := 1.0 - math.Exp(-dtMin/rollingISMBasePullTauMin)
+	f.rollingISM += pull * (baseISM - f.rollingISM)
+	lo, hi := rollingISMMinMult*baseISM, rollingISMMaxMult*baseISM
+	if f.rollingISM < lo {
+		f.rollingISM = lo
+	} else if f.rollingISM > hi {
+		f.rollingISM = hi
+	}
 }
 
 // MealDisturbanceActive reports whether the filter is currently in meal-onset
@@ -222,10 +273,11 @@ func NewEnKF(weight, basalRate, initialTSM, startBG float64, champParams []float
 	}
 
 	return &EnKF{
-		Models:    models,
-		Scratches: scratches,
-		Specs:     specs,
-		BaseISM:   base[0],
+		Models:     models,
+		Scratches:  scratches,
+		Specs:      specs,
+		BaseISM:    base[0],
+		rollingISM: base[0],
 	}
 }
 
@@ -391,6 +443,7 @@ func (f *EnKF) HandleSiteChange() {
 		baseISM = 1.0
 	}
 	minISM, maxISM := ismMinMult*baseISM, ismMaxMult*baseISM
+	resetTarget := siteChangeRollingBlend*f.RollingISM() + (1.0-siteChangeRollingBlend)*baseISM
 	const siteChangeISMTargetStd = 0.25
 
 	n := len(f.Models)
@@ -419,11 +472,11 @@ func (f *EnKF) HandleSiteChange() {
 			if i < len(f.Specs) {
 				dev = (f.Specs[i].ISMScale - 1.0) * (siteChangeISMTargetStd / specStd)
 			}
-			v = baseISM * (1.0 + dev)
+			v = resetTarget * (1.0 + dev)
 		} else if len(fallbackTemplate) == n {
-			v = baseISM * (1.0 + siteChangeISMTargetStd*fallbackTemplate[i])
+			v = resetTarget * (1.0 + siteChangeISMTargetStd*fallbackTemplate[i])
 		} else {
-			v = baseISM
+			v = resetTarget
 		}
 		if v < minISM {
 			v = minISM
@@ -1025,7 +1078,10 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		Source: source,
 	}
 	if obsBG <= 0 || len(f.Models) < 2 {
-		return diag
+		if !f.inRetroReplay && !diag.SparseGated {
+		f.updateRollingISM(5.0)
+	}
+	return diag
 	}
 	n := len(f.Models)
 	obsKind, _, obsMeta := resolveObservationMeta(source, ctx.Meta)
@@ -1204,12 +1260,18 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		diag.Innovation = 0
 		diag.PostMean = hMean
 		diag.PostStd = diag.PriorStd
-		return diag
+		if !f.inRetroReplay && !diag.SparseGated {
+		f.updateRollingISM(5.0)
+	}
+	return diag
 	}
 	if S <= 1e-9 {
 		diag.PostMean = hMean
 		diag.PostStd = diag.PriorStd
-		return diag
+		if !f.inRetroReplay && !diag.SparseGated {
+		f.updateRollingISM(5.0)
+	}
+	return diag
 	}
 
 	nis := (innov * innov) / S
@@ -1688,6 +1750,9 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 			}
 		}
 	}
+	if !f.inRetroReplay && !diag.SparseGated {
+		f.updateRollingISM(5.0)
+	}
 	return diag
 }
 
@@ -1734,6 +1799,7 @@ func (f *EnKF) restoreFromSnapshot(snap *EnKF) {
 	f.Scratches = snap.Scratches
 	f.Specs = snap.Specs
 	f.BaseISM = snap.BaseISM
+	f.rollingISM = snap.rollingISM
 	f.RecentInnovations = snap.RecentInnovations
 	f.AlcoholContextActive = snap.AlcoholContextActive
 	f.lastObsTime = snap.lastObsTime
@@ -1898,6 +1964,7 @@ func (f *EnKF) Clone() *EnKF {
 		Scratches:            scratches,
 		Specs:                specs,
 		BaseISM:              f.BaseISM,
+		rollingISM:           f.rollingISM,
 		RecentInnovations:    innovs,
 		AlcoholContextActive: f.AlcoholContextActive,
 		// Sparse-update gating bookkeeping (deep-copied so clones keep
