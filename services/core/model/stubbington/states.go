@@ -146,8 +146,9 @@ type StepContext struct {
 	ActivityLevel    float64 // Normalized exercise intensity [0.0–1.0]
 	BW               float64 // Body weight (kg)
 	BasalInsulinRate float64 // Current basal insulin delivery (pmol/min)
-	SiteAgeHours     float64 // Infusion site age in hours (0.0 - 72.0+)
-	SensorAgeHours   float64 // CGM sensor age in hours (0.0 - 240.0+)
+	SiteAgeHours       float64 // Infusion site age in hours (0.0 - 72.0+)
+	Trailing72hBG      float64 // Causal 72h EWMA glucose (mg/dL; 0 = disabled/unseeded)
+	SensorAgeHours     float64 // CGM sensor age in hours (0.0 - 240.0+)
 	HasWakeTime        bool    // True when a daily wake timestamp is available for FOTF
 	MinutesSinceWake   float64 // Minutes elapsed since daily wake (0–240 active)
 	CaffeineNorm       float64 // Active plasma caffeine load normalized to 150 mg reference

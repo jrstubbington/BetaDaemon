@@ -34,6 +34,7 @@ type StubbingtonModel struct {
 	CGMHistoryAccumMn      float64
 	EnableGlucagonResponse bool
 	SiteAgeHours           float64
+	Trailing72hBG          float64
 	SensorAgeHours         float64
 	HasWakeTime            bool
 	MinutesSinceWake       float64
@@ -1393,8 +1394,9 @@ func (m *StubbingtonModel) EquationsInto(t float64, state []float64, dst []float
 		ActivityLevel:    clampActivityLevel(m.ActivityLevel),
 		BW:               p.BW,
 		BasalInsulinRate: effBasal * 6000.0 / 60.0,
-		SiteAgeHours:     m.SiteAgeHours,
-		SensorAgeHours:   m.SensorAgeHours,
+		SiteAgeHours:       m.SiteAgeHours,
+		Trailing72hBG:      m.Trailing72hBG,
+		SensorAgeHours:     m.SensorAgeHours,
 		HasWakeTime:        m.HasWakeTime,
 		MinutesSinceWake:   m.MinutesSinceWake,
 		CaffeineNorm:       NormalizedCaffeineLoad(m.ActiveCaffeineLoadMg()),
@@ -1954,6 +1956,7 @@ func (m *StubbingtonModel) GetDiagnostics() DiagnosticSnapshot {
 		BW:                 p.BW,
 		BasalInsulinRate:   m.BasalRateUHr * 6000.0 / 60.0,
 		SiteAgeHours:       m.SiteAgeHours,
+		Trailing72hBG:      m.Trailing72hBG,
 		HasWakeTime:        m.HasWakeTime,
 		MinutesSinceWake:   m.MinutesSinceWake,
 		CaffeineNorm:       caffNorm,
@@ -2169,6 +2172,19 @@ func (m *StubbingtonModel) StepFast(t, dt float64, scratch *solver.ScratchBuffer
 	m.AdvanceForcingClocks(dt)
 }
 
+// SetTrailing72hBG seeds the causal 72-hour EWMA glucose (mg/dL) used by
+// SlowGlucotoxFactor. Passing <= 0 or non-finite disables slow glucotoxicity.
+func (m *StubbingtonModel) SetTrailing72hBG(bg float64) {
+	if m == nil {
+		return
+	}
+	if math.IsNaN(bg) || math.IsInf(bg, 0) || bg <= 0 {
+		m.Trailing72hBG = 0
+		return
+	}
+	m.Trailing72hBG = bg
+}
+
 // AdvanceForcingClocks advances the liquid transport dead-time FIFO buffer,
 // wake-relative FOTF, caffeine, and alcohol elapsed clocks without modifying
 // WallClockHour.
@@ -2182,6 +2198,13 @@ func (m *StubbingtonModel) AdvanceForcingClocks(dtMinutes float64) {
 	}
 	if m.SiteAgeHours > 0 {
 		m.SiteAgeHours += dtMinutes / 60.0
+	}
+	if m.Trailing72hBG > 0 && len(m.State) > StateGp && m.Params.VG > 0 {
+		gNow := m.State[StateGp] / m.Params.VG
+		if gNow > 0 && !math.IsNaN(gNow) && !math.IsInf(gNow, 0) {
+			alpha := 1.0 - math.Exp(-dtMinutes/SlowGlucotoxTauMin)
+			m.Trailing72hBG += alpha * (gNow - m.Trailing72hBG)
+		}
 	}
 	m.CGMHistoryAccumMn += dtMinutes
 	if m.CGMHistoryAccumMn >= 5.0-1e-9 && len(m.State) > StateGcgm {

@@ -2366,6 +2366,9 @@ func computeEstimatedContinuousTIR(
 		initTSM := steps[0].TimeSinceMeal
 		initBasal := steps[0].BasalRateUHr
 		enkf := filter.NewEnKF(weight, initBasal, initTSM, cluster[0].value, champParams, false)
+		if !cStart.IsZero() {
+			enkf.SetTrailing72hBG(QueryTrailingMeanBG(getDB(), cStart, 72*time.Hour, 12))
+		}
 		for _, sm := range enkf.Models {
 			if len(optMeds) > 0 {
 				optimizer.PreseedStimulantPKState(sm, cStart, optMeds)

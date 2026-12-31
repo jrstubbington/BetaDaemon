@@ -727,6 +727,9 @@ func BuildLiveEnKFSnapshot(weight float64, earliestAffected *time.Time, now time
 			enkf.SetAges(siteAge, sensorAge)
 		}
 	}
+	if !simStart.IsZero() {
+		enkf.SetTrailing72hBG(QueryTrailingMeanBG(getDB(), simStart, 72*time.Hour, 12))
+	}
 
 	// Pre-age any stimulant doses logged before the replay start (e.g. yesterday's
 	// Adderall XR) through the sympathetic PK subsystem, so only their decayed

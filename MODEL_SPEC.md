@@ -1,6 +1,6 @@
 # Stubbington-Padova Model Specification
 
-> Technical specification of the **47-state organ-modular Stubbington-Padova metabolic model**, 15-member Square-Root EnKF, multi-stratum MAP CMA-ES calibration, and 13-feature causal residual LSTM in BetaDaemon.
+> Technical specification of the **53-state organ-modular Stubbington-Padova metabolic model**, 15-member Square-Root EnKF (with `UVA0_F180_COB`, `FixKISM`, `R1_Soft50` rolling-`ISM` site-change anchor, and `GT2_OneSided_35` causal 72h slow glucotoxicity), multi-tier MAP CMA-ES calibration, and 13-feature causal residual LSTM in BetaDaemon.
 
 ---
 
@@ -10,17 +10,17 @@ BetaDaemon extends the published UVA/Padova T1DM simulator:
 
 > Dalla Man C, Micheletto F, Lv D, Breton M, Kovatchev B, Cobelli C. *"The UVA/PADOVA Type 1 Diabetes Simulator: New Features."* J Diabetes Sci Technol. 2014;8(1):26-34. doi:10.1177/1932296813514502
 
-Rather than bolting patches onto a monolithic 14-state ODE vector, `services/core/model/stubbington/` decomposes metabolism into six coupled physiological subsystems totaling **`NumStates = 47` coupled ODE states** (`State[0]`..`State[46]`):
-- **Glucose Core (`core.go`)**: 2-compartment plasma/tissue glucose (`Gp`, `Gt`)
-- **Insulin (`insulin.go`)**: 5-compartment Fiasp SC Erlang chain + niacinamide capillary bypass + slow lymphatic pool + liver/plasma insulin (`Ip`, `Il`, `I1`, `Id`)
-- **Gut (`gut.go`)**: 3-compartment solid/antrum/lipid-bound carb digestion, intestinal pool, portal glucose transit (`GPortal`), fat/CCK pyloric brake, and 3-stage protein gluconeogenesis
-- **Disposal (`disposal.go`)**: 2-step receptor $\to$ GLUT4 insulin signaling cascade (`XReceptor`, `X`), slow glycogen-synthase tail (`Xs`), adaptive zero-point (`IpbAdapt`), fasting receptor upregulation (`Rup`), exercise `AMPK`, Randle-cycle `PlasmaFFA`, and tissue-specific uptake
-- **Liver (`liver.go`)**: Dual-pathway glycogenolysis (`StateGlycogen` depletable store) + reciprocal Rothman gluconeogenesis, portal NHGU with `Sigma` repletion persistence, and renal glucose excretion
-- **Endocrine & Sensor (`endocrine.go`, `sensor.go`)**: Blunted T1D glucagon (`SRGlucagon`), epinephrine (`EpiEffect`), DKA cortisol (`Cortisol`), dual-pulse XR/IR stimulant PK with biphasic evening withdrawal tolerance (`StateSympTolerance`), and first-order interstitial CGM sensor lag (`Gcgm`)
+Rather than bolting patches onto a monolithic 14-state ODE vector, `services/core/model/stubbington/` decomposes metabolism into six coupled physiological subsystems totaling **`NumStates = 53` coupled ODE states** (`State[0]`..`State[52]`):
+- **Glucose Core (`core.go`)**: 2-compartment plasma/tissue glucose (`Gp`, `Gt`), `H2_C3_Hep84` high-bandwidth exchange (`DefaultVG = 1.424 dL/kg`, `DefaultK12Mult = 1.65`), and IOB-aware `SimAB` (`S4_Taper_k6_f100`)
+- **Insulin (`insulin.go`)**: 5-compartment Fiasp SC Erlang chain + niacinamide capillary bypass + `V1_MildDepot` (>6U) entry-pool slowdown + slow lymphatic pool + liver/plasma insulin (`Ip`, `Il`, `I1`, `Id`)
+- **Gut (`gut.go`)**: 3-compartment solid/antrum/lipid-bound carb digestion, 2-stage liquid *Magenstrasse* stomach (`QstoLiqCarb`, `QstoLiq2Carb`) + 12-min dead-time FIFO, intestinal pool, portal glucose transit (`GPortal`), fat/CCK pyloric brake (`GastricFatBrakeSatG = 45g`), solid free-sugar aqueous routing (`P2b_Sug45`), and 3-stage protein gluconeogenesis
+- **Disposal (`disposal.go`)**: 2-step Erlang receptor $\to$ GLUT4 insulin signaling cascade (`XReceptor`, `X`), parallel slow glycogen-synthase tail (`Xs`, `ST6b`: `P2U_slow = 0.006`, `FracSlow = 0.14`, `VmxMult = 1.038`), capped adaptive zero-point (`IpbAdaptMaxMult = 1.25`, `DefaultIpbAdaptVmxMult = 0.94`), reserved legacy slot (`Rup`), exercise `AMPK`, slow NEAT sensitivity (`NEATSens`), causal `HR2_Moderate` + `M3_HR_SustainedGuard` activity bridge, `EndoFFA` second-meal priming, Randle-cycle `PlasmaFFA`, and causal 72h slow glucotoxicity (`GT2_OneSided_35`)
+- **Liver (`liver.go`)**: Dual-pathway glycogenolysis (`StateGlycogen` depletable store) + reciprocal Rothman gluconeogenesis (`CompGNGReciprocityScale = 0.35`), direct plasma-`I` sub-`Ib` disinhibition (`T2d_I50`) and hepatic suppression (`L3b_DirectI50`), catalytic fructose GK/GKRP switch (`HepaticGKAct`), portal NHGU with `Sigma` repletion persistence and `EndoFFA`-driven priming (`EF1_FFA_NHGU_50`), and renal glucose excretion
+- **Endocrine & Sensor (`endocrine.go`, `sensor.go`)**: Blunted T1D glucagon (`SRGlucagon`), epinephrine (`EpiEffect`, `M4b_SlowEpi_StrongIR`: `KEpiDecay = 0.007`, `EpiIR = 0.45`), soft-gated DKA cortisol (`Cortisol`, `I/Ib < 0.40`), dual-pulse XR/IR stimulant PK with biphasic evening withdrawal tolerance (`StateSympTolerance`), and first-order interstitial CGM sensor lag (`Gcgm`, `DefaultTauCGM = 7.0 min`)
 
 ---
 
-## 2. Complete 47-State ODE Vector (`services/core/model/stubbington/states.go`)
+## 2. Complete 53-State ODE Vector (`services/core/model/stubbington/states.go`)
 
 ```text
 ─── Core Glucose Pools ──────────────────────────────────────────────────────
@@ -55,7 +55,7 @@ State[22] = PGlucose           Gluconeogenic glucose release pool (mg)
 ─── Disposal Subsystem ──────────────────────────────────────────────────────
 State[23] = X                  GLUT4 translocation effector (pmol/L above basal)
 State[24] = Xs                 Slow insulin action — glycogen synthase (pmol/L above basal)
-State[25] = Rup                Fasting receptor up-regulation multiplier (dimensionless)
+State[25] = Rup                Reserved legacy no-op slot (preserves state indices)
 State[26] = XReceptor          Upstream insulin receptor/Akt activation (pmol/L above basal)
 
 ─── Liver Subsystem ─────────────────────────────────────────────────────────
@@ -72,7 +72,7 @@ State[32] = TEFActive          Thermic energy actively metabolized (kcal)
 State[33] = SympPlasma         Stimulant plasma concentration (mg)
 
 ─── Adaptive Metabolic & Motility States ────────────────────────────────────
-State[34] = IpbAdapt           Adaptive insulin-cascade zero-point (pmol/L)
+State[34] = IpbAdapt           Adaptive insulin-cascade zero-point (pmol/L; capped 1.25× Ipb)
 State[35] = PyloricBrake       Inertial pyloric sphincter brake (0=open, 1=closed)
 State[36] = Ghrelin            Fasting motility accelerator (dimensionless, 0–1)
 State[37] = Sigma              Glycogen repletion signal (NHGU post-meal persistence)
@@ -85,80 +85,77 @@ State[41] = SympGutXR          XR delayed-release gut absorption depot (mg)
 State[42] = SympGutIR          Immediate-release gut absorption depot (mg)
 State[43] = Qsto1_Antrum       Lower-stomach carbohydrate grinding zone (mg)
 State[44] = Qsto_LipidBound    Lipid-trapped carbohydrate awaiting emulsification (mg)
-State[45] = Cortisol           DKA starvation cortisol effect (dimensionless)
+State[45] = Cortisol           DKA starvation cortisol effect (dimensionless; I/Ib < 0.40)
 State[46] = SympTolerance      Slow sympathetic receptor desensitization/withdrawal state
+
+─── Liquid Magenstrasse, Hepatic GK, Perfusion, NEAT & EndoFFA ──────────────
+State[47] = QstoLiqCarb        Liquid-phase stomach carb pool stage 1 (mg)
+State[48] = QstoLiq2Carb       Pre-pyloric liquid-phase stomach carb pool stage 2 (mg)
+State[49] = HepaticGKAct       Catalytic fructose-driven hepatic GK/GKRP switch [0, 1]
+State[50] = CapillaryPerf      Microvascular capillary recruitment effector M_perf [0, 1]
+State[51] = NEATSens           Slow walking/NEAT insulin sensitivity integrator [0, 1]
+State[52] = EndoFFA            Endogenous insulin-suppressed lipolysis / priming [0=primed, 1=fasted]
 ```
+
+*Runtime forcing field (not in ODE state vector):* `StubbingtonModel.Trailing72hBG` tracks a strictly causal 72h EWMA glucose ($\tau = 4320\text{ min}$, seeded from trailing 72h observed CGM with $\ge 12$ samples; `0` = disabled).
 
 ---
 
 ## 3. Core Physiological Equations
 
-### Multi-Stream Gut & Lipid-Bound Emptying (`gut.go`)
-Meals inject macro-specific pools (`Carbs`, `Fat`, `Protein`) scaled by carb glycemic index and total gastric mass modulation. `Qsto_LipidBound` delays fat-entrapped carbohydrates before release into intestinal `QgutCarb`, while duodenal fat (`QgutFat`) drives `PyloricBrake`. Protein traverses a 3-stage transit chain (`QstoProt -> QgutProt -> PHepatic -> PGlucose`) entering systemic circulation as `RaProtein`, bypassing portal first-pass extraction.
+### Multi-Stream Gut, Two-Stage Liquid *Magenstrasse*, & Food Matrix (`gut.go`)
+- Solid meals inject macro-specific pools (`Carbs`, `Fat`, `Protein`) modulated by `GlycemicIndex`, `ActiveViscosity`, and `Qsto_LipidBound`. Duodenal fat (`QgutFat`) drives `PyloricBrake` with smooth hyperbolic saturation above `GastricFatBrakeSatG = 45.0 g` (`F2_FatBrakeSat`).
+- Liquid meals pass a chunk-invariant sugar/solid-cereal ratio gate (`SG2_SugarGate_Dead12_k09` + `8423759`) into the 2-stage liquid cascade (`StateQstoLiqCarb -> StateQstoLiq2Carb`) plus a 12-min transport dead-time FIFO, decoupled from solid `GER`.
+- Solid/mixed meals route a viscosity- and fat-attenuated fraction (up to `45%`) of unentrained free sugars into the liquid cascade (`P2b_Sug45`).
+- Fasted-stomach relief (`P2a_Light` + `E2a_DenseFasted`) relaxes pre-CCK grinding and dense-meal fundus brakes gated strictly by `Ghrelin * (1 - QgutFat/(QgutFat + 8000 mg))`.
+- Circadian gastric emptying (`M2b_20_22`) holds a flat `1.00×` daytime plateau (`08:00–20:00`) with a C¹ smoothstep trough to `0.65×` (`22:00–03:30`).
+- Protein traverses a 3-stage transit chain (`QstoProt -> QgutProt -> PHepatic -> PGlucose`) entering systemic circulation as `RaProtein`, bypassing portal first-pass extraction.
 
-### 2-Step Insulin Cascade & Fiasp Absorption (`insulin.go`, `disposal.go`)
-- SC insulin enters a 5-stage Erlang chain (`BaseKtr = 0.073`, `FiaspKtr = 0.16`, `Kn = 0.01`, `KLymph = 0.012`, `Kdeg = 0.003`), optionally accelerated by co-formulated niacinamide (`StateNia`), with 35% slow action routed to `StateXs` (`P2U_slow = 0.010`, `tau ≈ 100 min`).
-- Plasma insulin above the slow adaptive zero-point `IpbAdapt` (`I - IpbAdapt`) drives two-step convolution `I -> XReceptor -> X`, mitigating rapid-bolus degeneracy and separating disposal speed (`KtrMultiplier`) from insulin sensitivity (`ISM`).
-- `SG = 0.0` avoids double-counting NIMGU already accounted for by CNS uptake (`Fcns`), basal GLUT1 muscle/adipose uptake, and hepatic glucose effectiveness (`kp2T1D = 0.0007 min⁻¹`).
+### SC Insulin Absorption, 2-Step Erlang Cascade, & `IpbAdapt` Cap (`insulin.go`, `disposal.go`)
+- SC insulin enters a 5-stage Erlang chain with niacinamide-accelerated monomer dissociation (`StateNia`), slow lymphatic pool (`KLymph = 0.010`), capillary saturation (`CapillarySatKmU = 10.0`), and `V1_MildDepot` entry-pool slowdown for large boluses (`T1 + T4 > 6.0 U`, `alpha = 0.12`). Extended waves and `< 6U` boluses are bit-identical.
+- Disposal uses a 2-stage Erlang fast cascade (`I -> XReceptor -> X`, `kStage = 2 * KReceptor`) plus a parallel slow glycogen-synthase tail (`ST6b`: `P2U_slow = 0.006`, `FracSlow = 0.14`, `DefaultSlowTailVmxMult = 1.038`).
+- Adaptive zero-point `StateIpbAdapt` ($\tau = 1440\text{ min}$) is blended 50/50 with fasting `Ipb` on the fast path and capped at **`IpbAdaptMaxMult = 1.25× Ipb`** (`DefaultIpbAdaptVmxMult = 0.94`, `A3_Vmx_0.94`), preventing multi-day `IpbAdapt` wind-up and EnKF `MeanISM` tug-of-war.
+- **Causal Activity Bridge (`HR2_Moderate` + `M3_HR_SustainedGuard`):** Heart rate enters metabolic activity strictly via `hrActivity = clamp((hrBPM - rHR - 15.0) / 40.0, 0.0, 1.0)` over causal resting HR clamped to `[50, 90] bpm` (fallback `68 bpm`), combined with step activity via `effActivity = max(stepActivity, 0.75 * hrActivity)`. A causal 3-sample median guard suppresses isolated HR spikes when `stepRate == 0`, and `HeartRateBPM` is zeroed during EnKF forecast rollouts.
+- **Causal 72h Slow Glucotoxicity (`GT2_OneSided_35`):** One-sided peripheral muscle attenuation driven by `Trailing72hBG` ($\tau = 4320\text{ min}$):
+  ```text
+  SlowGlucotoxFactor(G72) = 1.0                                      if G72 <= 160 mg/dL (or disabled / 0)
+                          = 1.0 - 0.35 * (G72 - 160) / (G72 - 80)    if G72 > 160 mg/dL
+  ```
+  Strictly neutral (`1.000×`) for normoglycemia, fasting equilibrium (`110 mg/dL`), well-controlled subjects, and all clinical guardrails.
+- **Second-Meal Priming (`StateEndoFFA`):** Insulin-suppressed endogenous lipolysis scales muscle/adipose disposal (`0.82×` cold-start → `1.10×` primed) and hepatic `NHGU` (`1.0 + 0.50 * (1 - StateEndoFFA)`, `EF1_FFA_NHGU_50`).
+- **Circadian & Counter-Regulatory (`disposal.go`, `endocrine.go`):** Peripheral IS peaks at `22:00` (`±10%`); epinephrine uses `M4b_SlowEpi_StrongIR` (`KEpiDecay = 0.007 min⁻¹`, `EpiIR = 0.45`). `SG = 0.0` avoids double-counting NIMGU.
 
 ### Dual-Pathway Liver & Glycogen Dynamics (`liver.go`)
 Hepatic glucose balance tracks a finite depletable `Glycogen` store (`dGlycogen/dt = nhguRate - EGP_glycogenolysis`, clamped within `[0, GlycogenMax]`):
 
-1. **Glycogenolysis:**
-   ```text
-   EGP_glycogenolysis = VmaxGlycogenolysis
-                      * (Glycogen / (Glycogen + KmGlycogen))
-                      * glucagonGlycFactor
-                      * (1 / (1 + KGlycInsulin * max(0, Id - Ipb)))
-                      * SympEGPBoost
-                      * gutEGPBrake
-   ```
-2. **Reciprocal Gluconeogenesis (Rothman 1991):** Slow transcriptional suppression by `Xs` (`1 / (1 + KGNGInsulin * max(0, Xs))`), glucagon activation, and reciprocal upregulation when `Glycogen` drops below `GlycogenFasting`.
-3. **NHGU & Repletion Persistence (`StateSigma`):** Portal glucose concentration (`GPortal / BW`) plus persistent repletion signal `2 * sigma` drives glucokinase uptake gated by remaining capacity `(1 - Glycogen / GlycogenMax)`:
-   ```text
-   if SympNHGUInhib > 0 && SympTone > 0:
-       nhguRate = nhguRate / (1.0 + SympNHGUInhib * SympTone)
-   ```
-   Locked ablation (`cmd/benchmark -biphasic-withdrawal -nhgu-inhib`) established **`SympNHGUInhib = 0.0`** as optimal.
+1. **Glycogenolysis:** Includes `50%` direct plasma-`I` suppression (`L3b_DirectI50`), `M_symp(t)` stimulant modulation, `m.Liver.ISM` scaling, and smooth sub-`Ib` disinhibition (`T2d_I50`: `1 + 1.5*d/(d+1)` for `I < Ipb`).
+2. **Reciprocal Gluconeogenesis (Rothman 1991):** Slow transcriptional suppression by `Xs`, glucagon activation, and `0.35×` scaled reciprocity (`CompGNGReciprocityScale = 0.35`).
+3. **NHGU & Catalytic Fructose GK/GKRP Switch (`StateSigma`, `StateHepaticGKAct`):** Portal glucose concentration (`GPortal / BW`) plus persistent repletion signal `2 * sigma`, fructose-driven cytosolic GK translocation (`B_125_60_f85`), and `EF1_FFA_NHGU_50` priming drive glucokinase uptake gated by remaining capacity `(1 - Glycogen / GlycogenMax)`.
 
-### Stimulant PK & 47th-State Biphasic Sympathetic Withdrawal (`endocrine.go`)
-Each Adderall dose (`DoseMg`) splits 50/50 when `IsXR = true` into `StateSympGutIR` and delayed `StateSympGutXR` (`StateSympXRTimer = 240 min`), absorbing at `SympKa = 0.01167 min⁻¹` into `StateSympPlasma` and clearing at `SympKe = 0.00105 min⁻¹` (`t½ ≈ 11 h`). Normalized daytime sympathetic tone $\sigma(t)$ and slow receptor desensitization $T_{\text{symp}}(t)$ (`StateSympTolerance`, `SympTolTau = 240 min`) produce biphasic daytime boost + evening withdrawal:
-
-```text
-sigma(t)            = clamp(StateSympPlasma / (0.5 * SympDoseRef), 0.0, 1.5)
-d(SympTolerance)/dt = (sigma(t) - SympTolerance) / 240.0
-M_symp(t)           = clamp(1.0 + SympGain * sigma(t) - SympWithdrawGain * SympTolerance, 0.35, 2.00)
-```
-
-`SympEGPBoost = M_symp(t)` multiplies `EGP_glycogenolysis`: daytime elevation of $\sigma(t) > T_{\text{symp}}(t)$ modestly raises hepatic glycogenolysis during peak PK, whereas in the evening (18:00–24:00) $\sigma(t)$ decays faster than slow tolerance $T_{\text{symp}}(t)$, permitting $M_{\text{symp}}(t) < 1.0$.
+### Closed-Loop `SimAB` Control Law (`core.go`)
+Omnipod 5 SmartAdjust approximation (`S4_Taper_k6_f100`) computes `gEff = gPred60 - 6.0 * max(0, IOB)`, outputs exact `0.0 U/hr` when `gEff <= TargetBG - 10.0` (`100.0 mg/dL`), linearly tapers from `0.0` to `adaptive` over `[100.0, TargetBG]`, and applies IOB-damped proportional ramp above `TargetBG` capped at `DefaultRolloutAutoBasalCapMult` during forward rollouts.
 
 ### Strict Plant / Sensor Separation (`sensor.go`, `core.go`)
 - `GetPlasmaBG()` returns true plasma concentration `Gp / VG` (used for capillary fingerstick BGM).
-- `GetBG()` returns interstitial CGM reading `StateGcgm` (`TauCGM = 15.0 min`).
+- `GetBG()` returns interstitial CGM reading `StateGcgm` (`DefaultTauCGM = 7.0 min`).
 
 ---
 
-## 4. Parameter Vector & Multi-Stratum MAP CMA-ES Identification
+## 4. Parameter Vector & Multi-Tier MAP CMA-ES Identification
 
-### 20-Element Tuning Vector (`DefaultStubbingtonParams()`)
+### 23-Element Tuning Vector (`DefaultStubbingtonParams()`)
 ```text
 p[0]  ISM (=1.0)     p[1]  GER (=1.0)     p[2]  EGP (=1.0)     p[3]  IAS (=1.0)
 p[4]  CarbBio (=1.0) p[5]  FastingEGP(=0) p[6]  FatDelay (=1)  p[7]  ProtDelay (=1)
 p[8]  AutoBasal(=1.5)p[9]  VGM (=1.0)     p[10] Kg1 (=0.01)    p[11] Kg2 (=0.02)
 p[12] Kg4 (=0.0)     p[13] TauCGM (=1.0)  p[14] GSymp (=0.15)  p[15] Km0 (=1.0)
 p[16] KtrMult (=1.0) p[17] RenalThr (=1)  p[18] GWithdraw(=0)  p[19] SympNHGUInhib(=0)
+p[20] ADawn          p[21] AFotf          p[22] AFotfIR
 ```
 
-### Active MAP Subspaces (`optimizer/map_system_id.go`)
-Population nuisance constants are frozen while CMA-ES optimizes compact orthogonal personal multipliers in **prior-sigma normalized coordinates** ($u_j = (\theta_j - \mu_j)/\sigma_j$) over arbitrary non-contiguous date spans (`OptimizeMAP4DSpans`, `OptimizeMAP5DSpans`, `OptimizeMAP6DSpans`), minimizing SSE-weighted prediction error plus Gaussian MAP priors:
-
-| Mode | Active Params (`Index`) | Prior ($\mu$) | Prior $\sigma$ | Bounds | Purpose |
-|------|-------------------------|---------------|----------------|--------|---------|
-| **4D Baseline** | `ISM (p[0])`, `GER (p[1])`, `EGP (p[2])`, `KtrMultiplier (p[16])` | `[1.0, 1.0, 1.0, 1.0]` | `[0.40, 0.30, 0.25, 0.25]` | `[0.35–3.00]`, `[0.50–2.00]`, `[0.50–1.80]`, `[0.50–1.80]` | Core personal metabolic ID |
-| **5D Joint** | Above + `GSymp (p[14])` | `0.15` | `0.12` | `[0.00, 0.50]` | Multi-stratum daytime PK coupling |
-| **6D Biphasic** | 4D + `GSymp (p[14])` + `GWithdraw (p[18])` | `0.15`, `0.20` | `0.15`, `0.20` | `[0.00, 0.60]`, `[0.00, 0.80]` | Joint daytime boost + evening withdrawal |
-
-Gauss-Newton Fisher/Laplace diagnostics (`ComputeMAPIdentifiability`) report marginal posterior standard deviations $\pm\sigma_{\text{post}}$, parameter correlation matrices (`corr(EGP, G_symp)`), condition number, and minimum Hessian eigenvalue via central finite-difference Jacobians.
+### Multi-Tier MAP Pipelines (`optimizer/map_system_id.go`)
+- **Day-0 Priors:** Anthropometric `VG_prior` + EWMA `BW_eff` (`e6bfce5`) and empirical TDI / `BaseBasal`-scaled `ISM_prior` (`bada1e6`, `6f18f65` `MeanDeliveredBasal` for AID datasets like `AZT1D`).
+- **Tier-1 (Metabolic) & Tier-2 (Structural 6D):** Parallel 3-fold interleaved CV MAP with prior-sigma coordinate normalization and one-sided Dexcom `[40, 400]` censoring. Promotion is gated on **CVRMSE** (`>= 1.0 mg/dL OR >= 2.0%` improvement) with a strict `rateMAE` non-regression guard (`ShouldPromoteWithRateGuard`, `6516823`), followed by patient-relative clinical pre-commit gates (`CheckClinicalPreCommitGate`, `CheckTier2StructuralPreCommitGate`).
 
 ---
 
@@ -166,7 +163,10 @@ Gauss-Newton Fisher/Laplace diagnostics (`ComputeMAPIdentifiability`) report mar
 
 ### Square-Root EnKF (`services/core/filter/enkf.go`)
 A 15-member deterministic Whitaker–Hamill EnSRF stratified across `ISMScale`, `EGPScale`, `CarbScale`, `InitEGPOffset`, and `InitBGOffset`:
-- Uses distinct observation models `h_BGM` (plasma BG) vs. `h_CGM` (interstitial BG).
+- Uses distinct observation models `h_BGM` (plasma BG) vs. `h_CGM` (interstitial BG) with one-sided Dexcom `[40, 400]` censoring and sparse-update gating (>30 min gap or fingerstick-only).
+- **`UVA0_F180_COB` + `FixKISM` + `P3a/P3b`:** 60-min retroactive pure-`ISM`-freeze meal-disturbance smoother (`COB > 10g`), sign-safe `K_ISM <= 0` with active-`X` gating, and `180 min` `EGPOffset` decay (`0.85×` meal retain).
+- **`R1_Soft50` Site-Change Anchor (`d49ee16`):** `HandleSiteChange()` soft-blends the reset `ISM` center 50% toward a causal 5-day `RollingISM` EWMA (`0.5 * RollingISM + 0.5 * BaseISM`, clamped to `[0.65×, 1.50×] BaseISM`), preserving multi-day adaptation across pod changes.
+- **Causal Glucotoxicity Tracking (`GT2_OneSided_35`):** `Trailing72hBG` is seeded strictly causally from prior 72h observed CGM and updated on non-sparse, non-replay observations (`tau = 4320 min`).
 - Exposes `[mean, p10, p90]` uncertainty cones; MPC bolus optimization throttles recommendations whenever ensemble `p10 < 70 mg/dL`.
 
 ### 13-Feature Causal Residual LSTM (`services/ml/features.py`)
@@ -198,5 +198,3 @@ Online training (`trainer.py`) uses MSE + `5.0 ×` slope MSE; offline leak-free 
 4. Cherrington AD. "Banting Lecture 1997: Control of glucose uptake and release by the liver in vivo." *Diabetes.* 1999;48(5):1198-1214.
 5. Moore MC, et al. "Regulation of hepatic glucose uptake and storage in vivo." *Adv Nutr.* 2012;3(3):286-294.
 6. Cryer PE. "Hypoglycaemia: the limiting factor in the management of IDDM." *Diabetologia.* 2002;45(7):937-948.
-7. Whitaker JS, Hamill TM. "Ensemble data assimilation without perturbed observations." *Mon Weather Rev.* 2002;130(7):1913-1924.
-8. Hovorka R, et al. "Nonlinear model predictive control of glucose concentration in subjects with type 1 diabetes." *Physiol Meas.* 2004;25(4):905-920.

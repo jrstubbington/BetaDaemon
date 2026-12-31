@@ -285,6 +285,31 @@ func PodAgeEfficacyFactor(siteAgeHours float64) float64 {
 	return 1.20 - 0.35*frac
 }
 
+// Causal 72-hour slow glucotoxicity constants (GT2_OneSided_35):
+// One-sided peripheral muscle insulin-sensitivity attenuation driven by
+// multi-day hyperglycemia (Trailing72hBG > 160 mg/dL, tau = 72h).
+// Strictly neutral (1.0) at <= 160 mg/dL or when unseeded (0), leaving
+// fasting equilibrium (110 mg/dL), well-controlled cohorts, and all
+// clinical guardrails invariant.
+const (
+	SlowGlucotoxThresholdMgDl = 160.0
+	SlowGlucotoxMaxDrop       = 0.35
+	SlowGlucotoxHalfSatMgDl   = 80.0
+	SlowGlucotoxTauMin        = 4320.0
+)
+
+// SlowGlucotoxFactor returns the peripheral muscle insulin-sensitivity
+// multiplier for causal 72-hour EWMA glucose (mg/dL). Returns 1.0 when
+// trailing72hBG <= SlowGlucotoxThresholdMgDl (including 0 / disabled) or
+// non-finite; otherwise 1.0 - 0.35 * (g - 160) / (g - 160 + 80).
+func SlowGlucotoxFactor(trailing72hBG float64) float64 {
+	if math.IsNaN(trailing72hBG) || math.IsInf(trailing72hBG, 0) || trailing72hBG <= SlowGlucotoxThresholdMgDl {
+		return 1.0
+	}
+	ex := trailing72hBG - SlowGlucotoxThresholdMgDl
+	return 1.0 - SlowGlucotoxMaxDrop*(ex/(ex+SlowGlucotoxHalfSatMgDl))
+}
+
 // ComputeDerivatives calculates tissue-specific disposal derivatives.
 func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext,
 	ins InsulinOutput, Gp, Gt, Gpb, VG, ipb, Ra, epiEffect, ffa float64) (DisposalOutput, [NumStates]float64) {
@@ -485,7 +510,8 @@ func (d *DisposalSubsystem) ComputeDerivatives(state []float64, ctx *StepContext
 	if d.EnableSiteAgeEfficacy {
 		podEffMult = PodAgeEfficacyFactor(ctx.SiteAgeHours)
 	}
-	effectiveVmxMuscle := personalizedVmxMuscle * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult
+	slowGlucotoxMult := SlowGlucotoxFactor(ctx.Trailing72hBG)
+	effectiveVmxMuscle := personalizedVmxMuscle * circadianFactor * randleBrake * caffISFactor * fotfISFactor * podEffMult * neatMult * slowGlucotoxMult
 
 	// Endogenous insulin-suppressed lipolysis / second-meal priming (StateEndoFFA in [0, 1]).
 	primingMult := 1.0

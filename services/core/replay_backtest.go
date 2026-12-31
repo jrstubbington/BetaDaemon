@@ -450,6 +450,9 @@ func RunEnKFCalibrationBacktest(conn *sql.DB, cfg CalibrationBacktestConfig) (*C
 		}
 		enkf.SetAges(siteAge, sensorAge)
 	}
+	if !simStartTime.IsZero() {
+		enkf.SetTrailing72hBG(QueryTrailingMeanBG(conn, simStartTime, 72*time.Hour, 12))
+	}
 
 	siteChanges := fetchSiteChangeTimesInRangeFromConn(conn, simStartTime, endUTC)
 	siteChangeIdx := 0
@@ -689,6 +692,9 @@ func buildCausalEnKFStateAt(conn *sql.DB, weight float64, lookbackHours int, dec
 			}
 			enkf.SetAges(siteAge, sensorAge)
 		}
+	}
+	if !simStartTime.IsZero() {
+		enkf.SetTrailing72hBG(QueryTrailingMeanBG(conn, simStartTime, 72*time.Hour, 12))
 	}
 
 	siteChanges := fetchSiteChangeTimesInRangeFromConn(conn, simStartTime, decisionTime)

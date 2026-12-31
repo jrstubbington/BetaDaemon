@@ -6091,3 +6091,30 @@ func ClearAblationResults() error {
 	log.Printf("[Ablation] Cleared all ablation results")
 	return nil
 }
+
+// QueryTrailingMeanBG returns the causal mean glucose (mg/dL) from bg_readings
+// strictly preceding beforeUTC over the lookback window. Returns 0 when conn is
+// nil, beforeUTC is zero, window <= 0, or fewer than minSamples valid readings exist.
+func QueryTrailingMeanBG(conn *sql.DB, beforeUTC time.Time, window time.Duration, minSamples int) float64 {
+	if conn == nil || beforeUTC.IsZero() || window <= 0 {
+		return 0
+	}
+	if minSamples < 1 {
+		minSamples = 1
+	}
+	var cnt int
+	var avg float64
+	err := conn.QueryRow(
+		`SELECT COUNT(*), COALESCE(AVG(value_mgdl), 0)
+		 FROM bg_readings
+		 WHERE value_mgdl > 0
+		   AND julianday(timestamp) >= julianday(?)
+		   AND julianday(timestamp) < julianday(?)`,
+		beforeUTC.Add(-window).UTC().Format(time.RFC3339),
+		beforeUTC.UTC().Format(time.RFC3339),
+	).Scan(&cnt, &avg)
+	if err != nil || cnt < minSamples || avg <= 0 || math.IsNaN(avg) || math.IsInf(avg, 0) {
+		return 0
+	}
+	return avg
+}

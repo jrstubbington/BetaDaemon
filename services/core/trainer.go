@@ -253,6 +253,7 @@ func BuildResidualTrainingSamplesWithConfig(history []mpc.TimeStep, weight float
 			ageHoursAt(cfg.SiteChanges, startTime, siteLife),
 			ageHoursAt(cfg.SensorChanges, startTime, maxTrackedSensorAgeHours),
 		)
+		enkf.SetTrailing72hBG(QueryTrailingMeanBG(getDB(), startTime, 72*time.Hour, 12))
 		if len(optMeds) > 0 {
 			for _, m := range enkf.Models {
 				optimizer.PreseedStimulantPKState(m, startTime, optMeds)

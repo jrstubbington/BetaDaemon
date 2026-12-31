@@ -258,8 +258,41 @@ func EvalRolling1h2hUVA(weightKg, baseBasal float64, test []mpc.TimeStep) (m1h, 
 	return ComputeMetrics(p1, a1, float64(stepMinutes)), ComputeMetrics(p2, a2, float64(stepMinutes))
 }
 
+// computeCausalTrailing72hBG computes the strictly causal trailing 72h mean BG
+// (864 prior 5-minute steps, excluding index i) for each step index and timestamp.
+// Values are 0 when fewer than 12 valid readings precede index i.
+func computeCausalTrailing72hBG(steps []mpc.TimeStep) (map[string]float64, []float64) {
+	const (
+		winSteps   = 864 // 72h * 12 steps/hr
+		minSamples = 12
+	)
+	byTS := make(map[string]float64, len(steps))
+	byIdx := make([]float64, len(steps))
+	var sum float64
+	var cnt int
+	for i := range steps {
+		if cnt >= minSamples && sum > 0 {
+			avg := sum / float64(cnt)
+			byIdx[i] = avg
+			byTS[steps[i].Timestamp] = avg
+		}
+		if steps[i].HasBG && steps[i].BGError > 0 {
+			sum += steps[i].BGError
+			cnt++
+		}
+		if i >= winSteps {
+			old := steps[i-winSteps]
+			if old.HasBG && old.BGError > 0 {
+				sum -= old.BGError
+				cnt--
+			}
+		}
+	}
+	return byTS, byIdx
+}
+
 // EvalOpenLoopStubbington evaluates Stubbington-Padova on holdout event windows.
-func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, windows []optimizer.CalibrationWindow, autoBasal bool) EvalMetrics {
+func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, windows []optimizer.CalibrationWindow, autoBasal bool, trailing72hByTS map[string]float64) EvalMetrics {
 	full := optimizer.PreserveUntunedParams(params)
 	var predSeries, actSeries [][]float64
 	sc := solver.NewScratchBuffer(stubbington.NumStates)
@@ -272,6 +305,9 @@ func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, wind
 		m.EnableAutoBasal = autoBasal
 		m.AutoBasalGain = 1.5
 		m.AutoBasalUpsideCapMult = stubbington.DefaultRolloutAutoBasalCapMult
+		if trailing72hByTS != nil {
+			m.SetTrailing72hBG(trailing72hByTS[w.Context[0].Timestamp])
+		}
 		if w.Context[0].HasBG && w.Context[0].BGError > 0 {
 			m.InjectBG(w.Context[0].BGError)
 		}
@@ -301,7 +337,7 @@ func EvalOpenLoopStubbington(weightKg, baseBasal float64, params []float64, wind
 
 // EvalLiveEnKFStubbington runs the live 5-min EnKF across the holdout split
 // and scores hourly 1h / 2h posterior-mean rollouts after a 6h burn-in.
-func EvalLiveEnKFStubbington(weightKg, baseBasal float64, params []float64, test []mpc.TimeStep, autoBasal bool) (m1h, m2h EvalMetrics, meanISM float64) {
+func EvalLiveEnKFStubbington(weightKg, baseBasal float64, params []float64, test []mpc.TimeStep, autoBasal bool, initTrailing72hBG float64) (m1h, m2h EvalMetrics, meanISM float64) {
 	if len(test) < 84 {
 		return ComputeMetrics(nil, nil, float64(stepMinutes)), ComputeMetrics(nil, nil, float64(stepMinutes)), math.NaN()
 	}
@@ -315,6 +351,11 @@ func EvalLiveEnKFStubbington(weightKg, baseBasal float64, params []float64, test
 	full := optimizer.PreserveUntunedParams(params)
 	enkf := filter.NewEnKF(weightKg, baseBasal, 360.0, startBG, full, autoBasal)
 	enkf.SetAutoBasalUpsideCapMult(stubbington.DefaultRolloutAutoBasalCapMult)
+	if initTrailing72hBG > 0 {
+		enkf.SetTrailing72hBG(initTrailing72hBG)
+	} else {
+		enkf.SetTrailing72hBG(startBG)
+	}
 	sc := solver.NewScratchBuffer(stubbington.NumStates)
 
 	const burnIn = 72 // 6h EnKF warmup inside test
@@ -529,17 +570,23 @@ func RunSubjectBenchmark(src SubjectSource, demo *SubjectDemographics, tmpDir st
 	res.ArmA.EnKF1h, res.ArmA.EnKF2h = EvalRolling1h2hUVA(bw, res.BaseBasal, test)
 	res.ArmA.MeanISM = math.NaN()
 
+	bg72ByTS, bg72ByIdx := computeCausalTrailing72hBG(steps)
+	initBG72 := 0.0
+	if len(train) < len(bg72ByIdx) {
+		initBG72 = bg72ByIdx[len(train)]
+	}
+
 	// Arm B: Stubbington-Padova v1.0 Day-0 (VG_prior + BW_eff + TDI-scaled ISM_prior).
 	day0Params := optimizer.DefaultStubbingtonParams()
 	day0Params[0] = res.ISMPrior
 	day0Params[9] = res.BodyComp.VGPriorMult
-	res.ArmB.OpenLoop = EvalOpenLoopStubbington(bw, res.BaseBasal, day0Params, holdoutWins, cfg.AutoBasal)
-	res.ArmB.EnKF1h, res.ArmB.EnKF2h, res.ArmB.MeanISM = EvalLiveEnKFStubbington(bw, res.BaseBasal, day0Params, test, cfg.AutoBasal)
+	res.ArmB.OpenLoop = EvalOpenLoopStubbington(bw, res.BaseBasal, day0Params, holdoutWins, cfg.AutoBasal, bg72ByTS)
+	res.ArmB.EnKF1h, res.ArmB.EnKF2h, res.ArmB.MeanISM = EvalLiveEnKFStubbington(bw, res.BaseBasal, day0Params, test, cfg.AutoBasal, initBG72)
 
 	// Arm C: Stubbington-Padova v1.0 + Automated Tier-1 / Tier-2 MAP (fit on train only).
 	res.Cal = CalibrateArmC(bw, res.BaseBasal, res.BodyComp.VGPriorMult, res.ISMPrior, trainWins, cfg.EnableTier2, cfg.AutoBasal)
 	_ = SaveChampionToDB(db, res.Cal.Params, res.Cal.Tier1ChalCV, res.Cal.FinalTier, res.Cal.AnyPromoted, bw)
-	res.ArmC.OpenLoop = EvalOpenLoopStubbington(bw, res.BaseBasal, res.Cal.Params, holdoutWins, cfg.AutoBasal)
-	res.ArmC.EnKF1h, res.ArmC.EnKF2h, res.ArmC.MeanISM = EvalLiveEnKFStubbington(bw, res.BaseBasal, res.Cal.Params, test, cfg.AutoBasal)
+	res.ArmC.OpenLoop = EvalOpenLoopStubbington(bw, res.BaseBasal, res.Cal.Params, holdoutWins, cfg.AutoBasal, bg72ByTS)
+	res.ArmC.EnKF1h, res.ArmC.EnKF2h, res.ArmC.MeanISM = EvalLiveEnKFStubbington(bw, res.BaseBasal, res.Cal.Params, test, cfg.AutoBasal, initBG72)
 	return res
 }

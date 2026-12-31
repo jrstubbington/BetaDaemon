@@ -806,6 +806,9 @@ func evaluateSingleWindowWithFluxes(mConfig struct {
 		// step 2.10); sensor cap is a sensor property (plan step 3.6).
 		stubModel.SiteAgeHours = ageHoursAt(siteChanges, windowStart, ActiveDevicesAt(windowStart).Pump.SiteLifeHours)
 		stubModel.SensorAgeHours = ageHoursAt(sensorChanges, windowStart, trackedSensorAgeCapHours(ActiveDevicesAt(windowStart).Sensor))
+		if !windowStart.IsZero() {
+			stubModel.SetTrailing72hBG(QueryTrailingMeanBG(getDB(), windowStart, 72*time.Hour, 12))
+		}
 		stubModel.InjectBG(startingBG)
 		if !windowStart.IsZero() && len(optMedDoses) > 0 {
 			optimizer.PreseedStimulantPKState(stubModel, windowStart, optMedDoses)

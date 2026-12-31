@@ -296,6 +296,32 @@ func (f *EnKF) SetAges(siteAgeHours, sensorAgeHours float64) {
 	}
 }
 
+// SetTrailing72hBG seeds the causal 72-hour EWMA glucose (mg/dL) across all
+// ensemble members for slow glucotoxicity. Passing <= 0 disables it.
+func (f *EnKF) SetTrailing72hBG(bg float64) {
+	if f == nil {
+		return
+	}
+	for _, sm := range f.Models {
+		if sm != nil {
+			sm.SetTrailing72hBG(bg)
+		}
+	}
+}
+
+func (f *EnKF) updateTrailing72hBG(obsBG, dtMin float64) {
+	if f == nil || f.inRetroReplay || obsBG <= 0 || dtMin <= 0 ||
+		math.IsNaN(obsBG) || math.IsInf(obsBG, 0) {
+		return
+	}
+	alpha := 1.0 - math.Exp(-dtMin/stubbington.SlowGlucotoxTauMin)
+	for _, sm := range f.Models {
+		if sm != nil && sm.Trailing72hBG > 0 {
+			sm.Trailing72hBG += alpha * (obsBG - sm.Trailing72hBG)
+		}
+	}
+}
+
 // SetSensorLifeHours updates the biofouling wear-life horizon on each ensemble
 // member without altering TauCGM. A non-positive value leaves the default untouched.
 func (f *EnKF) SetSensorLifeHours(lifeHours float64) {
@@ -1261,17 +1287,19 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 		diag.PostMean = hMean
 		diag.PostStd = diag.PriorStd
 		if !f.inRetroReplay && !diag.SparseGated {
-		f.updateRollingISM(5.0)
-	}
-	return diag
+			f.updateRollingISM(5.0)
+			f.updateTrailing72hBG(obsBG, 5.0)
+		}
+		return diag
 	}
 	if S <= 1e-9 {
 		diag.PostMean = hMean
 		diag.PostStd = diag.PriorStd
 		if !f.inRetroReplay && !diag.SparseGated {
-		f.updateRollingISM(5.0)
-	}
-	return diag
+			f.updateRollingISM(5.0)
+			f.updateTrailing72hBG(obsBG, 5.0)
+		}
+		return diag
 	}
 
 	nis := (innov * innov) / S
@@ -1752,6 +1780,7 @@ func (f *EnKF) AssimilateObservationWithContext(obsBG float64, source string, ct
 	}
 	if !f.inRetroReplay && !diag.SparseGated {
 		f.updateRollingISM(5.0)
+		f.updateTrailing72hBG(obsBG, 5.0)
 	}
 	return diag
 }
@@ -2090,9 +2119,15 @@ func (f *EnKF) PosteriorMeanModel() *stubbington.StubbingtonModel {
 	maxCount := 0
 	accumSum := 0.0
 	accumN := 0
+	g72Sum := 0.0
+	g72N := 0
 	for _, sm := range f.Models {
 		if sm == nil {
 			continue
+		}
+		if sm.Trailing72hBG > 0 {
+			g72Sum += sm.Trailing72hBG
+			g72N++
 		}
 		if sm.CGMHistoryCount > maxCount {
 			maxCount = sm.CGMHistoryCount
@@ -2103,6 +2138,9 @@ func (f *EnKF) PosteriorMeanModel() *stubbington.StubbingtonModel {
 		}
 		accumSum += sm.CGMHistoryAccumMn
 		accumN++
+	}
+	if g72N > 0 {
+		meanModel.Trailing72hBG = g72Sum / float64(g72N)
 	}
 	if maxCount > 0 {
 		meanModel.CGMHistoryCount = maxCount

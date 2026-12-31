@@ -828,6 +828,9 @@ func computeEnKFResidualsWithForcing(conn *sql.DB, days int, now time.Time, loc 
 		uSettings := getUserSettingsFromConn(conn)
 		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, simStart, steps[0].BasalRateUHr), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
 	}
+	if !simStart.IsZero() {
+		enkf.SetTrailing72hBG(QueryTrailingMeanBG(conn, simStart, 72*time.Hour, 12))
+	}
 	if cfg.UseCustomForcing {
 		for _, sm := range enkf.Models {
 			sm.SetDawnAndFOTF(cfg.ADawn, cfg.AFotf)
