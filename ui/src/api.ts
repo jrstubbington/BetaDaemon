@@ -946,16 +946,26 @@ export interface CaseStudyWindow extends CaseStudyHeartRateFields {
   data_quality_reason?: string;
   data_quality_override?: CaseStudyQualityOverride;
   op5_coverage_pct?: number;
+  appliedIsm?: number;
 }
 
 /** GET /api/casestudies envelope. */
 export interface CaseStudiesResponse {
   modelName: string;
+  causalIsm?: boolean;
   windows: CaseStudyWindow[];
 }
 
-export const fetchCaseStudies = (autoBasal: boolean = false, windowMode: 'dynamic' | 'fixed' = 'dynamic', signal?: AbortSignal) =>
-  request<CaseStudiesResponse>(`/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}`, { signal });
+export const fetchCaseStudies = (
+  autoBasal: boolean = false,
+  windowMode: 'dynamic' | 'fixed' = 'dynamic',
+  signal?: AbortSignal,
+  causalIsm: boolean = false,
+) =>
+  request<CaseStudiesResponse>(
+    `/api/casestudies?auto_basal=${autoBasal ? 'true' : 'false'}&window_mode=${windowMode}&causal_ism=${causalIsm ? 'true' : 'false'}`,
+    { signal },
+  );
 
 export const saveCaseStudy = (data: {
   event_timestamp: string;

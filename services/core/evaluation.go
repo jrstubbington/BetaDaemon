@@ -7,10 +7,12 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"betadaemon/core/filter"
 	"betadaemon/core/model"
 	"betadaemon/core/model/stubbington"
 	"betadaemon/core/mpc"
@@ -68,8 +70,9 @@ type CaseStudyWindow struct {
 	// Modeled metabolic glucose flux series aligned to ChartOrigin (5-minute
 	// steps; negative = warmup, >=0 = eval). Rates are normalized to mg/dL/min
 	// (mg/kg/min / VG) for direct visual comparison against BG slope.
-	Fluxes    []CaseStudyFluxSample `json:"fluxes,omitempty"`
-	FluxUnits string                `json:"fluxUnits,omitempty"`
+	Fluxes     []CaseStudyFluxSample `json:"fluxes,omitempty"`
+	FluxUnits  string                `json:"fluxUnits,omitempty"`
+	AppliedISM float64               `json:"appliedIsm,omitempty"`
 	// Pinned case study fields
 	EventTimestamp string `json:"eventTimestamp,omitempty"`
 	EventType      string `json:"eventType,omitempty"`
@@ -345,6 +348,7 @@ func mapHeartRateToWindow(samples []heartRateSample, origin time.Time, minStepIn
 
 type CaseStudyResponse struct {
 	ModelName string            `json:"modelName"`
+	CausalISM bool              `json:"causalIsm,omitempty"`
 	Windows   []CaseStudyWindow `json:"windows"`
 }
 
@@ -744,6 +748,16 @@ func evaluateSingleWindowWithFluxes(mConfig struct {
 	IsBaseline      bool
 	EnableAutoBasal bool
 }, weight float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64, []CaseStudyFluxSample) {
+	return evaluateSingleWindowWithParamsAndFluxes(mConfig, weight, nil, contextHistory, evalHistory)
+}
+
+func evaluateSingleWindowWithParamsAndFluxes(mConfig struct {
+	Name            string
+	ModelType       string
+	EnableLSTM      bool
+	IsBaseline      bool
+	EnableAutoBasal bool
+}, weight float64, paramsOverride []float64, contextHistory []mpc.TimeStep, evalHistory []mpc.TimeStep) ([]float64, []float64, []CaseStudyFluxSample) {
 	fluxes := make([]CaseStudyFluxSample, 0, len(contextHistory)+len(evalHistory))
 	hasCtxFlags := hasExplicitBGFlags(contextHistory)
 	hasEvalFlags := hasExplicitBGFlags(evalHistory)
@@ -799,7 +813,11 @@ func evaluateSingleWindowWithFluxes(mConfig struct {
 
 		trueFastingAnchor := 110.0
 		stubModel := stubbington.NewStubbingtonModel(weight, trueFastingAnchor, basalRate, initialTimeSinceMeal)
-		stubModel.ApplyTuning(FetchChampionParameters())
+		tuneParams := paramsOverride
+		if len(tuneParams) == 0 {
+			tuneParams = FetchChampionParameters()
+		}
+		stubModel.ApplyTuning(tuneParams)
 		stubModel.EnableAutoBasal = mConfig.EnableAutoBasal
 		configureAutoBasalModelAt(stubModel, getDB(), windowStart)
 		// Site cap from the active profile (0 disables site tracking for MDI,
@@ -1205,15 +1223,197 @@ func handleCaseStudies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// computeCausalRollingISMForPinned runs a strictly causal segment-clustered
+// EnKF over the spans covering evalStarts (with 48h burn-in per cluster,
+// splitting whenever consecutive events are >72h apart). RollingISM() is
+// recorded BEFORE PredictStep/AssimilateObservation at each timestamp so
+// rollMap[t0] depends strictly on observations prior to t0 (t0⁻).
+func computeCausalRollingISMForPinned(
+	conn *sql.DB,
+	evalStarts []time.Time,
+	weight float64,
+	champ []float64,
+	nowCap time.Time,
+) map[int64]float64 {
+	rollMap := make(map[int64]float64, len(evalStarts))
+	if conn == nil || len(evalStarts) == 0 || len(champ) == 0 {
+		return rollMap
+	}
+
+	sorted := make([]time.Time, 0, len(evalStarts))
+	seen := make(map[int64]bool, len(evalStarts))
+	for _, ts := range evalStarts {
+		u := ts.UTC().Truncate(5 * time.Minute)
+		k := u.Unix()
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		sorted = append(sorted, u)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
+
+	type segment struct {
+		start time.Time
+		end   time.Time
+	}
+	const maxGap = 72 * time.Hour
+	const burnIn = 48 * time.Hour
+
+	var segs []segment
+	cur := segment{start: sorted[0], end: sorted[0]}
+	for _, ts := range sorted[1:] {
+		if ts.Sub(cur.end) > maxGap {
+			segs = append(segs, cur)
+			cur = segment{start: ts, end: ts}
+		} else {
+			cur.end = ts
+		}
+	}
+	segs = append(segs, cur)
+
+	uSettings := getUserSettingsFromConn(conn)
+	fallbackBasal := GetCurrentBasalRateUHr()
+
+	for _, seg := range segs {
+		burnStart := seg.start.Add(-burnIn).Truncate(5 * time.Minute)
+		segEnd := seg.end.Add(5 * time.Minute)
+		if !nowCap.IsZero() && segEnd.After(nowCap) {
+			segEnd = nowCap
+		}
+		totalSteps := int(math.Round(segEnd.Sub(burnStart).Minutes() / 5.0))
+		if totalSteps <= 0 {
+			continue
+		}
+
+		rawSteps := spreadMealMacros(FetchHistoryIntervals(burnStart, totalSteps))
+		if len(rawSteps) == 0 {
+			continue
+		}
+
+		startBG := 110.0
+		for _, st := range rawSteps {
+			if st.HasBG && st.BGError > 0 {
+				startBG = st.BGError
+				break
+			}
+		}
+		initBasal := rawSteps[0].BasalRateUHr
+		if initBasal <= 0 {
+			initBasal = fallbackBasal
+		}
+
+		enkf := filter.NewEnKF(weight, initBasal, rawSteps[0].TimeSinceMeal, startBG, champ, true)
+		enkf.SetAutoBasalConfig(ComputeRollingAdaptiveBasalUHrAt(conn, burnStart, initBasal), uSettings.MaxAutoBasalRate, uSettings.TargetBG)
+		g72 := QueryTrailingMeanBG(conn, burnStart, 72*time.Hour, 12)
+		if g72 <= 0 {
+			g72 = startBG
+		}
+		enkf.SetTrailing72hBG(g72)
+
+		rawMeds, _ := GetMedicationDosesInRange(burnStart.Add(-48*time.Hour), segEnd)
+		optMeds := make([]optimizer.MedicationDose, 0, len(rawMeds))
+		for _, md := range rawMeds {
+			optMeds = append(optMeds, optimizer.MedicationDose{
+				ID:         md.ID,
+				Timestamp:  md.Timestamp,
+				Medication: md.Medication,
+				DoseMg:     md.DoseMg,
+				Notes:      md.Notes,
+			})
+		}
+		if len(optMeds) > 0 {
+			for _, sm := range enkf.Models {
+				optimizer.PreseedStimulantPKState(sm, burnStart, optMeds)
+			}
+		}
+		for _, cd := range QueryCaffeineDosesInRange(conn, burnStart.Add(-time.Duration(stubbington.CaffeineWindowMin)*time.Minute), burnStart) {
+			if el := burnStart.Sub(cd.ts).Minutes(); el >= 0 && el <= stubbington.CaffeineWindowMin {
+				enkf.AddCaffeineDoseAtOffset(el, cd.mg)
+			}
+		}
+		for _, ad := range QueryAlcoholDosesInRange(conn, burnStart.Add(-time.Duration(stubbington.AlcoholWindowMin)*time.Minute), burnStart) {
+			if el := burnStart.Sub(ad.ts).Minutes(); el >= 0 && el <= stubbington.AlcoholWindowMin {
+				enkf.AddAlcoholDoseAtOffset(el, ad.grams)
+			}
+		}
+
+		siteTimes, _ := GetSiteChangeTimesUpTo(segEnd)
+		sensorTimes, _ := GetSensorChangeTimesUpTo(segEnd)
+		siteIdx := 0
+		for siteIdx < len(siteTimes) && !siteTimes[siteIdx].After(burnStart) {
+			siteIdx++
+		}
+		medIdx := 0
+		for medIdx < len(optMeds) {
+			if dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp); err != nil || dt.Before(burnStart) {
+				medIdx++
+				continue
+			}
+			break
+		}
+
+		var hrGuard stubbington.HRSpikeGuard
+		for _, st := range rawSteps {
+			ts, err := parseFlexibleTimestamp(st.Timestamp)
+			if err != nil {
+				continue
+			}
+			ts = ts.UTC()
+			tsEnd := ts.Add(5 * time.Minute)
+			// Strictly causal: capture RollingISM(t⁻) before advancing/assimilating step t.
+			rollMap[ts.Truncate(5*time.Minute).Unix()] = enkf.RollingISM()
+
+			enkf.SetAges(
+				ageHoursAt(siteTimes, ts, ActiveDevicesAt(ts).Pump.SiteLifeHours),
+				ageHoursAt(sensorTimes, ts, trackedSensorAgeCapHours(ActiveDevicesAt(ts).Sensor)),
+			)
+			for siteIdx < len(siteTimes) && siteTimes[siteIdx].Before(tsEnd) {
+				if !siteTimes[siteIdx].Before(ts) {
+					enkf.HandleSiteChange()
+				}
+				siteIdx++
+			}
+			for medIdx < len(optMeds) {
+				dt, err := parseFlexibleTimestamp(optMeds[medIdx].Timestamp)
+				if err != nil || dt.Before(ts) {
+					medIdx++
+					continue
+				}
+				if dt.Before(tsEnd) {
+					enkf.AddStimulantDose(optMeds[medIdx].DoseMg, optMeds[medIdx].Medication == "adderall_xr")
+					medIdx++
+				} else {
+					break
+				}
+			}
+			enkf.PredictStep(st, ts, hrGuard.EffectiveActivityLevel(st.StepRate, st.HeartRateBPM, st.RestingHRBPM))
+			if st.HasBG && st.BGError > 0 {
+				enkf.AssimilateObservationWithContext(
+					st.BGError,
+					normalizeBacktestBGSource(st.BGSource, "cgm"),
+					filter.ObservationContext{ObsTime: tsEnd},
+				)
+			}
+		}
+	}
+
+	return rollMap
+}
+
 func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	weight := GetPatientWeightKg()
 	clinicalICR := GetUserSettings().ICR
 	autoBasal := r.URL.Query().Get("auto_basal") == "true"
+	causalISM := r.URL.Query().Get("causal_ism") == "true"
 	windowMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window_mode")))
 
 	modelLabel := "Stubbington-Padova (Open-Loop)"
 	if autoBasal {
 		modelLabel = "Stubbington-Padova (Auto-Basal Sim)"
+	}
+	if causalISM {
+		modelLabel += " · Causal ISM"
 	}
 
 	pinned := FetchCaseStudies()
@@ -1221,11 +1421,13 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(CaseStudyResponse{
 			ModelName: modelLabel,
+			CausalISM: causalISM,
 			Windows:   []CaseStudyWindow{},
 		})
 		return
 	}
 
+	champ := FetchChampionParameters()
 	var winCfg optimizer.DynamicWindowConfig
 	var maxWarmupSteps, maxTailSteps int
 	if windowMode == "fixed" {
@@ -1235,7 +1437,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	} else {
 		winCfg = optimizer.DefaultDynamicWindowConfig()
 		winCfg.WeightKg = weight
-		winCfg.ModelParams = FetchChampionParameters()
+		winCfg.ModelParams = champ
 		winCfg.AutoBasal = autoBasal
 		maxWarmupSteps = optimizer.MaxWarmupSteps
 		maxTailSteps = optimizer.MaxTailSteps
@@ -1255,6 +1457,19 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	nowUTC := time.Now().UTC()
 	nowCap := nowUTC.Truncate(5 * time.Minute)
 	expectOP5Telemetry := getActivePumpProfile().SupportsAutoBasal
+
+	var rollMap map[int64]float64
+	if causalISM {
+		evalStarts := make([]time.Time, 0, len(pinned))
+		for _, cs := range pinned {
+			eventTime, err := parseFlexibleTimestamp(cs.EventTimestamp)
+			if err != nil || eventTime.IsZero() {
+				continue
+			}
+			evalStarts = append(evalStarts, eventTime.UTC().Add(-5*time.Minute).Truncate(5*time.Minute))
+		}
+		rollMap = computeCausalRollingISMForPinned(getDB(), evalStarts, weight, champ, nowCap)
+	}
 	// Observational heart-rate cache: one shared bounded query across all
 	// pinned windows (avoids per-card query growth). Strictly enrichment —
 	// never used as model input, for scoring, or for champion selection.
@@ -1318,7 +1533,20 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 		chartOrigin := evalStartTime.UTC()
 		heartRate := mapHeartRateToWindow(hrCache, chartOrigin, -len(contextHistory), len(evalHistory)-1)
 
-		predictions, actuals, fluxes := evaluateSingleWindowWithFluxes(mConfig, weight, contextHistory, evalHistory)
+		var paramsOverride []float64
+		appliedISM := 0.0
+		if len(champ) > 0 {
+			appliedISM = champ[0]
+		}
+		if causalISM && len(champ) > 0 {
+			if rISM, ok := rollMap[evalStartTime.Unix()]; ok && rISM > 0 && !math.IsNaN(rISM) && !math.IsInf(rISM, 0) {
+				paramsOverride = append([]float64(nil), champ...)
+				paramsOverride[0] = rISM
+				appliedISM = rISM
+			}
+		}
+
+		predictions, actuals, fluxes := evaluateSingleWindowWithParamsAndFluxes(mConfig, weight, paramsOverride, contextHistory, evalHistory)
 		fluxUnits := ""
 		if len(fluxes) > 0 {
 			fluxUnits = CaseStudyFluxUnits
@@ -1397,6 +1625,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 			HeartRate:            heartRate,
 			Fluxes:               fluxes,
 			FluxUnits:            fluxUnits,
+			AppliedISM:           appliedISM,
 			EventTimestamp:       cs.EventTimestamp,
 			EventType:            cs.EventType,
 			Starred:              cs.Starred,
@@ -1425,6 +1654,7 @@ func handleGetCaseStudies(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CaseStudyResponse{
 		ModelName: modelLabel,
+		CausalISM: causalISM,
 		Windows:   windows,
 	})
 }

@@ -133,6 +133,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
   const [showStarredOnly, setShowStarredOnly] = useState(false);
   const [qualityView, setQualityView] = useState<CaseStudyQualityView>('verified');
   const [autoBasalSim, setAutoBasalSim] = useState(true);
+  const [causalIsm, setCausalIsm] = useState(false);
   const [windowMode, setWindowMode] = useState<'dynamic' | 'fixed'>('dynamic');
 
   // Aborts the in-flight evaluation on unmount, option changes, refresh, and
@@ -147,7 +148,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
     setIsLoading(true);
     setError(null);
     try {
-      const result = await fetchCaseStudies(autoBasalSim, windowMode, controller.signal);
+      const result = await fetchCaseStudies(autoBasalSim, windowMode, controller.signal, causalIsm);
       if (!aliveRef.current || controller.signal.aborted) return;
       setData(result);
     } catch (e: unknown) {
@@ -156,7 +157,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
     } finally {
       if (aliveRef.current && !controller.signal.aborted) setIsLoading(false);
     }
-  }, [autoBasalSim, windowMode]);
+  }, [autoBasalSim, windowMode, causalIsm]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -357,6 +358,20 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
           </button>
           <button
             className="quick-action-btn"
+            aria-pressed={causalIsm}
+            onClick={() => setCausalIsm(!causalIsm)}
+            title="Seed each pinned case study with causal live EnKF Rolling ISM up to t₀⁻ (zero future leakage) instead of static champion ISM"
+            style={{
+              width: 'auto', padding: '0.5rem 1rem', fontSize: '0.8rem',
+              borderColor: causalIsm ? 'rgba(167,139,250,0.65)' : undefined,
+              background: causalIsm ? 'rgba(167,139,250,0.12)' : undefined,
+              color: causalIsm ? '#a78bfa' : undefined,
+            }}
+          >
+            Causal ISM: {causalIsm ? 'ON' : 'OFF'}
+          </button>
+          <button
+            className="quick-action-btn"
             onClick={() => setWindowMode(windowMode === 'dynamic' ? 'fixed' : 'dynamic')}
             title="Dynamic adapts warmup (4-8h on prior meals/boluses) and tail (6-12h on fat/protein >= 30g or COB/FFA decay) with exclusion truncation; Fixed uses legacy 6h/6h"
             style={{
@@ -466,6 +481,7 @@ const CaseStudiesTab: React.FC<{ theme: string }> = ({ theme }) => {
             key={win.caseStudyId}
             window={win}
             theme={theme}
+            causalIsm={Boolean(data?.causalIsm)}
             heartRateDomain={heartRateDomain}
             onStar={handleStar}
             onDelete={handleDelete}
@@ -751,13 +767,14 @@ const CaseStudyChart = React.memo<CaseStudyChartProps>(({ window: win, theme, sh
 interface CaseStudyCardProps {
   window: CaseStudyWindow;
   theme: string;
+  causalIsm?: boolean;
   onStar: (id: number) => void;
   onDelete: (id: number) => void;
   onQualityChange: (id: number, override: CaseStudyQualityOverride) => Promise<void>;
   heartRateDomain?: [number, number];
 }
 
-const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, heartRateDomain, onStar, onDelete, onQualityChange }) => {
+const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, causalIsm, heartRateDomain, onStar, onDelete, onQualityChange }) => {
   const [showNotes, setShowNotes] = useState(false);
   // Per-card, off-by-default heart-rate and metabolic-flux overlay toggles.
   const [showHeartRate, setShowHeartRate] = useState(false);
@@ -845,6 +862,23 @@ const CaseStudyCard = React.memo<CaseStudyCardProps>(({ window: win, theme, hear
           >
             {fmtHours(warmupH)} → {fmtHours(tailH)}
           </span>
+          {causalIsm && typeof win.appliedIsm === 'number' && Number.isFinite(win.appliedIsm) && win.appliedIsm > 0 && (
+            <span
+              className="tabular-nums"
+              title="Causal live EnKF Rolling ISM estimated up to t₀⁻ (strictly prior to this event)"
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: '12px',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                background: 'rgba(167,139,250,0.12)',
+                border: '1px solid rgba(167,139,250,0.4)',
+                color: '#a78bfa',
+              }}
+            >
+              ISM {win.appliedIsm.toFixed(2)}×
+            </span>
+          )}
           {win.priorContamination && (
             <span
               title={win.priorEventDetail || 'Prior meal/bolus in 4-8h lookback extended warmup'}
