@@ -1373,17 +1373,29 @@ export interface MealEstimateComponent {
   name: string;
   portion_desc: string;
   carbs_g: number;
+  sugar_g?: number;
   fat_g: number;
   protein_g: number;
   fiber_g: number;
+  caffeine_mg?: number;
+  alcohol_grams?: number;
+  gi_tier?: string;
+  glycemic_index?: number;
+  physical_form?: FoodPhysicalForm;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
   source_tool: string;
 }
 
 export interface MealEstimateTotals {
   carbs_g: number;
+  sugar_g: number;
   fat_g: number;
   protein_g: number;
   fiber_g: number;
+  caffeine_mg?: number;
+  alcohol_grams?: number;
 }
 
 export interface MealEstimateRequest {
@@ -1395,6 +1407,14 @@ export interface MealEstimateResponse {
   meal_name: string;
   components: MealEstimateComponent[];
   totals: MealEstimateTotals;
+  gi_tier?: string;
+  glycemic_index?: number;
+  physical_form?: FoodPhysicalForm;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+  matrix_source?: FoodMatrixSource | string;
+  matrix_rationale?: string;
   confidence: string;
   source_confidence: MealSourceConfidence;
   model: string;

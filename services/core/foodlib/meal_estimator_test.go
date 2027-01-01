@@ -221,7 +221,7 @@ func TestParseMealEstimateJSON_ValidationErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseMealEstimateJSON(tc.raw)
+			_, err := parseMealEstimateJSON(tc.raw, false)
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -230,6 +230,137 @@ func TestParseMealEstimateJSON_ValidationErrors(t *testing.T) {
 				t.Fatalf("expected 502 EstimatorError, got %v", err)
 			}
 		})
+	}
+}
+
+func TestParseMealEstimateJSON_SugarMatrixGIAndBackwardCompat(t *testing.T) {
+	// 1. Rich payload with sugar, GI, physical_form, food matrix, caffeine, and non-liquid viscosity guard.
+	richRaw := `{
+		"meal_name": "Cookies and Coffee",
+		"components": [
+			{
+				"name": "Oatmeal Raisin Cookie",
+				"portion_desc": "3 cookies",
+				"carbs_g": 72.0,
+				"sugar_g": 36.0,
+				"fat_g": 15.0,
+				"protein_g": 6.0,
+				"fiber_g": 3.6,
+				"gi_tier": "rapid",
+				"physical_form": "solid",
+				"solid_lag_min": 14.0,
+				"matrix_coupling": 0.42,
+				"viscosity": 0.15,
+				"source_tool": "search_usda"
+			},
+			{
+				"name": "Latte",
+				"portion_desc": "1 cup",
+				"carbs_g": 12.0,
+				"sugar_g": 10.0,
+				"fat_g": 4.0,
+				"protein_g": 6.0,
+				"fiber_g": 0.0,
+				"caffeine_mg": 130.0,
+				"gi_tier": "medium",
+				"physical_form": "liquid",
+				"solid_lag_min": 12.0,
+				"matrix_coupling": 0.12,
+				"viscosity": 0.12,
+				"source_tool": "search_local_library"
+			}
+		],
+		"matrix_rationale": "Baked cookie matrix paired with liquid latte.",
+		"confidence": "medium"
+	}`
+
+	resp, err := parseMealEstimateJSON(richRaw, true)
+	if err != nil {
+		t.Fatalf("parseMealEstimateJSON rich failed: %v", err)
+	}
+	if resp.Totals.SugarG != 46.0 || resp.Totals.CarbsG != 84.0 || resp.Totals.CaffeineMg != 130.0 {
+		t.Fatalf("unexpected Totals: %+v", resp.Totals)
+	}
+	if resp.Components[0].GiTier != TierMedium || resp.Components[0].GlycemicIndex != GIMedium {
+		t.Errorf("cookie rapid should clamp via starch+fat safety clamp to medium/55, got %q (gi=%d)", resp.Components[0].GiTier, resp.Components[0].GlycemicIndex)
+	}
+	if resp.Components[0].Viscosity == nil || *resp.Components[0].Viscosity <= 0.26 {
+		t.Errorf("solid cookie viscosity should be guarded above 0.26, got %v", resp.Components[0].Viscosity)
+	}
+	if resp.Components[1].SolidLagMin == nil || *resp.Components[1].SolidLagMin > 5.0 {
+		t.Errorf("liquid latte lag should be clamped <= 5.0, got %v", resp.Components[1].SolidLagMin)
+	}
+	if resp.PhysicalForm != PhysicalFormSolid {
+		t.Errorf("mixed cookie+latte form = %q, want solid", resp.PhysicalForm)
+	}
+	if resp.MatrixSource != MatrixSourceLLMScan {
+		t.Errorf("hasImage=true matrix_source = %q, want %q", resp.MatrixSource, MatrixSourceLLMScan)
+	}
+	if resp.MatrixRationale == "" {
+		t.Errorf("expected matrix_rationale preserved")
+	}
+
+	// 2. Minimal legacy JSON omitting all new optional fields still parses cleanly.
+	minimalRaw := `{"meal_name":"Mystery Bowl","components":[{"name":"Rice","portion_desc":"1 cup","carbs_g":40,"fat_g":1,"protein_g":3,"fiber_g":1}],"confidence":"ok"}`
+	minResp, err := parseMealEstimateJSON(minimalRaw, false)
+	if err != nil {
+		t.Fatalf("parseMealEstimateJSON minimal failed: %v", err)
+	}
+	if minResp.Totals.SugarG != 0 || minResp.SolidLagMin != nil || minResp.Viscosity != nil || minResp.MatrixSource != "" {
+		t.Fatalf("unexpected defaults for minimal JSON: %+v", minResp)
+	}
+	if minResp.GlycemicIndex <= 0 || minResp.PhysicalForm != PhysicalFormSolid {
+		t.Fatalf("expected inferred GI and physical_form for minimal JSON: gi=%d form=%q", minResp.GlycemicIndex, minResp.PhysicalForm)
+	}
+
+	// 3. Sugar clamped to carbs; negative sugar rejected.
+	sugarClampRaw := `{"meal_name":"Candy","components":[{"name":"Gummies","portion_desc":"1 pack","carbs_g":20,"sugar_g":30,"fat_g":0,"protein_g":0,"fiber_g":0,"physical_form":"solid","solid_lag_min":10,"matrix_coupling":0.8,"viscosity":0.32}]}`
+	clampResp, err := parseMealEstimateJSON(sugarClampRaw, false)
+	if err != nil {
+		t.Fatalf("sugar clamp parse failed: %v", err)
+	}
+	if clampResp.Totals.SugarG != 20.0 {
+		t.Errorf("sugar should clamp to carbs (20.0), got %.1f", clampResp.Totals.SugarG)
+	}
+	if clampResp.Components[0].MatrixCoupling == nil || *clampResp.Components[0].MatrixCoupling > 0.15 {
+		t.Errorf("fat-free coupling should clamp <= 0.15, got %v", clampResp.Components[0].MatrixCoupling)
+	}
+	if clampResp.MatrixSource != MatrixSourceLLMNameOnly {
+		t.Errorf("hasImage=false matrix_source = %q, want %q", clampResp.MatrixSource, MatrixSourceLLMNameOnly)
+	}
+}
+
+func TestMealEstimator_LocalLibraryForwardsMetadata(t *testing.T) {
+	store, _ := newTestStore(t)
+	lag, coup, visc := 12.0, 0.40, 0.52
+	src := MatrixSourceLLMScan
+	if _, err := store.AddFood(FoodUpsertRequest{
+		Name:           "Saved Cookie",
+		Category:       "Snacks",
+		ServingDesc:    "1 cookie",
+		CarbsG:         24,
+		SugarG:         12,
+		FatG:           6,
+		ProteinG:       2,
+		FiberG:         1,
+		GiTier:         TierMedium,
+		GlycemicIndex:  55,
+		SolidLagMin:    &lag,
+		MatrixCoupling: &coup,
+		Viscosity:      &visc,
+		MatrixSource:   &src,
+	}); err != nil {
+		t.Fatalf("seed food: %v", err)
+	}
+	est := NewMealEstimator(OpenRouterConfig{APIKey: "k"}, store, nil, nil)
+	tc := openRouterToolCall{ID: "tc1", Type: "function"}
+	tc.Function.Name = "search_local_library"
+	tc.Function.Arguments = `{"query":"Saved Cookie"}`
+	out := est.executeToolCall(context.Background(), tc)
+	for _, want := range []string{`"sugar_g":12`, `"gi_tier":"medium"`, `"glycemic_index":55`, `"solid_lag_min":12`, `"matrix_coupling":0.4`, `"viscosity":0.52`, `"physical_form":"solid"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("local library tool output missing %s: %s", want, out)
+		}
 	}
 }
 

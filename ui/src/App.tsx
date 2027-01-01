@@ -198,6 +198,10 @@ function App() {
     caffeine_mg: 0.0,
     alcohol_grams: 0.0,
     glycemic_index: 0,
+    solid_lag_min: null as number | null,
+    matrix_coupling: null as number | null,
+    viscosity: null as number | null,
+    matrix_source: '',
     source_confidence: 'verified_weighed' as MealSourceConfidence,
     infusion_site: 'Abdomen',
     model_type: 'stubbington',
@@ -341,7 +345,15 @@ function App() {
 
   const addMealBuilderRow = useCallback((foodId: number) => {
     setMealBuilderRows((prev) => [...prev, createMealBuilderRow(foodId)]);
-    setFormData((prev) => (prev.source_confidence === 'verified_weighed' ? prev : { ...prev, source_confidence: 'verified_weighed' }));
+    setFormData((prev) => ({
+      ...prev,
+      glycemic_index: 0,
+      solid_lag_min: null,
+      matrix_coupling: null,
+      viscosity: null,
+      matrix_source: '',
+      source_confidence: 'verified_weighed',
+    }));
   }, []);
 
   const updateMealBuilderRowQuantity = useCallback((rowId: string, quantity: string) => {
@@ -630,7 +642,7 @@ function App() {
   const handleApplyQuickEstimate = useCallback((est: AppliedMealEstimate) => {
     setMealBuilderRows([]);
     setManualMacrosOpen(true);
-    setCaffeineTouched(false);
+    setCaffeineTouched((est.caffeine_mg ?? 0) > 0);
     setFormData((prev) => ({
       ...prev,
       name: est.name,
@@ -639,8 +651,13 @@ function App() {
       protein_g: est.protein_g,
       fiber_g: est.fiber_g,
       sugar_g: est.sugar_g,
-      caffeine_mg: 0,
-      alcohol_grams: 0,
+      caffeine_mg: est.caffeine_mg ?? 0,
+      alcohol_grams: est.alcohol_grams ?? 0,
+      glycemic_index: est.glycemic_index ?? 0,
+      solid_lag_min: est.solid_lag_min ?? null,
+      matrix_coupling: est.matrix_coupling ?? null,
+      viscosity: est.viscosity ?? null,
+      matrix_source: est.matrix_source ?? '',
       source_confidence: est.source_confidence,
     }));
     setFoodLibFromOptimize(false);
@@ -782,6 +799,11 @@ function App() {
       protein_g: 0,
       sugar_g: 0,
       fiber_g: 0,
+      glycemic_index: 0,
+      solid_lag_min: null,
+      matrix_coupling: null,
+      viscosity: null,
+      matrix_source: '',
     }));
     setResults(null);
     setResultsStartMs(null);
@@ -1044,7 +1066,7 @@ function App() {
         let finalFiber = formData.fiber_g;
         let finalCaffeine = formData.caffeine_mg;
         let finalAlcohol = formData.alcohol_grams;
-        let finalGI = 0;
+        let finalGI = formData.glycemic_index || 0;
         let finalName = String(formData.name ?? '').trim();
         let foodLinks: { food_id: number; servings: number }[] | undefined;
         let foodIds: number[] | undefined;
@@ -1080,6 +1102,11 @@ function App() {
             }
           }
         }
+        const hasDirectMatrix =
+          mealBuilderRows.length === 0 &&
+          (formData.solid_lag_min != null ||
+            formData.matrix_coupling != null ||
+            formData.viscosity != null);
         await logMeal({
           name: finalName || 'Unnamed Meal',
           carbs_g: finalCarbs,
@@ -1091,6 +1118,14 @@ function App() {
           alcohol_grams: finalAlcohol,
           glycemic_index: finalGI,
           source_confidence: mealBuilderRows.length > 0 ? 'verified_weighed' : formData.source_confidence,
+          ...(hasDirectMatrix
+            ? {
+                ...(formData.solid_lag_min != null ? { solid_lag_min: formData.solid_lag_min } : {}),
+                ...(formData.matrix_coupling != null ? { matrix_coupling: formData.matrix_coupling } : {}),
+                ...(formData.viscosity != null ? { viscosity: formData.viscosity } : {}),
+                ...(formData.matrix_source ? { matrix_source: formData.matrix_source } : {}),
+              }
+            : {}),
           ...(foodLinks ? { food_links: foodLinks, food_ids: foodIds } : {}),
         });
       } else if (logType === 'site_change') {
@@ -1121,7 +1156,23 @@ function App() {
       if (logType !== 'meal') {
         setLogFormData({ name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, units: 0, type: 'rapid', duration_min: 0, location: 'Abdomen', notes: '', timestamp: '', previous_site_failed: false, failure_lookback_hours: 8 });
       } else {
-        setFormData({ ...formData, name: '', carbs_g: 0, fat_g: 0, protein_g: 0, sugar_g: 0, fiber_g: 0, caffeine_mg: 0, alcohol_grams: 0, source_confidence: 'verified_weighed' });
+        setFormData({
+          ...formData,
+          name: '',
+          carbs_g: 0,
+          fat_g: 0,
+          protein_g: 0,
+          sugar_g: 0,
+          fiber_g: 0,
+          caffeine_mg: 0,
+          alcohol_grams: 0,
+          glycemic_index: 0,
+          solid_lag_min: null,
+          matrix_coupling: null,
+          viscosity: null,
+          matrix_source: '',
+          source_confidence: 'verified_weighed',
+        });
         setCaffeineTouched(false);
         setMealBuilderRows([]);
       }
@@ -1163,7 +1214,7 @@ function App() {
       let finalCaffeine = formData.caffeine_mg;
       let finalAlcohol = formData.alcohol_grams;
 
-      let finalGlycemicIndex = 0;
+      let finalGlycemicIndex = formData.glycemic_index || 0;
 
       if (mealBuilderRows.length > 0) {
         // Invalid rows never simulate: re-check validity before sending anything.
@@ -1185,7 +1236,27 @@ function App() {
       // Weight always resolves to a positive value: the mobile-collapsed field
       // (or a cleared input, which the shared handler coerces to 0) falls back
       // to the profile weight instead of sending a degenerate 0 kg to the solver.
-      const simData = { ...formData, weight: resolveLogWeight(formData.weight), carbs_g: finalCarbs, fat_g: finalFat, protein_g: finalProtein, sugar_g: finalSugar, fiber_g: finalFiber, caffeine_mg: finalCaffeine, alcohol_grams: finalAlcohol, glycemic_index: finalGlycemicIndex };
+      const simData = {
+        ...formData,
+        weight: resolveLogWeight(formData.weight),
+        carbs_g: finalCarbs,
+        fat_g: finalFat,
+        protein_g: finalProtein,
+        sugar_g: finalSugar,
+        fiber_g: finalFiber,
+        caffeine_mg: finalCaffeine,
+        alcohol_grams: finalAlcohol,
+        glycemic_index: finalGlycemicIndex,
+        ...(mealBuilderRows.length === 0 && formData.viscosity != null && formData.viscosity > 0
+          ? {
+              viscosity: formData.viscosity,
+              matrix_source: formData.matrix_source || 'llm_name_only',
+            }
+          : {
+              viscosity: 0,
+              matrix_source: '',
+            }),
+      };
 
       const data = await runOptimizer(simData);
       setResults(data);

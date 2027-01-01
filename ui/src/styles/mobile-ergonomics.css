@@ -417,8 +417,14 @@
 
 .quick-estimate-macro-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.35rem;
+}
+
+@media (max-width: 420px) {
+  .quick-estimate-macro-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .quick-estimate-macro-cell {

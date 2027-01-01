@@ -397,15 +397,26 @@ Required JSON keys:
   "fat_g": number,
   "saturated_fat_g": number or null,
   "sodium_mg": number or null,
+  "caffeine_mg": number or null,
+  "alcohol_grams": number or null,
   "protein_g": number,
   "kcal_g": number or null,
   "ingredients_text": string,
   "gi_tier": "very_slow" | "slow" | "medium" | "fast" | "rapid",
   "gi_rationale": string,
+  "physical_form": "solid" | "semi_solid" | "liquid",
+  "solid_lag_min": number or null,
+  "matrix_coupling": number or null,
+  "viscosity": number or null,
+  "matrix_rationale": string,
   "is_liquid_rescue": boolean,
   "confidence": number between 0 and 1
 }
-Extract per-serving values accurately (sodium_mg in milligrams per serving, or null if not visible on the label). Do not invent values not visible on the label; use 0 if a macro is 0g.`
+Extract per-serving values accurately (sodium_mg in milligrams per serving, or null if not visible on the label). For sugar_g, ALWAYS read Total Sugars (not just Added Sugars). Do not invent nutrition values not visible on the label; use 0 if a macro is 0g.
+Food matrix guidance (intrinsic structure, independent of serving size):
+- solid_lag_min (0-60 min): mechanical trituration lag (liquids 0-5, crisp/extruded 5-10, baked/cookies/oatmeal 10-20, dense/fatty/cheesy 25-45).
+- matrix_coupling (0-1): fat-starch/protein entanglement (low-fat <10% of macros stay <=0.25; dense fatty/cheesy 0.70-0.90).
+- viscosity (0-1): liquids 0.05-0.20, crisp/extruded 0.28-0.35, baked/cookies/oatmeal 0.50-0.65, dense/fatty/cheesy 0.50-0.75; non-liquids must stay > 0.26.`
 
 	rawContent, err := c.chatCompletion(ctx, systemPrompt, userParts, c.cfg.Timeout)
 	if err != nil {
@@ -533,13 +544,50 @@ Extract per-serving values accurately (sodium_mg in milligrams per serving, or n
 		}
 	}
 
-	physicalForm := ClassifyPhysicalForm(name, "")
+	physicalForm := NormalizePhysicalForm(parsed.PhysicalForm)
+	if physicalForm == "" {
+		physicalForm = ClassifyPhysicalForm(name, "")
+	}
 	var nutriscoreGrade, nutriscoreSource string
 	if input, ok := BuildNutriScoreInput(servingWeight, carbs, fat, protein, sugars, fiber, saturatedFatG, sodiumMg, physicalForm); ok {
 		if grade := ComputeNutriScore(input); grade != "" {
 			nutriscoreGrade = grade
 			nutriscoreSource = NutriScoreSourceComputed
 		}
+	}
+
+	var caffeineMg float64
+	if parsed.CaffeineMg.Valid && parsed.CaffeineMg.Value > 0 {
+		caffeineMg = sanitizeCaffeineMg(parsed.CaffeineMg.Value)
+	} else {
+		caffeineMg = InferDefaultCaffeineMg(name)
+	}
+	var alcoholGrams float64
+	if parsed.AlcoholGrams.Valid {
+		alcoholGrams = sanitizeAlcoholGrams(parsed.AlcoholGrams.Value)
+	}
+
+	var solidLagPtr, matrixCouplingPtr, viscosityPtr *float64
+	var matrixSource, matrixRationale string
+	if parsed.SolidLagMin.Valid && parsed.MatrixCoupling.Valid && parsed.Viscosity.Valid {
+		l, cp, v := clampFoodMatrixWithLiquidGuard(parsed.SolidLagMin.Value, parsed.MatrixCoupling.Value, parsed.Viscosity.Value, FoodMatrixInput{
+			Name:            name,
+			Brand:           brand,
+			PhysicalForm:    physicalForm,
+			CarbsG:          carbs,
+			SugarG:          sugars,
+			FatG:            fat,
+			SaturatedFatG:   saturatedFatG,
+			ProteinG:        protein,
+			FiberG:          fiber,
+			ServingWeightG:  servingWeight,
+			IngredientsText: ingredients,
+		})
+		solidLagPtr = &l
+		matrixCouplingPtr = &cp
+		viscosityPtr = &v
+		matrixSource = MatrixSourceLLMScan
+		matrixRationale = strings.TrimSpace(parsed.MatrixRationale)
 	}
 
 	return &ScannedFoodPreview{
@@ -555,6 +603,8 @@ Extract per-serving values accurately (sodium_mg in milligrams per serving, or n
 		FatG:               fat,
 		SaturatedFatG:      saturatedFatG,
 		SodiumMg:           sodiumMg,
+		CaffeineMg:         caffeineMg,
+		AlcoholGrams:       alcoholGrams,
 		ProteinG:           protein,
 		Kcal:               kcal,
 		IngredientsText:    ingredients,
@@ -568,6 +618,11 @@ Extract per-serving values accurately (sodium_mg in milligrams per serving, or n
 		NutriscoreGrade:    nutriscoreGrade,
 		NutriscoreSource:   nutriscoreSource,
 		PhysicalForm:       physicalForm,
+		SolidLagMin:        solidLagPtr,
+		MatrixCoupling:     matrixCouplingPtr,
+		Viscosity:          viscosityPtr,
+		MatrixSource:       matrixSource,
+		MatrixRationale:    matrixRationale,
 	}, nil
 }
 
@@ -745,11 +800,18 @@ type vlmLabelOutput struct {
 	FatG               flexFloat `json:"fat_g"`
 	SaturatedFatG      flexFloat `json:"saturated_fat_g"`
 	SodiumMg           flexFloat `json:"sodium_mg"`
+	CaffeineMg         flexFloat `json:"caffeine_mg"`
+	AlcoholGrams       flexFloat `json:"alcohol_grams"`
 	ProteinG           flexFloat `json:"protein_g"`
 	KcalG              flexFloat `json:"kcal_g"`
 	IngredientsText    string    `json:"ingredients_text"`
 	GITier             string    `json:"gi_tier"`
 	GIRationale        string    `json:"gi_rationale"`
+	PhysicalForm       string    `json:"physical_form"`
+	SolidLagMin        flexFloat `json:"solid_lag_min"`
+	MatrixCoupling     flexFloat `json:"matrix_coupling"`
+	Viscosity          flexFloat `json:"viscosity"`
+	MatrixRationale    string    `json:"matrix_rationale"`
 	IsLiquidRescue     bool      `json:"is_liquid_rescue"`
 	Confidence         flexFloat `json:"confidence"`
 }

@@ -3627,6 +3627,10 @@ func LogMealWithFoodsAndForcing(ts time.Time, name string, carbs, fat, protein, 
 }
 
 func LogMealWithFoodsForcingAndConfidence(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, sourceConfidence string, links []MealFoodLink) (int64, error) {
+	return LogMealWithFoodsForcingConfidenceAndMatrix(ts, name, carbs, fat, protein, sugar, fiber, glycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links, nil)
+}
+
+func LogMealWithFoodsForcingConfidenceAndMatrix(ts time.Time, name string, carbs, fat, protein, sugar, fiber float64, glycemicIndex int, caffeineMg, alcoholGrams float64, sourceConfidence string, links []MealFoodLink, matrixOverride *foodlib.FoodMatrixSnapshot) (int64, error) {
 	sourceConfidence = dbschema.NormalizeMealSourceConfidence(sourceConfidence)
 	conn := getDB()
 	if conn == nil {
@@ -3708,6 +3712,45 @@ func LogMealWithFoodsForcingAndConfidence(ts time.Time, name string, carbs, fat,
 		}
 	}
 	mealSnap := foodlib.ComputeWeightedMealMatrixSnapshot(components)
+	if mealSnap.SolidLagMin == nil && mealSnap.MatrixCoupling == nil && mealSnap.Viscosity == nil &&
+		matrixOverride != nil &&
+		(matrixOverride.SolidLagMin != nil || matrixOverride.MatrixCoupling != nil || matrixOverride.Viscosity != nil) {
+		var lagIn, coupIn, viscIn float64
+		if matrixOverride.SolidLagMin != nil {
+			lagIn = *matrixOverride.SolidLagMin
+		}
+		if matrixOverride.MatrixCoupling != nil {
+			coupIn = *matrixOverride.MatrixCoupling
+		}
+		if matrixOverride.Viscosity != nil {
+			viscIn = *matrixOverride.Viscosity
+		}
+		lag, coup, visc := foodlib.ClampFoodMatrixForMacros(lagIn, coupIn, viscIn, foodlib.FoodMatrixInput{
+			Name:     name,
+			CarbsG:   carbs,
+			SugarG:   sugar,
+			FatG:     fat,
+			ProteinG: protein,
+			FiberG:   fiber,
+		})
+		if matrixOverride.SolidLagMin != nil {
+			v := lag
+			mealSnap.SolidLagMin = &v
+		}
+		if matrixOverride.MatrixCoupling != nil {
+			v := coup
+			mealSnap.MatrixCoupling = &v
+		}
+		if matrixOverride.Viscosity != nil {
+			v := visc
+			mealSnap.Viscosity = &v
+		}
+		src := foodlib.NormalizeMatrixSource(matrixOverride.MatrixSource)
+		if src == "" {
+			src = foodlib.MatrixSourceLLMNameOnly
+		}
+		mealSnap.MatrixSource = src
+	}
 
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := conn.Exec(`

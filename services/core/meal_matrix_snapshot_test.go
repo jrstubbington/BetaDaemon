@@ -146,3 +146,84 @@ func TestLogMealSnapshotsImmutableFoodMatrix(t *testing.T) {
 		t.Fatalf("meal_food_links mutated after food edit! got %.1f, want 40.0", linkLagAfter)
 	}
 }
+
+func TestLogMealDirectMatrixOverrideAndLinkPrecedence(t *testing.T) {
+	conn, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer conn.Close()
+
+	dbMu.Lock()
+	origDB := db
+	db = conn
+	dbMu.Unlock()
+	defer func() {
+		dbMu.Lock()
+		db = origDB
+		dbMu.Unlock()
+	}()
+	configureDB(conn)
+
+	// 1. Direct matrix override (no food_links) persists clamped values.
+	lag, coup, visc := 15.0, 0.85, 0.52
+	ts := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	mealID, err := LogMealWithFoodsForcingConfidenceAndMatrix(
+		ts, "Low-Fat Cookie", 50, 0, 4, 25, 2, 65, 0, 0, "ai_estimate", nil,
+		&foodlib.FoodMatrixSnapshot{
+			SolidLagMin:    &lag,
+			MatrixCoupling: &coup,
+			Viscosity:      &visc,
+			MatrixSource:   foodlib.MatrixSourceLLMNameOnly,
+		},
+	)
+	if err != nil {
+		t.Fatalf("LogMeal direct override failed: %v", err)
+	}
+	meal, err := GetMealByID(int(mealID))
+	if err != nil {
+		t.Fatalf("GetMealByID: %v", err)
+	}
+	if meal.SolidLagMin == nil || *meal.SolidLagMin != 15.0 {
+		t.Fatalf("SolidLagMin = %v, want 15.0", meal.SolidLagMin)
+	}
+	if meal.MatrixCoupling == nil || *meal.MatrixCoupling > 0.15 {
+		t.Fatalf("fat-free MatrixCoupling should clamp <= 0.15, got %v", meal.MatrixCoupling)
+	}
+	if meal.Viscosity == nil || *meal.Viscosity != 0.52 {
+		t.Fatalf("Viscosity = %v, want 0.52", meal.Viscosity)
+	}
+	if meal.MatrixSource != foodlib.MatrixSourceLLMNameOnly {
+		t.Fatalf("MatrixSource = %q, want %q", meal.MatrixSource, foodlib.MatrixSourceLLMNameOnly)
+	}
+
+	// 2. When food_links already supply matrix values, the link snapshot wins over override.
+	store := foodlib.NewStore(conn)
+	fLag, fCoup, fVisc := 30.0, 0.70, 0.60
+	fSrc := foodlib.MatrixSourceLLMScan
+	f, err := store.AddFood(foodlib.FoodUpsertRequest{
+		Name: "Linked Pizza", Category: "Dinner", ServingDesc: "1 slice",
+		CarbsG: 40, FatG: 14, ProteinG: 14, SugarG: 4, FiberG: 2,
+		SolidLagMin: &fLag, MatrixCoupling: &fCoup, Viscosity: &fVisc, MatrixSource: &fSrc,
+	})
+	if err != nil {
+		t.Fatalf("add food: %v", err)
+	}
+	mealID2, err := LogMealWithFoodsForcingConfidenceAndMatrix(
+		ts.Add(time.Hour), "Linked Pizza", 40, 14, 14, 4, 2, 55, 0, 0, "verified_weighed",
+		[]MealFoodLink{{FoodID: f.ID, Servings: 1}},
+		&foodlib.FoodMatrixSnapshot{
+			SolidLagMin: &lag, MatrixCoupling: &coup, Viscosity: &visc, MatrixSource: foodlib.MatrixSourceLLMNameOnly,
+		},
+	)
+	if err != nil {
+		t.Fatalf("LogMeal linked+override failed: %v", err)
+	}
+	meal2, err := GetMealByID(int(mealID2))
+	if err != nil {
+		t.Fatalf("GetMealByID 2: %v", err)
+	}
+	if meal2.SolidLagMin == nil || *meal2.SolidLagMin != 30.0 || meal2.MatrixSource != foodlib.MatrixSourceLLMScan {
+		t.Fatalf("expected linked matrix to win: lag=%v src=%q", meal2.SolidLagMin, meal2.MatrixSource)
+	}
+}

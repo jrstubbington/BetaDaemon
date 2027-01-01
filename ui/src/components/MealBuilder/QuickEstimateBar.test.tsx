@@ -58,22 +58,38 @@ describe('QuickEstimateBar', () => {
           name: 'Sourdough Bread',
           portion_desc: '2 slices',
           carbs_g: 36,
+          sugar_g: 2,
           fat_g: 1.5,
           protein_g: 7,
           fiber_g: 2,
+          gi_tier: 'fast',
+          glycemic_index: 68,
+          physical_form: 'solid',
+          solid_lag_min: 12,
+          matrix_coupling: 0.25,
+          viscosity: 0.5,
           source_tool: 'search_usda',
         },
         {
           name: 'Kettle Chips',
           portion_desc: '1 oz bag',
           carbs_g: 15,
+          sugar_g: 1,
           fat_g: 9,
           protein_g: 2,
           fiber_g: 1.5,
+          gi_tier: 'medium',
+          glycemic_index: 55,
+          physical_form: 'solid',
+          solid_lag_min: 8,
+          matrix_coupling: 0.6,
+          viscosity: 0.32,
           source_tool: 'search_open_food_facts',
         },
       ],
-      totals: { carbs_g: 51, fat_g: 10.5, protein_g: 9, fiber_g: 3.5 },
+      totals: { carbs_g: 51, sugar_g: 3, fat_g: 10.5, protein_g: 9, fiber_g: 3.5 },
+      matrix_source: 'llm_name_only',
+      matrix_rationale: 'Bread and crisp chips.',
       confidence: 'Standard deli slices + 1oz snack bag',
       source_confidence: 'ai_estimate',
       model: 'google/gemini-3.8-flash',
@@ -104,13 +120,18 @@ describe('QuickEstimateBar', () => {
     expect(estimateSpy).toHaveBeenCalledWith({ text: 'turkey sandwich and chips' });
     expect(container.textContent).toContain('Turkey Sandwich & Chips');
     expect(container.textContent).toContain('51g C');
+    expect(container.textContent).toContain('3g S');
+    expect(container.textContent).toContain('Lag 10.5m');
 
     const breadCarbsInput = container.querySelector('input[aria-label="Sourdough Bread carbs g"]') as HTMLInputElement;
+    const breadSugarInput = container.querySelector('input[aria-label="Sourdough Bread sugar g"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(breadCarbsInput, '40');
+      setInputValue(breadSugarInput, '4');
     });
 
     expect(container.textContent).toContain('55g C');
+    expect(container.textContent).toContain('5g S');
 
     const applyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Use Estimate in Meal Form'),
@@ -126,7 +147,14 @@ describe('QuickEstimateBar', () => {
       fat_g: 10.5,
       protein_g: 9,
       fiber_g: 3.5,
-      sugar_g: 0,
+      sugar_g: 5,
+      caffeine_mg: 0,
+      alcohol_grams: 0,
+      glycemic_index: 64,
+      solid_lag_min: 10.6,
+      matrix_coupling: 0.37,
+      viscosity: 0.44,
+      matrix_source: 'llm_name_only',
       source_confidence: 'ai_estimate',
     });
   });
@@ -139,13 +167,22 @@ describe('QuickEstimateBar', () => {
           name: 'Chocolate Chip Cookie',
           portion_desc: '2 large cookies',
           carbs_g: 64,
+          sugar_g: 32,
           fat_g: 28,
           protein_g: 6,
           fiber_g: 2,
+          gi_tier: 'fast',
+          glycemic_index: 66,
+          physical_form: 'solid',
+          solid_lag_min: 14,
+          matrix_coupling: 0.45,
+          viscosity: 0.52,
           source_tool: 'search_usda',
         },
       ],
-      totals: { carbs_g: 64, fat_g: 28, protein_g: 6, fiber_g: 2 },
+      totals: { carbs_g: 64, sugar_g: 32, fat_g: 28, protein_g: 6, fiber_g: 2 },
+      matrix_source: 'llm_name_only',
+      matrix_rationale: 'Baked butter cookie.',
       confidence: 'Estimated 2 cookies',
       source_confidence: 'ai_estimate',
       model: 'google/gemini-3.8-flash',
@@ -202,7 +239,7 @@ describe('QuickEstimateBar', () => {
       setInputValue(unitInput, 'cookie');
     });
 
-    expect(container.textContent).toContain('Per 1 cookie: 32g C · 14g F · 3g P · 1g Fib');
+    expect(container.textContent).toContain('Per 1 cookie: 32g C · 16g S · 14g F · 3g P · 1g Fib');
 
     const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Save to Food Library'),
@@ -219,12 +256,18 @@ describe('QuickEstimateBar', () => {
       serving_count: 1,
       serving_unit: 'cookie',
       carbs_g: 32,
+      sugar_g: 16,
       fat_g: 14,
       protein_g: 3,
-      sugar_g: 0,
       fiber_g: 1,
-      gi_tier: 'medium',
-      glycemic_index: 55,
+      gi_tier: 'fast',
+      glycemic_index: 66,
+      physical_form: 'solid',
+      solid_lag_min: 14,
+      matrix_coupling: 0.45,
+      viscosity: 0.52,
+      matrix_source: 'llm_name_only',
+      matrix_rationale: 'Baked butter cookie.',
       source: 'vlm_scan',
     });
     expect(onFoodSaved).toHaveBeenCalledWith(createdFood);

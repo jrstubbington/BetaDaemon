@@ -163,6 +163,48 @@ func TestVLMClient_ScanLabelCleanAndFencedWithClamp(t *testing.T) {
 	if preview2.FatG != 0 || preview2.SugarG != 20 || preview2.FiberG != 20 || preview2.Confidence != 1 || preview2.SaturatedFatG != nil || preview2.SodiumMg != nil || preview2.NutriscoreGrade != "" {
 		t.Fatalf("expected sanitized bounds, got %+v", preview2)
 	}
+	// Omitted matrix fields must stay nil / empty for backward compatibility.
+	if preview1.SolidLagMin != nil || preview1.MatrixCoupling != nil || preview1.Viscosity != nil || preview1.MatrixSource != "" {
+		t.Fatalf("expected nil matrix when omitted from label scan, got lag=%v coup=%v visc=%v src=%q",
+			preview1.SolidLagMin, preview1.MatrixCoupling, preview1.Viscosity, preview1.MatrixSource)
+	}
+}
+
+func TestVLMClient_ScanLabelMatrixCaffeineAndAlcohol(t *testing.T) {
+	smallJPG := makeTestJPEG(t, 64, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		content := `{"name":"Iced Mocha","brand":"Cafe","serving_description":"1 bottle","serving_weight_g":300,"carbs_g":30,"sugar_g":25,"fiber_g":1,"fat_g":0,"protein_g":4,"caffeine_mg":110,"alcohol_grams":0,"ingredients_text":"coffee, milk, sugar","gi_tier":"fast","gi_rationale":"sweet coffee","physical_form":"liquid","solid_lag_min":18,"matrix_coupling":0.8,"viscosity":0.14,"matrix_rationale":"Thin sweet coffee drink.","is_liquid_rescue":false,"confidence":0.9}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewVLMClient(VLMConfig{BaseURL: srv.URL, Model: "qwen3-vl:8b", Timeout: 5 * time.Second})
+	preview, err := client.ScanLabel(context.Background(), smallJPG, nil)
+	if err != nil {
+		t.Fatalf("ScanLabel failed: %v", err)
+	}
+	if preview.PhysicalForm != PhysicalFormLiquid {
+		t.Errorf("physical_form = %q, want liquid", preview.PhysicalForm)
+	}
+	if preview.CaffeineMg != 110 || preview.AlcoholGrams != 0 {
+		t.Errorf("unexpected forcing fields: caff=%.1f alc=%.1f", preview.CaffeineMg, preview.AlcoholGrams)
+	}
+	if preview.SolidLagMin == nil || *preview.SolidLagMin > 5.0 {
+		t.Errorf("liquid lag should clamp <= 5.0, got %v", preview.SolidLagMin)
+	}
+	if preview.MatrixCoupling == nil || *preview.MatrixCoupling > 0.15 {
+		t.Errorf("fat-free coupling should clamp <= 0.15, got %v", preview.MatrixCoupling)
+	}
+	if preview.Viscosity == nil || *preview.Viscosity != 0.14 {
+		t.Errorf("viscosity = %v, want 0.14", preview.Viscosity)
+	}
+	if preview.MatrixSource != MatrixSourceLLMScan || preview.MatrixRationale != "Thin sweet coffee drink." {
+		t.Errorf("unexpected matrix metadata: src=%q rationale=%q", preview.MatrixSource, preview.MatrixRationale)
+	}
 }
 
 func TestVLMClient_ScanLabelSodiumParsingAndNutriScore(t *testing.T) {

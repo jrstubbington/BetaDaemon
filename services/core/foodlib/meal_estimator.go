@@ -20,7 +20,7 @@ const (
 	defaultOpenRouterBaseURL    = "https://openrouter.ai/api/v1"
 	defaultOpenRouterModel      = "google/gemini-3.8-flash"
 	defaultOpenRouterTimeoutSec = 45
-	defaultOpenRouterMaxTokens  = 1536
+	defaultOpenRouterMaxTokens  = 2048
 	maxEstimateToolRounds       = 6
 )
 
@@ -57,21 +57,33 @@ type MealEstimateRequest struct {
 
 // MealEstimateComponent represents one grounded food component in an estimate.
 type MealEstimateComponent struct {
-	Name        string  `json:"name"`
-	PortionDesc string  `json:"portion_desc"`
-	CarbsG      float64 `json:"carbs_g"`
-	FatG        float64 `json:"fat_g"`
-	ProteinG    float64 `json:"protein_g"`
-	FiberG      float64 `json:"fiber_g"`
-	SourceTool  string  `json:"source_tool"`
+	Name           string   `json:"name"`
+	PortionDesc    string   `json:"portion_desc"`
+	CarbsG         float64  `json:"carbs_g"`
+	SugarG         float64  `json:"sugar_g"`
+	FatG           float64  `json:"fat_g"`
+	ProteinG       float64  `json:"protein_g"`
+	FiberG         float64  `json:"fiber_g"`
+	CaffeineMg     float64  `json:"caffeine_mg,omitempty"`
+	AlcoholGrams   float64  `json:"alcohol_grams,omitempty"`
+	GiTier         string   `json:"gi_tier,omitempty"`
+	GlycemicIndex  int      `json:"glycemic_index,omitempty"`
+	PhysicalForm   string   `json:"physical_form,omitempty"`
+	SolidLagMin    *float64 `json:"solid_lag_min,omitempty"`
+	MatrixCoupling *float64 `json:"matrix_coupling,omitempty"`
+	Viscosity      *float64 `json:"viscosity,omitempty"`
+	SourceTool     string   `json:"source_tool"`
 }
 
 // MealEstimateTotals holds the deterministic sum of component macros.
 type MealEstimateTotals struct {
-	CarbsG   float64 `json:"carbs_g"`
-	FatG     float64 `json:"fat_g"`
-	ProteinG float64 `json:"protein_g"`
-	FiberG   float64 `json:"fiber_g"`
+	CarbsG       float64 `json:"carbs_g"`
+	SugarG       float64 `json:"sugar_g"`
+	FatG         float64 `json:"fat_g"`
+	ProteinG     float64 `json:"protein_g"`
+	FiberG       float64 `json:"fiber_g"`
+	CaffeineMg   float64 `json:"caffeine_mg,omitempty"`
+	AlcoholGrams float64 `json:"alcohol_grams,omitempty"`
 }
 
 // MealEstimateResponse is the strict JSON response returned by POST /api/meals/estimate.
@@ -79,6 +91,14 @@ type MealEstimateResponse struct {
 	MealName         string                  `json:"meal_name"`
 	Components       []MealEstimateComponent `json:"components"`
 	Totals           MealEstimateTotals      `json:"totals"`
+	GiTier           string                  `json:"gi_tier,omitempty"`
+	GlycemicIndex    int                     `json:"glycemic_index,omitempty"`
+	PhysicalForm     string                  `json:"physical_form,omitempty"`
+	SolidLagMin      *float64                `json:"solid_lag_min,omitempty"`
+	MatrixCoupling   *float64                `json:"matrix_coupling,omitempty"`
+	Viscosity        *float64                `json:"viscosity,omitempty"`
+	MatrixSource     string                  `json:"matrix_source,omitempty"`
+	MatrixRationale  string                  `json:"matrix_rationale,omitempty"`
 	Confidence       string                  `json:"confidence"`
 	SourceConfidence string                  `json:"source_confidence"`
 	Model            string                  `json:"model"`
@@ -205,13 +225,14 @@ func (e *MealEstimator) Estimate(ctx context.Context, req MealEstimateRequest) (
 	tools := openRouterToolsSchema()
 	toolCallsMade := 0
 
+	hasImage := imageDataURL != ""
 	for round := 0; round < maxEstimateToolRounds; round++ {
 		msg, err := e.callOpenRouter(ctx, messages, tools)
 		if err != nil {
 			return nil, err
 		}
 		if len(msg.ToolCalls) == 0 {
-			parsed, parseErr := parseMealEstimateJSON(extractMessageText(msg.Content))
+			parsed, parseErr := parseMealEstimateJSON(extractMessageText(msg.Content), hasImage)
 			if parseErr != nil {
 				return nil, parseErr
 			}
@@ -239,7 +260,7 @@ func (e *MealEstimator) Estimate(ctx context.Context, req MealEstimateRequest) (
 	if err != nil {
 		return nil, err
 	}
-	parsed, parseErr := parseMealEstimateJSON(extractMessageText(msg.Content))
+	parsed, parseErr := parseMealEstimateJSON(extractMessageText(msg.Content), hasImage)
 	if parseErr != nil {
 		return nil, parseErr
 	}
@@ -250,18 +271,32 @@ func (e *MealEstimator) Estimate(ctx context.Context, req MealEstimateRequest) (
 }
 
 const mealEstimatorSystemPrompt = `You are a clinical nutrition estimation assistant for BetaDaemon (a type-1 diabetes glycemic modeling tool).
-Your job is to decompose a meal description and/or plate photo into individual food components with realistic portions, ground every component's macros using the provided nutrition database tools, and return ONLY strict JSON.
+Your job is to decompose a meal description and/or plate photo into individual food components with realistic portions, ground every component's macros and food-matrix digestion properties using the provided nutrition database tools, and return ONLY strict JSON.
 
 Rules:
 1. Decompose the meal into discrete components (e.g., protein, starch/rice, sauce/dressing, vegetables, beverage) with realistic portions.
 2. When a photo is provided, use visible utensils (fork, spoon, knife), plates, bowls, cups, or packaging as scale anchors to estimate portion weights/volumes.
 3. ALWAYS prioritize the user's explicit text hints for portion size, cooking method, or modifications (e.g. "half rice", "no dressing", "200g chicken", "diet soda").
-4. Ground EVERY component's macros by calling the tools rather than guessing from memory:
-   - Check search_local_library first for the user's saved foods.
+4. Ground EVERY component's macros (including sugar_g) by calling the tools rather than guessing from memory:
+   - Check search_local_library first for the user's saved foods (reuse its gi_tier, physical_form, food matrix, caffeine_mg, and alcohol_grams when present).
    - Use search_usda for generic/whole foods and restaurant-style base ingredients.
-   - Use search_open_food_facts for branded or packaged foods.
-   Scale the returned tool nutrition values proportionally to the estimated portion.
-5. Return ONLY a valid JSON object (no markdown fences, no commentary) with this exact schema:
+   - Use search_open_food_facts for packaged or restaurant-branded foods.
+   Scale returned tool nutrition values proportionally to the estimated portion.
+5. ALWAYS estimate sugar_g (total sugars, not just added sugars) on every component. NEVER leave sugar_g as 0 for cookies, baked goods, desserts, syrups, cereals, fruits, sauces, or sweetened drinks unless the nutrition source explicitly says 0g sugar.
+6. Estimate physical digestion properties for each component (intrinsic structure, independent of portion size):
+   - gi_tier: "very_slow" | "slow" | "medium" | "fast" | "rapid" (rapid is reserved for liquids/pure sugars; baked/refined starches max out at fast)
+   - physical_form: "solid" | "semi_solid" | "liquid"
+   - solid_lag_min (0 to 60 min): mechanical trituration lag before gastric emptying begins
+   - matrix_coupling (0.0 to 1.0): physical fat-starch/protein entanglement (low-fat foods with fat < 10% of macros stay <= 0.25)
+   - viscosity (0.0 to 1.0): gastric chyme bulk/viscosity. Non-liquid items MUST keep viscosity > 0.26 so they never trigger liquid gastric emptying.
+   Calibration bands:
+   - Thin/blended liquids (coffee, soda, juice, milk, smoothie; physical_form="liquid"): solid_lag_min=0-5, matrix_coupling=0.05-0.20, viscosity=0.05-0.20
+   - Crisp/extruded dry snacks (chips, crackers, pretzels, cereal; physical_form="solid"): solid_lag_min=5-10, matrix_coupling=0.15-0.75 (<=0.25 if low-fat), viscosity=0.28-0.35
+   - Chewy candy/gummies (physical_form="solid"): solid_lag_min=8-15, matrix_coupling=0.05-0.20, viscosity=0.30-0.38
+   - Solid baked goods/cookies/bread/oatmeal/rice/pasta (physical_form="solid"): solid_lag_min=10-20, matrix_coupling=0.15-0.55, viscosity=0.45-0.65
+   - Dense cheesy/fatty mixed solids (pizza, burger, brisket, steak; physical_form="solid"): solid_lag_min=25-45, matrix_coupling=0.70-0.90, viscosity=0.50-0.75
+   Also estimate caffeine_mg and alcohol_grams when applicable (0 if none).
+7. Return ONLY a valid JSON object (no markdown fences, no commentary) with this exact schema:
 {
   "meal_name": "short descriptive meal title",
   "components": [
@@ -269,18 +304,30 @@ Rules:
       "name": "component name",
       "portion_desc": "estimated portion (e.g. 150g or 1 cup)",
       "carbs_g": 0.0,
+      "sugar_g": 0.0,
       "fat_g": 0.0,
       "protein_g": 0.0,
       "fiber_g": 0.0,
+      "caffeine_mg": 0.0,
+      "alcohol_grams": 0.0,
+      "gi_tier": "medium",
+      "physical_form": "solid",
+      "solid_lag_min": 15.0,
+      "matrix_coupling": 0.35,
+      "viscosity": 0.50,
       "source_tool": "search_local_library | search_usda | search_open_food_facts"
     }
   ],
   "totals": {
     "carbs_g": 0.0,
+    "sugar_g": 0.0,
     "fat_g": 0.0,
     "protein_g": 0.0,
-    "fiber_g": 0.0
+    "fiber_g": 0.0,
+    "caffeine_mg": 0.0,
+    "alcohol_grams": 0.0
   },
+  "matrix_rationale": "1 concise sentence citing physical matrix and sugar cues",
   "confidence": "brief note on portion certainty, visual anchors used, or assumptions"
 }`
 
@@ -524,6 +571,14 @@ func (e *MealEstimator) executeToolCall(ctx context.Context, tc openRouterToolCa
 			ProteinG       float64  `json:"protein_g"`
 			FiberG         float64  `json:"fiber_g"`
 			SugarG         float64  `json:"sugar_g"`
+			GiTier         string   `json:"gi_tier,omitempty"`
+			GlycemicIndex  int      `json:"glycemic_index,omitempty"`
+			PhysicalForm   string   `json:"physical_form,omitempty"`
+			SolidLagMin    *float64 `json:"solid_lag_min,omitempty"`
+			MatrixCoupling *float64 `json:"matrix_coupling,omitempty"`
+			Viscosity      *float64 `json:"viscosity,omitempty"`
+			CaffeineMg     float64  `json:"caffeine_mg,omitempty"`
+			AlcoholGrams   float64  `json:"alcohol_grams,omitempty"`
 		}
 		hits := make([]localHit, 0, len(items))
 		for _, f := range items {
@@ -539,6 +594,14 @@ func (e *MealEstimator) executeToolCall(ctx context.Context, tc openRouterToolCa
 				ProteinG:       f.ProteinG,
 				FiberG:         f.FiberG,
 				SugarG:         f.SugarG,
+				GiTier:         f.GiTier,
+				GlycemicIndex:  f.GlycemicIndex,
+				PhysicalForm:   f.PhysicalForm,
+				SolidLagMin:    f.SolidLagMin,
+				MatrixCoupling: f.MatrixCoupling,
+				Viscosity:      f.Viscosity,
+				CaffeineMg:     f.CaffeineMg,
+				AlcoholGrams:   f.AlcoholGrams,
 			})
 		}
 		return marshalToolResult(map[string]any{
@@ -667,28 +730,60 @@ func extractMessageText(content any) string {
 type rawMealEstimateOutput struct {
 	MealName   string `json:"meal_name"`
 	Components []struct {
-		Name        string  `json:"name"`
-		PortionDesc string  `json:"portion_desc"`
-		CarbsG      float64 `json:"carbs_g"`
-		FatG        float64 `json:"fat_g"`
-		ProteinG    float64 `json:"protein_g"`
-		FiberG      float64 `json:"fiber_g"`
-		SourceTool  string  `json:"source_tool"`
+		Name           string   `json:"name"`
+		PortionDesc    string   `json:"portion_desc"`
+		CarbsG         float64  `json:"carbs_g"`
+		SugarG         float64  `json:"sugar_g"`
+		FatG           float64  `json:"fat_g"`
+		ProteinG       float64  `json:"protein_g"`
+		FiberG         float64  `json:"fiber_g"`
+		CaffeineMg     float64  `json:"caffeine_mg"`
+		AlcoholGrams   float64  `json:"alcohol_grams"`
+		GiTier         string   `json:"gi_tier"`
+		GlycemicIndex  int      `json:"glycemic_index"`
+		PhysicalForm   string   `json:"physical_form"`
+		SolidLagMin    *float64 `json:"solid_lag_min"`
+		MatrixCoupling *float64 `json:"matrix_coupling"`
+		Viscosity      *float64 `json:"viscosity"`
+		SourceTool     string   `json:"source_tool"`
 	} `json:"components"`
 	Totals struct {
-		CarbsG   float64 `json:"carbs_g"`
-		FatG     float64 `json:"fat_g"`
-		ProteinG float64 `json:"protein_g"`
-		FiberG   float64 `json:"fiber_g"`
+		CarbsG       float64 `json:"carbs_g"`
+		SugarG       float64 `json:"sugar_g"`
+		FatG         float64 `json:"fat_g"`
+		ProteinG     float64 `json:"protein_g"`
+		FiberG       float64 `json:"fiber_g"`
+		CaffeineMg   float64 `json:"caffeine_mg"`
+		AlcoholGrams float64 `json:"alcohol_grams"`
 	} `json:"totals"`
-	Confidence string `json:"confidence"`
+	GiTier          string   `json:"gi_tier"`
+	GlycemicIndex   int      `json:"glycemic_index"`
+	PhysicalForm    string   `json:"physical_form"`
+	SolidLagMin     *float64 `json:"solid_lag_min"`
+	MatrixCoupling  *float64 `json:"matrix_coupling"`
+	Viscosity       *float64 `json:"viscosity"`
+	MatrixRationale string   `json:"matrix_rationale"`
+	Confidence      string   `json:"confidence"`
 }
 
 func isValidMacroValue(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
-func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
+func clampFoodMatrixWithLiquidGuard(lag, coup, visc float64, in FoodMatrixInput) (float64, float64, float64) {
+	l, cp, v := ClampFoodMatrixForMacros(lag, coup, visc, in)
+	if !strings.EqualFold(in.PhysicalForm, PhysicalFormLiquid) && v > 0 && v <= 0.26 {
+		newV, _, changed := ReclassifyStaleLowViscosity(in.Name, in.Category, in.PhysicalForm, "", in.IngredientsText, "", v)
+		if changed && newV > 0.26 {
+			v = newV
+		} else {
+			v = 0.28
+		}
+	}
+	return l, cp, v
+}
+
+func parseMealEstimateJSON(raw string, hasImage bool) (*MealEstimateResponse, error) {
 	jsonBody := extractJSONObject(raw)
 	if jsonBody == "" {
 		return nil, &EstimatorError{
@@ -716,8 +811,18 @@ func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
 		}
 	}
 
+	matrixSrc := MatrixSourceLLMNameOnly
+	if hasImage {
+		matrixSrc = MatrixSourceLLMScan
+	}
+
 	components := make([]MealEstimateComponent, 0, len(parsed.Components))
-	var sumCarbs, sumFat, sumProtein, sumFiber float64
+	matrixComps := make([]MealMatrixComponent, 0, len(parsed.Components))
+	var sumCarbs, sumSugar, sumFat, sumProtein, sumFiber, sumCaffeine, sumAlcohol float64
+	var giWeightedSum, carbsForGI float64
+
+	var macroFormCount, macroLiquidCount, macroSemiSolidCount, macroSolidCount int
+	var allLiquidCount, allSemiSolidCount, allSolidCount int
 
 	for i, c := range parsed.Components {
 		name := strings.TrimSpace(c.Name)
@@ -729,7 +834,10 @@ func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
 				Message:    fmt.Sprintf("Component %d is missing name or portion_desc.", i+1),
 			}
 		}
-		if !isValidMacroValue(c.CarbsG) || !isValidMacroValue(c.FatG) || !isValidMacroValue(c.ProteinG) || !isValidMacroValue(c.FiberG) {
+		if !isValidMacroValue(c.CarbsG) || !isValidMacroValue(c.SugarG) ||
+			!isValidMacroValue(c.FatG) || !isValidMacroValue(c.ProteinG) ||
+			!isValidMacroValue(c.FiberG) || !isValidMacroValue(c.CaffeineMg) ||
+			!isValidMacroValue(c.AlcoholGrams) {
 			return nil, &EstimatorError{
 				Code:       "estimator_invalid_response",
 				HTTPStatus: http.StatusBadGateway,
@@ -738,13 +846,79 @@ func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
 		}
 
 		carbs := round1(c.CarbsG)
+		sugar := round1(math.Min(c.SugarG, c.CarbsG))
 		fat := round1(c.FatG)
 		protein := round1(c.ProteinG)
-		fiber := round1(c.FiberG)
+		fiber := round1(math.Min(c.FiberG, c.CarbsG))
+		caff := sanitizeCaffeineMg(c.CaffeineMg)
+		if caff == 0 {
+			caff = InferDefaultCaffeineMg(name)
+		}
+		alc := sanitizeAlcoholGrams(c.AlcoholGrams)
+
+		form := NormalizePhysicalForm(c.PhysicalForm)
+		if form == "" {
+			form = ClassifyPhysicalForm(name, "")
+		}
+
+		switch form {
+		case PhysicalFormLiquid:
+			allLiquidCount++
+		case PhysicalFormSemiSolid:
+			allSemiSolidCount++
+		default:
+			allSolidCount++
+		}
+		if carbs > 0 || fat > 0 || protein > 0 {
+			macroFormCount++
+			switch form {
+			case PhysicalFormLiquid:
+				macroLiquidCount++
+			case PhysicalFormSemiSolid:
+				macroSemiSolidCount++
+			default:
+				macroSolidCount++
+			}
+		}
+
+		tier := NormalizeGITier(c.GiTier)
+		gi := c.GlycemicIndex
+		if tier == "" && gi > 0 {
+			tier = TierFromGI(gi)
+		}
+		if tier == "" {
+			tier, gi, _, _ = InferGIFromMacrosAndName(name, "", "", carbs, sugar, fat, protein, fiber)
+		} else if gi <= 0 {
+			gi = CanonicalGI(tier)
+		}
+		tier, gi, _ = ClampGIForFood(tier, gi, name, carbs, sugar, fiber, fat, protein)
+
+		if carbs > 0 && gi > 0 {
+			giWeightedSum += float64(gi) * carbs
+			carbsForGI += carbs
+		}
+
+		var lagPtr, coupPtr, viscPtr *float64
+		if c.SolidLagMin != nil && c.MatrixCoupling != nil && c.Viscosity != nil {
+			l, cp, v := clampFoodMatrixWithLiquidGuard(*c.SolidLagMin, *c.MatrixCoupling, *c.Viscosity, FoodMatrixInput{
+				Name:         name,
+				PhysicalForm: form,
+				CarbsG:       carbs,
+				SugarG:       sugar,
+				FatG:         fat,
+				ProteinG:     protein,
+				FiberG:       fiber,
+			})
+			lagPtr, coupPtr, viscPtr = &l, &cp, &v
+		}
+
 		sumCarbs += carbs
+		sumSugar += sugar
 		sumFat += fat
 		sumProtein += protein
 		sumFiber += fiber
+		sumCaffeine += caff
+		sumAlcohol += alc
 
 		srcTool := strings.TrimSpace(c.SourceTool)
 		if srcTool == "" {
@@ -752,14 +926,38 @@ func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
 		}
 
 		components = append(components, MealEstimateComponent{
-			Name:        name,
-			PortionDesc: portion,
-			CarbsG:      carbs,
-			FatG:        fat,
-			ProteinG:    protein,
-			FiberG:      fiber,
-			SourceTool:  srcTool,
+			Name:           name,
+			PortionDesc:    portion,
+			CarbsG:         carbs,
+			SugarG:         sugar,
+			FatG:           fat,
+			ProteinG:       protein,
+			FiberG:         fiber,
+			CaffeineMg:     caff,
+			AlcoholGrams:   alc,
+			GiTier:         tier,
+			GlycemicIndex:  gi,
+			PhysicalForm:   form,
+			SolidLagMin:    lagPtr,
+			MatrixCoupling: coupPtr,
+			Viscosity:      viscPtr,
+			SourceTool:     srcTool,
 		})
+
+		mc := MealMatrixComponent{
+			Servings:       1.0,
+			CarbsG:         carbs,
+			FatG:           fat,
+			ProteinG:       protein,
+			PhysicalForm:   form,
+			SolidLagMin:    lagPtr,
+			MatrixCoupling: coupPtr,
+			Viscosity:      viscPtr,
+		}
+		if lagPtr != nil && coupPtr != nil && viscPtr != nil {
+			mc.MatrixSource = matrixSrc
+		}
+		matrixComps = append(matrixComps, mc)
 	}
 
 	mealName := strings.TrimSpace(parsed.MealName)
@@ -771,15 +969,83 @@ func parseMealEstimateJSON(raw string) (*MealEstimateResponse, error) {
 		mealName = strings.Join(names, " + ")
 	}
 
+	totals := MealEstimateTotals{
+		CarbsG:       round1(sumCarbs),
+		SugarG:       round1(sumSugar),
+		FatG:         round1(sumFat),
+		ProteinG:     round1(sumProtein),
+		FiberG:       round1(sumFiber),
+		CaffeineMg:   round1(sumCaffeine),
+		AlcoholGrams: round1(sumAlcohol),
+	}
+
+	var mealForm string
+	if macroFormCount > 0 {
+		if macroLiquidCount == macroFormCount {
+			mealForm = PhysicalFormLiquid
+		} else if macroSolidCount == 0 && macroSemiSolidCount > 0 {
+			mealForm = PhysicalFormSemiSolid
+		} else {
+			mealForm = PhysicalFormSolid
+		}
+	} else {
+		if allLiquidCount == len(components) {
+			mealForm = PhysicalFormLiquid
+		} else if allSolidCount == 0 && allSemiSolidCount > 0 {
+			mealForm = PhysicalFormSemiSolid
+		} else {
+			mealForm = PhysicalFormSolid
+		}
+	}
+
+	var mealTier string
+	var mealGI int
+	if carbsForGI > 0 {
+		mealGI = int(math.Round(giWeightedSum / carbsForGI))
+		mealTier = TierFromGI(mealGI)
+	} else if t := NormalizeGITier(parsed.GiTier); t != "" {
+		mealTier = t
+		mealGI = CanonicalGI(t)
+	} else if parsed.GlycemicIndex > 0 {
+		mealGI = parsed.GlycemicIndex
+		mealTier = TierFromGI(mealGI)
+	} else {
+		mealTier, mealGI, _, _ = InferGIFromMacrosAndName(mealName, "", "", totals.CarbsG, totals.SugarG, totals.FatG, totals.ProteinG, totals.FiberG)
+	}
+	mealTier, mealGI, _ = ClampGIForFood(mealTier, mealGI, mealName, totals.CarbsG, totals.SugarG, totals.FiberG, totals.FatG, totals.ProteinG)
+
+	snap := ComputeWeightedMealMatrixSnapshot(matrixComps)
+	var outMatrixSource string
+	if snap.SolidLagMin != nil || snap.MatrixCoupling != nil || snap.Viscosity != nil {
+		outMatrixSource = matrixSrc
+	} else if parsed.SolidLagMin != nil && parsed.MatrixCoupling != nil && parsed.Viscosity != nil {
+		l, cp, v := clampFoodMatrixWithLiquidGuard(*parsed.SolidLagMin, *parsed.MatrixCoupling, *parsed.Viscosity, FoodMatrixInput{
+			Name:         mealName,
+			PhysicalForm: mealForm,
+			CarbsG:       totals.CarbsG,
+			SugarG:       totals.SugarG,
+			FatG:         totals.FatG,
+			ProteinG:     totals.ProteinG,
+			FiberG:       totals.FiberG,
+		})
+		snap.SolidLagMin = &l
+		snap.MatrixCoupling = &cp
+		snap.Viscosity = &v
+		outMatrixSource = matrixSrc
+	}
+
 	return &MealEstimateResponse{
-		MealName:   mealName,
-		Components: components,
-		Totals: MealEstimateTotals{
-			CarbsG:   round1(sumCarbs),
-			FatG:     round1(sumFat),
-			ProteinG: round1(sumProtein),
-			FiberG:   round1(sumFiber),
-		},
+		MealName:         mealName,
+		Components:       components,
+		Totals:           totals,
+		GiTier:           mealTier,
+		GlycemicIndex:    mealGI,
+		PhysicalForm:     mealForm,
+		SolidLagMin:      snap.SolidLagMin,
+		MatrixCoupling:   snap.MatrixCoupling,
+		Viscosity:        snap.Viscosity,
+		MatrixSource:     outMatrixSource,
+		MatrixRationale:  strings.TrimSpace(parsed.MatrixRationale),
 		Confidence:       strings.TrimSpace(parsed.Confidence),
 		SourceConfidence: dbschema.MealSourceAIEstimate,
 	}, nil

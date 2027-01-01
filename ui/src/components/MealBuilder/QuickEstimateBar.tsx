@@ -8,6 +8,7 @@ import type {
   MealSourceConfidence,
 } from '../../types';
 import {
+  aggregateEstimateMetadata,
   buildMealNameFromEstimate,
   buildPerUnitFoodPayload,
   computeEstimateTotals,
@@ -23,6 +24,13 @@ export interface AppliedMealEstimate {
   protein_g: number;
   fiber_g: number;
   sugar_g: number;
+  caffeine_mg?: number;
+  alcohol_grams?: number;
+  glycemic_index?: number;
+  solid_lag_min?: number | null;
+  matrix_coupling?: number | null;
+  viscosity?: number | null;
+  matrix_source?: string;
   source_confidence: MealSourceConfidence;
 }
 
@@ -55,6 +63,10 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const totals = useMemo(() => computeEstimateTotals(components), [components]);
+  const estimateMeta = useMemo(
+    () => aggregateEstimateMetadata(components, estimate),
+    [components, estimate],
+  );
   const parsedDivisor = useMemo(() => parseFloat(saveDivisor), [saveDivisor]);
   const divisorValid = Number.isFinite(parsedDivisor) && parsedDivisor > 0;
   const perUnitTotals = useMemo(
@@ -157,6 +169,7 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
         name: 'Extra item',
         portion_desc: '1 serving',
         carbs_g: 0,
+        sugar_g: 0,
         fat_g: 0,
         protein_g: 0,
         fiber_g: 0,
@@ -178,13 +191,28 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
 
   const handleApply = () => {
     if (!estimate || components.length === 0 || !onApplyEstimate) return;
+    const hasMatrix =
+      estimateMeta.solid_lag_min !== null &&
+      estimateMeta.matrix_coupling !== null &&
+      estimateMeta.viscosity !== null;
     onApplyEstimate({
       name: saveFoodName.trim() || buildMealNameFromEstimate(estimate, components, text),
       carbs_g: totals.carbs_g,
       fat_g: totals.fat_g,
       protein_g: totals.protein_g,
       fiber_g: totals.fiber_g,
-      sugar_g: 0,
+      sugar_g: totals.sugar_g,
+      caffeine_mg: totals.caffeine_mg ?? 0,
+      alcohol_grams: totals.alcohol_grams ?? 0,
+      glycemic_index: estimateMeta.glycemic_index,
+      ...(hasMatrix
+        ? {
+            solid_lag_min: estimateMeta.solid_lag_min,
+            matrix_coupling: estimateMeta.matrix_coupling,
+            viscosity: estimateMeta.viscosity,
+            matrix_source: estimateMeta.matrix_source,
+          }
+        : {}),
       source_confidence: 'ai_estimate',
     });
     clearEstimate();
@@ -203,6 +231,7 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
         totals,
         parsedDivisor,
         saveUnitLabel,
+        estimateMeta,
       );
       const created = await createFood(payload);
       setSavedFoodName(created?.name || payload.name);
@@ -384,6 +413,18 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
                     />
                   </label>
                   <label className="quick-estimate-macro-cell">
+                    <span>Sug (g)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      inputMode="decimal"
+                      aria-label={`${item.name} sugar g`}
+                      value={item.sugar_g ?? 0}
+                      onChange={(e) => updateComponentField(idx, 'sugar_g', e.target.value)}
+                    />
+                  </label>
+                  <label className="quick-estimate-macro-cell">
                     <span>F (g)</span>
                     <input
                       type="number"
@@ -427,8 +468,10 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
           <div className="quick-estimate-totals-bar tabular-nums">
             <span>
               <strong>Total:</strong> {formatEstimateMacro(totals.carbs_g)}g C ·{' '}
-              {formatEstimateMacro(totals.fat_g)}g F · {formatEstimateMacro(totals.protein_g)}g P ·{' '}
-              {formatEstimateMacro(totals.fiber_g)}g Fib
+              {formatEstimateMacro(totals.sugar_g)}g S · {formatEstimateMacro(totals.fat_g)}g F ·{' '}
+              {formatEstimateMacro(totals.protein_g)}g P · {formatEstimateMacro(totals.fiber_g)}g Fib
+              {(totals.caffeine_mg ?? 0) > 0 ? ` · ${Math.round(totals.caffeine_mg!)}mg Caff` : ''}
+              {(totals.alcohol_grams ?? 0) > 0 ? ` · ${formatEstimateMacro(totals.alcohol_grams!)}g Alc` : ''}
             </span>
             <button
               type="button"
@@ -438,6 +481,19 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
             >
               <Plus size={12} /> Add item
             </button>
+          </div>
+
+          <div
+            className="quick-estimate-meta-line tabular-nums"
+            style={{ fontSize: '0.73rem', color: 'var(--text-muted)', lineHeight: 1.35 }}
+          >
+            GI {estimateMeta.glycemic_index} · {estimateMeta.physical_form}
+            {estimateMeta.solid_lag_min !== null &&
+            estimateMeta.matrix_coupling !== null &&
+            estimateMeta.viscosity !== null
+              ? ` · Lag ${estimateMeta.solid_lag_min.toFixed(1)}m · Coupling ${estimateMeta.matrix_coupling.toFixed(2)} · Visc ${estimateMeta.viscosity.toFixed(2)}`
+              : ''}
+            {estimateMeta.matrix_rationale ? ` — ${estimateMeta.matrix_rationale}` : ''}
           </div>
 
           <div className="quick-estimate-save-box">
@@ -490,9 +546,16 @@ const QuickEstimateBar: React.FC<QuickEstimateBarProps> = ({
                 <>
                   <strong>Per 1 {effectiveUnit}:</strong>{' '}
                   {formatEstimateMacro(perUnitTotals.carbs_g)}g C ·{' '}
+                  {formatEstimateMacro(perUnitTotals.sugar_g)}g S ·{' '}
                   {formatEstimateMacro(perUnitTotals.fat_g)}g F ·{' '}
                   {formatEstimateMacro(perUnitTotals.protein_g)}g P ·{' '}
                   {formatEstimateMacro(perUnitTotals.fiber_g)}g Fib
+                  {(perUnitTotals.caffeine_mg ?? 0) > 0
+                    ? ` · ${Math.round(perUnitTotals.caffeine_mg!)}mg Caff`
+                    : ''}
+                  {(perUnitTotals.alcohol_grams ?? 0) > 0
+                    ? ` · ${formatEstimateMacro(perUnitTotals.alcohol_grams!)}g Alc`
+                    : ''}
                 </>
               ) : (
                 <span style={{ color: 'var(--status-warn-text, #f59e0b)' }}>

@@ -1573,9 +1573,9 @@ func handleOptimize(w http.ResponseWriter, r *http.Request) {
 	// Return cached result only when all inputs, clinical settings, and DB telemetry match.
 	settings := GetUserSettings()
 	fp := queryLiveStateFingerprint(getDB(), req.Weight, nowUTC())
-	cacheKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%t-%t-%.4f-%.2f-%.2f-%.2f-%s",
-		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.CaffeineMg, req.AlcoholGrams,
-		req.InfusionSite, req.ModelType, req.DeliveryMode, req.EnableLSTM, req.SimulateOnly, req.ManualBolus,
+	cacheKey := fmt.Sprintf("%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%.4f-%s-%s-%s-%s-%t-%t-%.4f-%.2f-%.2f-%.2f-%s",
+		req.Weight, req.CarbsG, req.SugarG, req.FatG, req.ProteinG, req.FiberG, req.GlycemicIndex, req.Viscosity, req.CaffeineMg, req.AlcoholGrams,
+		req.MatrixSource, req.InfusionSite, req.ModelType, req.DeliveryMode, req.EnableLSTM, req.SimulateOnly, req.ManualBolus,
 		settings.ICR, settings.CF, settings.TargetBG, fp)
 	doseHistoryMu.Lock()
 	cached := lastResponse
@@ -1803,16 +1803,32 @@ func invalidateOptCache() {
 	invalidateLiveSnapshotCache()
 }
 
+func buildDirectMealMatrixOverride(lag, coup, visc *float64, src string) *foodlib.FoodMatrixSnapshot {
+	if lag == nil && coup == nil && visc == nil {
+		return nil
+	}
+	return &foodlib.FoodMatrixSnapshot{
+		SolidLagMin:    lag,
+		MatrixCoupling: coup,
+		Viscosity:      visc,
+		MatrixSource:   src,
+	}
+}
+
 type LogMealRequest struct {
-	Name          string         `json:"name"`
-	CarbsG        float64        `json:"carbs_g"`
-	FatG          float64        `json:"fat_g"`
-	ProteinG      float64        `json:"protein_g"`
-	SugarG        float64        `json:"sugar_g"`
-	FiberG        float64        `json:"fiber_g"`
-	GlycemicIndex int            `json:"glycemic_index"`
+	Name             string         `json:"name"`
+	CarbsG           float64        `json:"carbs_g"`
+	FatG             float64        `json:"fat_g"`
+	ProteinG         float64        `json:"protein_g"`
+	SugarG           float64        `json:"sugar_g"`
+	FiberG           float64        `json:"fiber_g"`
+	GlycemicIndex    int            `json:"glycemic_index"`
 	CaffeineMg       float64        `json:"caffeine_mg"`
 	AlcoholGrams     float64        `json:"alcohol_grams"`
+	SolidLagMin      *float64       `json:"solid_lag_min,omitempty"`
+	MatrixCoupling   *float64       `json:"matrix_coupling,omitempty"`
+	Viscosity        *float64       `json:"viscosity,omitempty"`
+	MatrixSource     string         `json:"matrix_source,omitempty"`
 	SourceConfidence string         `json:"source_confidence,omitempty"`
 	FoodLinks        []MealFoodLink `json:"food_links,omitempty"`
 	FoodIDs          []int          `json:"food_ids,omitempty"`
@@ -1843,7 +1859,8 @@ func handleLogMeal(w http.ResponseWriter, r *http.Request) {
 	}
 	sourceConfidence := dbschema.NormalizeMealSourceConfidence(req.SourceConfidence)
 	links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-	if _, err := LogMealWithFoodsForcingAndConfidence(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links); err != nil {
+	matrixOverride := buildDirectMealMatrixOverride(req.SolidLagMin, req.MatrixCoupling, req.Viscosity, req.MatrixSource)
+	if _, err := LogMealWithFoodsForcingConfidenceAndMatrix(time.Now().UTC(), req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links, matrixOverride); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1910,6 +1927,10 @@ type ExecutePlanRequest struct {
 	GlycemicIndex       int                    `json:"glycemic_index"`
 	CaffeineMg          float64                `json:"caffeine_mg"`
 	AlcoholGrams        float64                `json:"alcohol_grams"`
+	SolidLagMin         *float64               `json:"solid_lag_min,omitempty"`
+	MatrixCoupling      *float64               `json:"matrix_coupling,omitempty"`
+	Viscosity           *float64               `json:"viscosity,omitempty"`
+	MatrixSource        string                 `json:"matrix_source,omitempty"`
 	SourceConfidence    string                 `json:"source_confidence,omitempty"`
 	DeliveryMode        string                 `json:"delivery_mode"`
 	ImmediateUnits      float64                `json:"immediate_units"`
@@ -1976,7 +1997,8 @@ func handleExecutePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CarbsG > 0 || req.FatG > 0 || req.ProteinG > 0 || caffeineMg > 0 || alcoholGrams > 0 {
 		links := normalizeMealFoodLinks(req.FoodLinks, req.FoodIDs)
-		if _, err := LogMealWithFoodsForcingAndConfidence(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links); err != nil {
+		matrixOverride := buildDirectMealMatrixOverride(req.SolidLagMin, req.MatrixCoupling, req.Viscosity, req.MatrixSource)
+		if _, err := LogMealWithFoodsForcingConfidenceAndMatrix(mealTime, req.Name, req.CarbsG, req.FatG, req.ProteinG, req.SugarG, req.FiberG, req.GlycemicIndex, caffeineMg, alcoholGrams, sourceConfidence, links, matrixOverride); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

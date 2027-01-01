@@ -186,6 +186,10 @@ interface OptimizeResultsPanelProps {
     caffeine_mg?: number;
     alcohol_grams?: number;
     glycemic_index: number;
+    solid_lag_min?: number | null;
+    matrix_coupling?: number | null;
+    viscosity?: number | null;
+    matrix_source?: string;
     source_confidence?: import('../../types').MealSourceConfidence;
     infusion_site: string;
     model_type: string;
@@ -616,7 +620,16 @@ const OptimizeResultsPanel: React.FC<OptimizeResultsPanelProps> = ({
             })),
             food_ids: optimizeMealComponents.map((mc) => mc.foodId),
           }
-        : {}),
+        : formData.solid_lag_min != null ||
+            formData.matrix_coupling != null ||
+            formData.viscosity != null
+          ? {
+              ...(formData.solid_lag_min != null ? { solid_lag_min: formData.solid_lag_min } : {}),
+              ...(formData.matrix_coupling != null ? { matrix_coupling: formData.matrix_coupling } : {}),
+              ...(formData.viscosity != null ? { viscosity: formData.viscosity } : {}),
+              ...(formData.matrix_source ? { matrix_source: formData.matrix_source } : {}),
+            }
+          : {}),
       logbook_entry: logbookEntry,
     };
     try {
